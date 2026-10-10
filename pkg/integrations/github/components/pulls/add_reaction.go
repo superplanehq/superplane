@@ -206,12 +206,12 @@ func (c *AddReaction) Call(ctx core.ActionCallContext) (any, error) {
 	case ReactionTargetIssueComment:
 		reaction, _, err = client.CreateIssueReaction(ctx.Context, config.Repository, commentID, config.Content)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create issue reaction: %w", err)
+			return nil, fmt.Errorf("failed to create issue reaction: %w", explainGitHubError(err))
 		}
 	case ReactionTargetReviewComment:
 		reaction, _, err = client.CreateReviewCommentReaction(ctx.Context, config.Repository, commentID, config.Content)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create review comment reaction: %w", err)
+			return nil, fmt.Errorf("failed to create review comment reaction: %w", explainGitHubError(err))
 		}
 	}
 
