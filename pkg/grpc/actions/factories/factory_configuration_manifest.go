@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -41,18 +39,17 @@ type factoryConfigurationManifest struct {
 }
 
 type factoryConfigurationStage struct {
-	retained       map[uuid.UUID]bool               `yaml:"-" json:"-"`
-	Key            string                           `yaml:"key"`
-	Name           string                           `yaml:"name"`
-	Run            string                           `yaml:"run,omitempty"`
-	MaxParallelism *int                             `yaml:"max_parallelism,omitempty"`
-	Automations    []factoryConfigurationAutomation `yaml:"automations"`
+	retained    map[uuid.UUID]bool               `yaml:"-" json:"-"`
+	Key         string                           `yaml:"key"`
+	Name        string                           `yaml:"name"`
+	Run         string                           `yaml:"run,omitempty"`
+	Automations []factoryConfigurationAutomation `yaml:"automations"`
 }
 
 type factoryConfigurationAutomation struct {
 	current           *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
 	ID                string                                `yaml:"id"`
-	Name              string                                `yaml:"name"`
+	Name              string                                `yaml:"name,omitempty"`
 	Uses              string                                `yaml:"uses"`
 	Binding           *factoryConfigurationBinding          `yaml:"binding,omitempty"`
 	With              map[string]any                        `yaml:"with,omitempty"`
@@ -140,7 +137,7 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 	}
 	for i, stage := range root["stages"].Content {
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		fields, diagnostic := configurationFields(stage, stagePath, []string{"key", "name", "run", "max_parallelism", "automations"}, []string{"key", "name", "automations"})
+		fields, diagnostic := configurationFields(stage, stagePath, []string{"key", "name", "run", "automations"}, []string{"key", "name", "automations"})
 		if diagnostic != nil {
 			return nil, diagnostic
 		}
@@ -151,22 +148,19 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 				}
 			}
 		}
-		if node := fields["max_parallelism"]; node != nil {
-			value, err := strconv.Atoi(node.Value)
-			if node.Kind != yaml.ScalarNode || node.Tag != "!!int" || err != nil || value < 1 || value > math.MaxInt32 {
-				return nil, configurationDiagnostic(stagePath+".max_parallelism", "Use an integer from 1 through 2147483647.")
-			}
-		}
 		if fields["automations"].Kind != yaml.SequenceNode {
 			return nil, configurationDiagnostic(stagePath+".automations", "Use an automation list, including an empty list for an empty stage.")
 		}
 		for j, automation := range fields["automations"].Content {
 			automationPath := fmt.Sprintf("%s.automations[%d]", stagePath, j)
-			fields, diagnostic := configurationFields(automation, automationPath, []string{"id", "name", "uses", "binding", "with"}, []string{"id", "name", "uses"})
+			fields, diagnostic := configurationFields(automation, automationPath, []string{"id", "name", "uses", "binding", "with"}, []string{"id", "uses"})
 			if diagnostic != nil {
 				return nil, diagnostic
 			}
 			for _, field := range []string{"id", "name", "uses"} {
+				if fields[field] == nil {
+					continue
+				}
 				if diagnostic := configurationStringNode(fields[field], automationPath+"."+field); diagnostic != nil {
 					return nil, diagnostic
 				}
@@ -219,6 +213,9 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 			referenced[filePath] = true
 			manifest.Sources[filePath] = source
 			manifest.Definitions[filePath] = parsed.Definition
+			if manifest.Stages[i].Automations[j].Name == "" {
+				manifest.Stages[i].Automations[j].Name = parsed.Name
+			}
 		}
 	}
 	if len(referenced) != len(files) {
@@ -266,7 +263,7 @@ func configurationFields(node *yaml.Node, field string, allowed, required []stri
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
 		if !slices.Contains(allowed, key.Value) {
-			return nil, configurationDiagnostic(configurationField(field, key.Value), "This field is not supported.")
+			return nil, configurationDiagnostic(configurationField(field, key.Value), configurationRemovedFieldMessage(key.Value))
 		}
 		values[key.Value] = value
 	}
@@ -310,9 +307,7 @@ func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) fact
 	manifest := factoryConfigurationManifest{ManifestPath: factoryConfigurationManifestPath, APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Repositories: target.repositories, Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
 	for _, stage := range target.stages {
 		entry := factoryConfigurationStage{Key: stage.key, Name: stage.stage.Name, Run: stage.run, Automations: []factoryConfigurationAutomation{}}
-		if stage.stage.StepIndex != nil {
-			entry.MaxParallelism = configurationMaxParallelism(target.line.Steps[*stage.stage.StepIndex].MaxParallelism)
-		}
+
 		for _, automation := range stage.automations {
 			entry.Automations = append(entry.Automations, factoryConfigurationAutomation{ID: automation.id, Name: automation.canvas.Name, Uses: automation.uses, Binding: automation.exportedBinding, With: factoryConfigurationOverrides(automation.settings, automation.defaultSettings)})
 			if automation.templateID == "" {
@@ -380,10 +375,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 		if stage.Run != live.run {
 			return configurationDiagnostic(stagePath+".run", "Keep the existing phase runner binding."), nil
 		}
-		if live.stage.StepIndex == nil && stage.MaxParallelism != nil {
-			return configurationDiagnostic(stagePath+".max_parallelism", "Only stages with a runner binding support max_parallelism."), nil
-		}
-		stage.MaxParallelism = configurationMaxParallelism(stage.MaxParallelism)
+
 		ids, automationNames, retained := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		retainedByStage[stage.Key] = retained
 		for j := range stage.Automations {
@@ -584,4 +576,13 @@ func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagn
 		node = next
 	}
 	diagnostic.Message += fmt.Sprintf(" (line %d, column %d)", node.Line, node.Column)
+}
+
+func configurationRemovedFieldMessage(field string) string {
+	switch field {
+	case "max_parallelism":
+		return "Set concurrency in workspace settings. max_parallelism is not supported in YAML."
+	default:
+		return "This field is not supported."
+	}
 }
