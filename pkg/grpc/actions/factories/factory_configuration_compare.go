@@ -13,8 +13,8 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
-func configurationAutomationPath(reference string) string {
-	return path.Join(path.Dir(factoryConfigurationManifestPath), reference)
+func (manifest *factoryConfigurationManifest) automationPath(reference string) string {
+	return path.Join(path.Dir(manifest.ManifestPath), reference)
 }
 
 func configurationStagesByKey(target *factoryConfigurationTarget) map[string]*factoryConfigurationStageTarget {
@@ -112,7 +112,7 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 	if err != nil {
 		return true
 	}
-	requested := manifest.Definitions[configurationAutomationPath(desired.Uses)]
+	requested := manifest.Definitions[manifest.automationPath(desired.Uses)]
 	previous.Definition.Name = requested.Name
 	return !equalCanvasJSON(previous.Definition, requested)
 }
@@ -174,7 +174,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.settings, automation.With)...)
 				continue
 			}
-			filePath := configurationAutomationPath(automation.Uses)
+			filePath := manifest.automationPath(automation.Uses)
 			changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
 		}
 		for _, current := range live.automations {
