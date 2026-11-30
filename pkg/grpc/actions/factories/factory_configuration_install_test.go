@@ -20,11 +20,11 @@ import (
 func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 	f := newConfigurationFixture(t)
 	bundle := f.export(t)
-	bundle.Files[0].Content = strings.Replace(bundle.Files[0].Content, "name: Backlog\n    automations: []", `name: Backlog
-    automations:
-      - id: issues
-        name: Issues from YAML
-        uses: "@superplane/intake/github-issues"`, 1)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{{
+			ID: "issues", Name: "Issues from YAML", Uses: "@superplane/intake/github-issues",
+		}}
+	})
 	before := configurationResourceCounts(t)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
@@ -87,14 +87,12 @@ func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 func TestFactoryConfigurationInstallationRollsBackAfterPartialProgress(t *testing.T) {
 	f := newConfigurationFixture(t)
 	bundle := f.export(t)
-	bundle.Files[0].Content = strings.Replace(bundle.Files[0].Content, "name: Backlog\n    automations: []", `name: Backlog
-    automations:
-      - id: first
-        name: First intake
-        uses: "@superplane/intake/github-issues"
-      - id: second
-        name: Second intake
-        uses: "@superplane/intake/github-issues"`, 1)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "first", Name: "First intake", Uses: "@superplane/intake/github-issues"},
+			{ID: "second", Name: "Second intake", Uses: "@superplane/intake/github-issues"},
+		}
+	})
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	before := configurationResourceCounts(t)

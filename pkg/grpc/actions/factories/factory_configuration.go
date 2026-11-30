@@ -141,11 +141,14 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 		if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
 			return err
 		}
-		if err := applyFactoryConfigurationStages(tx, target, manifest); err != nil {
+		stageNotifications, err := applyFactoryConfigurationStages(tx, target, manifest)
+		if err != nil {
 			return err
 		}
+		notifications = append(notifications, stageNotifications...)
+		tx = withFactoryConfigurationStageInputs(tx, target, manifest)
 		seen := map[uuid.UUID]bool{}
-		byKey := configurationStagesByKey(target)
+		byKey := factoryConfigurationStagesByKey(manifest)
 		for _, stage := range manifest.Stages {
 			live := byKey[stage.Key]
 			for _, current := range live.automations {
@@ -210,16 +213,6 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 			live := byKey[stage.Key]
 			for _, automation := range stage.Automations {
 				current := automation.current
-				if current != nil && current.placement != automation.placement {
-					if err := current.canvas.SetColumnKey(tx, automation.placement); err != nil {
-						return err
-					}
-					if automation.prepared == nil {
-						if err := saveFactoryConfigurationOwnership(tx, target, live, automation, current.canvas.ID); err != nil {
-							return err
-						}
-					}
-				}
 				if automation.prepared != nil {
 					if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
 						continue
@@ -301,17 +294,33 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 	return response, nil
 }
 
-func applyFactoryConfigurationStages(tx *gorm.DB, target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) error {
-	stages := make([]models.FactoryLineStage, 0, len(manifest.Stages))
-	steps := append([]models.FactoryLineStep{}, target.line.Steps...)
-	byKey := configurationStagesByKey(target)
+func applyFactoryConfigurationStages(tx *gorm.DB, target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) ([]func(), error) {
+	// Move retained automations before removing their old stages.
 	for _, stage := range manifest.Stages {
-		current := byKey[stage.Key].stage
-		current.Name = stage.Name
-		stages = append(stages, current)
+		for _, automation := range stage.Automations {
+			current := automation.current
+			if current != nil && current.placement != automation.placement {
+				if err := current.canvas.SetColumnKey(tx, automation.placement); err != nil {
+					return nil, err
+				}
+				if automation.prepared == nil {
+					if err := saveFactoryConfigurationOwnership(tx, target, stage.resolved, automation, current.canvas.ID); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 	}
-	if !factoryConfigurationStagesChanged(target, manifest) && equalCanvasJSON(steps, target.line.Steps) {
-		return nil
+	if !factoryConfigurationStagesChanged(target, manifest) {
+		return nil, nil
 	}
-	return target.line.UpdateConfiguration(tx, nil, steps, nil, stages)
+	stages := manifest.resolvedStages()
+	steps, notifications, err := removeFactoryLineStageAutomations(tx, target.factory, target.line, stages)
+	if err != nil {
+		return nil, err
+	}
+	if err := target.line.UpdateConfiguration(tx, nil, steps, nil, stages); err != nil {
+		return nil, err
+	}
+	return notifications, nil
 }
