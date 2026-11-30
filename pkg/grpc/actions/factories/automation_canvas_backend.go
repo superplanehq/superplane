@@ -369,6 +369,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		}
 	}
 	return &customAutomationSettings{
+		FleetID:                source.Fleet,
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,

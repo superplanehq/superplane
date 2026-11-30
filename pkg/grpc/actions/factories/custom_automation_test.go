@@ -45,6 +45,7 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 			})
 			ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
 			settings := &pb.FactoryCustomAutomation_Settings{
+				FleetId:                 "team-builds",
 				StartMode:               pb.FactoryCustomAutomation_START_MODE_SCHEDULED,
 				Schedule:                &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 5.75},
 				Agent:                   &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6"},
@@ -168,6 +169,7 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 			stage := models.FactoryLineStage{ID: stageID, Key: test.key, Name: "QA", Kind: models.FactoryLineStagePhase}
 			require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, append(line.StagesValue(), stage)))
 			settings := &pb.FactoryCustomAutomation_Settings{
+				FleetId:                 "team-builds",
 				StartMode:               pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 				ExecutionTimeoutSeconds: 3600,
 				Agent:                   &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6"},
