@@ -129,9 +129,10 @@ func (f *flow) setOwnerEmail(email string) {
 func (f *flow) signIn(conn *models.SSOConnection, subject, email string) error {
 	f.t.Helper()
 	_, err := f.service.pipeline().SignIn(f.ctx(), conn, core.ExternalIdentity{
-		Subject: subject,
-		Email:   email,
-		Name:    "Member",
+		Subject:       subject,
+		Email:         email,
+		EmailVerified: true,
+		Name:          "Member",
 	}, "/"+f.r.Organization.Slug, nil)
 	return err
 }

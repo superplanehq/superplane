@@ -35,7 +35,7 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 	response = f.scim(http.MethodPatch, conn, created.Secret, "/Users/"+userID, `{"Operations":[{"op":"replace","path":"emails","value":[{"value":"bob@example.com","primary":true}]}]}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	result, err := f.service.pipeline().SignIn(f.ctx(), conn, core.ExternalIdentity{
-		Subject: "bob-subject", Email: "bob@example.com", Name: "Bob",
+		Subject: "bob-subject", Email: "bob@example.com", EmailVerified: true, Name: "Bob",
 	}, "/", nil)
 	require.Equal(t, core.CodeAccountConflict, core.CodeOf(err))
 	require.Empty(t, result.AccountID)
@@ -47,7 +47,7 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 	response = f.scim(http.MethodPatch, conn, created.Secret, "/Users/"+userID, `{"Operations":[{"op":"replace","path":"emails","value":[{"value":"alice@example.com","primary":true}]}]}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	result, err = f.service.pipeline().SignIn(f.ctx(), conn, core.ExternalIdentity{
-		Subject: "alice-subject", Email: "ALICE@example.com", Name: "Alice",
+		Subject: "alice-subject", Email: "ALICE@example.com", EmailVerified: true, Name: "Alice",
 	}, "/", nil)
 	require.NoError(t, err)
 	require.Equal(t, alice.ID.String(), result.AccountID)

@@ -356,6 +356,7 @@ func (a *Adapter) fillEmailFromUserInfo(ctx context.Context, provider *oidc.Prov
 	}
 	if identity.Email == "" {
 		identity.Email = claimString(claims, cfg.EmailClaim)
+		identity.EmailVerified, _ = claims["email_verified"].(bool)
 	}
 	if identity.Name == "" {
 		identity.Name = claimString(claims, cfg.NameClaim)

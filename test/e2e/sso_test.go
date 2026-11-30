@@ -353,7 +353,7 @@ func newE2EOIDC(t *testing.T, email string) *e2eOIDC {
 			claims := jwtLib.MapClaims{
 				"iss": fake.issuer, "sub": "ada", "aud": "client-1", "nonce": fake.nonce,
 				"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
-				"email": email, "name": "Ada",
+				"email": email, "email_verified": true, "name": "Ada",
 			}
 			token := jwtLib.NewWithClaims(jwtLib.SigningMethodRS256, claims)
 			token.Header["kid"] = "test"

@@ -55,6 +55,11 @@ func (p *Pipeline) LinkAccount(tx *gorm.DB, conn *models.SSOConnection, external
 		return p.bindExistingIdentity(tx, conn, identity, external, false)
 	}
 
+	// Domain ownership does not prove ownership of an individual email address.
+	if !external.EmailVerified {
+		return nil, nil, Fail(CodeAccountConflict)
+	}
+
 	pending, err := models.FindSSOIdentityByPendingEmail(tx, conn.ID, email)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, err

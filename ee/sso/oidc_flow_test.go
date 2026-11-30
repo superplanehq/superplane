@@ -28,6 +28,7 @@ type fakeOIDC struct {
 	expired         bool
 	subject         string
 	email           string
+	emailVerified   any
 	omitEmail       bool
 	userinfoSubject string
 	extraClaims     map[string]any
@@ -39,7 +40,7 @@ func newFakeOIDC(t *testing.T) (*fakeOIDC, *httptest.Server) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	fake := &fakeOIDC{key: key, audience: "client-1", subject: "user-1", email: "owner@example.com"}
+	fake := &fakeOIDC{key: key, audience: "client-1", subject: "user-1", email: "owner@example.com", emailVerified: true}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
 	fake.issuer = server.URL
 	t.Cleanup(server.Close)
@@ -86,7 +87,11 @@ func (f *fakeOIDC) serve(w http.ResponseWriter, r *http.Request) {
 		if subject == "" {
 			subject = f.subject
 		}
-		writeJSON(w, map[string]any{"sub": subject, "email": f.email, "name": "Owner"})
+		claims := map[string]any{"sub": subject, "email": f.email, "name": "Owner"}
+		if f.emailVerified != nil {
+			claims["email_verified"] = f.emailVerified
+		}
+		writeJSON(w, claims)
 	default:
 		http.NotFound(w, r)
 	}
@@ -106,6 +111,9 @@ func (f *fakeOIDC) claims() jwtLib.MapClaims {
 	}
 	if !f.omitEmail {
 		claims["email"] = f.email
+		if f.emailVerified != nil {
+			claims["email_verified"] = f.emailVerified
+		}
 	}
 	for key, value := range f.extraClaims {
 		claims[key] = value
@@ -213,6 +221,88 @@ func TestOIDCSignIn(t *testing.T) {
 		f.service.AuthHandler().ServeHTTP(response, callback)
 		require.Contains(t, response.Header().Get("Location"), "auth_error=sso_not_available")
 	})
+}
+
+func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
+	for _, source := range []string{"ID token", "userinfo"} {
+		for _, accountState := range []string{"existing account", "pending SCIM identity", "new account"} {
+			for _, verification := range []struct {
+				name  string
+				claim any
+			}{
+				{name: "missing"},
+				{name: "false", claim: false},
+				{name: "not a boolean", claim: "true"},
+			} {
+				t.Run(source+"/"+accountState+"/"+verification.name, func(t *testing.T) {
+					f := newFlow(t)
+					f.setOwnerEmail("owner@example.com")
+					f.verifyExample()
+					require.NoError(t, models.ApplyInstallationMetadata(database.Conn(), func(metadata *models.InstallationMetadata) {
+						metadata.AllowPrivateNetworkAccess = true
+					}))
+					fake, _ := newFakeOIDC(t)
+					fake.omitEmail = source == "userinfo"
+					if fake.omitEmail {
+						// Verification must come from the response that supplies the email.
+						fake.extraClaims = map[string]any{"email_verified": true}
+					}
+					fake.emailVerified = verification.claim
+					input := connectionInput(true)
+					input.Issuer = fake.issuer
+					conn := f.put(input)
+					if accountState != "existing account" {
+						fake.email = "member@example.com"
+					}
+					var pendingID string
+					if accountState == "pending SCIM identity" {
+						token, err := f.service.CreateSCIMToken(f.ctx(), f.r.Organization.ID, f.r.Account.ID, "Okta")
+						require.NoError(t, err)
+						response := f.scim(http.MethodPost, conn, token.Secret, "/Users", `{"userName":"member@example.com","active":true}`)
+						require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+						pendingID = jsonString(t, response.Body.String(), "id")
+					}
+					f.markTested(conn)
+					_, err := f.service.ActivateConnection(f.ctx(), f.r.Organization.ID)
+					require.NoError(t, err)
+					conn, err = models.FindSSOConnectionByID(database.Conn(), conn.ID)
+					require.NoError(t, err)
+
+					response := f.callback(t, conn, fake, callbackOptions{})
+					require.Contains(t, response.Header().Get("Location"), "auth_error=sso_account_conflict")
+					for _, cookie := range response.Result().Cookies() {
+						require.NotEqual(t, "account_token", cookie.Name)
+					}
+					_, err = models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
+					require.Error(t, err)
+					if pendingID != "" {
+						pending, err := models.FindSSOIdentityByPendingEmail(database.Conn(), conn.ID, fake.email)
+						require.NoError(t, err)
+						require.Equal(t, pendingID, pending.ID.String())
+						require.Nil(t, pending.Subject)
+					}
+					if accountState == "new account" {
+						_, err = models.FindAccountByEmail(fake.email)
+						require.Error(t, err)
+					}
+
+					fake.emailVerified = true
+					response = f.callback(t, conn, fake, callbackOptions{})
+					require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
+					identity, err := models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
+					require.NoError(t, err)
+					account, err := models.FindAccountByEmail(fake.email)
+					require.NoError(t, err)
+					require.Equal(t, account.ID, identity.AccountID)
+
+					// Later sign-ins authenticate the bound subject, not a new email link.
+					fake.emailVerified = false
+					response = f.callback(t, conn, fake, callbackOptions{})
+					require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
+				})
+			}
+		}
+	}
 }
 
 func TestAllowedStartQueryDropsUnknownKeys(t *testing.T) {
