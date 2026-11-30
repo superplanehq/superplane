@@ -82,6 +82,41 @@ func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	assert.Equal(t, factory.URLID, board.URLId)
 }
 
+func TestPublicFactoryBoardRejectsMalformedWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{
+			name: "board with line UUID",
+			path: "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/a/lines/" + line.ID.String() + "/board",
+		},
+		{
+			name: "reported board route",
+			path: "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/a/lines/default/board",
+		},
+		{
+			name: "socket handshake",
+			path: "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/a/lines/" + line.ID.String(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   test.path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
 func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
