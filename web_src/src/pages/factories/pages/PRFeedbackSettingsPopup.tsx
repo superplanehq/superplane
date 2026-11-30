@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 
 import { PRFeedbackSettingsFooter } from "./PRFeedbackSettingsChrome";
 import { PRFeedbackChecksFields, PRFeedbackDiscussionFields } from "./PRFeedbackSettingsFields";
@@ -60,6 +62,7 @@ export function PRFeedbackSettingsPopup({
   fixed = true,
   initialTab = "general",
 }: PRFeedbackSettingsPopupProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [draft, setDraft] = useState(settings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
@@ -70,7 +73,7 @@ export function PRFeedbackSettingsPopup({
   const busy = saving || savePending;
 
   const save = async (next: PRFeedbackDraftSettings) => {
-    if (busy || agentUnavailable) return;
+    if (isManaged || busy || agentUnavailable) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {
@@ -120,6 +123,7 @@ export function PRFeedbackSettingsPopup({
           testId="pr-feedback-settings"
         />
       </PopupHeader>
+      <FactoryConfigurationNotice />
       {tab === "runs" ? (
         <FactoryAutomationHistory
           organizationId={history.organizationId}
@@ -132,40 +136,40 @@ export function PRFeedbackSettingsPopup({
           onRetry={onRetryAutomation}
         />
       ) : (
-        <PRFeedbackGeneralTab
-          organizationId={organizationId}
-          githubIntegrationId={githubIntegrationId}
-          vcsProvider={vcsProvider}
-          draft={draft}
-          confirmDelete={confirmDelete}
-          agent={agent}
-          agentDraft={agentDraft}
-          onAgentChange={setEditedAgent}
-          saveDisabled={agentUnavailable}
-          savePending={busy}
-          deletePending={deletePending}
-          saveError={localSaveError || saveError}
-          onUpdate={(key, value) => update(key, value)}
-          onSave={save}
-          onDelete={onDelete}
-          onConfirmDelete={(next) => setConfirmDelete(next)}
-          onClose={onClose}
-        />
+        <fieldset disabled={isManaged} className="contents">
+          <PRFeedbackGeneralTab
+            organizationId={organizationId}
+            githubIntegrationId={githubIntegrationId}
+            vcsProvider={vcsProvider}
+            draft={draft}
+            confirmDelete={confirmDelete}
+            agent={agent}
+            agentDraft={agentDraft}
+            onAgentChange={setEditedAgent}
+            saveDisabled={agentUnavailable}
+            savePending={busy}
+            deletePending={deletePending}
+            saveError={localSaveError || saveError}
+            onUpdate={(key, value) => update(key, value)}
+            onSave={save}
+            onDelete={isManaged ? undefined : onDelete}
+            onConfirmDelete={(next) => setConfirmDelete(next)}
+            onClose={onClose}
+          />
+        </fieldset>
       )}
-      {tab === "runs" && onDelete ? (
-        <PRFeedbackSettingsFooter
-          draft={draft}
-          confirmDelete={confirmDelete}
-          deletePending={deletePending}
-          saveError={saveError}
-          onDelete={onDelete}
-          onConfirmDelete={setConfirmDelete}
-          onSave={save}
-          saveDisabled
-          historyOnly
-          onClose={onClose}
-        />
-      ) : null}
+      <PRFeedbackHistoryFooter
+        tab={tab}
+        isManaged={isManaged}
+        draft={draft}
+        confirmDelete={confirmDelete}
+        deletePending={deletePending}
+        saveError={saveError}
+        onDelete={onDelete}
+        onConfirmDelete={setConfirmDelete}
+        onSave={save}
+        onClose={onClose}
+      />
     </PopupShell>
   );
 }
@@ -266,4 +270,17 @@ function PRFeedbackGeneralTab({
       />
     </>
   );
+}
+
+function PRFeedbackHistoryFooter({
+  tab,
+  isManaged,
+  onDelete,
+  ...props
+}: ComponentProps<typeof PRFeedbackSettingsFooter> & {
+  tab: PRFeedbackSettingsTab;
+  isManaged: boolean;
+}) {
+  if (tab !== "runs" || isManaged || !onDelete) return null;
+  return <PRFeedbackSettingsFooter {...props} onDelete={onDelete} saveDisabled historyOnly />;
 }

@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { Button } from "@/components/ui/button";
 import {
   useFactory,
@@ -121,6 +122,7 @@ function PlanningSettingsLoaded({
   const updateFactory = useUpdateFactory(organizationId, factoryId);
   const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
   const { canAct } = usePermissions();
+  const { isManaged } = useFactoryConfigurationPolicy();
 
   return (
     <PlanningSettingsPopup
@@ -141,7 +143,7 @@ function PlanningSettingsLoaded({
       saveError={saveError}
       deletePending={deleteAutomation.isPending}
       onDelete={
-        canvasId && canAct("factories", "update")
+        canvasId && canAct("factories", "update") && !isManaged
           ? async () => {
               await deleteAutomation.mutateAsync(canvasId);
               onClose();
@@ -149,6 +151,7 @@ function PlanningSettingsLoaded({
           : undefined
       }
       onSave={async (next) => {
+        if (isManaged) return;
         setSaveError(undefined);
         try {
           await updateFactory.mutateAsync({ planning: planningSettingsToApi(next) });

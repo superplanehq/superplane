@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import type { IntegrationsIntegrationDefinition } from "@/api-client";
 import { useCreateFactoryPRFeedbackHandler } from "@/hooks/useFactoryPRFeedbackData";
 import {
@@ -32,6 +33,7 @@ export function useChecksPRFeedbackSetup(
   githubIntegrationId: string,
   repository: string,
 ) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<"checks" | "tools">("checks");
   const [maximumAttempts, setMaximumAttempts] = useState(3);
   const [connectName, setConnectName] = useState<string | null>(null);
@@ -48,8 +50,12 @@ export function useChecksPRFeedbackSetup(
   const toolsAccess = checksToolsAccess(suggestedNames, usesGitHubActions);
   const connectDefinition = resources.available.find((integration) => integration.name === connectName) ?? null;
 
-  const finish = (source: PRFeedbackSource) =>
-    finishChecksSetup({
+  const finish = async (source: PRFeedbackSource) => {
+    if (isManaged) {
+      setError(reason);
+      return undefined;
+    }
+    return finishChecksSetup({
       repository,
       source,
       checkNames: resources.checkNames,
@@ -58,8 +64,10 @@ export function useChecksPRFeedbackSetup(
       createHandler: resources.createHandler,
       setError,
     });
+  };
 
   return {
+    isManaged,
     step,
     setStep,
     checkNames: resources.checkNames,

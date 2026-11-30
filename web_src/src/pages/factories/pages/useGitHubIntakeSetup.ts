@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -6,6 +7,7 @@ import { useState } from "react";
 import { GITHUB_INTAKE_SETUP_COPY } from "./githubIntakeSetupCopy";
 
 export function useGitHubIntakeSetup(organizationId: string, factoryId: string) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [skipInitialImport, setSkipInitialImport] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -13,6 +15,10 @@ export function useGitHubIntakeSetup(organizationId: string, factoryId: string) 
   const owner = useIntakeOwnerDraft(organizationId, factoryId);
 
   const createGithubIntake = async () => {
+    if (isManaged) {
+      setError(reason);
+      return false;
+    }
     setError(undefined);
     try {
       const ownerSettings = owner.settings();
@@ -29,6 +35,7 @@ export function useGitHubIntakeSetup(organizationId: string, factoryId: string) 
   };
 
   return {
+    isManaged,
     owner,
     skipInitialImport,
     setSkipInitialImport,

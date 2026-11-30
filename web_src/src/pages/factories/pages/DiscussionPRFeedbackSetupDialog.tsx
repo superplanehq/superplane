@@ -57,14 +57,14 @@ export function DiscussionPRFeedbackSetupDialog(props: DiscussionPRFeedbackSetup
           props.onClose();
         }}
       />
-      <div>
+      <fieldset disabled={setup.isManaged}>
         {setup.step === "mention" ? <MentionStep setup={setup} /> : <BotsStep setup={setup} />}
         {setup.error ? (
           <p className="workspace-body-text mt-4 text-destructive" role="alert">
             {setup.error}
           </p>
         ) : null}
-      </div>
+      </fieldset>
       <SetupFooter setup={setup} source={props.source} onClose={props.onClose} onCreated={props.onCreated} />
     </PRFeedbackSetupWizardShell>
   );
@@ -179,7 +179,7 @@ function SetupFooter({
   const finishButton = (
     <Button
       type="button"
-      disabled={setup.createHandler.isPending}
+      disabled={setup.isManaged || setup.createHandler.isPending}
       onClick={() => {
         void setup.finish(source).then((handler) => {
           if (handler?.id) {

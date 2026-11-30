@@ -173,6 +173,12 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
               description: "Add a custom model provider with a URL, token, and API type",
             },
             {
+              id: "factory-as-code",
+              label: "Factory-as-Code",
+              description: "Sync workspace configuration with GitHub",
+              released: false,
+            },
+            {
               id: "workspace_skills",
               label: "Workspace Skills",
               description: "Add skills for workspace agents",

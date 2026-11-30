@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import type { IntegrationsIntegrationDefinition } from "@/api-client";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
@@ -14,6 +15,7 @@ import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 export type LinearSetupStep = "connection" | "project";
 
 export function useLinearIntakeSetup(organizationId: string, factoryId: string, selectIntegrationId = "") {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<LinearSetupStep>("connection");
   const [integrationId, setIntegrationId] = useState("");
   const [scope, setScope] = useState<LinearIntakeScope>(EMPTY_LINEAR_INTAKE_SCOPE);
@@ -74,6 +76,10 @@ export function useLinearIntakeSetup(organizationId: string, factoryId: string, 
     setStep("connection");
   };
   const createBoundIntake = async () => {
+    if (isManaged) {
+      setError(reason);
+      return false;
+    }
     if (!integrationId || !scope.teamId) {
       return false;
     }
@@ -96,6 +102,7 @@ export function useLinearIntakeSetup(organizationId: string, factoryId: string, 
   };
 
   return {
+    isManaged,
     owner,
     organizationId,
     step,

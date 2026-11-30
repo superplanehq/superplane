@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useUpdateCanvas } from "@/hooks/useCanvasData";
 import { factoryAppsKey } from "@/hooks/useFactoryData";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -41,6 +42,7 @@ export function canStartFactoryConfigureDiscard(args: {
 export function useFactoryAppConfigureTitle(args: UseFactoryAppConfigureTitleArgs) {
   const { organizationId, factoryId, appId, isConfigure, canRename, savedName, configureBusy, configureActionsRef } =
     args;
+  const { isManaged } = useFactoryConfigurationPolicy();
   const queryClient = useQueryClient();
   const updateCanvas = useUpdateCanvas(organizationId, appId);
   const [draftTitle, setDraftTitle] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function useFactoryAppConfigureTitle(args: UseFactoryAppConfigureTitleArg
   }, [canRename, factoryId, organizationId, queryClient, savedTitle, updateCanvas]);
 
   const handleConfigureSave = useCallback(() => {
-    if (configureBusy || updateCanvas.isPending || savingRef.current) {
+    if (isManaged || configureBusy || updateCanvas.isPending || savingRef.current) {
       return;
     }
     savingRef.current = true;
@@ -115,7 +117,7 @@ export function useFactoryAppConfigureTitle(args: UseFactoryAppConfigureTitleArg
         savingRef.current = false;
       }
     })();
-  }, [configureActionsRef, configureBusy, persistDraftTitleIfNeeded, updateCanvas.isPending]);
+  }, [configureActionsRef, configureBusy, persistDraftTitleIfNeeded, updateCanvas.isPending, isManaged]);
 
   const handleConfigureDiscard = useCallback(() => {
     const discard = configureActionsRef.current?.discard;

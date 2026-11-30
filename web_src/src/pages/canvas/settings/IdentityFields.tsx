@@ -10,6 +10,7 @@ type IdentityFieldsProps = {
   onNameChange: (value: string) => void;
   onDescriptionChange: (value: string) => void;
   canUpdateCanvas: boolean;
+  canRenameCanvas?: boolean;
 };
 
 export function IdentityFields({
@@ -18,6 +19,7 @@ export function IdentityFields({
   onNameChange,
   onDescriptionChange,
   canUpdateCanvas,
+  canRenameCanvas = canUpdateCanvas,
 }: IdentityFieldsProps) {
   return (
     <Fieldset
@@ -39,7 +41,7 @@ export function IdentityFields({
           type="text"
           value={name}
           onChange={(event) => onNameChange(event.target.value)}
-          disabled={!canUpdateCanvas}
+          disabled={!canRenameCanvas}
         />
       </Field>
 

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScheduledIntakeSetupDialog } from "./ScheduledIntakeSetupDialog";
@@ -8,8 +8,15 @@ import { FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 const mocks = vi.hoisted(() => ({
   subscription: false,
   enabled: true,
+  managed: false,
   create: vi.fn(),
   previewError: null as Error | null,
+}));
+vi.mock("@/hooks/useFactoryConfigurationPolicy", () => ({
+  useFactoryConfigurationPolicy: () => ({ isManaged: mocks.managed, reason: "Managed from GitHub" }),
+}));
+vi.mock("../components/FactoryConfigurationNotice", () => ({
+  FactoryConfigurationNotice: () => null,
 }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
   useOptionalFactoriesLayout: () => ({ factory: { onboarding: { codexSubscription: mocks.subscription } } }),
@@ -44,6 +51,7 @@ vi.mock("@/hooks/useFactoryData", () => ({
 beforeEach(() => {
   mocks.subscription = false;
   mocks.enabled = true;
+  mocks.managed = false;
   mocks.previewError = null;
   mocks.create.mockReset();
   mocks.create.mockResolvedValue({ id: "new-automation" });
@@ -53,6 +61,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("Scheduled intake", () => {
+  it("blocks an open setup dialog when GitHub sync becomes enabled", async () => {
+    const onClose = vi.fn();
+    const props = { organizationId: "org", factoryId: "factory", onClose, onCreated: vi.fn() };
+    const { rerender } = render(<ScheduledIntakeSetupDialog {...props} />);
+    expect(screen.getByRole("button", { name: "Create intake" })).toBeEnabled();
+
+    mocks.managed = true;
+    rerender(<ScheduledIntakeSetupDialog {...props} />);
+
+    expect(screen.getByRole("button", { name: "Create intake" })).toBeDisabled();
+    expect(screen.getByLabelText("Name")).toBeDisabled();
+    fireEvent.submit(screen.getByRole("button", { name: "Create intake" }).closest("form")!);
+    expect(mocks.create).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalled();
+  });
   it("hides the picker entry and setup when its feature is off", () => {
     mocks.enabled = false;
     expect(addIntakeTemplatesForOrg(() => false).some((entry) => entry.id === "scheduled-intake")).toBe(false);

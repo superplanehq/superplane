@@ -10,6 +10,8 @@ import {
 } from "@/hooks/useFactoryIntakeData";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useState, useRef, type Dispatch, type SetStateAction } from "react";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 import { DependabotIntakeFilterFields } from "./DependabotIntakeFilterFields";
 import { DependabotIntakeImportStep } from "./DependabotIntakeImportStep";
@@ -38,6 +40,7 @@ const STEP_COUNT = 2;
  * for Dependabot alerts.
  */
 export function DependabotIntakeSetupDialog(props: DependabotIntakeSetupDialogProps) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [settings, setSettings] = useState<IntakeSourceSettings>({
     ...DEFAULT_GITHUB_INTAKE_SETTINGS,
     name: "Dependabot alerts",
@@ -57,6 +60,10 @@ export function DependabotIntakeSetupDialog(props: DependabotIntakeSetupDialogPr
   const dependabotSeverities = normalizeDependabotSeverities(settings.dependabotSeverities);
 
   const finishWizard = async (packageIds: string[]) => {
+    if (isManaged) {
+      setError(reason);
+      return;
+    }
     setError(undefined);
     setImportBusy(true);
     try {
@@ -95,70 +102,66 @@ export function DependabotIntakeSetupDialog(props: DependabotIntakeSetupDialogPr
     }
   };
 
-  if (step === 1) {
-    return (
-      <FirstRunShell
-        testId="dependabot-intake-setup"
-        busy={importBusy}
-        chrome={{ stepIndex: 1, stepCount: STEP_COUNT, onBack: () => setStep(0) }}
-        sphere={{
-          testId: "dependabot-intake-setup-sphere",
-          level: 0.82,
-          caption: DEPENDABOT_INTAKE_SETUP_COPY.import.caption,
-          leftChip: { label: "Discover", value: "Dependabot alerts", tone: "ghost" },
-        }}
-      >
-        <DependabotIntakeImportStep
-          organizationId={props.organizationId}
-          factoryId={props.factoryId}
-          repository={repository}
-          githubHost={githubHost}
-          dependabotSeverities={dependabotSeverities}
-          importProgress={importProgress}
-          error={error}
-          onSkip={() => void finishWizard([])}
-          onChangeFilters={() => setStep(0)}
-          onImportSelected={(ids) => void finishWizard(ids)}
-        />
-      </FirstRunShell>
-    );
-  }
-
   return (
     <FirstRunShell
       testId="dependabot-intake-setup"
-      chrome={{ stepIndex: 0, stepCount: STEP_COUNT, onBack: props.onClose }}
+      busy={importBusy}
+      chrome={{ stepIndex: step, stepCount: STEP_COUNT, onBack: step === 1 ? () => setStep(0) : props.onClose }}
       sphere={{
         testId: "dependabot-intake-setup-sphere",
-        level: 0.58,
-        caption: "Awaiting alert settings",
+        level: step === 1 ? 0.82 : 0.58,
+        caption: step === 1 ? DEPENDABOT_INTAKE_SETUP_COPY.import.caption : "Awaiting alert settings",
         leftChip: { label: "Discover", value: "Dependabot alerts", tone: "ghost" },
       }}
     >
-      <FirstRunHeading headline={DEPENDABOT_INTAKE_SETUP_COPY.pageTitle}>
-        <p className="text-[15px] leading-6 text-muted-foreground">{DEPENDABOT_INTAKE_SETUP_COPY.helper(repository)}</p>
-      </FirstRunHeading>
+      <FactoryConfigurationNotice />
+      {step === 1 ? (
+        <fieldset disabled={isManaged}>
+          <DependabotIntakeImportStep
+            organizationId={props.organizationId}
+            factoryId={props.factoryId}
+            repository={repository}
+            githubHost={githubHost}
+            dependabotSeverities={dependabotSeverities}
+            importProgress={importProgress}
+            error={error}
+            onSkip={() => void finishWizard([])}
+            onChangeFilters={() => setStep(0)}
+            onImportSelected={(ids) => void finishWizard(ids)}
+          />
+        </fieldset>
+      ) : (
+        <>
+          <FirstRunHeading headline={DEPENDABOT_INTAKE_SETUP_COPY.pageTitle}>
+            <p className="text-[15px] leading-6 text-muted-foreground">
+              {DEPENDABOT_INTAKE_SETUP_COPY.helper(repository)}
+            </p>
+          </FirstRunHeading>
 
-      <div className="mt-8 space-y-4">
-        <DependabotFilterCard repository={repository} settings={settings} onSettingsChange={setSettings} />
+          <div className="mt-8 space-y-4">
+            <fieldset disabled={isManaged} className="space-y-4">
+              <DependabotFilterCard repository={repository} settings={settings} onSettingsChange={setSettings} />
 
-        <IntakeSetupDefaultOwner owner={owner} />
-        {!props.setupReady ? (
-          <p className="workspace-body-text text-destructive" role="alert">
-            {DEPENDABOT_INTAKE_SETUP_COPY.setupRequired}
-          </p>
-        ) : null}
+              <IntakeSetupDefaultOwner owner={owner} />
+              {!props.setupReady ? (
+                <p className="workspace-body-text text-destructive" role="alert">
+                  {DEPENDABOT_INTAKE_SETUP_COPY.setupRequired}
+                </p>
+              ) : null}
 
-        <Button
-          type="button"
-          className="w-full"
-          disabled={!props.setupReady || (owner.required && !owner.value)}
-          onClick={() => setStep(1)}
-          data-testid="dependabot-setup-finish"
-        >
-          {DEPENDABOT_INTAKE_SETUP_COPY.continue}
-        </Button>
-      </div>
+              <Button
+                type="button"
+                className="w-full"
+                disabled={isManaged || !props.setupReady || (owner.required && !owner.value)}
+                onClick={() => setStep(1)}
+                data-testid="dependabot-setup-finish"
+              >
+                {DEPENDABOT_INTAKE_SETUP_COPY.continue}
+              </Button>
+            </fieldset>
+          </div>
+        </>
+      )}
     </FirstRunShell>
   );
 }
