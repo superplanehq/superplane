@@ -2761,14 +2761,6 @@ ALTER TABLE ONLY public.email_settings
 
 
 --
--- Name: factories factories_organization_id_name_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factories
-    ADD CONSTRAINT factories_organization_id_name_key UNIQUE (organization_id, name);
-
-
---
 -- Name: factories factories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
