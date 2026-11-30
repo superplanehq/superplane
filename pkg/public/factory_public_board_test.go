@@ -1,8 +1,8 @@
 package public
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
@@ -148,11 +149,20 @@ func TestPublicFactoryBoardKeepsDatabaseFailuresAsServerErrors(t *testing.T) {
 		{"socket", publicBoardSocketPath(r, factory, line)},
 	} {
 		t.Run(route.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, route.path, nil)
-			response := httptest.NewRecorder()
-			server.Router.ServeHTTP(response, request)
+			db := database.Conn()
+			const callback = "test:public-board-factory-lookup-failure"
+			lookupFailed := false
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*models.Factory); !ok {
+					return
+				}
+				lookupFailed = true
+				tx.AddError(errors.New("factory lookup connection refused"))
+			}))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+			response := execRequest(server, requestParams{method: http.MethodGet, path: route.path})
+			require.True(t, lookupFailed, "request must reach the factory lookup")
 			assert.Equal(t, http.StatusInternalServerError, response.Code)
 		})
 	}
