@@ -82,6 +82,24 @@ func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	assert.Equal(t, factory.URLID, board.URLId)
 }
 
+func TestPublicFactoryBoardRejectsInvalidWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, lineID := range []string{"default", line.ID.String()} {
+		t.Run(lineID, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/backlog/lines/" + lineID + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
