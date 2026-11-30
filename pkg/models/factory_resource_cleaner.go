@@ -56,7 +56,11 @@ func (c *FactoryResourceCleaner) Run() (deleted int64, complete bool, err error)
 		}},
 		{"delete factory work order checks", c.deleteByFactory(&FactoryWorkOrderCheck{})},
 		{"delete factory work order artifacts", c.deleteByFactory(&FactoryWorkOrderArtifact{})},
-		// Comment mentions cascade with their comment.
+		// Mentions cascade with their comment, but deleting them first keeps
+		// each tick within budget.
+		{"delete factory work order comment mentions", func(limit int) (int64, error) {
+			return deleteFactoryCommentMentionsLimited(c.tx, factoryID, limit)
+		}},
 		{"delete factory work order comments", c.deleteByFactory(&FactoryWorkOrderComment{})},
 		{"delete factory work order assignees", func(limit int) (int64, error) {
 			return deleteFactoryAssigneesLimited(c.tx, factoryID, limit)
@@ -165,6 +169,31 @@ func (c *FactoryResourceCleaner) factoryDomainEmpty() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func deleteFactoryCommentMentionsLimited(tx *gorm.DB, factoryID uuid.UUID, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+
+	// Composite PK, so delete through a bounded subquery like assignees.
+	result := tx.Exec(`
+		DELETE FROM factory_work_order_comment_mentions AS mentions
+		USING (
+			SELECT candidate.comment_id, candidate.user_id
+			FROM factory_work_order_comment_mentions AS candidate
+			JOIN factory_work_order_comments ON factory_work_order_comments.id = candidate.comment_id
+			WHERE factory_work_order_comments.factory_id = ?
+			LIMIT ?
+		) AS doomed
+		WHERE mentions.comment_id = doomed.comment_id
+		  AND mentions.user_id = doomed.user_id
+	`, factoryID, limit)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+
+	return result.RowsAffected, nil
 }
 
 func deleteFactoryPlanningSessionWorkOrdersLimited(tx *gorm.DB, factoryID uuid.UUID, limit int) (int64, error) {

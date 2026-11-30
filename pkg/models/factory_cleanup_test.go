@@ -382,6 +382,52 @@ func Test__FactoryResourceCleaner__DeletesArtifactsCommentsPlanningAndAgentRows(
 	assert.Equal(t, int64(1), countRows(&models.FactoryCodexConnection{}, "id = ?", connection.ID))
 }
 
+func Test__FactoryResourceCleaner__DeletesCommentMentionsWithinBudget(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Order", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	userID := r.User.String()
+	comment, err := order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
+		Body:             "Ping",
+		Author:           factoryevents.WorkOrderCommentAuthor{Kind: factoryevents.CommentAuthorKindUser, UserID: &userID},
+		MentionedUserIDs: []uuid.UUID{r.User},
+	})
+	require.NoError(t, err)
+	require.NoError(t, factory.SoftDelete(db))
+
+	countRows := func(model any, query string, args ...any) int64 {
+		t.Helper()
+		var count int64
+		require.NoError(t, db.Model(model).Where(query, args...).Count(&count).Error)
+		return count
+	}
+	require.Equal(t, int64(1), countRows(&models.FactoryWorkOrderCommentMention{}, "comment_id = ?", comment.ID))
+
+	// With a one-row budget, the mention must go in its own tick before the
+	// comment, instead of cascading uncounted with it.
+	for i := 0; i < 50; i++ {
+		var complete bool
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			deleted, done, cleanErr := models.NewFactoryResourceCleaner(tx, factory).WithLimit(1).Run()
+			require.NoError(t, cleanErr)
+			assert.LessOrEqual(t, deleted, int64(1))
+			complete = done
+			return nil
+		}))
+		if countRows(&models.FactoryWorkOrderCommentMention{}, "comment_id = ?", comment.ID) == 0 {
+			assert.Equal(t, int64(1), countRows(&models.FactoryWorkOrderComment{}, "id = ?", comment.ID))
+			return
+		}
+		require.False(t, complete)
+	}
+	t.Fatal("cleaner never deleted the comment mention")
+}
+
 func Test__FactoryResourceCleaner__RespectsLimit(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
