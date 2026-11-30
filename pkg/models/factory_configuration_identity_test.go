@@ -31,6 +31,8 @@ func TestFactoryConfigurationIDsPersistAcrossRenamesAndLineUpdates(t *testing.T)
 	collision.CanvasID = second.ID
 	collision.StageKey = "verify"
 	require.ErrorContains(t, collision.Save(db), "already used")
+	require.ErrorContains(t, db.Create(&collision).Error, "factory_configuration_automations_manifest_id_key",
+		"the database must reject duplicate public IDs across stages")
 	name := "Renamed reviewer"
 	require.NoError(t, db.Model(first).Update("name", name).Error)
 	stored, err := models.FindFactoryConfigurationAutomationByCanvas(db, first.ID)
