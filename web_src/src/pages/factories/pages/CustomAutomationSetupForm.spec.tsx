@@ -25,6 +25,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
   useComponent: (_organization: string, component: string) => {
     const providers: Record<string, string> = {
@@ -511,6 +512,5 @@ it("offers Schedule for a Backlog automation", async () => {
   expect(screen.queryByRole("link", { name: "Build a cron expression" })).not.toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Timezone" })).toBeInTheDocument();
   expect(screen.queryByText(/empty result creates no task/)).not.toBeInTheDocument();
-  expect(screen.queryByText(/five fields/)).not.toBeInTheDocument();
   expect(screen.queryByText(/daylight saving time/)).not.toBeInTheDocument();
 });

@@ -104,6 +104,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	runsOnTask := false
 	prompt := "Create a task for the Jira issue."
 	settings := &pb.FactoryCustomAutomation_Settings{
+		FleetId:    "team-builds",
 		StartMode:  pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
 		RunsOnTask: &runsOnTask,
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
