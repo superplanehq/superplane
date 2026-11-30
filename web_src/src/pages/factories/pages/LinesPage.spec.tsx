@@ -921,6 +921,52 @@ describe("LinesPage board stages", () => {
     fireEvent.change(input, { target: { value: name } });
     fireEvent.keyDown(input, { key: "Enter" });
   };
+  it("keeps saved manual custom-stage work runnable after the automation becomes automatic", async () => {
+    const automation = {
+      id: "app-qa",
+      name: "Check QA",
+      columnKey: "custom-qa",
+      templateId: "custom-verification",
+    };
+    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+      data: {
+        customAutomation: {
+          automation,
+          settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+        },
+      },
+      request: new Request("http://localhost/automation"),
+      response: new Response(),
+    });
+    const order: FactoriesWorkOrder = {
+      id: "wo-manual-qa",
+      number: "123",
+      title: "Review QA",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          id: "dispatch-manual-qa",
+          line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
+          state: "STATE_ACTIVE",
+          currentStageKey: "custom-qa",
+          steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
+        },
+      ],
+    };
+    try {
+      useFactoryAutomations.mockReturnValue({ data: [automation] });
+      useFactoryWorkOrders.mockReturnValue({ data: [order] });
+      useWorkOrder.mockReturnValue({ data: order });
+      renderLinesBoard(undefined, vi.fn(), customStageFactory());
+      expect(await screen.findByRole("button", { name: "Run automation" })).toBeEnabled();
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
+      const popup = await screen.findByTestId("work-order-split-run");
+      expect(await within(popup).findByRole("button", { name: "Run" })).toBeEnabled();
+    } finally {
+      describeAutomation.mockRestore();
+    }
+  });
   it.each([false, true])(
     "opens custom-stage automation configuration from a saved board row (YAML: %s)",
     async (yamlEnabled) => {
