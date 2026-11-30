@@ -19,6 +19,8 @@ export const IGNORED_CONSOLE_MESSAGES = [
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
   /^move of an UNKNOWN touch\b/,
   /^end of an UNKNOWN touch\b/,
+  // Playwright emits this automation noise when it blocks service workers.
+  /^Service Worker registration blocked by Playwright$/,
 ];
 
 // True when a console message matches a known third-party pattern we ignore.
