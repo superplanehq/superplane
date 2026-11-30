@@ -36,6 +36,41 @@ func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	workspacePath := "/organizations/" + r.Organization.Slug + "/workspaces/aaaaaa/lines/"
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{
+			name: "board with malformed line",
+			path: "/api/v1/public" + workspacePath + "aaaaaaaaaaaa/board",
+		},
+		{
+			name: "board with valid line",
+			path: "/api/v1/public" + workspacePath + line.ID.String() + "/board",
+		},
+		{
+			name: "socket with valid line",
+			path: "/ws/public" + workspacePath + line.ID.String(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   test.path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
