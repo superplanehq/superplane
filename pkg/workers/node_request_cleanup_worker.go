@@ -215,7 +215,7 @@ func (w *NodeRequestCleanupWorker) deleteUnusedSSOIdentitySessions() {
 }
 
 func (w *NodeRequestCleanupWorker) deleteExpiredSSOLogoutReplays() {
-	deleted, err := models.DeleteExpiredSSOLogoutReplays(database.Conn(), time.Now())
+	deleted, err := models.DeleteExpiredSSOLogoutReplays(database.Conn(), time.Now(), expiredRecordCleanupBatch)
 	if err != nil {
 		w.logger.Errorf("Error cleaning SSO logout replays: %v", err)
 		return

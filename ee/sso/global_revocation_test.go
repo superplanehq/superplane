@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -20,6 +21,117 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 )
+
+func TestGlobalTokenRevocationIgnoresDiscoveryTraffic(t *testing.T) {
+	f, fake, conn := signedInOIDCConnection(t)
+	for range 11 {
+		request := httptest.NewRequest(http.MethodPost, "/auth/sso/discover", strings.NewReader(`{"email":"owner@example.com"}`))
+		f.service.AuthHandler().ServeHTTP(httptest.NewRecorder(), request)
+	}
+	token := signGlobalRevocation(t, fake.key, globalClaims(fake.issuer, revocationAudience(f, conn), "client-1"), globalRevocationType)
+	recorder, _ := postGlobalRevocation(t, f, conn.ID, "Bearer "+token, issSubBody(t, fake.issuer, fake.subject))
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+	identity, err := models.FindSSOIdentityByIDPSubject(database.Conn(), conn.ID, fake.subject)
+	require.NoError(t, err)
+	require.NotNil(t, identity.SessionsRevokedAt)
+}
+
+func TestGlobalTokenRevocationLimitsOnlyAuthenticatedConnectionTraffic(t *testing.T) {
+	f, fake, conn := signedInOIDCConnection(t)
+	body := issSubBody(t, fake.issuer, fake.subject)
+	for range 11 {
+		recorder, _ := postGlobalRevocation(t, f, conn.ID, "Bearer invalid", body)
+		require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	}
+	for range 10 {
+		token := signGlobalRevocation(t, fake.key, globalClaims(fake.issuer, revocationAudience(f, conn), "client-1"), globalRevocationType)
+		recorder, _ := postGlobalRevocation(t, f, conn.ID, "Bearer "+token, body)
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+	}
+	token := signGlobalRevocation(t, fake.key, globalClaims(fake.issuer, revocationAudience(f, conn), "client-1"), globalRevocationType)
+	recorder, _ := postGlobalRevocation(t, f, conn.ID, "Bearer "+token, body)
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	other, otherFake, otherConn := signedInOIDCConnection(t)
+	// Use the same service and proxy address for the other connection.
+	other.service = f.service
+	token = signGlobalRevocation(t, otherFake.key, globalClaims(otherFake.issuer, revocationAudience(other, otherConn), "client-1"), globalRevocationType)
+	recorder, _ = postGlobalRevocation(t, other, otherConn.ID, "Bearer "+token, issSubBody(t, otherFake.issuer, otherFake.subject))
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+}
+
+func TestSessionRevocationWaitsForIdentityBeforeProviderSessions(t *testing.T) {
+	_, fake, conn := signedInOIDCConnection(t)
+	identity, err := models.FindSSOIdentityByIDPSubject(database.Conn(), conn.ID, fake.subject)
+	require.NoError(t, err)
+	blocker := database.Conn().Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	_, err = models.LockSSOIdentity(blocker, conn.ID, identity.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx := database.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	var pid int
+	require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	finished := make(chan error, 1)
+	go func() { finished <- identity.RevokeSessions(tx, time.Now()) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := database.Conn().Raw("SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", pid).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	// A sign-in that holds the identity can still replace its provider session.
+	require.NoError(t, blocker.Exec("SELECT id FROM sso_identity_sessions WHERE identity_id = ? FOR UPDATE NOWAIT", identity.ID).Error)
+	require.NoError(t, blocker.Commit().Error)
+	require.NoError(t, <-finished)
+	require.NoError(t, tx.Commit().Error)
+}
+
+func TestLogoutReplayConsumptionLeavesExpiredRowsForCleanup(t *testing.T) {
+	_, _, conn := signedInOIDCConnection(t)
+	tx := database.Conn().Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	expired := models.SSOLogoutReplay{ConnectionID: conn.ID, JTI: uuid.NewString(), ExpiresAt: time.Now().Add(-time.Hour)}
+	require.NoError(t, tx.Create(&expired).Error)
+	fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, uuid.NewString(), time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, fresh)
+	var count int64
+	require.NoError(t, tx.Model(&models.SSOLogoutReplay{}).Where("connection_id = ? AND jti = ?", conn.ID, expired.JTI).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}
+
+func TestLogoutReplayCleanupIsBoundedAndPreservesLiveTokens(t *testing.T) {
+	_, _, conn := signedInOIDCConnection(t)
+	tx := database.Conn().Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	// Isolate the cleanup batch from receipts left by other test fixtures.
+	require.NoError(t, tx.Exec("DELETE FROM sso_logout_replays").Error)
+	now := time.Now()
+	for i := range 5 {
+		expiresAt := now.Add(-time.Hour)
+		if i == 4 {
+			expiresAt = now.Add(time.Hour)
+		}
+		require.NoError(t, tx.Create(&models.SSOLogoutReplay{ConnectionID: conn.ID, JTI: uuid.NewString(), ExpiresAt: expiresAt}).Error)
+	}
+	for _, batch := range []struct {
+		limit   int
+		deleted int64
+	}{{0, 0}, {2, 2}, {2, 2}, {2, 0}} {
+		deleted, err := models.DeleteExpiredSSOLogoutReplays(tx, now, batch.limit)
+		require.NoError(t, err)
+		require.Equal(t, batch.deleted, deleted)
+	}
+	var remaining []models.SSOLogoutReplay
+	require.NoError(t, tx.Find(&remaining).Error)
+	require.Len(t, remaining, 1)
+	require.True(t, remaining[0].ExpiresAt.After(now))
+}
 
 func TestGlobalTokenRevocationRejectsAnInvalidToken(t *testing.T) {
 	f, fake, conn := signedInOIDCConnection(t)

@@ -76,6 +76,7 @@ type Service struct {
 	Now                func() time.Time
 	adapter            *oidc.Adapter
 	limits             *ipLimiter
+	revocationLimits   *ipLimiter
 	beforeIdentityLock func(tx *gorm.DB, id uuid.UUID)
 }
 
@@ -85,15 +86,16 @@ func New(cfg Config) *Service {
 		cfg.Lookup = netLookup{}
 	}
 	service := &Service{
-		Encryptor:    cfg.Encryptor,
-		Entitlements: cfg.Entitlements,
-		Auth:         cfg.Auth,
-		Signer:       cfg.Signer,
-		HTTP:         cfg.HTTP,
-		BaseURL:      strings.TrimRight(cfg.BaseURL, "/"),
-		Lookup:       cfg.Lookup,
-		Now:          cfg.Now,
-		limits:       newIPLimiter(),
+		Encryptor:        cfg.Encryptor,
+		Entitlements:     cfg.Entitlements,
+		Auth:             cfg.Auth,
+		Signer:           cfg.Signer,
+		HTTP:             cfg.HTTP,
+		BaseURL:          strings.TrimRight(cfg.BaseURL, "/"),
+		Lookup:           cfg.Lookup,
+		Now:              cfg.Now,
+		limits:           newIPLimiter(),
+		revocationLimits: newIPLimiter(),
 	}
 	service.adapter = &oidc.Adapter{
 		BaseURL:   service.BaseURL,

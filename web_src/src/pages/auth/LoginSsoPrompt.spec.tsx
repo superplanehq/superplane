@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
@@ -51,6 +51,37 @@ describe("Login SSO prompt", () => {
     localStorage.clear();
     vi.restoreAllMocks();
   });
+
+  for (const method of ["password", "magic code"]) {
+    it(`ignores pending discovery after the ${method} email changes`, async () => {
+      authConfig.magicCodeEnabled = method === "magic code";
+      const user = userEvent.setup();
+      let finishDiscovery!: (response: Response) => void;
+      const pendingDiscovery = new Promise<Response>((resolve) => {
+        finishDiscovery = resolve;
+      });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/auth/config") return mockAuthConfig();
+        if (url === "/auth/sso/discover") return pendingDiscovery;
+        throw new Error(`unexpected fetch ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      renderLogin();
+      const email = await screen.findByPlaceholderText(method === "password" ? "Email" : "you@example.com");
+      await user.type(email, "ada@a.example");
+      if (method === "password") await user.type(screen.getByPlaceholderText("Password"), "secret");
+      const submit = screen.getByRole("button", { name: method === "password" ? "Login" : "Continue with email" });
+      await user.click(submit);
+      await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/auth/sso/discover")).toBe(true));
+      await user.clear(email);
+      await user.type(email, "ada@b.example");
+      await act(async () => finishDiscovery(discoverResponse()));
+      await waitFor(() => expect(submit).not.toBeDisabled());
+      expect(screen.queryByTestId("sso-organization-prompt")).not.toBeInTheDocument();
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["/auth/config", "/auth/sso/discover"]);
+    });
+  }
 
   it("drops the prompt when the password email changes", async () => {
     authConfig.magicCodeEnabled = false;

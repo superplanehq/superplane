@@ -318,6 +318,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     resume: () => void;
   } | null>(null);
   const skippedSsoEmail = useRef("");
+  const ssoDiscoveryVersion = useRef(0);
 
   const [searchParams] = useSearchParams();
   const { account, loading: accountLoading } = useAccount();
@@ -503,6 +504,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     return normalized !== "" && skippedSsoEmail.current === normalized;
   };
   const clearOrganizationSsoChoice = () => {
+    ssoDiscoveryVersion.current += 1;
     setSsoPrompt(null);
     skippedSsoEmail.current = "";
   };
@@ -512,11 +514,16 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
   const requestMagicCode = async (signup: boolean) => {
     if (!ssoBypassed(magicCodeEmail)) {
+      const version = ssoDiscoveryVersion.current;
       const decision = await resolveEmailFirstSso({
         email: magicCodeEmail,
         signup,
         ssoEnabled: authConfig.ssoEnabled,
       });
+      if (version !== ssoDiscoveryVersion.current) {
+        setSubmitLoading(false);
+        return;
+      }
       if (decision.kind === "prompt") {
         setSsoPrompt({
           startUrl: decision.startUrl,
@@ -661,11 +668,16 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     if (ssoBypassed(loginEmail)) {
       return false;
     }
+    const version = ssoDiscoveryVersion.current;
     const decision = await resolveEmailFirstSso({
       email: loginEmail.trim(),
       signup: false,
       ssoEnabled: authConfig.ssoEnabled,
     });
+    if (version !== ssoDiscoveryVersion.current) {
+      setSubmitLoading(false);
+      return true;
+    }
     if (decision.kind !== "prompt") {
       return false;
     }

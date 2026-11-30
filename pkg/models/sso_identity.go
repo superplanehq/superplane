@@ -40,15 +40,19 @@ func (identity *SSOIdentity) Save(tx *gorm.DB) error {
 }
 
 func (identity *SSOIdentity) RevokeSessions(tx *gorm.DB, at time.Time) error {
-	if err := identity.RevokeIDPSessions(tx, at); err != nil {
-		return err
-	}
-	return tx.Model(&SSOIdentity{}).
-		Where("connection_id = ? AND id = ?", identity.ConnectionID, identity.ID).
-		Updates(map[string]any{
-			"sessions_revoked_at": at,
-			"updated_at":          time.Now(),
-		}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		// Sign-in locks the identity before it changes provider sessions.
+		err := tx.Model(&SSOIdentity{}).
+			Where("connection_id = ? AND id = ?", identity.ConnectionID, identity.ID).
+			Updates(map[string]any{
+				"sessions_revoked_at": at,
+				"updated_at":          time.Now(),
+			}).Error
+		if err != nil {
+			return err
+		}
+		return identity.RevokeIDPSessions(tx, at)
+	})
 }
 
 func LockSSOIdentity(tx *gorm.DB, connectionID, id uuid.UUID) (*SSOIdentity, error) {
@@ -137,7 +141,7 @@ func FindSSOIdentityByIDPSubject(tx *gorm.DB, connectionID uuid.UUID, subject st
 func ListSSOIdentitiesByEmail(tx *gorm.DB, connectionID uuid.UUID, email string) ([]SSOIdentity, error) {
 	var identities []SSOIdentity
 	err := tx.Where("connection_id = ? AND lower(email) = ?", connectionID, utils.NormalizeEmail(email)).
-		Find(&identities).Error
+		Order("id").Find(&identities).Error
 	return identities, err
 }
 

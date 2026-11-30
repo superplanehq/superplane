@@ -14,17 +14,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"gorm.io/gorm"
 )
 
 var errGlobalReplay = errors.New("global token revocation replay")
 
 func (s *Service) globalTokenRevocation(w http.ResponseWriter, r *http.Request) {
-	if !s.limits.allow(middleware.ClientIP(r)) {
-		http.Error(w, "Too many requests.", http.StatusTooManyRequests)
-		return
-	}
 	conn, status, reason := s.globalRevocationConnection(r)
 	if status != 0 {
 		s.finishGlobalRevocation(w, r, conn, status, reason, "", false)
@@ -39,6 +34,10 @@ func (s *Service) globalTokenRevocation(w http.ResponseWriter, r *http.Request) 
 	jti, expiresAt, err := s.adapter.VerifyGlobalRevocation(r.Context(), conn, raw, audience)
 	if err != nil {
 		s.finishGlobalRevocation(w, r, conn, http.StatusUnauthorized, "auth", revocationDetail(err), false)
+		return
+	}
+	if !s.revocationLimits.allow(conn.ID.String()) {
+		s.finishGlobalRevocation(w, r, conn, http.StatusTooManyRequests, "rate_limit", "", false)
 		return
 	}
 	identities, status, reason := globalRevocationIdentities(w, r, conn)
