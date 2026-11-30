@@ -111,6 +111,47 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	require.NoError(t, database.Conn().Model(r.Organization).Update("slug", "superplane").Error)
+	r.Organization.Slug = "superplane"
+
+	_, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "invalid workspace with valid line", workspace: "defaults", line: line.ID.String()},
+		{name: "reported request", workspace: "defaults", line: "default"},
+		{name: "short key", workspace: "a", line: line.ID.String()},
+		{name: "non-letter key", workspace: "ab1", line: line.ID.String()},
+		{name: "missing workspace", workspace: "ZZZZZ", line: line.ID.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, route := range []struct {
+				name   string
+				prefix string
+				suffix string
+			}{
+				{name: "board", prefix: "/api/v1/public", suffix: "/board"},
+				{name: "socket", prefix: "/ws/public"},
+			} {
+				t.Run(route.name, func(t *testing.T) {
+					response := execRequest(server, requestParams{
+						method: http.MethodGet,
+						path:   route.prefix + "/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line + route.suffix,
+					})
+					assert.Equal(t, http.StatusNotFound, response.Code)
+				})
+			}
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
