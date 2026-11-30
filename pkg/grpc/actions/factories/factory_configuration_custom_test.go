@@ -93,7 +93,7 @@ steps:
 			require.ErrorContains(t, err, feature)
 			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-				_, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, edited, r.User)
+				_, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, placement, edited, r.User)
 				return err
 			}))
 			live, err = models.FindLiveCanvasVersionInTransaction(db, id)
@@ -168,6 +168,12 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	steps := append([]models.FactoryLineStep{}, f.line.Steps...)
 	steps = append(steps, models.FactoryLineStep{Type: models.FactoryLineStepTypeRunApp, AppID: canvasesByPlacement["phase-1"].ID, Entrypoint: "on-run"})
 	require.NoError(t, f.line.Update(db, nil, steps, nil))
+	// A phase runner can also execute from a board stage without changing its On Run binding.
+	require.NoError(t, canvasesByPlacement["phase-1"].SetColumnKey(db, customStage.Key))
+	revisions := map[uuid.UUID]int64{}
+	for _, canvas := range canvasesByPlacement {
+		revisions[canvas.ID] = configurationRevisionCount(t, canvas)
+	}
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
 	})
@@ -182,6 +188,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, unchanged.Changed)
 	require.Equal(t, before, configurationResourceCounts(t))
+	for _, canvas := range canvasesByPlacement {
+		require.NotEmpty(t, configurationMapping(t, canvas).ManifestID)
+		require.Equal(t, revisions[canvas.ID], configurationRevisionCount(t, canvas))
+	}
 	desiredSources := map[string]string{}
 	for _, file := range bundle.Files[1:] {
 		require.Contains(t, file.Content, "Inspect the task.")
@@ -203,6 +213,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	after := configurationResourceCounts(t)
 	require.Equal(t, before["workflow_versions"]+int64(len(placements)), after["workflow_versions"])
 	require.Equal(t, before["automations_as_code"]+int64(len(placements)), after["automations_as_code"])
+	phaseRunner, err := models.FindCanvasInTransaction(db, f.r.Organization.ID, canvasesByPlacement["phase-1"].ID)
+	require.NoError(t, err)
+	require.Equal(t, customStage.Key, *phaseRunner.ColumnKey)
+	require.Equal(t, "onRun", findIntakeNode(resetTestLiveVersion(t, phaseRunner).Nodes, "on-run").ComponentName())
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)

@@ -3,7 +3,6 @@ package factories
 import (
 	"slices"
 
-	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -19,6 +18,9 @@ func configurationStagePlacement(stage *factoryConfigurationStageTarget) string 
 func validateFactoryConfigurationAutomationRemoval(target *factoryConfigurationTarget, current *factoryConfigurationAutomationTarget) error {
 	canvas := current.canvas
 	if canvas.OrganizationID != target.factory.OrganizationID || canvas.FactoryID == nil || *canvas.FactoryID != target.factory.ID {
+		return gorm.ErrRecordNotFound
+	}
+	if source := current.metadata.source; source != nil && source.FactoryID != target.factory.ID {
 		return gorm.ErrRecordNotFound
 	}
 	if models.IsBacklogFactoryApp(current.version.Nodes, current.version.Edges) {
@@ -51,17 +53,9 @@ func removeFactoryConfigurationAutomation(tx *gorm.DB, target *factoryConfigurat
 	if err := models.DeleteFactoryPRFeedbackHandlersByCanvas(tx, canvas.ID); err != nil {
 		return nil, err
 	}
-	authored := current.metadata.source
-	if authored != nil {
-		if authored.FactoryID != target.factory.ID {
-			return nil, gorm.ErrRecordNotFound
-		}
-		if err := authored.Delete(tx); err != nil {
-			return nil, err
-		}
-	}
-	if err := canvas.SoftDeleteInTransaction(tx); err != nil {
+	cancellations, err := deleteFactoryAutomationCanvas(tx, canvas)
+	if err != nil {
 		return nil, err
 	}
-	return func() { canvases.PublishCanvasDeleted(canvas) }, nil
+	return func() { publishDeletedAutomation(canvas, cancellations) }, nil
 }

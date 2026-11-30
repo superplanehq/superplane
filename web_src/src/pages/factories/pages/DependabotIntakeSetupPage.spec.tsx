@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -133,6 +133,6 @@ describe("DependabotIntakeSetupPage", () => {
     await user.click(screen.getByTestId("dependabot-setup-finish"));
     await user.click(await screen.findByRole("button", { name: "Turn on Dependabot intake" }));
 
-    expect(screen.getByTestId("dependabot-setup-location").textContent).toBe(boardHref);
+    await waitFor(() => expect(screen.getByTestId("dependabot-setup-location").textContent).toBe(boardHref));
   });
 });

@@ -111,11 +111,14 @@ func TestFactoryConfigurationPinnedBindingsSurviveResetAndRepositoryRefresh(t *t
 	})
 	owner := models.FactoryConfigurationAutomation{OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, LineID: f.line.ID, StageKey: "verify", ManifestID: "pinned-risk", CanvasID: risk.ID, Binding: datatypes.JSONMap{"integration_id": pinned, "resource_id": "acme/pinned"}}
 	require.NoError(t, owner.Save(db))
-	// Legacy identities can disagree. Reset must retain the first owner.
+	// Saving a moved automation replaces its earlier ownership record.
 	laterOwner := owner
 	laterOwner.StageKey = "zzz"
-	laterOwner.Binding = datatypes.JSONMap{"integration_id": integration, "resource_id": "acme/later"}
-	require.NoError(t, db.Create(&laterOwner).Error)
+	require.NoError(t, laterOwner.Save(db))
+	owners, err := models.ListFactoryConfigurationAutomations(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	require.Len(t, owners, 2)
+	require.Equal(t, "zzz", configurationMapping(t, risk).StageKey)
 	repository = "acme/changed"
 	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository}))
 	require.NoError(t, resetTestOrganization(t, f.r))
