@@ -241,7 +241,11 @@ func TestFactoryConfigurationRejectsUnsupportedManifestWithoutWrites(t *testing.
 			bundle := tc.change(proto.Clone(exported).(*pb.FactoryConfigurationBundle))
 			plan := f.plan(t, bundle)
 			require.NotEmpty(t, plan.Diagnostics)
-			require.Equal(t, ".superplane/main.yml", plan.Diagnostics[0].Path)
+			expectedPath := factoryConfigurationManifestPath
+			if bundle != nil && bundle.ManifestPath != "" {
+				expectedPath = bundle.ManifestPath
+			}
+			require.Equal(t, expectedPath, plan.Diagnostics[0].Path)
 			require.Equal(t, tc.field, plan.Diagnostics[0].Field)
 			require.Empty(t, plan.BaseStateToken)
 			_, err := f.apply(bundle, "invalid")
