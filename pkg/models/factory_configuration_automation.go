@@ -47,3 +47,8 @@ func FindFactoryConfigurationAutomationByCanvas(tx *gorm.DB, canvasID uuid.UUID)
 	err := tx.Where("canvas_id = ?", canvasID).Order("line_id, stage_key, manifest_id").First(&record).Error
 	return &record, err
 }
+
+func (c *Canvas) DeleteConfigurationOwnership(tx *gorm.DB) error {
+	return tx.Where("organization_id = ? AND canvas_id = ?", c.OrganizationID, c.ID).
+		Delete(&FactoryConfigurationAutomation{}).Error
+}

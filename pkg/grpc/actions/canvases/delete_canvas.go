@@ -2,7 +2,6 @@ package canvases
 
 import (
 	"context"
-	"errors"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -33,12 +32,10 @@ func DeleteCanvasInTransaction(tx *gorm.DB, canvas *models.Canvas) error {
 		if _, err := models.LockAutomationFactory(tx, canvas.OrganizationID, *canvas.FactoryID); err != nil {
 			return err
 		}
-		source, err := models.FindAutomationSourceByArtifact(tx, canvas.OrganizationID, canvas.ID.String())
-		if err == nil {
-			if err := source.Delete(tx); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := canvas.DeleteAutomationSource(tx); err != nil {
+			return err
+		}
+		if err := canvas.DeleteConfigurationOwnership(tx); err != nil {
 			return err
 		}
 	}
