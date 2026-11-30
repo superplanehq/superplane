@@ -82,6 +82,32 @@ func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	assert.Equal(t, factory.URLID, board.URLId)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "reported request", workspace: "release", line: "default"},
+		{name: "invalid workspace with valid line", workspace: "release", line: line.ID.String()},
+		{name: "valid workspace with invalid line", workspace: factory.RouteSegment(), line: "default"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -166,6 +192,31 @@ func TestPublicFactoryBoardSocketRejectsPrivateWorkspace(t *testing.T) {
 		path:   publicBoardSocketPath(r, factory, line),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardSocketRejectsInvalidWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	parsed, err := url.Parse(httpServer.URL)
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Origin", "http://localhost:8000")
+	path := "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/release/lines/" + line.ID.String()
+	conn, response, err := websocket.DefaultDialer.Dial("ws://"+parsed.Host+path, header)
+	if conn != nil {
+		defer conn.Close()
+	}
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	assert.Nil(t, conn)
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
 }
 
 func TestPublicFactoryBoardSocketSendsBoardChangedOnly(t *testing.T) {
