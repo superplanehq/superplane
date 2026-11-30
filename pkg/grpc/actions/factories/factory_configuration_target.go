@@ -159,7 +159,8 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	if err := factory.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
-	lines, err := factory.ListLines(tx)
+	// Hold every admission lock before locking canvases or deleting queued work.
+	lines, err := factory.ListLines(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
 	if err != nil {
 		return nil, err
 	}
@@ -533,6 +534,16 @@ func unsupportedConfigurationTarget(message string) error {
 }
 
 func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) (string, error) {
+	type placement struct {
+		Canvas  uuid.UUID
+		Stage   *string
+		Display string
+	}
+	placements := make([]placement, 0, len(target.reads.canvases))
+	for _, canvas := range target.reads.canvases {
+		placements = append(placements, placement{canvas.ID, canvas.ColumnKey, canvas.DisplayColumnKey})
+	}
+	slices.SortFunc(placements, func(a, b placement) int { return strings.Compare(a.Canvas.String(), b.Canvas.String()) })
 	type revision struct {
 		Canvas    uuid.UUID
 		Version   uuid.UUID
@@ -572,11 +583,12 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 		Line         uuid.UUID
 		Steps        []models.FactoryLineStep
 		Stages       []models.FactoryLineStage
+		Placements   []placement
 		Live         factoryConfigurationManifest
 		Revisions    []revision
 		Desired      *factoryConfigurationManifest
 		Dependencies []any
-	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, exportFactoryConfigurationManifest(target), revisions, manifest, dependencies}
+	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, placements, exportFactoryConfigurationManifest(target), revisions, manifest, dependencies}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return "", fmt.Errorf("encode configuration base state: %w", err)
