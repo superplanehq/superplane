@@ -1,10 +1,12 @@
 package public
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +96,43 @@ func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
 		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + factory.Key + "/lines/" + line.ID.String() + "/board",
 	})
 	require.Equal(t, http.StatusOK, response.Code)
+}
+
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	path := strings.Replace(publicBoardPath(r, factory, line), factory.RouteSegment(), "default", 1)
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{name: "valid line UUID", path: path},
+		{name: "reported default line", path: strings.Replace(path, line.ID.String(), "default", 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{method: http.MethodGet, path: test.path})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
+func TestPublicFactoryBoardDatabaseFailureRemainsServerError(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := httptest.NewRequest(http.MethodGet, publicBoardPath(r, factory, line), nil).WithContext(ctx)
+	response := httptest.NewRecorder()
+	server.Router.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
 }
 
 func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
@@ -208,6 +247,27 @@ func TestPublicFactoryBoardSocketSendsBoardChangedOnly(t *testing.T) {
 	assert.NotContains(t, string(payload), orderID)
 	assert.NotContains(t, string(payload), "moved")
 	assert.NotContains(t, string(payload), factory.ID.String())
+}
+
+func TestPublicFactoryBoardSocketRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	path := strings.Replace(publicBoardSocketPath(r, factory, line), factory.RouteSegment(), "default", 1)
+	header := http.Header{"Origin": {"http://localhost:8000"}}
+	conn, response, err := websocket.DefaultDialer.Dial(strings.Replace(httpServer.URL, "http://", "ws://", 1)+path, header)
+	if conn != nil {
+		defer conn.Close()
+	}
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
 }
 
 func TestMemberFactorySocketStaysUnauthorizedWithoutSession(t *testing.T) {
