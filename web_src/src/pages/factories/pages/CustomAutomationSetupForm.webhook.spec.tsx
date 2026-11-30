@@ -27,6 +27,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({ useComponent: () => ({}) }));
 vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
 vi.mock("@/hooks/useByokRunnerModelDefault", () => ({ useByokRunnerModelDefault: () => undefined }));
