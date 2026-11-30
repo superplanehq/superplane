@@ -111,6 +111,47 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		lineID    string
+		socket    bool
+	}{
+		{name: "malformed workspace", workspace: "default", lineID: line.ID.String()},
+		{name: "reported URL", workspace: "default", lineID: "aaaaaa"},
+		{name: "malformed line", workspace: factory.RouteSegment(), lineID: "aaaaaa"},
+		{name: "socket malformed workspace", workspace: "default", lineID: line.ID.String(), socket: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.lineID + "/board"
+			var headers map[string]string
+			if test.socket {
+				path = "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.lineID
+				headers = map[string]string{
+					"Connection":            "Upgrade",
+					"Upgrade":               "websocket",
+					"Sec-WebSocket-Version": "13",
+					"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+					"Origin":                "http://localhost:8000",
+				}
+			}
+			response := execRequest(server, requestParams{
+				method:  http.MethodGet,
+				path:    path,
+				headers: headers,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
