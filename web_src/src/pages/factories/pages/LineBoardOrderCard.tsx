@@ -2,7 +2,10 @@ import type { FactoriesWorkOrderCheckScore, FactoriesWorkOrderSummary } from "@/
 import { useRevealAfterPending } from "@/hooks/useRevealAfterPending";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/ui/skeleton";
-import { useMemo, type ComponentProps, type ReactNode, type Ref } from "react";
+import { useContext, useMemo, type ComponentProps, type ReactNode, type Ref } from "react";
+import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
+import { eligibleTaskAutomations } from "../lib/customAutomationEligibility";
+import { CustomAutomationRunAction } from "./CustomAutomationRunAction";
 
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import {
@@ -119,6 +122,8 @@ export function LineBoardWorkOrderCard({
   showMergeConfidence?: boolean;
 }) {
   const { factory } = useFactoriesLayout();
+  const { automations, canUpdate } = useContext(LineBoardAutomationContext);
+  const eligibleAutomations = canUpdate ? eligibleTaskAutomations(automations, order) : [];
   const entry = useMemo(() => buildWorkOrderListEntry(order, factory), [factory, order]);
   const showConfidence = boardCardLoadsConfidenceChecks(entry.displayStatus);
   const session = order.planningSession;
@@ -129,14 +134,24 @@ export function LineBoardWorkOrderCard({
   });
 
   return (
-    <WorkOrderCard
-      {...workOrderCardContext}
-      entry={entry}
-      {...scores}
-      hasAgentQuestion={showConfidence && planningSessionHasPendingSurvey(session)}
-      creditLabel={creditLabel}
-      onOpen={onOpen}
-    />
+    <div>
+      <WorkOrderCard
+        {...workOrderCardContext}
+        entry={entry}
+        {...scores}
+        hasAgentQuestion={showConfidence && planningSessionHasPendingSurvey(session)}
+        creditLabel={creditLabel}
+        onOpen={onOpen}
+      />
+      {order.id && workOrderCardContext.factoryId && eligibleAutomations.length > 0 ? (
+        <CustomAutomationRunAction
+          organizationId={workOrderCardContext.organizationId}
+          factoryId={workOrderCardContext.factoryId}
+          workOrderId={order.id}
+          automations={eligibleAutomations}
+        />
+      ) : null}
+    </div>
   );
 }
 
