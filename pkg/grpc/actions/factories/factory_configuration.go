@@ -25,7 +25,7 @@ func ExportFactoryConfiguration(ctx context.Context, organizationID string, req 
 	}
 	var response *pb.ExportFactoryConfigurationResponse
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		target, err := loadFactoryConfigurationTarget(tx, orgID, req.GetFactoryId(), req.GetLineId())
+		target, err := prepareFactoryConfigurationExport(tx, orgID, req.GetFactoryId(), req.GetLineId())
 		if err != nil {
 			return err
 		}
@@ -50,7 +50,7 @@ func ExportFactoryConfiguration(ctx context.Context, organizationID string, req 
 		}
 		response = &pb.ExportFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage, Bundle: &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: files}}
 		return nil
-	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to export stage configuration.")
 	}
@@ -138,6 +138,9 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 		if len(response.Changes) == 0 {
 			return nil
 		}
+		if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
+			return err
+		}
 		if err := applyFactoryConfigurationStages(tx, target, manifest); err != nil {
 			return err
 		}
@@ -146,7 +149,13 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 		for _, stage := range manifest.Stages {
 			live := byKey[stage.Key]
 			for _, current := range live.automations {
-				retained := stage.retained[current.canvas.ID]
+				retained := false
+				for _, desiredStage := range manifest.Stages {
+					if desiredStage.retained[current.canvas.ID] {
+						retained = true
+						break
+					}
+				}
 				if retained || seen[current.canvas.ID] {
 					continue
 				}
@@ -183,7 +192,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 					}
 				}
 				// Save identities before resolving automation dependencies.
-				if configurationShouldSaveOwnership(current, automation) || current != nil && configurationNeedsStableIdentity(stage, automation, current) {
+				if configurationShouldSaveOwnership(current, automation) {
 					if err := saveFactoryConfigurationOwnership(tx, target, live, automation, id); err != nil {
 						return err
 					}
@@ -201,6 +210,16 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 			live := byKey[stage.Key]
 			for _, automation := range stage.Automations {
 				current := automation.current
+				if current != nil && current.placement != automation.placement {
+					if err := current.canvas.SetColumnKey(tx, automation.placement); err != nil {
+						return err
+					}
+					if automation.prepared == nil {
+						if err := saveFactoryConfigurationOwnership(tx, target, live, automation, current.canvas.ID); err != nil {
+							return err
+						}
+					}
+				}
 				if automation.prepared != nil {
 					if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
 						continue
@@ -234,7 +253,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 				}
 				if current == nil {
 					source := manifest.Sources[manifest.automationPath(automation.Uses)]
-					notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, configurationStagePlacement(live), automation.ID, source, actor)
+					notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, source, actor)
 					if err != nil {
 						return err
 					}
@@ -254,7 +273,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 				}
 
 				source := manifest.Sources[manifest.automationPath(automation.Uses)]
-				notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, source, actor)
+				notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, automation.placement, source, actor)
 				if err != nil {
 					return err
 				}
