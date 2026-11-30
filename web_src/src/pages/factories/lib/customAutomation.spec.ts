@@ -62,6 +62,7 @@ describe("custom automation settings", () => {
       provider: "bitbucket",
       settings: {
         startMode: "START_MODE_AUTOMATIC",
+        fleetId: "team-builds",
         agent: {
           component: "runnerClaudeCode",
           model: "claude-sonnet",
@@ -82,6 +83,7 @@ describe("custom automation settings", () => {
     expect(customAutomationSettings("automatic", draft)).toEqual({
       startMode: "START_MODE_AUTOMATIC",
       icon: "sparkles",
+      fleetId: "team-builds",
       executionTimeoutSeconds: 3600,
       skipSetupCommands: false,
       skipRepositoryCheckout: false,

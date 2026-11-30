@@ -23,6 +23,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: createAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: updateAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
   useComponent: (_org: string, component: string) => ({
     data: {
