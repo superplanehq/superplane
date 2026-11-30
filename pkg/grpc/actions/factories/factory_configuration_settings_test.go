@@ -109,7 +109,7 @@ func TestFactoryConfigurationPinnedBindingsSurviveResetAndRepositoryRefresh(t *t
 		trigger.Configuration["repository"] = models.WorkspaceRepositoriesExpression
 		trigger.Integration = &yaml.IntegrationRef{ID: pinned}
 	})
-	owner := models.FactoryConfigurationAutomation{OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, LineID: f.line.ID, StageKey: "verify", ManifestID: risk.ConfigurationID, CanvasID: risk.ID, Binding: datatypes.JSONMap{"integration_id": pinned, "resource_id": "acme/pinned"}}
+	owner := models.FactoryConfigurationAutomation{OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, LineID: f.line.ID, StageKey: "verify", ManifestID: "pinned-risk", CanvasID: risk.ID, Binding: datatypes.JSONMap{"integration_id": pinned, "resource_id": "acme/pinned"}}
 	require.NoError(t, owner.Save(db))
 	// Saving a moved automation replaces its earlier ownership record.
 	laterOwner := owner
@@ -117,8 +117,8 @@ func TestFactoryConfigurationPinnedBindingsSurviveResetAndRepositoryRefresh(t *t
 	require.NoError(t, laterOwner.Save(db))
 	owners, err := models.ListFactoryConfigurationAutomations(db, f.r.Organization.ID, f.factory.ID)
 	require.NoError(t, err)
-	require.Len(t, owners, 1)
-	require.Equal(t, "zzz", owners[0].StageKey)
+	require.Len(t, owners, 2)
+	require.Equal(t, "zzz", configurationMapping(t, risk).StageKey)
 	repository = "acme/changed"
 	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository}))
 	require.NoError(t, resetTestOrganization(t, f.r))

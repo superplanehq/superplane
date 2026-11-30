@@ -2,26 +2,13 @@ package models
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
-
-func (c *Canvas) SetConfigurationID(tx *gorm.DB, id string) error {
-	if err := validateConfigurationID(id); err != nil {
-		return err
-	}
-	if c.FactoryID == nil {
-		return fmt.Errorf("a public automation ID requires a workspace")
-	}
-	if err := tx.Model(c).Update("configuration_id", id).Error; err != nil {
-		return err
-	}
-	c.ConfigurationID = id
-	return nil
-}
 
 // AssignConfigurationIDs persists missing IDs for this line during YAML export.
 // The caller holds the workspace lock and commits the complete export atomically.
@@ -62,57 +49,80 @@ func (l *FactoryLine) AssignConfigurationIDs(tx *gorm.DB) error {
 }
 
 // AssignConfigurationAutomationIDs adopts existing automations without publishing new revisions.
-// The caller holds the workspace lock in the export transaction.
+// Assignment reads current workspace state after taking the workspace lock.
 func (f *Factory) AssignConfigurationAutomationIDs(tx *gorm.DB) error {
-	canvases, err := f.ListCanvases(tx)
-	if err != nil {
-		return err
-	}
-	taken := make(map[string]bool, len(canvases))
-	for _, canvas := range canvases {
-		taken[canvas.ConfigurationID] = true
-	}
-	byCanvas := make(map[uuid.UUID]string, len(canvases))
-	for i := range canvases {
-		canvas := &canvases[i]
-		if canvas.ConfigurationID == "" {
-			canvas.ConfigurationID = availableConfigurationID(canvas.Name, taken)
-			if err := tx.Model(canvas).UpdateColumn("configuration_id", canvas.ConfigurationID).Error; err != nil {
-				return err
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := f.LockForUpdate(tx); err != nil {
+			return err
+		}
+		canvases, err := f.ListCanvases(tx)
+		if err != nil {
+			return err
+		}
+		if err := removeDeletedFactoryConfigurationAutomations(tx, f.ID); err != nil {
+			return err
+		}
+		owners, err := ListFactoryConfigurationAutomations(tx, f.OrganizationID, f.ID)
+		if err != nil {
+			return err
+		}
+		taken := make(map[string]bool, len(owners)+len(canvases))
+		byCanvas := make(map[uuid.UUID]bool, len(owners))
+		for _, owner := range owners {
+			taken[owner.ManifestID] = true
+			byCanvas[owner.CanvasID] = true
+		}
+		lines, err := f.ListLines(tx)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(lines, func(a, b FactoryLine) int { return strings.Compare(a.ID.String(), b.ID.String()) })
+		if len(lines) == 0 && len(canvases) > len(byCanvas) {
+			return fmt.Errorf("a public automation ID requires a workspace line")
+		}
+		missing := make([]FactoryConfigurationAutomation, 0, len(canvases))
+		for _, canvas := range canvases {
+			if byCanvas[canvas.ID] {
+				continue
 			}
-			taken[canvas.ConfigurationID] = true
+			lineID, stageKey := configurationAutomationContext(canvas, lines)
+			id := availableConfigurationID(canvas.Name, taken)
+			taken[id] = true
+			missing = append(missing, FactoryConfigurationAutomation{
+				OrganizationID: f.OrganizationID, FactoryID: f.ID, LineID: lineID,
+				StageKey: stageKey, ManifestID: id, CanvasID: canvas.ID, Binding: datatypes.JSONMap{},
+			})
 		}
-		byCanvas[canvas.ID] = canvas.ConfigurationID
-	}
-	owners, err := ListFactoryConfigurationAutomations(tx, f.OrganizationID, f.ID)
-	if err != nil {
-		return err
-	}
-	adopted := make([]FactoryConfigurationAutomation, 0, len(owners))
-	seen := make(map[uuid.UUID]bool, len(owners))
-	changed := false
-	for _, owner := range owners {
-		id := byCanvas[owner.CanvasID]
-		if id == "" {
-			id = owner.ManifestID
+		if len(missing) == 0 {
+			return nil
 		}
-		if seen[owner.CanvasID] {
-			changed = true
-			continue
+		return tx.Create(&missing).Error
+	})
+}
+
+func configurationAutomationContext(canvas Canvas, lines []FactoryLine) (uuid.UUID, string) {
+	key := CanvasColumnKeyBacklog
+	if canvas.ColumnKey != nil && *canvas.ColumnKey != "" {
+		key = *canvas.ColumnKey
+	}
+	if key == CanvasColumnKeyImplement {
+		key = "phase-0"
+	}
+	for _, line := range lines {
+		for _, stage := range line.StagesValue() {
+			if stage.StepIndex != nil && *stage.StepIndex >= 0 && *stage.StepIndex < len(line.Steps) && line.Steps[*stage.StepIndex].AppID == canvas.ID {
+				return line.ID, stage.Key
+			}
 		}
-		seen[owner.CanvasID] = true
-		changed = changed || owner.ManifestID != id
-		owner.ManifestID = id
-		adopted = append(adopted, owner)
 	}
-	if !changed {
-		return nil
+	for _, line := range lines {
+		for _, stage := range line.StagesValue() {
+			if stage.Key == key {
+				return line.ID, key
+			}
+		}
 	}
-	// Replace the complete set so swapped legacy IDs cannot overwrite bindings.
-	if err := tx.Where("factory_id = ?", f.ID).Delete(&FactoryConfigurationAutomation{}).Error; err != nil {
-		return err
-	}
-	return tx.Create(&adopted).Error
+	return lines[0].ID, key
 }
 
 func (l *FactoryLine) retainConfigurationStageIDs(tx *gorm.DB, stages []FactoryLineStage) error {

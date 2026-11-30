@@ -35,9 +35,6 @@ func DeleteCanvasInTransaction(tx *gorm.DB, canvas *models.Canvas) error {
 		if err := canvas.DeleteAutomationSource(tx); err != nil {
 			return err
 		}
-		if err := canvas.DeleteConfigurationOwnership(tx); err != nil {
-			return err
-		}
 	}
 	return canvas.SoftDeleteInTransaction(tx)
 }

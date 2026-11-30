@@ -50,7 +50,7 @@ func ExportFactoryConfiguration(ctx context.Context, organizationID string, req 
 		}
 		response = &pb.ExportFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage, Bundle: &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: files}}
 		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to export stage configuration.")
 	}
@@ -194,15 +194,6 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 						return err
 					}
 				}
-				if current == nil {
-					canvas, err := models.FindCanvasInTransaction(tx, orgID, id)
-					if err != nil {
-						return err
-					}
-					if err := canvas.SetConfigurationID(tx, automation.ID); err != nil {
-						return err
-					}
-				}
 				// Save identities before resolving automation dependencies.
 				if configurationShouldSaveOwnership(current, automation) {
 					if err := saveFactoryConfigurationOwnership(tx, target, live, automation, id); err != nil {
@@ -255,7 +246,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 				}
 				if current == nil {
 					source := manifest.Sources[manifest.automationPath(automation.Uses)]
-					notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, configurationStagePlacement(live), automation.ID, source, actor)
+					notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, source, actor)
 					if err != nil {
 						return err
 					}
@@ -311,6 +302,11 @@ func applyFactoryConfigurationStages(tx *gorm.DB, target *factoryConfigurationTa
 			if current != nil && current.placement != automation.placement {
 				if err := current.canvas.SetColumnKey(tx, automation.placement); err != nil {
 					return nil, err
+				}
+				if automation.prepared == nil {
+					if err := saveFactoryConfigurationOwnership(tx, target, stage.resolved, automation, current.canvas.ID); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

@@ -189,9 +189,13 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			changes = append(changes, configurationChange(resource, stagePath+".automations", previous, nil))
 		}
 	}
+	publicIDs := make(map[uuid.UUID]string, len(target.ownership))
+	for _, owner := range target.ownership {
+		publicIDs[owner.CanvasID] = owner.ManifestID
+	}
 	for _, canvas := range target.reads.canvases {
 		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] {
-			changes = append(changes, configurationChange("automations."+canvas.ConfigurationID, "display_stage", canvas.DisplayColumnKey, ""))
+			changes = append(changes, configurationChange("automations."+publicIDs[canvas.ID], "display_stage", canvas.DisplayColumnKey, ""))
 		}
 	}
 	return changes

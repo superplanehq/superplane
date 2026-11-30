@@ -1885,7 +1885,12 @@ describe("LinesPage board extras", () => {
       useFactoryAutomations.mockReturnValue({
         data: [{ id, name, columnKey, templateId }],
       });
+      let completeDeletion = () => {};
+      const deletion = new Promise<void>((resolve) => {
+        completeDeletion = resolve;
+      });
       deleteFactoryAutomationMutateAsync.mockImplementationOnce(async () => {
+        await deletion;
         useFactoryAutomations.mockReturnValue({ data: [] });
       });
       const user = userEvent.setup();
@@ -1908,17 +1913,21 @@ describe("LinesPage board extras", () => {
       const cancellation = templateId ? screen.getByRole("alertdialog") : popup;
       await user.click(within(cancellation).getByRole("button", { name: "Keep automation" }));
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+      expect(popup).toBeInTheDocument();
       await user.click(within(popup).getByTestId(deleteTestId));
       const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
       await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
+      expect(popup).toBeInTheDocument();
+      completeDeletion();
 
       await waitFor(() => {
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith(id);
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledTimes(1);
-        expect(popup).not.toBeInTheDocument();
+        // Poll a boolean to avoid formatting the Happy DOM tree before unmount.
+        expect(popup.isConnected).toBe(false);
       });
       if (id === "app-pr-closure") {
-        await user.click(screen.getByTestId("lines-done-menu"));
+        await user.click(await screen.findByTestId("lines-done-menu"));
         await user.click(screen.getByTestId("lines-done-menu-add-automation"));
         expect(screen.getByTestId("add-column-automation-template-pr-closure")).toBeEnabled();
       }

@@ -44,11 +44,8 @@ func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 	for _, node := range live.Nodes {
 		require.Nil(t, node.ErrorMessage, node.ID)
 	}
-	owners, err := models.ListFactoryConfigurationAutomations(db, f.factory.OrganizationID, f.factory.ID)
-	require.NoError(t, err)
-	require.Len(t, owners, 1)
-	require.Equal(t, "issues", owners[0].ManifestID)
-	require.Equal(t, installed.ID, owners[0].CanvasID)
+	owner := configurationMapping(t, installed)
+	require.Equal(t, "issues", owner.ManifestID)
 	resources := configurationResourceCounts(t)
 	revision := configurationRevisionCount(t, installed)
 	plan = f.plan(t, bundle)
@@ -83,7 +80,7 @@ func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, intakes, 1)
 	require.NotEqual(t, installed.ID, intakes[0].CanvasID)
-	require.NotEqual(t, owners[0].CanvasID, intakes[0].CanvasID)
+	require.Equal(t, owner.ManifestID, configurationMapping(t, intakes[0].Canvas).ManifestID)
 	require.Equal(t, exported.Files[0].Content, f.export(t).Files[0].Content)
 }
 

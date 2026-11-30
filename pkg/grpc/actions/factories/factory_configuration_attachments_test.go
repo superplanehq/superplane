@@ -75,12 +75,13 @@ func TestFactoryConfigurationPreservesSharedPhaseRunner(t *testing.T) {
 	var boundPhases []int
 	declaredPhase := -1
 	declarations := 0
+	identity := configurationMapping(t, f.canvas).ManifestID
 	for i, stage := range manifest.Stages {
-		if stage.Run == f.canvas.ConfigurationID {
+		if stage.Run == identity {
 			boundPhases = append(boundPhases, i)
 		}
 		for _, automation := range stage.Automations {
-			if automation.ID == f.canvas.ConfigurationID {
+			if automation.ID == identity {
 				declaredPhase = i
 				declarations++
 			}
