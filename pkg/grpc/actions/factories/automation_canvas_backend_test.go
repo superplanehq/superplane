@@ -533,6 +533,11 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
 			if tc.name == "leave" {
+				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+				require.NoError(t, err)
+				stored.Source = strings.ReplaceAll(stored.Source, "uses:", "use:")
+				stored.Source = strings.Replace(stored.Source, "run_context: task", "runs_on_task: true", 1)
+				require.NoError(t, stored.Save(db))
 				line, err := factory.CreateLine(db, "Move test", nil)
 				require.NoError(t, err)
 				_, err = UpdateFactoryLine(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryLineRequest{
@@ -543,7 +548,9 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				require.NoError(t, err)
 				moved, err := service.Read(ctx, r.Organization.ID, id)
 				require.NoError(t, err)
-				require.Equal(t, reopened.YAML, moved.YAML)
+				movedDocument, err := automationspec.Parse(moved.YAML)
+				require.NoError(t, err)
+				require.Equal(t, doc.Definition, movedDocument.Definition)
 				require.Equal(t, reopened.Revision+1, moved.Revision)
 				require.Equal(t, "done", moved.Stage)
 			}

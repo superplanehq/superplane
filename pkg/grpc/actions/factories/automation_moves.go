@@ -306,7 +306,14 @@ func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *mo
 		}
 		document, err := automationspec.Parse(authored.Source)
 		if err != nil {
-			return nil, nil, err
+			source, err := renderFactoryConfigurationCustom(tx, factory, canvas, live, *canvas.ColumnKey, authored)
+			if err != nil {
+				return nil, nil, err
+			}
+			document, err = automationspec.Parse(source)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		if err := automationspec.ValidateStage(document, automationspec.Stage(target)); err != nil {
 			return nil, nil, invalidArgument(err.Error())
