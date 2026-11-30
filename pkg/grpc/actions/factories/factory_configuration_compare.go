@@ -24,10 +24,8 @@ func configurationStagesByKey(target *factoryConfigurationTarget) map[string]*fa
 }
 
 func resolveFactoryConfigurationIdentities(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) {
-	byID := map[string]*factoryConfigurationStageTarget{}
 	automations := map[string]*factoryConfigurationAutomationTarget{}
 	for _, stage := range target.stages {
-		byID[stage.stage.ConfigurationID] = stage
 		for _, automation := range stage.automations {
 			automations[automation.id] = automation
 		}
@@ -49,11 +47,7 @@ func resolveFactoryConfigurationIdentities(target *factoryConfigurationTarget, m
 	for i := range manifest.Stages {
 		stage := &manifest.Stages[i]
 		stage.retained = map[uuid.UUID]bool{}
-		live := byID[stage.ID]
-		if live == nil {
-			continue
-		}
-		stage.Key = live.key
+		live := stage.resolved
 		for j := range stage.Automations {
 			desired := &stage.Automations[j]
 			desired.current = automations[desired.ID]
@@ -69,8 +63,13 @@ func resolveFactoryConfigurationIdentities(target *factoryConfigurationTarget, m
 }
 
 func factoryConfigurationStagesChanged(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) bool {
+	if len(manifest.Stages) != len(target.stages) {
+		return true
+	}
 	for i, stage := range manifest.Stages {
-		if stage.Key != target.stages[i].key || stage.Name != target.stages[i].stage.Name {
+		current := target.stages[i].stage
+		desired := stage.resolved.stage
+		if desired.ID != current.ID || desired.Name != current.Name || desired.AutoAdvanceEnabled() != current.AutoAdvanceEnabled() || desired.AgentDisplayKey != current.AgentDisplayKey {
 			return true
 		}
 	}
@@ -114,19 +113,20 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		changes = append(changes, configurationChange("stages", "stages", previousOrder, requestedOrder))
 	}
 	seen := map[string]bool{}
-	allRetained := map[string]bool{}
-	for _, stage := range manifest.Stages {
-		for id := range stage.retained {
-			allRetained[id.String()] = true
-		}
-	}
 	for i, stage := range manifest.Stages {
 		live := byKey[stage.Key]
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		if stage.Name != live.stage.Name {
+		if live == nil {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath, nil, stage))
+		} else if stage.Name != live.stage.Name {
 			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".name", live.stage.Name, stage.Name))
 		}
-		retained := map[string]bool{}
+		if live != nil && stage.resolved.stage.AutoAdvanceEnabled() != live.stage.AutoAdvanceEnabled() {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".auto_advance", live.stage.AutoAdvanceEnabled(), stage.resolved.stage.AutoAdvanceEnabled()))
+		}
+		if live != nil && stage.resolved.stage.AgentDisplayKey != live.stage.AgentDisplayKey {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".agent_display_stage", live.stage.AgentDisplayKey, stage.resolved.stage.AgentDisplayKey))
+		}
 		for j, automation := range stage.Automations {
 			current := automation.current
 			resource := "stages." + stage.ID + ".automations." + automation.ID
@@ -134,7 +134,6 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d]", stagePath, j), nil, automation))
 				continue
 			}
-			retained[current.canvas.ID.String()] = true
 			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
 				continue
 			}
@@ -163,15 +162,40 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			filePath := manifest.automationPath(automation.Uses)
 			changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
 		}
-		for _, current := range live.automations {
+	}
+	retainedStages := factoryConfigurationStagesByKey(manifest)
+	removedKeys := map[string]bool{}
+	for _, stage := range target.stages {
+		stagePath := "stages"
+		if retainedStages[stage.key] == nil {
+			removedKeys[stage.stage.Key] = true
+			previous := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Name: stage.stage.Name, AutoAdvance: stage.stage.AutoAdvance}
+			changes = append(changes, configurationChange("stages."+stage.stage.ConfigurationID, stagePath, previous, nil))
+		}
+		for i, desired := range manifest.Stages {
+			if desired.Key == stage.key {
+				stagePath = fmt.Sprintf("stages[%d]", i)
+				break
+			}
+		}
+		for _, current := range stage.automations {
 			identity := current.canvas.ID.String()
-			if retained[identity] || allRetained[identity] || seen[identity] {
+			if !target.removed[current.canvas.ID] || seen[identity] {
 				continue
 			}
 			seen[identity] = true
 			previous := factoryConfigurationAutomation{ID: current.id, Name: current.canvas.Name, Uses: current.uses, With: current.settings}
-			resource := "stages." + stage.ID + ".automations." + current.id
+			resource := "stages." + stage.stage.ConfigurationID + ".automations." + current.id
 			changes = append(changes, configurationChange(resource, stagePath+".automations", previous, nil))
+		}
+	}
+	publicIDs := make(map[uuid.UUID]string, len(target.ownership))
+	for _, owner := range target.ownership {
+		publicIDs[owner.CanvasID] = owner.ManifestID
+	}
+	for _, canvas := range target.reads.canvases {
+		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] {
+			changes = append(changes, configurationChange("automations."+publicIDs[canvas.ID], "display_stage", canvas.DisplayColumnKey, ""))
 		}
 	}
 	return changes

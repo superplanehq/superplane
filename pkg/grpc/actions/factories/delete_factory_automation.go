@@ -151,6 +151,10 @@ func deleteInstalledAutomation(tx *gorm.DB, factory *models.Factory, canvas *mod
 			return nil, err
 		}
 	}
+	return deleteFactoryAutomationCanvas(tx, canvas)
+}
+
+func deleteFactoryAutomationCanvas(tx *gorm.DB, canvas *models.Canvas) ([]*models.RunCancellationResult, error) {
 	cancellations, err := canvas.RequestUnfinishedRunCancellation(tx, nil)
 	if err != nil {
 		return nil, err
