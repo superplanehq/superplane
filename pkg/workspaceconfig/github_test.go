@@ -3,9 +3,12 @@ package workspaceconfig
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	gh "github.com/google/go-github/v84/github"
@@ -26,9 +29,9 @@ func TestLoadGitHubConfigurationUsesOneHeadAndOnlyReferencedFiles(t *testing.T) 
 		case "/repos/acme/config/git/trees/root":
 			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": ".superplane", "mode": "040000", "type": "tree", "sha": "manifest-dir"}, {"path": "shared", "mode": "040000", "type": "tree", "sha": "shared-dir"}, {"path": "unrelated.yml", "mode": "100644", "type": "blob", "sha": "unrelated"}}})
 		case "/repos/acme/config/git/trees/manifest-dir":
-			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": "main.yml", "mode": "100644", "type": "blob", "sha": "manifest"}}})
+			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]any{{"path": "main.yml", "mode": "100644", "type": "blob", "sha": "manifest", "size": len(manifest)}}})
 		case "/repos/acme/config/git/trees/shared-dir":
-			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": "job.yml", "mode": "100755", "type": "blob", "sha": "job"}}})
+			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]any{{"path": "job.yml", "mode": "100755", "type": "blob", "sha": "job", "size": len("name: shared\n")}}})
 		case "/repos/acme/config/git/blobs/manifest":
 			writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(manifest))})
 		case "/repos/acme/config/git/blobs/job":
@@ -65,6 +68,10 @@ func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
 		{name: "missing reference", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", uses: "missing.yml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			manifest := "apiVersion: v2\nkind: Factory\nname: Example\nstages:\n- id: backlog\n  name: Backlog\n  automations:\n  - id: job\n    uses: " + tc.uses + "\n"
+			if tc.content != "" {
+				manifest = tc.content
+			}
 			client := configurationGitHubClient(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/acme/config/git/ref/heads/main":
@@ -74,16 +81,12 @@ func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
 				case "/repos/acme/config/git/trees/root":
 					writeConfigurationGitHubJSON(t, w, map[string]any{"truncated": tc.truncated, "tree": []map[string]string{{"path": ".superplane", "mode": tc.directoryMode, "type": tc.directoryType, "sha": "directory"}}})
 				case "/repos/acme/config/git/trees/directory":
-					entries := []map[string]string{}
+					entries := []map[string]any{}
 					if !tc.missing {
-						entries = append(entries, map[string]string{"path": "main.yml", "mode": tc.leafMode, "type": tc.leafType, "sha": "manifest"})
+						entries = append(entries, map[string]any{"path": "main.yml", "mode": tc.leafMode, "type": tc.leafType, "sha": "manifest", "size": len(manifest)})
 					}
 					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": entries})
 				case "/repos/acme/config/git/blobs/manifest":
-					manifest := "apiVersion: v2\nkind: Factory\nname: Example\nstages:\n- id: backlog\n  name: Backlog\n  automations:\n  - id: job\n    uses: " + tc.uses + "\n"
-					if tc.content != "" {
-						manifest = tc.content
-					}
 					writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(manifest))})
 				default:
 					t.Errorf("unsafe entry reached a blob read: %s", r.URL.Path)
@@ -99,6 +102,70 @@ func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
 			if tc.line != 0 {
 				require.Equal(t, tc.line, loadError.Line)
 			}
+		})
+	}
+}
+
+func TestLoadGitHubConfigurationRejectsInputsBeyondBudgetsBeforeDownloading(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		references       int
+		manifestBytes    int
+		wantBlobRequests int32
+		wantMessage      string
+	}{
+		{name: "oversized file", manifestBytes: maxConfigurationFileBytes + 1, wantMessage: "1 MiB"},
+		{name: "reference limit", references: maxConfigurationReferences + 1, wantBlobRequests: 1, wantMessage: "automation files"},
+		{name: "bundle limit", references: maxConfigurationBundleBytes / maxConfigurationFileBytes, wantBlobRequests: maxConfigurationBundleBytes / maxConfigurationFileBytes, wantMessage: "8 MiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var manifest strings.Builder
+			manifest.WriteString("apiVersion: v2\nkind: Factory\nname: Bounded input\nstages:\n- id: backlog\n  name: Backlog\n")
+			if tc.references == 0 {
+				manifest.WriteString("  automations: []\n")
+			} else {
+				manifest.WriteString("  automations:\n")
+			}
+			entries := []map[string]any{}
+			for index := range tc.references {
+				fmt.Fprintf(&manifest, "  - id: job-%d\n    uses: automation-%d.yml\n", index, index)
+				entries = append(entries, map[string]any{"path": fmt.Sprintf("automation-%d.yml", index), "mode": "100644", "type": "blob", "sha": fmt.Sprintf("automation-%d", index), "size": maxConfigurationFileBytes})
+			}
+			manifestBytes := len(manifest.String())
+			if tc.manifestBytes != 0 {
+				manifestBytes = tc.manifestBytes
+			}
+			entries = append(entries, map[string]any{"path": "main.yml", "mode": "100644", "type": "blob", "sha": "manifest", "size": manifestBytes})
+			encodedReference := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", maxConfigurationFileBytes)))
+			var blobRequests atomic.Int32
+			client := configurationGitHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/config/git/ref/heads/main":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"object": map[string]string{"sha": "checked", "type": "commit"}})
+				case "/repos/acme/config/git/commits/checked":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": map[string]string{"sha": "root"}})
+				case "/repos/acme/config/git/trees/root":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": entries})
+				case "/repos/acme/config/git/blobs/manifest":
+					blobRequests.Add(1)
+					writeConfigurationGitHubJSON(t, w, map[string]any{"encoding": "base64", "size": manifest.Len(), "content": base64.StdEncoding.EncodeToString([]byte(manifest.String()))})
+				default:
+					if !strings.HasPrefix(r.URL.Path, "/repos/acme/config/git/blobs/automation-") {
+						t.Errorf("unexpected GitHub request: %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					blobRequests.Add(1)
+					writeConfigurationGitHubJSON(t, w, map[string]any{"encoding": "base64", "size": maxConfigurationFileBytes, "content": encodedReference})
+				}
+			})
+			commit, bundle, err := LoadGitHubConfiguration(t.Context(), client, "acme/config", "main", "main.yml")
+			require.Equal(t, "checked", commit)
+			require.Nil(t, bundle)
+			var loadError *LoadError
+			require.ErrorAs(t, err, &loadError)
+			require.Contains(t, loadError.Cause.Error(), tc.wantMessage)
+			require.Equal(t, tc.wantBlobRequests, blobRequests.Load(), "reject an input before downloading beyond its budget")
 		})
 	}
 }

@@ -358,15 +358,15 @@ func (f *configurationSyncGitHub) publish(commit string, files map[string]string
 	const api = "/repos/acme/config/git/"
 	f.responses[api+"commits/"+commit] = map[string]any{"sha": commit, "tree": map[string]string{"sha": "root-" + commit}}
 	f.responses[api+"trees/root-"+commit] = map[string]any{"tree": []map[string]string{{"path": ".superplane", "mode": "040000", "type": "tree", "sha": "config-" + commit}}}
-	configEntries := []map[string]string{{"path": "automations", "mode": "040000", "type": "tree", "sha": "automations-" + commit}, {"path": "shared", "mode": "040000", "type": "tree", "sha": "shared-" + commit}, {"path": "unrelated.yml", "mode": "100644", "type": "blob", "sha": "unrelated-" + commit}}
+	configEntries := []map[string]any{{"path": "automations", "mode": "040000", "type": "tree", "sha": "automations-" + commit}, {"path": "shared", "mode": "040000", "type": "tree", "sha": "shared-" + commit}, {"path": "unrelated.yml", "mode": "100644", "type": "blob", "sha": "unrelated-" + commit}}
 	for _, name := range []string{"first", "second"} {
-		configEntries = append(configEntries, map[string]string{"path": name + ".yml", "mode": "100644", "type": "blob", "sha": name + "-" + commit})
+		configEntries = append(configEntries, map[string]any{"path": name + ".yml", "mode": "100644", "type": "blob", "sha": name + "-" + commit, "size": len(files[".superplane/"+name+".yml"])})
 		f.responses[api+"blobs/"+name+"-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/"+name+".yml"]))}
 	}
-	f.responses[api+"trees/automations-"+commit] = map[string]any{"tree": []map[string]string{{"path": "phase-runner.yaml", "mode": "100644", "type": "blob", "sha": "runner-" + commit}}}
+	f.responses[api+"trees/automations-"+commit] = map[string]any{"tree": []map[string]any{{"path": "phase-runner.yaml", "mode": "100644", "type": "blob", "sha": "runner-" + commit, "size": len(files[".superplane/automations/phase-runner.yaml"])}}}
 	f.responses[api+"blobs/runner-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/automations/phase-runner.yaml"]))}
 	f.responses[api+"trees/config-"+commit] = map[string]any{"tree": configEntries}
-	f.responses[api+"trees/shared-"+commit] = map[string]any{"tree": []map[string]string{{"path": "check.yml", "mode": "100644", "type": "blob", "sha": "check-" + commit}}}
+	f.responses[api+"trees/shared-"+commit] = map[string]any{"tree": []map[string]any{{"path": "check.yml", "mode": "100644", "type": "blob", "sha": "check-" + commit, "size": len(files[".superplane/shared/check.yml"])}}}
 	f.responses[api+"blobs/check-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/shared/check.yml"]))}
 	f.head = commit
 }

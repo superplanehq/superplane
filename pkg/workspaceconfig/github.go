@@ -4,11 +4,19 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
 
 	gh "github.com/google/go-github/v84/github"
+)
+
+const (
+	// Match the existing automation API file limit and bound each sync attempt.
+	maxConfigurationFileBytes   = 1 << 20
+	maxConfigurationBundleBytes = 8 << 20
+	maxConfigurationReferences  = 256
 )
 
 type File struct {
@@ -60,7 +68,7 @@ func LoadGitHubConfiguration(ctx context.Context, client *gh.Client, repository,
 	if gitCommit.GetTree().GetSHA() == "" {
 		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the commit has no Git tree")}
 	}
-	loader := gitConfigurationLoader{client: client, owner: owner, name: name, root: gitCommit.GetTree().GetSHA(), trees: map[string]*gh.Tree{}}
+	loader := gitConfigurationLoader{client: client, owner: owner, name: name, root: gitCommit.GetTree().GetSHA(), trees: map[string]*gh.Tree{}, remainingBytes: maxConfigurationBundleBytes}
 	manifest, err := loader.read(ctx, manifestPath)
 	if err != nil {
 		return commit, nil, err
@@ -68,6 +76,9 @@ func LoadGitHubConfiguration(ctx context.Context, client *gh.Client, repository,
 	references, err := ManifestReferences(manifest, manifestPath)
 	if err != nil {
 		return commit, nil, manifestLoadError(manifestPath, err)
+	}
+	if len(references) > maxConfigurationReferences {
+		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the manifest references more than %d automation files", maxConfigurationReferences)}
 	}
 	bundle := &Bundle{ManifestPath: manifestPath, Files: []File{{Path: manifestPath, Content: manifest}}}
 	for _, reference := range references {
@@ -81,11 +92,12 @@ func LoadGitHubConfiguration(ctx context.Context, client *gh.Client, repository,
 }
 
 type gitConfigurationLoader struct {
-	client *gh.Client
-	owner  string
-	name   string
-	root   string
-	trees  map[string]*gh.Tree
+	client         *gh.Client
+	owner          string
+	name           string
+	root           string
+	trees          map[string]*gh.Tree
+	remainingBytes int64
 }
 
 func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (string, error) {
@@ -124,6 +136,16 @@ func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (str
 		if entry.GetType() != "blob" || entry.GetMode() != "100644" && entry.GetMode() != "100755" {
 			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("use a regular file without symbolic links or submodules")}
 		}
+		if entry.Size == nil || entry.GetSize() < 0 {
+			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the Git tree entry has no valid file size")}
+		}
+		declaredBytes := int64(entry.GetSize())
+		if declaredBytes > maxConfigurationFileBytes {
+			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the YAML file exceeds the 1 MiB file limit")}
+		}
+		if declaredBytes > l.remainingBytes {
+			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the selected YAML files exceed the 8 MiB bundle limit")}
+		}
 		blob, _, err := l.client.Git.GetBlob(ctx, l.owner, l.name, entry.GetSHA())
 		if err != nil {
 			return "", err
@@ -131,10 +153,28 @@ func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (str
 		if blob.GetEncoding() != "base64" {
 			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the Git blob has an unsupported encoding")}
 		}
-		content, err := base64.StdEncoding.DecodeString(blob.GetContent())
+		if blob.Size != nil && int64(blob.GetSize()) != declaredBytes {
+			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the Git blob size does not match its tree entry")}
+		}
+		encodedBytes, maxEncodedBytes := 0, base64.StdEncoding.EncodedLen(int(declaredBytes))
+		for _, character := range blob.GetContent() {
+			if character == '\r' || character == '\n' {
+				continue
+			}
+			encodedBytes++
+			if encodedBytes > maxEncodedBytes {
+				return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the encoded Git blob exceeds its declared file size")}
+			}
+		}
+		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(blob.GetContent()))
+		content, err := io.ReadAll(io.LimitReader(decoder, declaredBytes+1))
 		if err != nil {
 			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the Git blob has invalid base64 content: %w", err)}
 		}
+		if int64(len(content)) != declaredBytes {
+			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the decoded Git blob size does not match its tree entry")}
+		}
+		l.remainingBytes -= declaredBytes
 		return string(content), nil
 	}
 	return "", &LoadError{Path: filePath, Cause: fmt.Errorf("select a regular YAML file")}

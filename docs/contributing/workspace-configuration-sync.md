@@ -67,6 +67,8 @@ Tag pushes and unrelated branches or repositories do not queue work.
 Every matching branch push is evaluated, including changes only to shared files.
 The worker resolves the current head once per attempt and reads regular files from that immutable commit.
 It loads only the selected manifest and its referenced files.
+Each YAML file is limited to 1 MiB.
+A bundle is limited to 8 MiB and 256 unique referenced automation files.
 Traversal, symbolic links, submodules, missing files, and incomplete trees fail without configuration changes.
 
 Database claims serialize work per workspace and survive worker restarts.
