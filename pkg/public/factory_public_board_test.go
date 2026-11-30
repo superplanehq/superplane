@@ -36,6 +36,40 @@ func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedWorkspaceRefs(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	lineID := uuid.New().String()
+	for _, tc := range []struct {
+		name      string
+		workspace string
+		line      string
+		socket    bool
+	}{
+		{name: "six-letter key", workspace: "aaaaaa", line: lineID},
+		{name: "reported URL", workspace: "aaaaaa", line: "aaaa"},
+		{name: "numeric key", workspace: "123", line: lineID},
+		{name: "malformed canonical segment", workspace: "aa-not-a-stable-id", line: lineID},
+		{name: "socket rejects before upgrade", workspace: "aaaaaa", line: lineID, socket: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + tc.workspace + "/lines/" + tc.line + "/board"
+			if tc.socket {
+				path = "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/" + tc.workspace + "/lines/" + tc.line
+			}
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.NotContains(t, response.Body.String(), "columns")
+		})
+	}
+}
+
 func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
