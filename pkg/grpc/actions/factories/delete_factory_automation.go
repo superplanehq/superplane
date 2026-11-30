@@ -13,6 +13,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -49,6 +50,9 @@ func DeleteFactoryAutomation(
 	err = db.Transaction(func(tx *gorm.DB) error {
 		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
 		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 		if err := rejectManagedFactoryAutomation(tx, canvas); err != nil {

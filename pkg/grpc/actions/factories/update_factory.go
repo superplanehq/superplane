@@ -3,11 +3,13 @@ package factories
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -23,42 +25,58 @@ func UpdateFactory(ctx context.Context, organizationID string, req *pb.UpdateFac
 		return nil, factoryErrorToStatus(err, "failed to update factory")
 	}
 
-	if err := factory.Update(db, req.Name, req.Description, req.Key); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to update factory")
-	}
-
-	if req.GetClearHostedSpendBudget() {
-		if err := factory.UpdateHostedSpendBudget(db, nil); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
-		}
-	} else if req.HostedSpendBudgetCents != nil {
-		if err := factory.UpdateHostedSpendBudget(db, req.HostedSpendBudgetCents); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
-		}
-	}
-
-	if req.Planning != nil {
-		planning, err := factoryPlanningFromProto(req.Planning)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
 		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
+			return err
 		}
-		if err := rejectAutoStartLineOutsideFactory(db, factory, planning.AutoStartLineID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
+		if req.Name != nil && strings.TrimSpace(req.GetName()) != factory.Name {
+			if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+				return err
+			}
 		}
-		if err := factory.UpdatePlanning(db, planning); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
+		if err := factory.Update(tx, req.Name, req.Description, req.Key); err != nil {
+			return err
 		}
-	}
 
-	if req.PublicBadgeEnabled != nil {
-		if err := factory.UpdatePublicBadgeEnabled(db, req.GetPublicBadgeEnabled()); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
+		if req.GetClearHostedSpendBudget() {
+			if err := factory.UpdateHostedSpendBudget(tx, nil); err != nil {
+				return err
+			}
+		} else if req.HostedSpendBudgetCents != nil {
+			if err := factory.UpdateHostedSpendBudget(tx, req.HostedSpendBudgetCents); err != nil {
+				return err
+			}
 		}
-	}
-	if req.PublicBadgeShowCost != nil {
-		if err := factory.UpdatePublicBadgeShowCost(db, req.GetPublicBadgeShowCost()); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory")
+
+		if req.Planning != nil {
+			planning, err := factoryPlanningFromProto(req.Planning)
+			if err != nil {
+				return err
+			}
+			if err := rejectAutoStartLineOutsideFactory(tx, factory, planning.AutoStartLineID); err != nil {
+				return err
+			}
+			if err := factory.UpdatePlanning(tx, planning); err != nil {
+				return err
+			}
 		}
+
+		if req.PublicBadgeEnabled != nil {
+			if err := factory.UpdatePublicBadgeEnabled(tx, req.GetPublicBadgeEnabled()); err != nil {
+				return err
+			}
+		}
+		if req.PublicBadgeShowCost != nil {
+			if err := factory.UpdatePublicBadgeShowCost(tx, req.GetPublicBadgeShowCost()); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to update factory")
 	}
 
 	lines, err := factory.ListLines(db)

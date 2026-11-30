@@ -43,6 +43,9 @@ func CommitCanvasStaging(
 	var newLiveVersion *models.CanvasVersion
 	var publishResult changesets.CanvasPublishResult
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockCanvasWorkspaceForManualConfiguration(tx, canvas); err != nil {
+			return err
+		}
 		locked, err := lockEditableCanvas(tx, canvas)
 		if err != nil {
 			return err

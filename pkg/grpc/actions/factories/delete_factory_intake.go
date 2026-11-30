@@ -7,6 +7,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -30,6 +31,9 @@ func DeleteFactoryIntake(ctx context.Context, organizationID string, req *pb.Del
 		}
 		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
 		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 

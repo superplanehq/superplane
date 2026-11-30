@@ -13,6 +13,7 @@ image:
   pullSecrets: []
 
 workers:
+  startFactoryConfigurationSyncWorker: true
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -74,6 +75,13 @@ authentication:
 # Enterprise Server TLS. Mount it as SSL_CERT_FILE on the API, workers,
 # and runner.
 #
+# Optional public GitHub App Secret shared by API and workers. Without this
+# Secret, both processes resolve the App saved during installation setup.
+# Supply SUPERPLANE_GITHUB_APP_ID, SUPERPLANE_GITHUB_APP_SLUG,
+# SUPERPLANE_GITHUB_APP_PRIVATE_KEY, and SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET.
+githubApp:
+  secretName: ""
+
 githubEnterprise:
   allowedHosts: ""
   extraCACertsSecret: ""

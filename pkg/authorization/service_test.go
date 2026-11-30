@@ -28,6 +28,26 @@ func Test__AuthService_BasicPermissions(t *testing.T) {
 	})
 }
 
+func TestAuthServiceRefusesManagedServicePrivileges(t *testing.T) {
+	r := support.Setup(t)
+	actor, err := models.CreateFactoryConfigurationServiceActor(database.Conn(), r.Organization.ID, uuid.New())
+	require.NoError(t, err)
+	orgID := r.Organization.ID.String()
+	actorID := actor.ID.String()
+	require.NoError(t, r.AuthService.CreateGroup(orgID, models.DomainTypeOrganization, "workspace-admins", models.RoleOrgAdmin, "Workspace admins", ""))
+	require.Error(t, r.AuthService.AssignRole(actorID, models.RoleOrgAdmin, orgID, models.DomainTypeOrganization))
+	require.Error(t, r.AuthService.AddUserToGroup(orgID, models.DomainTypeOrganization, actorID, "workspace-admins"))
+	require.Error(t, database.Conn().Transaction(func(tx *gorm.DB) error {
+		return r.AuthService.SetupOrganization(tx, orgID, actorID)
+	}))
+	allowed, err := r.AuthService.CheckOrganizationPermission(context.Background(), actorID, orgID, "factories", "update")
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	members, err := r.AuthService.GetGroupUsers(context.Background(), orgID, models.DomainTypeOrganization, "workspace-admins")
+	require.NoError(t, err)
+	assert.NotContains(t, members, actorID)
+}
+
 func Test__AuthService_OrganizationPermissions(t *testing.T) {
 	r := support.Setup(t)
 	userID := r.User.String()
