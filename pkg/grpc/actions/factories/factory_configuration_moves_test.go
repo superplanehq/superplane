@@ -3,6 +3,7 @@ package factories
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +12,38 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
+
+func TestFactoryConfigurationRejectsScheduledMoveToCustomStage(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	stageID := uuid.New()
+	stages := slices.Insert(f.line.StagesValue(), 3, models.FactoryLineStage{
+		ID: stageID, Key: "custom-" + stageID.String(), Name: "Review", Kind: models.FactoryLineStagePhase,
+	})
+	require.NoError(t, f.line.UpdateConfiguration(db, nil, nil, nil, stages))
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
+	source := bundle.Files[1]
+	source.Content = strings.Replace(source.Content, "run_context: task", "run_context: workspace", 1)
+	source.Content = strings.Replace(source.Content, "uses: manual", "uses: schedule\n    config:\n      cron: '0 9 * * *'", 1)
+	applyConfigurationBundle(t, f, bundle)
+	unchanged := f.plan(t, bundle)
+	require.Empty(t, unchanged.Diagnostics)
+	require.Empty(t, unchanged.Changes)
+
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[3].Automations = manifest.Stages[2].Automations
+		manifest.Stages[2].Automations = []factoryConfigurationAutomation{}
+	})
+	before := configurationResourceCounts(t)
+	plan := f.plan(t, bundle)
+	require.Len(t, plan.Diagnostics, 1)
+	require.Equal(t, source.Path, plan.Diagnostics[0].Path)
+	require.Equal(t, "triggers", plan.Diagnostics[0].Field)
+	require.Contains(t, plan.Diagnostics[0].Message, "Custom stage automations support only")
+	require.Empty(t, plan.BaseStateToken)
+	require.Equal(t, before, configurationResourceCounts(t))
+}
 
 func TestFactoryConfigurationRejectsMoveToRunnerPhase(t *testing.T) {
 	f := newConfigurationLifecycleFixture(t)
