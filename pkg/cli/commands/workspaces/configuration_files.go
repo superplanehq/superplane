@@ -44,7 +44,7 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 		Name         string                             `yaml:"name"`
 		Repositories *configurationManifestRepositories `yaml:"repositories"`
 		Stages       []struct {
-			Key         string `yaml:"key"`
+			ID          string `yaml:"id"`
 			Name        string `yaml:"name"`
 			Run         string `yaml:"run"`
 			Automations []struct {
@@ -65,6 +65,9 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&manifest); err != nil {
 		message := err.Error()
+		if strings.Contains(message, "field key not found") {
+			message += "; replace stage key with id"
+		}
 		if strings.Contains(message, "field max_parallelism not found") {
 			message += "; edit stage concurrency in workspace settings"
 		}
@@ -76,11 +79,7 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
-		message := err.Error()
-		if strings.Contains(message, "field max_parallelism not found") {
-			message += "; edit stage concurrency in workspace settings"
-		}
-		return nil, fmt.Errorf("invalid Factory manifest: %s", message)
+		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
 	}
 	if configurationYAMLHasAlias(&document) {
 		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases are not supported")
@@ -107,13 +106,13 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 	var references []string
 	seenReferences := map[string]bool{}
 	seenStages := map[string]bool{}
+	seenAutomations := map[string]bool{}
 	for _, stage := range manifest.Stages {
-		if stage.Key == "" || strings.TrimSpace(stage.Name) == "" || seenStages[stage.Key] || stage.Automations == nil {
-			return nil, fmt.Errorf("invalid Factory manifest: stages require unique keys, names, and an automations list")
+		if stage.ID == "" || strings.TrimSpace(stage.Name) == "" || seenStages[stage.ID] || stage.Automations == nil {
+			return nil, fmt.Errorf("invalid Factory manifest: stages require unique IDs, names, and an automations list")
 		}
-		seenStages[stage.Key] = true
+		seenStages[stage.ID] = true
 
-		seenAutomations := map[string]bool{}
 		for _, automation := range stage.Automations {
 			if automation.ID == "" || seenAutomations[automation.ID] || automation.Uses == "" {
 				return nil, fmt.Errorf("invalid Factory manifest: automations require unique IDs and uses")
@@ -136,8 +135,10 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 				references = append(references, resolved)
 			}
 		}
+	}
+	for _, stage := range manifest.Stages {
 		if stage.Run != "" && !seenAutomations[stage.Run] {
-			return nil, fmt.Errorf("invalid Factory manifest: phase run must identify one of its automations")
+			return nil, fmt.Errorf("invalid Factory manifest: phase run must identify a declared workspace automation")
 		}
 	}
 	return references, nil

@@ -2446,7 +2446,8 @@ CREATE TABLE public.workflows (
     description text DEFAULT ''::text NOT NULL,
     factory_id uuid,
     column_key text,
-    display_column_key text DEFAULT ''::text NOT NULL
+    display_column_key text DEFAULT ''::text NOT NULL,
+    configuration_id text DEFAULT ''::text NOT NULL
 );
 
 
@@ -2758,14 +2759,6 @@ ALTER TABLE ONLY public.email_settings
 
 ALTER TABLE ONLY public.email_settings
     ADD CONSTRAINT email_settings_provider_key UNIQUE (provider);
-
-
---
--- Name: factories factories_organization_id_name_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factories
-    ADD CONSTRAINT factories_organization_id_name_key UNIQUE (organization_id, name);
 
 
 --
@@ -5390,6 +5383,13 @@ CREATE INDEX vcs_provider_repository_sync_jobs_due_idx ON public.vcs_provider_re
 
 
 --
+-- Name: workflows_factory_configuration_id_active_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX workflows_factory_configuration_id_active_key ON public.workflows USING btree (factory_id, configuration_id) WHERE ((factory_id IS NOT NULL) AND (deleted_at IS NULL) AND (configuration_id <> ''::text));
+
+
+--
 -- Name: workflows_factory_id_name_active_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6931,7 +6931,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261127160046	f
+20261127200309	f
 \.
 
 
