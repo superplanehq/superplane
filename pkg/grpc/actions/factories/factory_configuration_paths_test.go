@@ -10,14 +10,15 @@ import (
 )
 
 func TestFactoryConfigurationBundleNormalizesSharedReferences(t *testing.T) {
-	source := "apiVersion: v2\nkind: Automation\nname: Review\ntriggers:\n  - use: manual\nsteps:\n  - name: Review\n    bash: echo review\n"
-	manifest := "apiVersion: v2\nkind: Factory\nname: Workspace\nstages:\n  - key: verify\n    name: Verify\n    automations:\n      - id: first\n        name: Review\n        uses: ../automations/./review.yaml\n      - id: second\n        name: Review\n        uses: ../automations/review.yaml\n"
+	source := "apiVersion: v2\nkind: Automation\nname: Review\ntriggers:\n  - uses: manual\nsteps:\n  - name: Review\n    bash: echo review\n"
+	manifest := "apiVersion: v2\nkind: Factory\nname: Workspace\nstages:\n  - key: verify\n    name: Verify\n    automations:\n      - id: first\n        uses: ../automations/./review.yaml\n      - id: second\n        uses: ../automations/review.yaml\n"
 	bundle := &pb.FactoryConfigurationBundle{ManifestPath: "workspaces/delivery.yaml", Files: []*pb.FactoryConfigurationFile{
 		{Path: "workspaces/delivery.yaml", Content: manifest}, {Path: "automations/review.yaml", Content: source},
 	}}
 	parsed, diagnostic := parseFactoryConfigurationBundle(bundle)
 	require.Nil(t, diagnostic)
 	require.Len(t, parsed.Sources, 1)
+	require.Equal(t, "Review", parsed.Stages[0].Automations[0].Name)
 	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: "automations/./review.yaml", Content: source})
 	_, diagnostic = parseFactoryConfigurationBundle(bundle)
 	require.NotNil(t, diagnostic)

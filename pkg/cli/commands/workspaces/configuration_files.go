@@ -44,11 +44,10 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 		Name         string                             `yaml:"name"`
 		Repositories *configurationManifestRepositories `yaml:"repositories"`
 		Stages       []struct {
-			Key            string `yaml:"key"`
-			Name           string `yaml:"name"`
-			Run            string `yaml:"run"`
-			MaxParallelism *int   `yaml:"max_parallelism"`
-			Automations    []struct {
+			Key         string `yaml:"key"`
+			Name        string `yaml:"name"`
+			Run         string `yaml:"run"`
+			Automations []struct {
 				ID      string `yaml:"id"`
 				Name    string `yaml:"name"`
 				Uses    string `yaml:"uses"`
@@ -65,7 +64,11 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 	decoder := yaml.NewDecoder(strings.NewReader(content))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&manifest); err != nil {
-		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
+		message := err.Error()
+		if strings.Contains(message, "field max_parallelism not found") {
+			message += "; edit stage concurrency in workspace settings"
+		}
+		return nil, fmt.Errorf("invalid Factory manifest: %s", message)
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -73,7 +76,11 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
-		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
+		message := err.Error()
+		if strings.Contains(message, "field max_parallelism not found") {
+			message += "; edit stage concurrency in workspace settings"
+		}
+		return nil, fmt.Errorf("invalid Factory manifest: %s", message)
 	}
 	if configurationYAMLHasAlias(&document) {
 		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases are not supported")
@@ -105,9 +112,7 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 			return nil, fmt.Errorf("invalid Factory manifest: stages require unique keys, names, and an automations list")
 		}
 		seenStages[stage.Key] = true
-		if stage.MaxParallelism != nil && *stage.MaxParallelism < 1 {
-			return nil, fmt.Errorf("invalid Factory manifest: max_parallelism must be positive")
-		}
+
 		seenAutomations := map[string]bool{}
 		for _, automation := range stage.Automations {
 			if automation.ID == "" || seenAutomations[automation.ID] || automation.Uses == "" {

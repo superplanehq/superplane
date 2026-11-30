@@ -24,7 +24,7 @@ func TestFactoryConfigurationResolvesDependenciesAcrossDeletionAndOverlappingIDs
 	instructions := "Keep __MANIFEST_AUTOMATION__verify/confidence-extra exactly as written."
 	review.With = map[string]any{
 		"template": map[string]any{"merge_confidence": map[string]any{"stage": "verify", "automation": "confidence-extra"}},
-		"agents":   map[string]any{reviewRequestAgentNodeID: map[string]any{"additional_instructions": instructions}},
+		"agent":    map[string]any{"additional_instructions": instructions},
 	}
 	bundle := configurationCatalogBundle(t, f, review, reviewRequestTemplateID)
 	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
