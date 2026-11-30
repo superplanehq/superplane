@@ -1909,12 +1909,13 @@ describe("LinesPage board extras", () => {
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
       await user.click(within(popup).getByRole("button", { name: deleteLabel }));
       const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
-      await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
+      fireEvent.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
 
       await waitFor(() => {
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith(id);
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledTimes(1);
-        expect(popup).not.toBeInTheDocument();
+        // Avoid serializing the full popup while React is still unmounting it.
+        expect(popup.isConnected).toBe(false);
       });
       if (id === "app-pr-closure") {
         await user.click(screen.getByTestId("lines-done-menu"));
