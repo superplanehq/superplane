@@ -49,7 +49,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil {
+		if existing != nil && !target.removed[existing.ID] {
 			return nil, document.Diagnostic("name", "Use a unique automation name in this workspace.")
 		}
 	}
@@ -117,6 +117,13 @@ func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps Int
 	if err != nil {
 		return nil, err
 	}
+	canvas, err := models.FindCanvasInTransaction(tx, factory.OrganizationID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := canvas.SetConfigurationID(tx, manifestID); err != nil {
+		return nil, err
+	}
 	authored := models.AutomationSource{
 		ID:             configurationAutomationSourceID(factory.ID, placement, manifestID),
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID,
@@ -172,9 +179,9 @@ func checkFactoryConfigurationCustomSecrets(document *automationspec.Document, f
 	return nil
 }
 
-func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, source string, actor uuid.UUID) (func(), error) {
+func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, placement, source string, actor uuid.UUID) (func(), error) {
 	factory := target.factory
-	version, placement := previous.version, previous.placement
+	version := previous.version
 	current, err := models.LockCanvasForUpdate(tx, factory.OrganizationID, previous.canvas.ID)
 	if err != nil {
 		return nil, err
