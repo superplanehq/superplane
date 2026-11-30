@@ -1252,6 +1252,8 @@ function LineDetail({
   const manualCustomAutomations = useMemo<ManualCustomAutomation[]>(
     () =>
       customAutomationDetails.flatMap(({ automationId, automation }) =>
+        // Required custom-stage work uses the dispatch's saved manual-start setting.
+        customAutomationColumn(automation.automation?.columnKey).startsWith("custom-") ||
         customAutomationAllowsManualStart(automation.settings)
           ? [
               {
