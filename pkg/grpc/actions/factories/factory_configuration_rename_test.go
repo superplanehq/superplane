@@ -239,7 +239,7 @@ func TestFactoryConfigurationRenamesAndUpdatesAutomationTogether(t *testing.T) {
 	const desiredName = "Build the task"
 	const instructions = "Follow the updated repository instructions."
 	automation.Name = desiredName
-	automation.With["additional_instructions"] = instructions
+	automation.With["agent"].(map[string]any)["additional_instructions"] = instructions
 	content, err := yaml.Marshal(manifest)
 	require.NoError(t, err)
 	bundle.Files[0].Content = string(content)

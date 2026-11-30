@@ -36,7 +36,7 @@ func TestFactoryConfigurationCustomDispatchRoundTrip(t *testing.T) {
 kind: Automation
 name: Inspect task
 triggers:
-  - use: manual
+  - uses: manual
 steps:
   - name: Inspect
     prompt: Inspect the task.
@@ -46,7 +46,7 @@ steps:
 				require.NoError(t, err)
 				stage := models.FactoryLineStage{ID: uuid.New(), Key: placement, Name: "QA", Kind: models.FactoryLineStagePhase}
 				require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, append(line.StagesValue(), stage)))
-				source = strings.Replace(source, "use: manual", "use: task_enters_stage", 1)
+				source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 			}
 			document, err := automationspec.Parse(source)
 			require.NoError(t, err)
@@ -107,7 +107,7 @@ steps:
 			require.NoError(t, err)
 			require.Equal(t, live.ID.String(), stored.ArtifactRevision)
 			_, err = validateFactoryConfigurationCustom(ctx, db, deps, target, current, placement,
-				strings.Replace(edited, "use: "+string(document.Triggers[0].Use), "use: task_leaves_stage", 1))
+				strings.Replace(edited, "uses: "+string(document.Triggers[0].Uses), "uses: task_leaves_stage", 1))
 			require.Error(t, err)
 			_, err = validateFactoryConfigurationCustom(ctx, db, deps, target, current, placement,
 				strings.Replace(edited, "prompt: Review the task.", "bash: echo ready\n    secrets: [missing-secret]", 1))
@@ -142,9 +142,9 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	placements := []string{"backlog", "implement", "verify", "done", "phase-1", customStage.Key}
 	canvasesByPlacement := make(map[string]*models.Canvas, len(placements))
 	for _, placement := range placements {
-		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\nruns_on_task: true\ntriggers:\n  - use: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\nrun_context: task\ntriggers:\n  - uses: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
 		if placement == customStage.Key {
-			source = strings.Replace(source, "use: manual", "use: task_enters_stage", 1)
+			source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 		}
 		document, err := automationspec.Parse(source)
 		require.NoError(t, err)
