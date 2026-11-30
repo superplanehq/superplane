@@ -15,6 +15,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -215,6 +216,17 @@ func applyIntakeUpdate(
 
 	replay := false
 	err := db.Transaction(func(tx *gorm.DB) error {
+		factory, err := models.LockAutomationFactory(tx, intake.OrganizationID, intake.FactoryID)
+		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+			return err
+		}
+		canvas, err = models.LockCanvasForUpdate(tx, canvas.OrganizationID, canvas.ID)
+		if err != nil {
+			return err
+		}
 		if settings != nil || binding != nil {
 			if settings != nil && intake.Source == models.FactoryIntakeSourceGitHubIssues {
 				version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)

@@ -41,6 +41,26 @@ func (s *FactoryService) ListFactories(ctx context.Context, req *pb.ListFactorie
 	return actions.ListFactories(ctx, organizationID)
 }
 
+func (s *FactoryService) DescribeFactoryConfigurationSource(ctx context.Context, req *pb.DescribeFactoryConfigurationSourceRequest) (*pb.DescribeFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DescribeFactoryConfigurationSource(ctx, organizationID, req)
+}
+
+func (s *FactoryService) ConfigureFactoryConfigurationSource(ctx context.Context, req *pb.ConfigureFactoryConfigurationSourceRequest) (*pb.ConfigureFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ConfigureFactoryConfigurationSource(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) DisableFactoryConfigurationSource(ctx context.Context, req *pb.DisableFactoryConfigurationSourceRequest) (*pb.DisableFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DisableFactoryConfigurationSource(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) SyncFactoryConfigurationNow(ctx context.Context, req *pb.SyncFactoryConfigurationNowRequest) (*pb.SyncFactoryConfigurationNowResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.SyncFactoryConfigurationNow(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) ExportFactoryConfiguration(ctx context.Context, req *pb.ExportFactoryConfigurationRequest) (*pb.ExportFactoryConfigurationResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ExportFactoryConfiguration(ctx, organizationID, req)

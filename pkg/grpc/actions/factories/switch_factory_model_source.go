@@ -24,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/llm"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -728,6 +729,9 @@ func SwitchFactoryModelSourceInTransaction(
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		factory, err := lockFactory(tx, orgID, factoryID)
 		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 		var savedID string

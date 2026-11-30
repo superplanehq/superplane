@@ -32,7 +32,11 @@ var prClosureCloseNodeIDs = []string{"complete-work-order", "reject-work-order"}
 // is already saved, so a failure here is logged and does not fail the request.
 func refreshWorkspaceRepositoryAutomations(ctx context.Context, deps IntakeDependencies, factory *models.Factory) {
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		return republishWorkspaceRepositoryAutomations(ctx, tx, deps, factory)
+		locked, err := models.LockAutomationFactory(tx, factory.OrganizationID, factory.ID)
+		if err != nil {
+			return err
+		}
+		return republishWorkspaceRepositoryAutomations(ctx, tx, deps, locked)
 	})
 	if err != nil {
 		log.WithError(err).Warnf("factory %s: failed to refresh workspace repository automations", factory.ID)

@@ -98,7 +98,7 @@ func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.
 	if err != nil {
 		return *bundle, fmt.Errorf("read Factory manifest %q: %w", c.file, err)
 	}
-	references, err := configurationManifestReferences(content, manifestPath)
+	references, err := workspaceconfig.ManifestReferences(content, manifestPath)
 	if err != nil {
 		return *bundle, fmt.Errorf("%s: %w", manifestPath, err)
 	}
