@@ -111,6 +111,52 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	parsed, err := url.Parse(httpServer.URL)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "invalid workspace", workspace: "general", line: line.ID.String()},
+		{name: "reported URL", workspace: "general", line: "default"},
+		{name: "invalid line", workspace: factory.RouteSegment(), line: "default"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			suffix := "/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line
+			t.Run("board", func(t *testing.T) {
+				response := execRequest(server, requestParams{
+					method: http.MethodGet,
+					path:   "/api/v1/public" + suffix + "/board",
+				})
+				assert.Equal(t, http.StatusNotFound, response.Code)
+			})
+			t.Run("socket", func(t *testing.T) {
+				header := http.Header{"Origin": {"http://localhost:8000"}}
+				conn, response, err := websocket.DefaultDialer.Dial("ws://"+parsed.Host+"/ws/public"+suffix, header)
+				if conn != nil {
+					defer conn.Close()
+				}
+				require.ErrorIs(t, err, websocket.ErrBadHandshake)
+				require.NotNil(t, response)
+				defer response.Body.Close()
+				assert.Equal(t, http.StatusNotFound, response.StatusCode)
+			})
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
