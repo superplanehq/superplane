@@ -1,4 +1,0 @@
-DROP INDEX IF EXISTS factory_codex_leases_factory_idx;
-DROP INDEX IF EXISTS idx_factory_planning_session_work_orders_work_order;
-DROP INDEX IF EXISTS idx_factory_planning_sessions_factory;
-DROP INDEX IF EXISTS idx_factory_work_order_comments_factory;
