@@ -120,9 +120,7 @@ describe("WorkOrderSplitRunSource", () => {
       renderInFactory(AUTOMATION_SOURCE, compact);
 
       const link = screen.getByRole("link", { name: "View run" });
-      expect(link.getAttribute("href")).toBe(
-        "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
-      );
+      expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
     });
 
     it(`shows no run link when the task has no source run (compact: ${compact})`, () => {

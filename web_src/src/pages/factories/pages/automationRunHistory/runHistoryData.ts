@@ -98,7 +98,7 @@ export function toRunActivities(
     .filter((execution) => execution.id)
     .map((execution) => executionActivity(execution, nodes));
   if (run.rootEvent?.id) {
-    activities.push({
+    activities.unshift({
       id: `event:${run.rootEvent.id}`,
       name: "Source event",
       status: "Passed",

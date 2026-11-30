@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 
 import { Button } from "@/components/ui/button";
 import type { ColumnAutomationDisclosureState } from "@/hooks/useColumnAutomationCollapsePreference";
@@ -15,7 +16,8 @@ export function ColumnAutomationToggle({
   disclosure: ColumnAutomationDisclosureState;
 }) {
   const label = `${disclosure.open ? "Collapse" : "Expand"} automations for ${title}`;
-  if (useContext(AutomationRowContext).move) return null;
+  const stageRuns = useStageRuns();
+  if (useContext(AutomationRowContext).move || stageRuns) return null;
   return (
     <Button
       variant="ghost"
@@ -60,7 +62,7 @@ export function ColumnAutomationDisclosure({
         inert={!disclosure.open}
         className="min-h-0 overflow-hidden"
       >
-        <div className="px-3 pb-2.5">{children}</div>
+        <div className="stage-automation-content px-3 pb-2.5">{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );
