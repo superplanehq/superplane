@@ -111,6 +111,42 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, database.Conn().Model(r.Organization).Update("slug", "superplane").Error)
+	r.Organization.Slug = "superplane"
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, _ := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{
+			name: "reported board request",
+			path: "/api/v1/public/organizations/superplane/workspaces/xyzzyq/lines/default/board",
+		},
+		{
+			name: "malformed workspace socket",
+			path: "/ws/public/organizations/superplane/workspaces/xyzzyq/lines/default",
+		},
+		{
+			name: "malformed line in public workspace",
+			path: "/api/v1/public/organizations/superplane/workspaces/" + factory.RouteSegment() + "/lines/default/board",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   test.path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
