@@ -1,5 +1,5 @@
 import { GripVertical, Loader2, Play, Plus, Settings2 } from "lucide-react";
-import { useContext, useRef, type HTMLAttributes } from "react";
+import { useContext, useRef, type ContextType, type HTMLAttributes } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
@@ -195,7 +195,7 @@ function ColumnAutomationRow({
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
-            disabled={board.isRunPending?.(automation.canvasId ?? "") ?? board.runPending ?? runPending}
+            disabled={isRunPending(board, automation, runPending)}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}
             onClick={(event) => {
@@ -204,13 +204,7 @@ function ColumnAutomationRow({
             }}
             className="size-4 shrink-0 p-0 text-muted-foreground hover:text-foreground"
           >
-            {starting ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            ) : stageRuns ? (
-              <AutomationPlay className="size-3.5" aria-hidden />
-            ) : (
-              <Play className="size-3.5" aria-hidden />
-            )}
+            <RunIcon starting={starting} stageRuns={Boolean(stageRuns)} />
           </Button>
         </span>
       ) : null}
@@ -228,19 +222,31 @@ function ColumnAutomationRow({
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          {stageRuns ? (
-            <AutomationSettings
-              className="size-[13px]"
-              aria-hidden
-              data-testid={`${testId}-settings-${automation.id}`}
-            />
-          ) : (
-            <Settings2 className="size-3.5" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
-          )}
+          <SettingsIcon stageRuns={Boolean(stageRuns)} testId={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
   );
+}
+
+/** Board-level pending state wins, so one automation's start does not block the others. */
+function isRunPending(
+  board: ContextType<typeof AutomationRowContext>,
+  automation: ColumnAutomation,
+  runPending: boolean,
+) {
+  return board.isRunPending?.(automation.canvasId ?? "") ?? board.runPending ?? runPending;
+}
+
+function RunIcon({ starting, stageRuns }: { starting: boolean; stageRuns: boolean }) {
+  if (starting) return <Loader2 className="size-3.5 animate-spin" aria-hidden />;
+  const Icon = stageRuns ? AutomationPlay : Play;
+  return <Icon className="size-3.5" aria-hidden />;
+}
+
+function SettingsIcon({ stageRuns, testId }: { stageRuns: boolean; testId: string }) {
+  const Icon = stageRuns ? AutomationSettings : Settings2;
+  return <Icon className={stageRuns ? "size-[13px]" : "size-3.5"} aria-hidden data-testid={testId} />;
 }
 
 function AutomationRowDetails({ automation, testId }: { automation: ColumnAutomation; testId: string }) {

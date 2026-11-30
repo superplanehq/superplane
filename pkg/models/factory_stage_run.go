@@ -60,16 +60,22 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 	if r.FactoryContext != nil || r.ParentRunID != nil {
 		return nil
 	}
-	var canvas Canvas
-	if err := tx.Select("id", "factory_id", "name", "column_key", "display_column_key").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
-		return err
+	canvas := r.canvas
+	if canvas == nil {
+		canvas = &Canvas{}
+		if err := tx.Select("id", "factory_id", "name", "column_key", "display_column_key").Where("id = ?", r.WorkflowID).First(canvas).Error; err != nil {
+			return err
+		}
 	}
 	if canvas.FactoryID == nil {
 		return nil
 	}
-	var version CanvasVersion
-	if err := tx.Select("nodes").Where("id = ?", r.VersionID).First(&version).Error; err != nil {
-		return err
+	version := r.version
+	if version == nil {
+		version = &CanvasVersion{}
+		if err := tx.Select("nodes").Where("id = ?", r.VersionID).First(version).Error; err != nil {
+			return err
+		}
 	}
 	key := ""
 	if canvas.ColumnKey != nil {

@@ -50,6 +50,10 @@ type CanvasRun struct {
 	CancelledBy       *uuid.UUID
 	FinishedAt        *time.Time
 	FactoryContext    *datatypes.JSONType[FactoryRunContext] `gorm:"type:jsonb"`
+
+	// Loaded by the creator so BeforeCreate does not read them again.
+	canvas  *Canvas
+	version *CanvasVersion
 }
 
 type RunDeletionSummary struct {
@@ -179,7 +183,11 @@ func CreateCanvasRunInTransaction(tx *gorm.DB, workflowID uuid.UUID, nodeID, sta
 		return nil, fmt.Errorf("node id is required")
 	}
 
-	liveVersion, err := FindLiveCanvasVersionInTransaction(tx, workflowID)
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	liveVersion, err := FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +201,8 @@ func CreateCanvasRunInTransaction(tx *gorm.DB, workflowID uuid.UUID, nodeID, sta
 		Result:     result,
 		CreatedAt:  &now,
 		UpdatedAt:  &now,
+		canvas:     canvas,
+		version:    liveVersion,
 	}
 
 	if state == CanvasRunStateFinished {
