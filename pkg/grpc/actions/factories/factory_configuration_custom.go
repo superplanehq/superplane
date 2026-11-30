@@ -57,7 +57,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	if !changed && current.placement == placement {
 		return document, nil
 	}
 	// Configuration requests check feature access before loading their read inputs.
