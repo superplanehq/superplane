@@ -196,7 +196,7 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 				desired := export(f.ctx)
 				editConfigurationManifest(t, desired, func(manifest *factoryConfigurationManifest) {
 					for i := range manifest.Stages {
-						if manifest.Stages[i].Key == "backlog" {
+						if manifest.Stages[i].ID == "backlog" {
 							manifest.Stages[i].Automations = append(manifest.Stages[i].Automations, factoryConfigurationAutomation{
 								ID: "planned-analysis", Name: "Planned analysis", Uses: "@superplane/task-analysis",
 							})

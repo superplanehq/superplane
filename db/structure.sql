@@ -2761,14 +2761,6 @@ ALTER TABLE ONLY public.email_settings
 
 
 --
--- Name: factories factories_organization_id_name_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factories
-    ADD CONSTRAINT factories_organization_id_name_key UNIQUE (organization_id, name);
-
-
---
 -- Name: factories factories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3882,6 +3874,13 @@ CREATE INDEX factory_codex_leases_task_idx ON public.factory_codex_leases USING 
 --
 
 CREATE INDEX factory_configuration_automations_canvas_id ON public.factory_configuration_automations USING btree (canvas_id);
+
+
+--
+-- Name: factory_configuration_automations_manifest_id_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX factory_configuration_automations_manifest_id_key ON public.factory_configuration_automations USING btree (factory_id, manifest_id);
 
 
 --
@@ -6931,7 +6930,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261127160046	f
+20261130174750	f
 \.
 
 
