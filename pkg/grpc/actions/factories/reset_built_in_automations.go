@@ -159,6 +159,11 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 
 	var result BuiltInAutomationReset
 	for i := range factoryList {
+		locked, err := models.LockAutomationFactory(tx, organizationID, factoryList[i].ID)
+		if err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+		factoryList[i] = *locked
 		canvasesForFactory, err := factoryList[i].ListCanvases(tx)
 		if err != nil {
 			return BuiltInAutomationReset{}, err

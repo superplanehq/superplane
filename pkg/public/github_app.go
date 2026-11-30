@@ -247,9 +247,8 @@ func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID
 }
 
 // HandleGitHubAppWebhook validates the public App signature and updates the
-// global catalog. Repository events reach nodes through the repository hook
-// that WebhookProvisioner registers for each webhook, so this endpoint does
-// not deliver them.
+// global catalog and queues Git-managed configuration on matching pushes.
+// Repository node events use their own provisioned hooks.
 func (s *Server) HandleGitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	app, ok := common.ResolveHostedApp(r.Context())
 	if !ok {
@@ -297,6 +296,8 @@ func applyGitHubCatalogWebhook(tx *gorm.DB, event any, installationID int64) err
 // Ignored event types return before a database transaction starts.
 func githubCatalogWebhookWrites(event any) bool {
 	switch event := event.(type) {
+	case *gh.PushEvent:
+		return event.GetRepo().GetID() > 0 && strings.HasPrefix(event.GetRef(), "refs/heads/")
 	case *gh.InstallationEvent, *gh.InstallationRepositoriesEvent, *gh.MemberEvent,
 		*gh.TeamAddEvent, *gh.MembershipEvent:
 		return true
@@ -317,6 +318,8 @@ func githubCatalogWebhookWrites(event any) bool {
 
 func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installationID int64) error {
 	switch event := event.(type) {
+	case *gh.PushEvent:
+		return models.EnqueueFactoryConfigurationPush(tx, installationID, event.GetRepo().GetID(), strings.TrimPrefix(event.GetRef(), "refs/heads/"), time.Now())
 	case *gh.InstallationEvent:
 		if event.GetAction() == "deleted" {
 			return models.DeleteVCSProviderInstallation(tx, models.ProviderGitHub, installationID)

@@ -36,8 +36,12 @@ func (t *UserAPIToken) TableName() string {
 func CreateUserAPIToken(tx *gorm.DB, token *UserAPIToken) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
 		// Serialize token creation with member removal so tokens cannot outlive membership.
-		if _, err := FindActiveUserByIDAnyOrg(tx.Clauses(clause.Locking{Strength: "UPDATE"}), token.UserID); err != nil {
+		user, err := FindActiveUserByIDAnyOrg(tx.Clauses(clause.Locking{Strength: "UPDATE"}), token.UserID)
+		if err != nil {
 			return err
+		}
+		if user.IsManagedService() {
+			return ErrManagedServiceCredentials
 		}
 		return tx.Create(token).Error
 	})
