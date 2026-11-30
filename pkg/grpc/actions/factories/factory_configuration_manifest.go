@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"path"
 	"slices"
@@ -18,16 +17,20 @@ import (
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
 const (
-	factoryConfigurationManifestPath = ".superplane/main.yml"
-	factoryConfigurationCoverage     = "Repositories, stages, and automations"
+	factoryConfigurationManifestPath = workspaceconfig.ManifestPath
+	factoryConfigurationCoverage     = workspaceconfig.Coverage
 )
 
 type factoryConfigurationManifest struct {
+	ManifestPath string `yaml:"-" json:"-"`
+	root         *yaml.Node
+
 	APIVersion   string                               `yaml:"apiVersion"`
 	Kind         string                               `yaml:"kind"`
 	Name         string                               `yaml:"name"`
@@ -66,28 +69,42 @@ type factoryConfigurationBinding struct {
 }
 
 func configurationDiagnostic(field, message string) *pb.FactoryConfigurationDiagnostic {
-	return &pb.FactoryConfigurationDiagnostic{Path: factoryConfigurationManifestPath, Field: field, Message: message}
+	return &pb.FactoryConfigurationDiagnostic{Field: field, Message: message}
 }
 
-func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (*factoryConfigurationManifest, *pb.FactoryConfigurationDiagnostic) {
-	if bundle.GetManifestPath() != factoryConfigurationManifestPath {
-		return nil, configurationDiagnostic("manifest_path", "The manifest path must be .superplane/main.yml.")
+func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (manifestResult *factoryConfigurationManifest, diagnosticResult *pb.FactoryConfigurationDiagnostic) {
+	manifestPath, err := workspaceconfig.NormalizePath(bundle.GetManifestPath())
+	if err != nil {
+		diagnostic := configurationDiagnostic("manifest_path", err.Error())
+		diagnostic.Path = bundle.GetManifestPath()
+		if diagnostic.Path == "" {
+			diagnostic.Path = factoryConfigurationManifestPath
+		}
+		return nil, diagnostic
 	}
+	var rootNode *yaml.Node
+	defer func() {
+		if diagnosticResult != nil && diagnosticResult.Path == "" {
+			diagnosticResult.Path = manifestPath
+			addConfigurationDiagnosticLocation(diagnosticResult, rootNode)
+		}
+	}()
 	files := map[string]string{}
 	for _, file := range bundle.GetFiles() {
-		name := file.GetPath()
-		if !fs.ValidPath(name) || !strings.HasPrefix(name, ".superplane/") || strings.ContainsAny(name, "\\:") {
-			return nil, configurationDiagnostic("files", "Use unique relative file paths inside .superplane.")
+		name, err := workspaceconfig.NormalizePath(file.GetPath())
+		if err != nil {
+			return nil, configurationDiagnostic("files", err.Error())
 		}
 		if _, exists := files[name]; exists {
 			return nil, configurationDiagnostic("files", "A file path occurs more than once.")
 		}
 		files[name] = file.GetContent()
 	}
-	content, exists := files[factoryConfigurationManifestPath]
+	content, exists := files[manifestPath]
 	if !exists {
-		return nil, configurationDiagnostic("files", "The bundle must contain .superplane/main.yml.")
+		return nil, configurationDiagnostic("files", "The bundle must contain the selected manifest.")
 	}
+
 	decoder := yaml.NewDecoder(strings.NewReader(content))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
@@ -100,6 +117,7 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (*fa
 	if len(document.Content) != 1 {
 		return nil, configurationDiagnostic("$", "The manifest must contain a Factory document.")
 	}
+	rootNode = document.Content[0]
 	if diagnostic := validateConfigurationYAML(document.Content[0], ""); diagnostic != nil {
 		return nil, diagnostic
 	}
@@ -175,19 +193,21 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (*fa
 			}
 		}
 	}
+	manifest.ManifestPath = manifestPath
+	manifest.root = document.Content[0]
 	manifest.Sources = map[string]string{}
 	manifest.Definitions = map[string]automationspec.Definition{}
-	referenced := map[string]bool{factoryConfigurationManifestPath: true}
+	referenced := map[string]bool{manifestPath: true}
 	for i, stage := range manifest.Stages {
 		for j, automation := range stage.Automations {
 			if strings.HasPrefix(automation.Uses, "@superplane/") {
 				continue
 			}
-			reference := automation.Uses
-			if !fs.ValidPath(reference) || strings.ContainsAny(reference, "\\:") || reference == "main.yml" || (path.Ext(reference) != ".yaml" && path.Ext(reference) != ".yml") {
-				return nil, configurationDiagnostic(fmt.Sprintf("stages[%d].automations[%d].uses", i, j), "Use a relative YAML path inside the manifest directory.")
+			filePath, err := workspaceconfig.ResolveAutomationPath(manifestPath, automation.Uses)
+			if err != nil {
+				return nil, configurationDiagnostic(fmt.Sprintf("stages[%d].automations[%d].uses", i, j), err.Error())
 			}
-			filePath := path.Join(path.Dir(factoryConfigurationManifestPath), reference)
+
 			source, exists := files[filePath]
 			if !exists {
 				return nil, configurationDiagnostic(fmt.Sprintf("stages[%d].automations[%d].uses", i, j), "The referenced automation file is missing from the bundle.")
@@ -287,7 +307,7 @@ func configurationSourceDiagnostic(filePath string, err error) *pb.FactoryConfig
 }
 
 func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) factoryConfigurationManifest {
-	manifest := factoryConfigurationManifest{APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Repositories: target.repositories, Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
+	manifest := factoryConfigurationManifest{ManifestPath: factoryConfigurationManifestPath, APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Repositories: target.repositories, Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
 	for _, stage := range target.stages {
 		entry := factoryConfigurationStage{Key: stage.key, Name: stage.stage.Name, Run: stage.run, Automations: []factoryConfigurationAutomation{}}
 		if stage.stage.StepIndex != nil {
@@ -309,7 +329,13 @@ func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) fact
 	return manifest
 }
 
-func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) (*pb.FactoryConfigurationDiagnostic, error) {
+func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) (diagnosticResult *pb.FactoryConfigurationDiagnostic, resultError error) {
+	defer func() {
+		if diagnosticResult != nil && diagnosticResult.Path == "" {
+			diagnosticResult.Path = manifest.ManifestPath
+			addConfigurationDiagnosticLocation(diagnosticResult, manifest.root)
+		}
+	}()
 	for _, check := range []struct{ field, value, want string }{{"apiVersion", manifest.APIVersion, "v2"}, {"kind", manifest.Kind, "Factory"}, {"name", manifest.Name, target.factory.Name}} {
 		if check.value != check.want {
 			return configurationDiagnostic(check.field, fmt.Sprintf("This field must match the selected live resource: %q.", check.want)), nil
@@ -452,7 +478,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				if len(automation.With) != 0 {
 					return configurationDiagnostic(automationPath+".with", "Custom automation settings belong in the referenced Automation file."), nil
 				}
-				filePath := path.Join(path.Dir(factoryConfigurationManifestPath), automation.Uses)
+				filePath := manifest.automationPath(automation.Uses)
 				if previous, exists := sourceNames[filePath]; exists && previous != automation.Name {
 					return configurationDiagnostic(automationPath+".uses", "Use separate YAML files for automations with different names."), nil
 				}
@@ -484,7 +510,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				Settings   map[string]any
 				Binding    *factoryConfigurationBinding
 				Definition automationspec.Definition
-			}{automation.Name, automation.With, automation.Binding, manifest.Definitions[path.Join(path.Dir(factoryConfigurationManifestPath), automation.Uses)]})
+			}{automation.Name, automation.With, automation.Binding, manifest.Definitions[manifest.automationPath(automation.Uses)]})
 			if previous, exists := desiredByCanvas[identity]; exists && previous != string(encoded) {
 				return configurationDiagnostic(automationPath, "This shared automation must have the same configuration in every stage."), nil
 			}
@@ -526,4 +552,36 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 		return configurationDiagnostic("stages", "Done must remain last."), nil
 	}
 	return nil, nil
+}
+
+func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagnostic, root *yaml.Node) {
+	if root == nil {
+		return
+	}
+	segments := strings.FieldsFunc(diagnostic.Field, func(r rune) bool { return r == '.' || r == '[' || r == ']' })
+	node := root
+	for _, segment := range segments {
+		var next *yaml.Node
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i < len(node.Content); i += 2 {
+				if node.Content[i].Value == segment {
+					next = node.Content[i+1]
+					break
+				}
+			}
+		}
+		if node.Kind == yaml.SequenceNode {
+			for i, child := range node.Content {
+				if fmt.Sprint(i) == segment {
+					next = child
+					break
+				}
+			}
+		}
+		if next == nil {
+			break
+		}
+		node = next
+	}
+	diagnostic.Message += fmt.Sprintf(" (line %d, column %d)", node.Line, node.Column)
 }

@@ -233,7 +233,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 					continue
 				}
 				if current == nil {
-					source := manifest.Sources[configurationAutomationPath(automation.Uses)]
+					source := manifest.Sources[manifest.automationPath(automation.Uses)]
 					notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, configurationStagePlacement(live), automation.ID, source, actor)
 					if err != nil {
 						return err
@@ -253,7 +253,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 					continue
 				}
 
-				source := manifest.Sources[configurationAutomationPath(automation.Uses)]
+				source := manifest.Sources[manifest.automationPath(automation.Uses)]
 				notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, source, actor)
 				if err != nil {
 					return err

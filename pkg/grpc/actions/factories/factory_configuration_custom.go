@@ -134,7 +134,7 @@ func renameFactoryConfigurationAutomation(tx *gorm.DB, factory *models.Factory, 
 	if current.templateID != "" {
 		return nil
 	}
-	source := manifest.Sources[configurationAutomationPath(desired.Uses)]
+	source := manifest.Sources[manifest.automationPath(desired.Uses)]
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		return err
