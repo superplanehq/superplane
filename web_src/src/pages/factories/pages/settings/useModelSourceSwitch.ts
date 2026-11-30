@@ -12,6 +12,7 @@ export function useModelSourceSwitch(
   factoryId: string,
   onSaved: (target: LLMModelsSwitchTarget | "subscription") => void,
   savedDefaultOwnerId = "",
+  configurationPolicy: { isManaged: boolean; reason: string },
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
@@ -23,6 +24,10 @@ export function useModelSourceSwitch(
     target: LLMModelsSwitchTarget | "subscription",
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
+    if (configurationPolicy.isManaged) {
+      showErrorToast(configurationPolicy.reason);
+      return false;
+    }
     try {
       await switchSource.mutateAsync({
         source: target,
@@ -55,6 +60,7 @@ export function useModelSourceSwitch(
     dialog,
     setDialog,
     openDialog: (step: "choose" | "subscription" = "choose", ownerId?: string) => {
+      if (configurationPolicy.isManaged) return;
       setDefaultOwnerId(ownerId ?? savedDefaultOwnerId);
       setSubscriptionError(null);
       setDialog({ step });

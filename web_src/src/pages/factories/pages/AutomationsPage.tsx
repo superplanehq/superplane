@@ -1,3 +1,4 @@
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -102,6 +103,7 @@ export function AutomationsPage() {
         }
       />
 
+      <FactoryConfigurationNotice />
       <div className={factorySectionBodyClassName}>
         <AutomationsPageBody
           organizationId={model.organizationId}

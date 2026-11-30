@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import type { RunsSidebarHrefForRun } from "@/components/CanvasToolSidebar/runsSidebarHref";
 import { cn } from "@/lib/utils";
@@ -60,6 +62,14 @@ export function SettingsAutomationHeaderRow({ tabs }: { tabs?: ReactNode }) {
 
 /** Small pencil on the dotted canvas. Use on empty and loaded automation panes. */
 export function SettingsAutomationCanvasEdit({ href, label, testId }: { href: string; label: string; testId: string }) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
+  if (isManaged) {
+    return (
+      <Button type="button" variant="ghost" size="icon" disabled title={reason} aria-label={label}>
+        <Pencil className="size-3.5" aria-hidden />
+      </Button>
+    );
+  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>

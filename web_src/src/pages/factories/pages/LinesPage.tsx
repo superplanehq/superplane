@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -472,7 +474,8 @@ export function LinesPage() {
   } = usePRFeedbackWorkOrderAttention(pullRequests, prFeedbackHandlers);
 
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const canUpdate = canAct("factories", "update");
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const canUpdate = canAct("factories", "update") && !isManaged;
   const canUpdateWorkOrders = canAct("work_orders", "update");
   const canCreateWorkOrder = canAct("work_orders", "create");
   const visibleWorkOrders = useMemo(
@@ -605,6 +608,7 @@ export function LinesPage() {
   });
 
   const createPRFeedbackFromSource = (source: PRFeedbackSource) => {
+    if (!canUpdate) return;
     if (!isPRFeedbackSetupAvailable(source.id) || takenPRFeedbackSources.includes(source.id)) {
       return;
     }
@@ -617,6 +621,7 @@ export function LinesPage() {
   };
 
   const createIntakeFromTemplate = (template: AddIntakeTemplate) => {
+    if (!canUpdate) return;
     setAddIntakeOpen(false);
     if (
       isAddIntakeSoon(template, hasExperimentalFeature) ||
@@ -688,6 +693,7 @@ export function LinesPage() {
   };
 
   const createDefaultIntake = async (sourceId: Parameters<typeof apiIntakeSource>[0], defaultOwnerId?: string) => {
+    if (!canUpdate) return;
     const intake = await createIntake.mutateAsync({
       source: apiIntakeSource(sourceId),
       ...(defaultOwnerId ? { settings: { defaultOwnerId } } : {}),
@@ -722,7 +728,7 @@ export function LinesPage() {
   const canDeleteViewedAutomation = canUpdate && Boolean(viewedAutomation?.id);
   const closeAutomationView = () => navigate(factoryHomePath(organizationId, routeSegment));
   const deleteViewedAutomation = async () => {
-    if (!automationViewCanvasId) {
+    if (!canDeleteViewedAutomation || !automationViewCanvasId) {
       return;
     }
     try {
@@ -782,14 +788,14 @@ export function LinesPage() {
         />
       ) : null}
       <AddIntakePicker
-        open={addIntakeOpen}
+        open={addIntakeOpen && !isManaged}
         onClose={() => setAddIntakeOpen(false)}
         onSelect={createIntakeFromTemplate}
         templates={addIntakeTemplates}
         takenSourceIds={takenIntakeSourceIds}
       />
       <AddPRFeedbackPicker
-        open={addPRFeedbackOpen}
+        open={addPRFeedbackOpen && !isManaged}
         onClose={() => setAddPRFeedbackOpen(false)}
         onSelect={createPRFeedbackFromSource}
         takenSourceIds={takenPRFeedbackSources}
@@ -809,7 +815,7 @@ export function LinesPage() {
           deletePending={deleteAutomation.isPending}
         />
       ) : null}
-      {customAutomationAutomationId !== undefined && canUpdate && selectedLine.id ? (
+      {customAutomationAutomationId !== undefined && canAct("factories", "update") && selectedLine.id ? (
         <CustomAutomationSetupModal
           key={customAutomationAutomationId ?? "new"}
           yamlEnabled={hasExperimentalFeature(FEATURE_FACTORY_AS_CODE)}
@@ -844,6 +850,7 @@ export function LinesPage() {
         />
       ) : null}
       <div className={factoryKanbanPageClassName}>
+        <FactoryConfigurationNotice />
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
@@ -1324,6 +1331,7 @@ function LineDetail({
       }
       return;
     }
+    if (!canUpdate) return;
     if (action === "disable") {
       setOverlay((current) => ({ ...current, disabledIds: [...current.disabledIds, automation.id] }));
       return;
@@ -1874,7 +1882,7 @@ function PhaseBoard({
     onExitStageEditing();
   };
   const saveStages = async () => {
-    if (!lineId || !draftStages || stageSaveInFlight.current || updateLine.isPending) return;
+    if (!canManageStages || !lineId || !draftStages || stageSaveInFlight.current || updateLine.isPending) return;
     stageSaveInFlight.current = true;
     setSavingStages(true);
     setStageSaveError("");

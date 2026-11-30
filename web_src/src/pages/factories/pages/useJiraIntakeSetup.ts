@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import type { IntegrationsIntegrationDefinition } from "@/api-client";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
@@ -10,7 +11,7 @@ import {
 import { getApiErrorMessage } from "@/lib/errors";
 import { usesHostedJiraOAuth } from "@/lib/integrations";
 import { startDirectJiraConnect } from "@/lib/startDirectJiraConnect";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
 
 import type { JiraCompletionColumnValue } from "./jiraCompletionColumn";
@@ -20,6 +21,7 @@ import { JIRA_INTAKE_SETUP_COPY } from "./jiraIntakeSetupCopy";
 export type JiraSetupStep = "connection" | "project";
 
 export function useJiraIntakeSetup(organizationId: string, factoryId: string, selectIntegrationId = "") {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<JiraSetupStep>("connection");
   const [integrationId, setIntegrationId] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -28,7 +30,6 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
   const [connectOpen, setConnectOpen] = useState(false);
   const [stayOnConnection, setStayOnConnection] = useState(false);
   const [error, setError] = useState<string>();
-  const pickedReturnedConnection = useRef(false);
 
   const { connectedQuery, availableQuery, jiraIntegrations, jiraConnections, jiraDefinition, existingNames } =
     useJiraConnections(organizationId);
@@ -39,26 +40,16 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
     enabled: Boolean(integrationId),
   });
 
-  useEffect(() => {
-    pickedReturnedConnection.current = false;
-  }, [selectIntegrationId]);
-
-  useEffect(() => {
-    if (!selectIntegrationId || pickedReturnedConnection.current) {
-      return;
-    }
-
-    const returned = jiraConnections.find((integration) => integration.metadata?.id === selectIntegrationId);
-    if (!returned || returned.status?.state !== "ready") {
-      return;
-    }
-
-    pickedReturnedConnection.current = true;
-    setIntegrationId(selectIntegrationId);
-    setConnectOpen(false);
-    setStep("project");
-    void connectedQuery.refetch();
-  }, [selectIntegrationId, jiraConnections, connectedQuery]);
+  const completeConnection = useCallback(
+    (connectedIntegrationId: string) => {
+      setIntegrationId(connectedIntegrationId);
+      setConnectOpen(false);
+      setStep("project");
+      void connectedQuery.refetch();
+    },
+    [connectedQuery],
+  );
+  useReturnedJiraConnection(selectIntegrationId, jiraConnections, completeConnection);
 
   useEffect(() => {
     if (stayOnConnection || step !== "connection" || selectIntegrationId) {
@@ -77,12 +68,6 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
   const selectProject = (id: string) => {
     setProjectId(id);
     setJiraCompletion({ ...DEFAULT_JIRA_COMPLETION_SETTINGS });
-  };
-  const completeConnection = (connectedIntegrationId: string) => {
-    setIntegrationId(connectedIntegrationId);
-    setConnectOpen(false);
-    setStep("project");
-    void connectedQuery.refetch();
   };
 
   const { connecting, connectJira } = useJiraConnect({
@@ -103,6 +88,10 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
     setStep("connection");
   };
   const createBoundIntake = async () => {
+    if (isManaged) {
+      setError(reason);
+      return false;
+    }
     if (!integrationId || !projectId) return;
     setError(undefined);
     try {
@@ -121,6 +110,7 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
   };
 
   return {
+    isManaged,
     owner,
     step,
     setStep,
@@ -148,6 +138,24 @@ export function useJiraIntakeSetup(organizationId: string, factoryId: string, se
     connectJira,
     createBoundIntake,
   };
+}
+
+function useReturnedJiraConnection(
+  selectedId: string,
+  connections: ReturnType<typeof useJiraConnections>["jiraConnections"],
+  completeConnection: (id: string) => void,
+) {
+  const picked = useRef(false);
+  useEffect(() => {
+    picked.current = false;
+  }, [selectedId]);
+  useEffect(() => {
+    if (!selectedId || picked.current) return;
+    const returned = connections.find((integration) => integration.metadata?.id === selectedId);
+    if (returned?.status?.state !== "ready") return;
+    picked.current = true;
+    completeConnection(selectedId);
+  }, [selectedId, connections, completeConnection]);
 }
 
 export function readyJiraConnectionId(integrations: Array<{ metadata?: { id?: string } }>, selectedId: string): string {

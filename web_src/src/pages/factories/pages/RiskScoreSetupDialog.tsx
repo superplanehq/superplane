@@ -3,6 +3,7 @@ import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { useInstallFactory } from "@/pages/home/useInstallFactory";
 import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 
 import { factoryPageTitleClassName } from "./factoryPageLayoutStyles";
 import { MergeConfidenceCheckList } from "./MergeConfidenceCheckList";
@@ -29,6 +30,7 @@ interface RiskScoreSetupDialogProps {
 }
 
 export function RiskScoreSetupDialog(props: RiskScoreSetupDialogProps) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const { installFactory, isInstalling } = useInstallFactory({ organizationId: props.organizationId });
   const [checks, setChecks] = useState<MergeConfidenceCheck[]>(defaultMergeConfidenceChecks);
 
@@ -36,6 +38,10 @@ export function RiskScoreSetupDialog(props: RiskScoreSetupDialogProps) {
   const waitingForInstallationName = Boolean(props.githubIntegrationId) && !installationName;
 
   const finish = async () => {
+    if (isManaged) {
+      showErrorToast(reason);
+      return;
+    }
     if (!props.githubIntegrationId || !installationName) {
       showErrorToast(RISK_SCORE_SETUP_COPY.missingGitHub);
       return;
@@ -83,20 +89,22 @@ export function RiskScoreSetupDialog(props: RiskScoreSetupDialogProps) {
         <h1 className={factoryPageTitleClassName}>{RISK_SCORE_SETUP_COPY.title}</h1>
         <p className="workspace-body-text mt-2 text-muted-foreground">{RISK_SCORE_SETUP_COPY.helper}</p>
       </header>
-      <MergeConfidenceCheckList
-        checks={checks}
-        idPrefix="merge-confidence-setup-check"
-        onToggle={(check, enabled) => {
-          setChecks((current) => {
-            const next = enabled ? [...current, check] : current.filter((item) => item !== check);
-            return defaultMergeConfidenceChecks().filter((item) => next.includes(item));
-          });
-        }}
-      />
+      <fieldset disabled={isManaged}>
+        <MergeConfidenceCheckList
+          checks={checks}
+          idPrefix="merge-confidence-setup-check"
+          onToggle={(check, enabled) => {
+            setChecks((current) => {
+              const next = enabled ? [...current, check] : current.filter((item) => item !== check);
+              return defaultMergeConfidenceChecks().filter((item) => next.includes(item));
+            });
+          }}
+        />
+      </fieldset>
       <footer className="flex items-center justify-end gap-3 pt-2">
         <Button
           type="button"
-          disabled={isInstalling || waitingForInstallationName}
+          disabled={isManaged || isInstalling || waitingForInstallationName}
           onClick={() => void finish()}
           data-testid="risk-score-setup-finish"
         >

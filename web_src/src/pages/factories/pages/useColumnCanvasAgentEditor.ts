@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import type { CanvasesCanvas } from "@/api-client";
 import {
   canvasKeys,
@@ -88,6 +89,7 @@ export function useColumnCanvasAgentEditor(
   appId: string | undefined,
   options: ColumnCanvasAgentEditorOptions = {},
 ) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const enabled = Boolean(appId);
   const canvasId = appId ?? "";
   const canvasQuery = useCanvas(organizationId, canvasId, { enabled });
@@ -127,6 +129,7 @@ export function useColumnCanvasAgentEditor(
   };
 
   const save = async (nextDraft: PlanningReviewDraft) => {
+    if (isManaged) throw new Error(reason);
     await persistColumnAgent({
       ...canvasEditDeps,
       agentNodeIds,
@@ -135,6 +138,7 @@ export function useColumnCanvasAgentEditor(
   };
 
   const saveNode = async (update: NodeConfigurationSave, options?: { notify?: boolean }) => {
+    if (isManaged) throw new Error(reason);
     await persistNodeConfiguration({
       ...canvasEditDeps,
       updates: Array.isArray(update) ? update : [update],

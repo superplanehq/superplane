@@ -1,130 +1,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { load } from "js-yaml";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Link, MemoryRouter, useLocation, useNavigate } from "react-router";
+import { BrowserRouter, Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { useState, type ReactNode } from "react";
-import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
-import type { CustomAutomationColumn } from "../lib/customAutomation";
-import { useCommandPaletteShortcuts } from "@/components/GlobalCommandPalette/hooks";
-import { ThemeProvider } from "@/contexts/ThemeProvider";
-import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
+import {
+  AutomationModalProviders,
+  automation,
+  createApp,
+  hooks,
+  renderModal,
+  run,
+} from "./customAutomationModal.spec.helpers";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
-
-const hooks = vi.hoisted(() => ({
-  describe: vi.fn(),
-  create: vi.fn(),
-  update: vi.fn(),
-  delete: vi.fn(),
-  runs: vi.fn(),
-  run: vi.fn(),
-  runtime: vi.fn(),
-}));
-vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
-  factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
-  useFactoryCustomAutomation: (...args: unknown[]) => hooks.describe(...args) ?? {},
-  useCreateFactoryCustomAutomation: () => ({ mutateAsync: hooks.create }),
-  useUpdateFactoryCustomAutomation: () => ({ mutateAsync: hooks.update }),
-}));
-vi.mock("@/hooks/useFactoryData", () => ({
-  factoryAppsKey: (...parts: string[]) => ["factory-apps", ...parts],
-  useDeleteFactoryAutomation: () => ({ mutateAsync: hooks.delete }),
-}));
-vi.mock("@/hooks/useCanvasData", () => ({
-  useInfiniteCanvasRuns: (...args: unknown[]) => hooks.runs(...args),
-  useDescribeRun: (...args: unknown[]) => hooks.run(...args),
-  useEventExecutions: () => ({ data: { executions: [] } }),
-  useCanvasVersion: () => ({ data: { spec: { nodes: [] } } }),
-}));
-vi.mock("@/hooks/useCanvasWebsocket", () => ({ useCanvasRuntimeWebsocket: hooks.runtime }));
-vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
-// Agent model controls have separate coverage; retain the real setup form and step selection.
-vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
-vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
-
-const automation: FactoriesFactoryCustomAutomation = {
-  automation: { id: "custom-1", name: "Deploy preview" },
-  settings: {
-    startMode: "START_MODE_MANUAL",
-    steps: [{ name: "Deploy", type: "TYPE_PROMPT", prompt: "Deploy the preview." }],
-  },
-};
-const run: CanvasesCanvasRun = {
-  id: "run-1",
-  canvasId: "custom-1",
-  state: "STATE_FINISHED",
-  result: "RESULT_PASSED",
-  task: { id: "task-1", key: "SP-123", title: "Preview settings" },
-};
-
-const createApp = vi.fn(async () => {});
-
-function BrowserControls() {
-  useCommandPaletteShortcuts({
-    createCanvas: createApp,
-    createCanvasDisabled: false,
-    enabled: true,
-    open: false,
-    page: "root",
-    search: "",
-    setOpen: () => {},
-    setPage: () => {},
-    setSearch: () => {},
-  });
-  const location = useLocation();
-  const navigate = useNavigate();
-  return (
-    <>
-      <output data-testid="url">{location.search}</output>
-      <button onClick={() => navigate(-1)}>Browser Back</button>
-      <button onClick={() => navigate(1)}>Browser Forward</button>
-    </>
-  );
-}
-
-function renderModal(
-  search = "?customAutomation=custom-1",
-  automationId: string | undefined = search.includes("customAutomation=new") ? undefined : "custom-1",
-  columnKey?: CustomAutomationColumn,
-  yamlEnabled = false,
-) {
-  const onClose = vi.fn();
-  render(
-    <MemoryRouter initialEntries={[`/org/workspaces/sp${search}`]}>
-      <BrowserControls />
-      <AutomationModalProviders>
-        <CustomAutomationSetupModal
-          automationId={automationId}
-          columnKey={columnKey}
-          yamlEnabled={yamlEnabled}
-          onClose={onClose}
-        />
-      </AutomationModalProviders>
-    </MemoryRouter>,
-  );
-  return onClose;
-}
-
-function AutomationModalProviders({ children }: { children: ReactNode }) {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
-  return (
-    <FactoriesLayoutContext.Provider
-      value={{
-        organizationId: "org",
-        factoryId: "factory",
-        factoryKey: "sp",
-        factory: null,
-        factories: [],
-        openCreateWorkOrder: vi.fn(),
-      }}
-    >
-      <QueryClientProvider client={client}>
-        <ThemeProvider>{children}</ThemeProvider>
-      </QueryClientProvider>
-    </FactoriesLayoutContext.Provider>
-  );
-}
 
 describe("custom automation configuration run history", () => {
   beforeEach(() => {
@@ -259,6 +146,34 @@ describe("custom automation configuration run history", () => {
         settings: expect.objectContaining({ startMode: "START_MODE_AUTOMATIC", runsOnTask: true }),
       }),
     );
+  });
+
+  it("locks an open editor and deletion confirmation after sync is enabled while keeping runs available", async () => {
+    const onClose = vi.fn();
+    const modal = (managed: boolean) => (
+      <MemoryRouter>
+        <AutomationModalProviders managed={managed}>
+          <CustomAutomationSetupModal automationId="custom-1" onClose={onClose} />
+        </AutomationModalProviders>
+      </MemoryRouter>
+    );
+    const view = render(modal(false));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    view.rerender(modal(true));
+    expect(screen.getByLabelText("Automation name")).toBeDisabled();
+    const confirmDelete = screen.getByRole("button", { name: "Delete" });
+    expect(confirmDelete).toBeDisabled();
+    await user.click(confirmDelete);
+    expect(hooks.delete).not.toHaveBeenCalled();
+    expect(hooks.update).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    expect(screen.getByText("SP-123")).toBeVisible();
+
+    view.rerender(modal(false));
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+    expect(screen.getByLabelText("Automation name")).toBeEnabled();
   });
 
   it("keeps deletion confirmation with configuration and closes after deletion", async () => {

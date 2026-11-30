@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { organizationsDescribeIntegration } from "@/api-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { factoryVCSProvider } from "@/pages/home/factories";
@@ -40,6 +41,7 @@ export function useAddColumnAutomation(args: {
   vcsProvider?: string;
   automationsFor: (key: ColumnKey) => ColumnAutomation[];
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [column, setColumn] = useState<ColumnKey | null>(null);
   const [columnTitle, setColumnTitle] = useState("");
   const [naming, setNaming] = useState(false);
@@ -64,6 +66,7 @@ export function useAddColumnAutomation(args: {
   };
 
   const openPicker = (key: ColumnKey, title = "") => {
+    if (isManaged) return;
     const nextCatalog = catalogForColumn(key, catalogOptions);
     const nextTaken = takenCatalogIds(args.automationsFor(key), nextCatalog);
     const setupColumn = customAutomationSetupColumn(key);
@@ -78,7 +81,7 @@ export function useAddColumnAutomation(args: {
   };
 
   const onSelect = async (entry: ColumnAutomationCatalogEntry) => {
-    if (!column || pickerCatalog.unavailableReasons[entry.id] || takenIds.includes(entry.id)) {
+    if (isManaged || !column || pickerCatalog.unavailableReasons[entry.id] || takenIds.includes(entry.id)) {
       return;
     }
     if (needsFocusedAutomationSetup(entry, column)) {
@@ -94,9 +97,9 @@ export function useAddColumnAutomation(args: {
       });
       return;
     }
-    if (entry.kind === "visual-evidence" || entry.kind === "review-request") {
-      const template = githubVerifyTemplate(entry.kind, args.vcsProvider, allowReviewRequest);
-      if (template) await installBundledCanvas(args, installFactory, queryClient, closePicker, template);
+    const template = githubVerifyTemplate(entry.kind, args.vcsProvider, allowReviewRequest);
+    if (template) {
+      await installBundledCanvas(args, installFactory, queryClient, closePicker, template);
       return;
     }
     if (entry.kind === "risk-score") {
@@ -114,7 +117,7 @@ export function useAddColumnAutomation(args: {
   };
 
   const createNamed = async (name: string) => {
-    if (!column) {
+    if (isManaged || !column) {
       return;
     }
     await createCustomAutomation({
@@ -130,8 +133,8 @@ export function useAddColumnAutomation(args: {
   return {
     pickerColumn: column,
     pickerTitle: columnTitle ? `Add an automation for ${columnTitle}` : undefined,
-    pickerOpen: column !== null && !naming,
-    naming,
+    pickerOpen: !isManaged && column !== null && !naming,
+    naming: !isManaged && naming,
     openPicker,
     closePicker,
     catalog: catalog.filter((entry) => column !== "backlog" || entry.kind !== "intake"),
@@ -180,10 +183,11 @@ function needsFocusedAutomationSetup(entry: ColumnAutomationCatalogEntry, column
 }
 
 function githubVerifyTemplate(
-  kind: "visual-evidence" | "review-request",
+  kind: ColumnAutomationCatalogEntry["kind"],
   vcsProvider: string | undefined,
   allowReviewRequest: boolean,
 ) {
+  if (kind !== "visual-evidence" && kind !== "review-request") return undefined;
   if (kind === "review-request" && !allowReviewRequest) return undefined;
   if (factoryVCSProvider(vcsProvider) !== "github") {
     if (kind === "visual-evidence") showErrorToast("Visual evidence is available for GitHub only.");

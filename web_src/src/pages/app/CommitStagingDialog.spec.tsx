@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { CommitStagingDialog } from "./CommitStagingDialog";
@@ -69,5 +69,21 @@ describe("CommitStagingDialog", () => {
     await user.keyboard("{Enter}");
 
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("blocks an open commit dialog after editing is locked and keeps Cancel available", async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn();
+    const onOpenChange = vi.fn();
+    const view = render(<CommitStagingDialog open onCommit={onCommit} onOpenChange={onOpenChange} />);
+    const input = screen.getByLabelText("Commit message");
+    await user.type(input, "Update triggers");
+    view.rerender(<CommitStagingDialog open disabled onCommit={onCommit} onOpenChange={onOpenChange} />);
+    expect(input).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCommit).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

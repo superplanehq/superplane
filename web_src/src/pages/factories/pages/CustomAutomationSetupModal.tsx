@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -62,10 +64,11 @@ function LegacyAutomationModal({
     expectedLiveVersionId,
     columnKey,
   });
+  const { isManaged } = useFactoryConfigurationPolicy();
   const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
   const deleting = deleteAutomation.isPending;
   const handleDelete = async () => {
-    if (!automationId) {
+    if (isManaged || !automationId) {
       return;
     }
     try {
@@ -169,6 +172,7 @@ function AutomationSourceDraftModal({
   onClose: () => void;
 }) {
   const { organizationId, factoryId } = useFactoriesLayout();
+  const { isManaged } = useFactoryConfigurationPolicy();
   const draft = useCustomAutomationSourceDraft(initial, stage);
   const save = useSaveCustomAutomationSource(organizationId, factoryId, automationId);
   const remove = useDeleteCustomAutomationSource(organizationId, factoryId, automationId);
@@ -186,11 +190,11 @@ function AutomationSourceDraftModal({
   useProtectCustomAutomationDraft(draft.dirty);
 
   const handleSave = () => {
-    if (busy) return;
+    if (isManaged || busy) return;
     save.mutate({ stage, yaml: draft.source }, { onSuccess: onClose });
   };
   const handleDelete = () => {
-    if (busy) return;
+    if (isManaged || busy) return;
     remove.mutate(undefined, {
       onSuccess: () => {
         showSuccessToast("Automation deleted.");
@@ -260,6 +264,7 @@ function AutomationDialog({
   children: ReactNode;
 }) {
   const { organizationId, factoryId } = useFactoriesLayout();
+  const { isManaged } = useFactoryConfigurationPolicy();
   const editing = Boolean(automationId);
   const { tab, setTab, selectedRunId, setSelectedRunId } = useAutomationRunNavigation(editing);
   return (
@@ -304,7 +309,10 @@ function AutomationDialog({
             hidden={tab !== "automation"}
             className="min-h-0 flex flex-col data-[state=inactive]:hidden"
           >
-            {children}
+            <FactoryConfigurationNotice />
+            <fieldset disabled={isManaged} className="contents">
+              {children}
+            </fieldset>
           </TabsContent>
           {automationId ? (
             <TabsContent value="runs" className="min-h-0 flex flex-col data-[state=inactive]:hidden">

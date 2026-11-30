@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { Button } from "@/components/ui/button";
 import {
   useCreateFactoryPRFeedbackHandler,
@@ -180,6 +181,7 @@ function PRFeedbackSettingsLoaded({
   settings: PRFeedbackDraftSettings;
   onClose: () => void;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [saveError, setSaveError] = useState<string | undefined>();
   const automation = useIntakeAutomationCanvas(organizationId, canvasId);
   const isDiscussionHandler = settings.source === "discussion";
@@ -204,6 +206,7 @@ function PRFeedbackSettingsLoaded({
       deletePending={deleteHandler.isPending}
       saveError={saveError}
       onSave={async (next) => {
+        if (isManaged) return;
         setSaveError(undefined);
         try {
           await updateHandler.mutateAsync({
@@ -218,7 +221,7 @@ function PRFeedbackSettingsLoaded({
         }
       }}
       onDelete={
-        canUpdate
+        canUpdate && !isManaged
           ? async () => {
               try {
                 await deleteHandler.mutateAsync(handlerId);
