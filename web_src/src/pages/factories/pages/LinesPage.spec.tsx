@@ -829,6 +829,37 @@ describe("LinesPage board", () => {
   });
 });
 
+const customStageFactory = (name = "QA"): FactoriesFactory => ({
+  ...REFUND_FACTORY,
+  lines: (REFUND_FACTORY.lines ?? []).map((line) =>
+    line.id === REFUND_LINE_PLAN_ID
+      ? {
+          ...line,
+          columnColors: { "custom-qa": "blue" },
+          stages: [
+            { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+            { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
+            { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
+            { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+            { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+          ],
+        }
+      : line,
+  ),
+});
+const renameCustomStage = (name: string, titleId = "lines-column-title-custom-qa") => {
+  fireEvent.click(screen.getByTestId(titleId));
+  const input = screen.getByTestId(`${titleId}-input`);
+  fireEvent.change(input, { target: { value: name } });
+  fireEvent.keyDown(input, { key: "Enter" });
+};
+
+const editStages = async () => {
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("lines-board-view-menu"));
+  await user.click(screen.getByRole("menuitem", { name: "Edit stages" }));
+};
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
@@ -897,76 +928,57 @@ describe("LinesPage board stages", () => {
     expect(screen.getByTestId("lines-custom-stage-custom-docs")).not.toHaveTextContent("Docs stage passed");
   });
 
-  const customStageFactory = (name = "QA"): FactoriesFactory => ({
-    ...REFUND_FACTORY,
-    lines: (REFUND_FACTORY.lines ?? []).map((line) =>
-      line.id === REFUND_LINE_PLAN_ID
-        ? {
-            ...line,
-            columnColors: { "custom-qa": "blue" },
-            stages: [
-              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
-              { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
-              { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
-              { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
-              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
-            ],
-          }
-        : line,
-    ),
-  });
-  const renameCustomStage = (name: string, titleId = "lines-column-title-custom-qa") => {
-    fireEvent.click(screen.getByTestId(titleId));
-    const input = screen.getByTestId(`${titleId}-input`);
-    fireEvent.change(input, { target: { value: name } });
-    fireEvent.keyDown(input, { key: "Enter" });
-  };
-  it("keeps saved manual custom-stage work runnable after the automation becomes automatic", async () => {
-    const automation = {
-      id: "app-qa",
-      name: "Check QA",
-      columnKey: "custom-qa",
-      templateId: "custom-verification",
-    };
-    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
-      data: {
-        customAutomation: {
-          automation,
-          settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+  it.each([false, true])(
+    "keeps saved manual custom-stage work runnable after the automation becomes automatic (GitHub sync: %s)",
+    async (managed) => {
+      const automation = {
+        id: "app-qa",
+        name: "Check QA",
+        columnKey: "custom-qa",
+        templateId: "custom-verification",
+      };
+      const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+        data: {
+          customAutomation: {
+            automation,
+            settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+          },
         },
-      },
-      request: new Request("http://localhost/automation"),
-      response: new Response(),
-    });
-    const order: FactoriesWorkOrder = {
-      id: "wo-manual-qa",
-      number: "123",
-      title: "Review QA",
-      state: "STATE_OPEN",
-      lineDispatches: [
-        {
-          id: "dispatch-manual-qa",
-          line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
-          state: "STATE_ACTIVE",
-          currentStageKey: "custom-qa",
-          steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
-        },
-      ],
-    };
-    try {
-      useFactoryAutomations.mockReturnValue({ data: [automation] });
-      useFactoryWorkOrders.mockReturnValue({ data: [order] });
-      useWorkOrder.mockReturnValue({ data: order });
-      renderLinesBoard(undefined, vi.fn(), customStageFactory());
-      expect(await screen.findByRole("button", { name: "Run automation" })).toBeEnabled();
+        request: new Request("http://localhost/automation"),
+        response: new Response(),
+      });
+      const order: FactoriesWorkOrder = {
+        id: "wo-manual-qa",
+        number: "123",
+        title: "Review QA",
+        state: "STATE_OPEN",
+        lineDispatches: [
+          {
+            id: "dispatch-manual-qa",
+            line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
+            state: "STATE_ACTIVE",
+            currentStageKey: "custom-qa",
+            steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
+          },
+        ],
+      };
+      try {
+        useFactoryAutomations.mockReturnValue({ data: [automation] });
+        useFactoryWorkOrders.mockReturnValue({ data: [order] });
+        useWorkOrder.mockReturnValue({ data: order });
+        const factory = customStageFactory();
+        if (managed) factory.configurationSource = { enabled: true, status: "failed" };
+        renderLinesBoard(undefined, vi.fn(), factory);
+        expect(await screen.findByRole("button", { name: "Run automation" })).toBeEnabled();
 
-      await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
-      const popup = await screen.findByTestId("work-order-split-run");
-      expect(await within(popup).findByRole("button", { name: "Run" })).toBeEnabled();
-    } finally {
-      describeAutomation.mockRestore();
-    }
-  });
+        await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
+        const popup = await screen.findByTestId("work-order-split-run");
+        expect(await within(popup).findByRole("button", { name: "Run" })).toBeEnabled();
+      } finally {
+        describeAutomation.mockRestore();
+      }
+    },
+  );
   it.each([false, true])(
     "opens custom-stage automation configuration from a saved board row (YAML: %s)",
     async (yamlEnabled) => {
@@ -1002,11 +1014,6 @@ describe("LinesPage board stages", () => {
       }
     },
   );
-  const editStages = async () => {
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("lines-board-view-menu"));
-    await user.click(screen.getByRole("menuitem", { name: "Edit stages" }));
-  };
 
   it.each(["drag", "keyboard"])("moves a custom card to Verify with %s and discards placement", async (interaction) => {
     useFactoryAutomations.mockReturnValue({ data: [{ id: "app-qa", name: "Check QA", columnKey: "custom-qa" }] });
