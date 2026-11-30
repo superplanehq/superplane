@@ -289,12 +289,14 @@ func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
             draft_pull_requests: false
 `, 1) + `  - id: custom-review
     name: Review changes
+    auto_advance: false
     automations:
       - id: review
         name: Review changes
         uses: automations/review.yaml
   - id: verify
     name: Verify
+    auto_advance: true
     automations:
       - id: confidence
         name: Merge confidence
