@@ -93,6 +93,8 @@ func (c *FactoryResourceCleaner) Run() (deleted int64, complete bool, err error)
 		{"delete factory PR feedback handlers", c.deleteByFactory(&FactoryPRFeedbackHandler{})},
 		// Agent resource secrets cascade with their resource.
 		{"delete factory agent resources", c.deleteByFactory(&FactoryAgentResource{})},
+		// Only run leases carry a factory_id; login leases never do. A run
+		// lease left behind keeps its Codex connection busy, so delete it.
 		{"delete factory codex leases", c.deleteByFactory(&FactoryCodexLease{})},
 	}
 
@@ -133,11 +135,14 @@ func (c *FactoryResourceCleaner) deleteByFactory(model any) func(limit int) (int
 }
 
 // factoryDomainEmpty reports whether every table with a RESTRICT FK to the
-// factory is empty for it, so the factory row can be hard-deleted.
+// factory is empty for it, so the factory row can be hard-deleted. Canvases
+// (workflows) are not checked here: the cleanup worker waits for them first.
 func (c *FactoryResourceCleaner) factoryDomainEmpty() (bool, error) {
 	tables := []any{
+		&FactoryWorkOrderQueueItem{},
 		&FactoryWorkOrderExecution{},
 		&FactoryWorkOrderLineDispatch{},
+		&FactoryWorkOrderCheck{},
 		&FactoryWorkOrderArtifact{},
 		&FactoryWorkOrderComment{},
 		&FactoryPlanningSession{},

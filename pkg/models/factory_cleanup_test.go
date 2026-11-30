@@ -290,7 +290,7 @@ func Test__FactoryResourceCleaner__DeletesPullRequestRunLinksBeforePullRequests(
 	assert.Equal(t, int64(0), linkCount)
 }
 
-func Test__FactoryResourceCleaner__DeletesArtifactsCommentsAndPlanningSessions(t *testing.T) {
+func Test__FactoryResourceCleaner__DeletesArtifactsCommentsPlanningAndAgentRows(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 
@@ -307,9 +307,10 @@ func Test__FactoryResourceCleaner__DeletesArtifactsCommentsAndPlanningSessions(t
 	require.NoError(t, err)
 
 	userID := r.User.String()
-	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
-		Body:   "Looks good",
-		Author: factoryevents.WorkOrderCommentAuthor{Kind: factoryevents.CommentAuthorKindUser, UserID: &userID},
+	comment, err := order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
+		Body:             "Looks good",
+		Author:           factoryevents.WorkOrderCommentAuthor{Kind: factoryevents.CommentAuthorKindUser, UserID: &userID},
+		MentionedUserIDs: []uuid.UUID{r.User},
 	})
 	require.NoError(t, err)
 
@@ -331,6 +332,26 @@ func Test__FactoryResourceCleaner__DeletesArtifactsCommentsAndPlanningSessions(t
 		Text:      "Plan the order",
 	}).Error)
 
+	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "docs", true, models.FactoryAgentResourceConfig{
+		Transport: "http",
+		URL:       "https://mcp.example.com/mcp",
+	})
+	require.NoError(t, err)
+	require.NoError(t, resource.UpsertSecret(db, "token", []byte("ciphertext")))
+
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	lease := models.FactoryCodexLease{
+		ID:           uuid.New(),
+		FactoryID:    &factory.ID,
+		ConnectionID: connection.ID,
+		TaskID:       uuid.New(),
+		Generation:   1,
+		Purpose:      models.CodexLeasePurposeRun,
+		CreatedAt:    time.Now(),
+	}
+	require.NoError(t, db.Create(&lease).Error)
+
 	require.NoError(t, factory.SoftDelete(db))
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -340,13 +361,25 @@ func Test__FactoryResourceCleaner__DeletesArtifactsCommentsAndPlanningSessions(t
 		return nil
 	}))
 
-	var factoryCount int64
-	require.NoError(t, db.Unscoped().Model(&models.Factory{}).Where("id = ?", factory.ID).Count(&factoryCount).Error)
-	assert.Equal(t, int64(0), factoryCount)
+	countRows := func(model any, query string, args ...any) int64 {
+		t.Helper()
+		var count int64
+		require.NoError(t, db.Unscoped().Model(model).Where(query, args...).Count(&count).Error)
+		return count
+	}
+	assert.Zero(t, countRows(&models.Factory{}, "id = ?", factory.ID))
+	assert.Zero(t, countRows(&models.FactoryWorkOrderArtifact{}, "factory_id = ?", factory.ID))
+	assert.Zero(t, countRows(&models.FactoryWorkOrderComment{}, "factory_id = ?", factory.ID))
+	assert.Zero(t, countRows(&models.FactoryWorkOrderCommentMention{}, "comment_id = ?", comment.ID))
+	assert.Zero(t, countRows(&models.FactoryPlanningSessionWorkOrder{}, "session_id = ?", session.ID))
+	assert.Zero(t, countRows(&models.PlanningSessionMessage{}, "session_id = ?", session.ID))
+	assert.Zero(t, countRows(&models.FactoryPlanningSession{}, "factory_id = ?", factory.ID))
+	assert.Zero(t, countRows(&models.FactoryAgentResource{}, "factory_id = ?", factory.ID))
+	assert.Zero(t, countRows(&models.FactoryAgentResourceSecret{}, "resource_id = ?", resource.ID))
+	assert.Zero(t, countRows(&models.FactoryCodexLease{}, "id = ?", lease.ID))
 
-	var sessionCount int64
-	require.NoError(t, db.Model(&models.FactoryPlanningSession{}).Where("factory_id = ?", factory.ID).Count(&sessionCount).Error)
-	assert.Equal(t, int64(0), sessionCount)
+	// The connection belongs to the user, not the factory, so it stays.
+	assert.Equal(t, int64(1), countRows(&models.FactoryCodexConnection{}, "id = ?", connection.ID))
 }
 
 func Test__FactoryResourceCleaner__RespectsLimit(t *testing.T) {
