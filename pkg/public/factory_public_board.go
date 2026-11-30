@@ -209,7 +209,7 @@ func authorizePublicFactoryLine(ctx context.Context, vars map[string]string) (*m
 
 	factory, err := models.FindFactoryByRef(db, org.ID, vars["key"])
 	if err != nil {
-		if errors.Is(err, models.ErrFactoryNotFound) {
+		if errors.Is(err, models.ErrFactoryNotFound) || errors.Is(err, models.ErrFactoryKeyInvalid) {
 			return nil, nil, errPublicBoardNotFound
 		}
 		return nil, nil, err
