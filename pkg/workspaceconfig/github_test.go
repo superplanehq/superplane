@@ -1,0 +1,121 @@
+package workspaceconfig
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	gh "github.com/google/go-github/v84/github"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoadGitHubConfigurationUsesOneHeadAndOnlyReferencedFiles(t *testing.T) {
+	manifest := "apiVersion: v2\nkind: Factory\nname: Example\nstages:\n  - id: backlog\n    name: Backlog\n    automations:\n      - id: one\n        uses: ../shared/job.yml\n      - id: two\n        uses: ../shared/job.yml\n"
+	requests := map[string]int{}
+	client := configurationGitHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests[r.URL.Path]++
+		switch r.URL.Path {
+		case "/repos/acme/config/git/ref/heads/release/config":
+			require.Equal(t, 1, requests[r.URL.Path], "a moving branch is resolved once")
+			writeConfigurationGitHubJSON(t, w, map[string]any{"object": map[string]string{"sha": "checked-commit", "type": "commit"}})
+		case "/repos/acme/config/git/commits/checked-commit":
+			writeConfigurationGitHubJSON(t, w, map[string]any{"sha": "checked-commit", "tree": map[string]string{"sha": "root"}})
+		case "/repos/acme/config/git/trees/root":
+			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": ".superplane", "mode": "040000", "type": "tree", "sha": "manifest-dir"}, {"path": "shared", "mode": "040000", "type": "tree", "sha": "shared-dir"}, {"path": "unrelated.yml", "mode": "100644", "type": "blob", "sha": "unrelated"}}})
+		case "/repos/acme/config/git/trees/manifest-dir":
+			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": "main.yml", "mode": "100644", "type": "blob", "sha": "manifest"}}})
+		case "/repos/acme/config/git/trees/shared-dir":
+			writeConfigurationGitHubJSON(t, w, map[string]any{"tree": []map[string]string{{"path": "job.yml", "mode": "100755", "type": "blob", "sha": "job"}}})
+		case "/repos/acme/config/git/blobs/manifest":
+			writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(manifest))})
+		case "/repos/acme/config/git/blobs/job":
+			writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("name: shared\n"))})
+		default:
+			t.Errorf("unexpected GitHub request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	commit, bundle, err := LoadGitHubConfiguration(t.Context(), client, "acme/config", "release/config", ManifestPath)
+	require.NoError(t, err)
+	require.Equal(t, "checked-commit", commit)
+	require.Equal(t, ManifestPath, bundle.ManifestPath)
+	require.Equal(t, []File{{Path: ManifestPath, Content: manifest}, {Path: "shared/job.yml", Content: "name: shared\n"}}, bundle.Files)
+	require.Equal(t, 1, requests["/repos/acme/config/git/blobs/job"], "shared references are loaded once")
+}
+
+func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name, directoryMode, directoryType, leafMode, leafType, uses string
+		missing, truncated                                           bool
+		content                                                      string
+		line                                                         int32
+	}{
+		{name: "manifest symlink", directoryMode: "040000", directoryType: "tree", leafMode: "120000", leafType: "blob"},
+		{name: "manifest submodule", directoryMode: "040000", directoryType: "tree", leafMode: "160000", leafType: "commit"},
+		{name: "parent symlink", directoryMode: "120000", directoryType: "blob", leafMode: "100644", leafType: "blob"},
+		{name: "parent submodule", directoryMode: "160000", directoryType: "commit", leafMode: "100644", leafType: "blob"},
+		{name: "missing manifest", directoryMode: "040000", directoryType: "tree", missing: true},
+		{name: "truncated tree", truncated: true},
+		{name: "reference traversal", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", uses: "../../outside.yml"},
+		{name: "invalid YAML", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", content: "apiVersion: [\n", line: 1},
+		{name: "unknown field", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", content: "apiVersion: v2\nkind: Factory\nname: Example\nunknown: true\nstages: []\n", line: 4},
+		{name: "missing reference", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", uses: "missing.yml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := configurationGitHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/config/git/ref/heads/main":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"object": map[string]string{"sha": "checked", "type": "commit"}})
+				case "/repos/acme/config/git/commits/checked":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": map[string]string{"sha": "root"}})
+				case "/repos/acme/config/git/trees/root":
+					writeConfigurationGitHubJSON(t, w, map[string]any{"truncated": tc.truncated, "tree": []map[string]string{{"path": ".superplane", "mode": tc.directoryMode, "type": tc.directoryType, "sha": "directory"}}})
+				case "/repos/acme/config/git/trees/directory":
+					entries := []map[string]string{}
+					if !tc.missing {
+						entries = append(entries, map[string]string{"path": "main.yml", "mode": tc.leafMode, "type": tc.leafType, "sha": "manifest"})
+					}
+					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": entries})
+				case "/repos/acme/config/git/blobs/manifest":
+					manifest := "apiVersion: v2\nkind: Factory\nname: Example\nstages:\n- id: backlog\n  name: Backlog\n  automations:\n  - id: job\n    uses: " + tc.uses + "\n"
+					if tc.content != "" {
+						manifest = tc.content
+					}
+					writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(manifest))})
+				default:
+					t.Errorf("unsafe entry reached a blob read: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			commit, bundle, err := LoadGitHubConfiguration(t.Context(), client, "acme/config", "main", ManifestPath)
+			require.Equal(t, "checked", commit)
+			require.Nil(t, bundle)
+			var loadError *LoadError
+			require.ErrorAs(t, err, &loadError)
+			require.NotEmpty(t, loadError.Path)
+			if tc.line != 0 {
+				require.Equal(t, tc.line, loadError.Line)
+			}
+		})
+	}
+}
+
+func configurationGitHubClient(t *testing.T, handler http.HandlerFunc) *gh.Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client := gh.NewClient(server.Client())
+	baseURL, err := url.Parse(server.URL + "/")
+	require.NoError(t, err)
+	client.BaseURL = baseURL
+	return client
+}
+
+func writeConfigurationGitHubJSON(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	require.NoError(t, json.NewEncoder(w).Encode(value))
+}

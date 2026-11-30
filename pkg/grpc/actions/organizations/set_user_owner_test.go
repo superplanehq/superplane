@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -70,5 +71,18 @@ func Test_SetUserOwner(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, code)
 		assert.Equal(t, "API keys cannot be organization owners", msg)
+	})
+
+	t.Run("refuses managed service owners", func(t *testing.T) {
+		actor, err := models.CreateFactoryConfigurationServiceActor(database.DB(ctx), r.Organization.ID, uuid.New())
+		require.NoError(t, err)
+		_, err = SetUserOwner(ctx, orgID, actor.ID.String(), true)
+		require.Error(t, err)
+		code, _, ok := grpcerrors.HandlerStatus(err)
+		assert.True(t, ok)
+		assert.Equal(t, codes.InvalidArgument, code)
+		stored, err := models.FindActiveUserByID(orgID, actor.ID.String())
+		require.NoError(t, err)
+		assert.False(t, stored.IsOwner)
 	})
 }

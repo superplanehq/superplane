@@ -1,0 +1,436 @@
+package public
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/automations"
+	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workers"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/encoding/protojson"
+	"gorm.io/datatypes"
+)
+
+func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T) {
+	resources := support.Setup(t)
+	db := database.DB(t.Context())
+	for _, feature := range []string{features.FeatureFactories, features.FeatureFactoryAsCode} {
+		require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, feature))
+	}
+	enableConfigurationSyncTestModel(t, resources)
+	github := newConfigurationSyncGitHub(t)
+	server, token := automationAPITestServer(t, resources)
+	api := configurationSyncAPI{t: t, server: server, token: token, organization: resources.Organization.ID}
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(resources.Account.ID, models.ProviderGitHub, "42", "writer", "Writer", "")))
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 303, AccountLogin: "acme"}))
+	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "acme/config", DefaultBranch: "main"}}))
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 42, ProviderLogin: "writer"}}))
+	taskConnection, err := models.CreateIntegration(uuid.New(), resources.Organization.ID, models.ProviderGitHub, "task-repositories", map[string]any{})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(taskConnection).Update("state", models.IntegrationStateReady).Error)
+
+	factoryIDs := []string{}
+	manifests := map[string]string{}
+	paths := []string{".superplane/first.yml", ".superplane/second.yml"}
+	for index, name := range []string{"First managed workspace", "Second managed workspace"} {
+		created := api.call(http.MethodPost, "/api/v1/factories", map[string]any{"name": name}, http.StatusOK)
+		var factoryResponse pb.CreateFactoryResponse
+		require.NoError(t, protojson.Unmarshal(created.Body.Bytes(), &factoryResponse))
+		factoryID := factoryResponse.Factory.Id
+		factoryIDs = append(factoryIDs, factoryID)
+		factory, err := models.FindFactory(db, resources.Organization.ID, uuid.MustParse(factoryID))
+		require.NoError(t, err)
+		support.CompleteFactoryOnboarding(t, factory)
+		vcs, agent, repository, harness := taskConnection.ID.String(), "", "demo/example", models.FactoryOnboardingAgentHarnessSuperPlane
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcs, AgentIntegrationID: &agent, AppRepository: &repository, BacklogRepository: &repository, AgentHarness: &harness}))
+		runnerResponse := api.call(http.MethodPost, "/api/v1/factories/"+factoryID+"/automations", map[string]any{"name": "Phase runner"}, http.StatusOK)
+		var runner pb.CreateFactoryAutomationResponse
+		require.NoError(t, protojson.Unmarshal(runnerResponse.Body.Bytes(), &runner))
+		runnerID := uuid.MustParse(runner.Automation.Id)
+		materializedResponse := api.call(http.MethodPost, "/api/v1/factories/"+factoryID+"/app-templates/line-implementation:materialize", map[string]any{
+			"app_id": runnerID.String(), "install_params": map[string]string{"appRepository": repository, "defaultBranch": "main"},
+			"integrations": []map[string]string{{"type": models.ProviderGitHub, "id": taskConnection.ID.String(), "name": taskConnection.InstallationName}},
+		}, http.StatusOK)
+		var materialized pb.MaterializeFactoryAppTemplateResponse
+		require.NoError(t, protojson.Unmarshal(materializedResponse.Body.Bytes(), &materialized))
+		api.call(http.MethodPut, "/api/v1/canvases/"+runnerID.String()+"/staging", map[string]any{"operations": []map[string]string{
+			{"path": "canvas.yaml", "content": base64.StdEncoding.EncodeToString([]byte(materialized.CanvasYaml))},
+			{"path": "console.yaml", "content": base64.StdEncoding.EncodeToString([]byte(materialized.ConsoleYaml))},
+		}}, http.StatusOK)
+		api.call(http.MethodPost, "/api/v1/canvases/"+runnerID.String()+"/staging/commit", map[string]any{"commit_message": "Install phase runner"}, http.StatusOK)
+		version, err := models.FindLiveCanvasVersionInTransaction(db, runnerID)
+		require.NoError(t, err)
+		entrypoint := ""
+		for _, node := range version.Nodes {
+			if node.ComponentName() == "onRun" {
+				entrypoint = node.ID
+			}
+		}
+		require.NotEmpty(t, entrypoint)
+		lineResponse := api.call(http.MethodPost, "/api/v1/factories/"+factoryID+"/lines", map[string]any{
+			"name": "Delivery", "steps": []map[string]any{{"type": models.FactoryLineStepTypeRunApp, "app": map[string]string{"app": runnerID.String(), "entrypoint": entrypoint}}},
+		}, http.StatusOK)
+		var line pb.CreateFactoryLineResponse
+		require.NoError(t, protojson.Unmarshal(lineResponse.Body.Bytes(), &line))
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{ProvisionedLineID: &line.Line.Id, ProvisionedAppID: &runner.Automation.Id}))
+		exported := api.call(http.MethodGet, "/api/v1/factories/"+factoryID+"/configuration", nil, http.StatusOK)
+		var configuration pb.ExportFactoryConfigurationResponse
+		require.NoError(t, protojson.Unmarshal(exported.Body.Bytes(), &configuration))
+		require.Len(t, configuration.Bundle.Files, 1)
+		for _, file := range configuration.Bundle.Files {
+			if file.Path == configuration.Bundle.ManifestPath {
+				manifests[paths[index]] = file.Content
+				continue
+			}
+			if existing, ok := manifests[file.Path]; ok {
+				require.Equal(t, existing, file.Content)
+			}
+			manifests[file.Path] = file.Content
+		}
+		configured := api.call(http.MethodPut, "/api/v1/factories/"+factoryID+"/configuration/source", map[string]any{"repository_id": 404, "branch": "main", "manifest_path": paths[index]}, http.StatusOK)
+		var configuredResponse pb.ConfigureFactoryConfigurationSourceResponse
+		require.NoError(t, protojson.Unmarshal(configured.Body.Bytes(), &configuredResponse))
+		require.Equal(t, "pending", configuredResponse.Source.Status)
+		require.NotEqual(t, taskConnection.ID.String(), configuredResponse.Source.Source.IntegrationId)
+	}
+	github.publish("initial", manifests)
+	workerContext, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		workers.NewFactoryConfigurationSyncWorker(factoryactions.IntakeDependencies{Registry: resources.Registry, Encryptor: resources.Encryptor, AuthService: resources.AuthService, WebhookBaseURL: "http://localhost"}).Start(workerContext)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("configuration worker did not stop")
+		}
+	})
+	api.waitFor(factoryIDs, "initial", "successful")
+	for _, factoryID := range factoryIDs {
+		require.Empty(t, api.source(factoryID).LatestAttempt.Changes, "matching exports are successful no-ops")
+	}
+
+	sharedPath := ".superplane/shared/check.yml"
+	shared := "apiVersion: v2\nkind: Automation\nname: Shared check\ntriggers:\n  - uses: manual\nsteps:\n  - name: Marker\n    bash: echo first\n"
+	for _, path := range paths {
+		changed := strings.Replace(manifests[path], "automations: []", "automations:\n      - id: shared-check\n        uses: shared/check.yml", 1)
+		require.NotEqual(t, manifests[path], changed)
+		manifests[path] = changed
+	}
+	manifests[sharedPath] = shared
+	github.publish("added", manifests)
+	api.push("added", paths)
+	api.waitFor(factoryIDs, "added", "successful")
+	first := api.automation(factoryIDs[0])
+	second := api.automation(factoryIDs[1])
+	require.NotEqual(t, first.ID, second.ID, "the same public ID creates an independent automation in each workspace")
+	firstRecord, err := models.FindAutomationSource(db, resources.Organization.ID, first.ID)
+	require.NoError(t, err)
+	secondRecord, err := models.FindAutomationSource(db, resources.Organization.ID, second.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, firstRecord.ArtifactID, secondRecord.ArtifactID, "each workspace owns a separate canvas")
+	require.Equal(t, uuid.MustParse(factoryIDs[0]), first.FactoryID)
+	require.Equal(t, uuid.MustParse(factoryIDs[1]), second.FactoryID)
+	require.Contains(t, first.YAML, "echo first")
+	require.Contains(t, second.YAML, "echo first")
+
+	manifests[sharedPath] = strings.Replace(shared, "echo first", "echo second", 1)
+	github.publish("shared-update", manifests)
+	api.push("shared-update", []string{sharedPath})
+	api.waitFor(factoryIDs, "shared-update", "successful")
+	updated := []automations.Automation{api.automation(factoryIDs[0]), api.automation(factoryIDs[1])}
+	for index, previous := range []automations.Automation{first, second} {
+		require.Equal(t, previous.ID, updated[index].ID)
+		require.Equal(t, previous.Revision+1, updated[index].Revision)
+		require.Contains(t, updated[index].YAML, "echo second")
+	}
+
+	manifests[sharedPath] = "apiVersion: [\n"
+	github.publish("invalid", manifests)
+	api.push("invalid", []string{sharedPath})
+	api.waitFor(factoryIDs, "invalid", "failed")
+	for index, factoryID := range factoryIDs {
+		source := api.source(factoryID)
+		require.True(t, source.Enabled)
+		require.Equal(t, "shared-update", source.SuccessfulCommit)
+		require.Empty(t, source.LatestAttempt.Changes)
+		require.NotEmpty(t, source.Diagnostics)
+		require.Equal(t, sharedPath, source.Diagnostics[0].Path)
+		require.Positive(t, source.Diagnostics[0].Line)
+		current := api.automation(factoryID)
+		require.Equal(t, updated[index].Revision, current.Revision)
+		require.Equal(t, updated[index].YAML, current.YAML)
+		api.call(http.MethodPut, "/api/v2/automations/"+current.ID.String(), map[string]any{"yaml": strings.Replace(current.YAML, "echo second", "echo manual", 1)}, http.StatusBadRequest)
+	}
+
+	manifests[sharedPath] = strings.Replace(shared, "echo first", "echo recovered", 1)
+	github.publish("recovered", manifests)
+	api.push("recovered", []string{sharedPath})
+	api.waitFor(factoryIDs, "recovered", "successful")
+	for index, factoryID := range factoryIDs {
+		recovered := api.automation(factoryID)
+		require.Equal(t, updated[index].ID, recovered.ID)
+		require.Equal(t, updated[index].Revision+1, recovered.Revision)
+		require.Contains(t, recovered.YAML, "echo recovered")
+		source := api.source(factoryID)
+		require.Empty(t, source.Diagnostics)
+		require.Equal(t, "recovered", source.SuccessfulCommit)
+		require.NotEmpty(t, source.LatestAttempt.Changes)
+	}
+
+	// A revoked installation can remain in the cached catalog until its webhook arrives.
+	github.setTokenStatus(http.StatusForbidden)
+	api.push("recovered", []string{sharedPath})
+	api.waitFor(factoryIDs, "", "failed")
+	for _, factoryID := range factoryIDs {
+		source, err := models.FindFactoryConfigurationSource(db, resources.Organization.ID, uuid.MustParse(factoryID))
+		require.NoError(t, err)
+		require.True(t, source.Enabled)
+		require.False(t, source.Queued, "unavailable source access waits for a new push or manual retry")
+		require.Nil(t, source.RunAt)
+		require.Equal(t, "recovered", source.SuccessfulCommit)
+	}
+	github.setTokenStatus(http.StatusCreated)
+	api.push("recovered", []string{sharedPath})
+	api.waitFor(factoryIDs, "recovered", "successful")
+	for index, factoryID := range factoryIDs {
+		current := api.automation(factoryID)
+		require.Equal(t, updated[index].Revision+1, current.Revision)
+		require.Empty(t, api.source(factoryID).LatestAttempt.Changes)
+	}
+}
+
+type configurationSyncAPI struct {
+	t            *testing.T
+	server       *Server
+	token        string
+	organization uuid.UUID
+}
+
+func (a configurationSyncAPI) request(method, path string, input any) *httptest.ResponseRecorder {
+	a.t.Helper()
+	var body []byte
+	if input != nil {
+		var err error
+		body, err = json.Marshal(input)
+		require.NoError(a.t, err)
+	}
+	return execRequest(a.server, requestParams{method: method, path: path, body: body, contentType: "application/json", authCookie: a.token, headers: map[string]string{"X-Organization-Id": a.organization.String()}})
+}
+
+func (a configurationSyncAPI) call(method, path string, input any, status int) *httptest.ResponseRecorder {
+	a.t.Helper()
+	response := a.request(method, path, input)
+	require.Equal(a.t, status, response.Code, response.Body.String())
+	return response
+}
+
+func (a configurationSyncAPI) source(factoryID string) *pb.FactoryConfigurationSource {
+	a.t.Helper()
+	response := a.call(http.MethodGet, "/api/v1/factories/"+factoryID+"/configuration/source", nil, http.StatusOK)
+	var described pb.DescribeFactoryConfigurationSourceResponse
+	require.NoError(a.t, protojson.Unmarshal(response.Body.Bytes(), &described))
+	return described.Source
+}
+
+func (a configurationSyncAPI) waitFor(factoryIDs []string, commit, status string) {
+	a.t.Helper()
+	require.EventuallyWithT(a.t, func(c *assert.CollectT) {
+		for _, factoryID := range factoryIDs {
+			response := a.request(http.MethodGet, "/api/v1/factories/"+factoryID+"/configuration/source", nil)
+			if !assert.Equal(c, http.StatusOK, response.Code, response.Body.String()) {
+				continue
+			}
+			var described pb.DescribeFactoryConfigurationSourceResponse
+			if !assert.NoError(c, protojson.Unmarshal(response.Body.Bytes(), &described)) {
+				continue
+			}
+			assert.Equal(c, status, described.Source.Status, factoryID)
+			assert.Equal(c, commit, described.Source.AttemptedCommit, factoryID)
+		}
+	}, 15*time.Second, 20*time.Millisecond)
+}
+
+func (a configurationSyncAPI) automation(factoryID string) automations.Automation {
+	a.t.Helper()
+	response := a.call(http.MethodGet, "/api/v2/automations?factory_id="+factoryID, nil, http.StatusOK)
+	var listed struct {
+		Automations []automations.Summary `json:"automations"`
+	}
+	require.NoError(a.t, json.Unmarshal(response.Body.Bytes(), &listed))
+	var sharedID uuid.UUID
+	for _, automation := range listed.Automations {
+		if automation.Name == "Shared check" {
+			sharedID = automation.ID
+		}
+	}
+	require.NotEqual(a.t, uuid.Nil, sharedID)
+	response = a.call(http.MethodGet, "/api/v2/automations/"+sharedID.String(), nil, http.StatusOK)
+	var automation automations.Automation
+	require.NoError(a.t, json.Unmarshal(response.Body.Bytes(), &automation))
+	return automation
+}
+
+func (a configurationSyncAPI) push(commit string, modified []string) {
+	a.t.Helper()
+	payload, err := json.Marshal(map[string]any{"installation": map[string]int64{"id": 303}, "repository": map[string]int64{"id": 404}, "ref": "refs/heads/main", "after": commit, "commits": []map[string]any{{"modified": modified}}})
+	require.NoError(a.t, err)
+	mac := hmac.New(sha256.New, []byte("sync-webhook-secret"))
+	_, _ = mac.Write(payload)
+	response := execRequest(a.server, requestParams{method: http.MethodPost, path: "/github/app/webhook", body: payload, contentType: "application/json", headers: map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}})
+	require.Equal(a.t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func enableConfigurationSyncTestModel(t *testing.T, resources *support.ResourceRegistry) {
+	t.Helper()
+	db := database.DB(t.Context())
+	support.AssignOpenSystemTrial(t, resources.Organization.ID)
+	provider, model := models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"
+	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-management-key"), AllowedModels: datatypes.JSONSlice[string]{model}})
+	require.NoError(t, err)
+	previous, err := models.GetInstallationLLMSettings(db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, database.DB(context.Background()).Model(previous).Updates(map[string]any{"default_hosted_provider": previous.DefaultHostedProvider, "default_hosted_model": previous.DefaultHostedModel}).Error)
+	})
+	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{DefaultHostedProvider: &provider, DefaultHostedModel: &model})
+	require.NoError(t, err)
+}
+
+type configurationSyncGitHub struct {
+	t           *testing.T
+	mu          sync.RWMutex
+	head        string
+	tokenStatus int
+	responses   map[string]any
+}
+
+func newConfigurationSyncGitHub(t *testing.T) *configurationSyncGitHub {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	t.Setenv(config.EnvGitHubAppID, "1234")
+	t.Setenv(config.EnvGitHubAppSlug, "configuration-sync-test")
+	t.Setenv(config.EnvGitHubAppPrivateKey, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
+	t.Setenv(config.EnvGitHubAppWebhookSecret, "sync-webhook-secret")
+	fixture := &configurationSyncGitHub{t: t, tokenStatus: http.StatusCreated, responses: map[string]any{}}
+	server := httptest.NewServer(http.HandlerFunc(fixture.serve))
+	t.Cleanup(server.Close)
+	destination, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	previous := http.DefaultTransport
+	http.DefaultTransport = configurationSyncTransport{destination: destination, base: previous}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	return fixture
+}
+
+func (f *configurationSyncGitHub) publish(commit string, files map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	const api = "/repos/acme/config/git/"
+	f.responses[api+"commits/"+commit] = map[string]any{"sha": commit, "tree": map[string]string{"sha": "root-" + commit}}
+	f.responses[api+"trees/root-"+commit] = map[string]any{"tree": []map[string]string{{"path": ".superplane", "mode": "040000", "type": "tree", "sha": "config-" + commit}}}
+	configEntries := []map[string]string{{"path": "automations", "mode": "040000", "type": "tree", "sha": "automations-" + commit}, {"path": "shared", "mode": "040000", "type": "tree", "sha": "shared-" + commit}, {"path": "unrelated.yml", "mode": "100644", "type": "blob", "sha": "unrelated-" + commit}}
+	for _, name := range []string{"first", "second"} {
+		configEntries = append(configEntries, map[string]string{"path": name + ".yml", "mode": "100644", "type": "blob", "sha": name + "-" + commit})
+		f.responses[api+"blobs/"+name+"-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/"+name+".yml"]))}
+	}
+	f.responses[api+"trees/automations-"+commit] = map[string]any{"tree": []map[string]string{{"path": "phase-runner.yaml", "mode": "100644", "type": "blob", "sha": "runner-" + commit}}}
+	f.responses[api+"blobs/runner-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/automations/phase-runner.yaml"]))}
+	f.responses[api+"trees/config-"+commit] = map[string]any{"tree": configEntries}
+	f.responses[api+"trees/shared-"+commit] = map[string]any{"tree": []map[string]string{{"path": "check.yml", "mode": "100644", "type": "blob", "sha": "check-" + commit}}}
+	f.responses[api+"blobs/check-"+commit] = map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(files[".superplane/shared/check.yml"]))}
+	f.head = commit
+}
+
+func (f *configurationSyncGitHub) setTokenStatus(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokenStatus = status
+}
+
+func (f *configurationSyncGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/app/installations/303/access_tokens" {
+		f.mu.RLock()
+		tokenStatus := f.tokenStatus
+		f.mu.RUnlock()
+		if tokenStatus != http.StatusCreated {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tokenStatus)
+			writeConfigurationSyncJSON(f.t, w, map[string]string{"message": "installation access is unavailable"})
+			return
+		}
+		var requested struct {
+			RepositoryIDs []int64 `json:"repository_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&requested); !assert.NoError(f.t, err) {
+			http.Error(w, "invalid token request", http.StatusBadRequest)
+			return
+		}
+		assert.Equal(f.t, []int64{404}, requested.RepositoryIDs, "source tokens stay restricted to the configured repository")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		writeConfigurationSyncJSON(f.t, w, map[string]any{"token": "configuration-source-token", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+		return
+	}
+	f.mu.RLock()
+	value, exists := f.responses[r.URL.Path]
+	if r.URL.Path == "/repos/acme/config/git/ref/heads/main" {
+		value, exists = map[string]any{"ref": "refs/heads/main", "object": map[string]string{"type": "commit", "sha": f.head}}, true
+	}
+	f.mu.RUnlock()
+	if !exists {
+		f.t.Errorf("unexpected GitHub request; unrelated manifests must not be read: %s", r.URL.Path)
+		http.NotFound(w, r)
+		return
+	}
+	writeConfigurationSyncJSON(f.t, w, value)
+}
+
+func writeConfigurationSyncJSON(t *testing.T, w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	assert.NoError(t, json.NewEncoder(w).Encode(value))
+}
+
+type configurationSyncTransport struct {
+	destination *url.URL
+	base        http.RoundTripper
+}
+
+func (t configurationSyncTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Host != "api.github.com" {
+		return nil, fmt.Errorf("unexpected outbound host %s", request.URL.Host)
+	}
+	forwarded := request.Clone(request.Context())
+	forwarded.URL.Scheme = t.destination.Scheme
+	forwarded.URL.Host = t.destination.Host
+	return t.base.RoundTrip(forwarded)
+}

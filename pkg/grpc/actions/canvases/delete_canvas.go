@@ -8,6 +8,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
@@ -15,9 +16,15 @@ func DeleteCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas) (*pb.
 	// Perform soft delete on the canvas with name suffix
 	// The cleanup worker will handle the actual deletion of nodes and related data
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockCanvasWorkspaceForManualConfiguration(tx, canvas); err != nil {
+			return err
+		}
 		return DeleteCanvasInTransaction(tx, canvas)
 	})
 	if err != nil {
+		if grpcerrors.Code(err) != codes.Unknown {
+			return nil, err
+		}
 		log.Errorf("failed to delete canvas %s: %v", canvas.ID.String(), err)
 		return nil, grpcerrors.Internal(err, "failed to delete canvas")
 	}

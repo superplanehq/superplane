@@ -28,6 +28,22 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc DescribeFactoryConfigurationSource(DescribeFactoryConfigurationSourceRequest) returns (DescribeFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source" };
+  }
+
+  rpc ConfigureFactoryConfigurationSource(ConfigureFactoryConfigurationSourceRequest) returns (ConfigureFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { put: "/api/v1/factories/{factory_id}/configuration/source" body: "*" };
+  }
+
+  rpc DisableFactoryConfigurationSource(DisableFactoryConfigurationSourceRequest) returns (DisableFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { post: "/api/v1/factories/{factory_id}/configuration/source:disable" body: "*" };
+  }
+
+  rpc SyncFactoryConfigurationNow(SyncFactoryConfigurationNowRequest) returns (SyncFactoryConfigurationNowResponse) {
+    option (google.api.http) = { post: "/api/v1/factories/{factory_id}/configuration/source:sync" body: "*" };
+  }
+
   rpc ExportFactoryConfiguration(ExportFactoryConfigurationRequest) returns (ExportFactoryConfigurationResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/configuration"
@@ -1390,6 +1406,7 @@ message Factory {
   // Stable id in workspace URLs. Does not change when the workspace key changes.
   string url_id = 13;
   FactoryVCSCapabilities vcs_capabilities = 14;
+  FactoryConfigurationSource configuration_source = 15;
 }
 
 // Workspace Backlog Planning: chat refine plus optional Clarity and Confidence.
@@ -3898,6 +3915,9 @@ message FactoryConfigurationDiagnostic {
   string path = 1;
   string field = 2;
   string message = 3;
+  // One-based locations. Zero means the location is unavailable.
+  int32 line = 4;
+  int32 column = 5;
 }
 
 message ExportFactoryConfigurationRequest {
@@ -3936,3 +3956,67 @@ message ApplyFactoryConfigurationResponse {
   repeated FactoryConfigurationChange changes = 2;
   string coverage = 3;
 }
+
+// Source identity captured independently for each attempt.
+message FactoryConfigurationSourceSnapshot {
+  string line_id = 1;
+  string integration_id = 2;
+  int64 installation_id = 3;
+  int64 repository_id = 4;
+  string repository = 5;
+  string branch = 6;
+  string manifest_path = 7;
+  string configured_by_user_id = 8;
+}
+
+message FactoryConfigurationSyncAttempt {
+  string id = 1;
+  int64 generation = 2;
+  FactoryConfigurationSourceSnapshot source = 3;
+  string trigger = 4;
+  string initiating_user_id = 5;
+  string commit = 6;
+  string outcome = 7;
+  repeated FactoryConfigurationDiagnostic diagnostics = 8;
+  repeated FactoryConfigurationChange changes = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp finished_at = 11;
+}
+
+message FactoryConfigurationSource {
+  bool enabled = 1;
+  // disabled, pending, syncing, successful, or failed.
+  string status = 2;
+  int64 generation = 3;
+  FactoryConfigurationSourceSnapshot source = 4;
+  string service_actor_id = 5;
+  string latest_attempt_id = 6;
+  google.protobuf.Timestamp last_attempt_at = 7;
+  string attempted_commit = 8;
+  string successful_commit = 9;
+  google.protobuf.Timestamp successful_at = 10;
+  repeated FactoryConfigurationDiagnostic diagnostics = 11;
+  // Included by source controls. Normal workspace data carries the summary.
+  FactoryConfigurationSyncAttempt latest_attempt = 12;
+  FactoryConfigurationSourceSnapshot successful_source = 13;
+}
+
+message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }
+message DescribeFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message ConfigureFactoryConfigurationSourceRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  // Select from the GitHub repository catalog. Write access is required.
+  int64 repository_id = 3;
+  string branch = 4;
+  // Defaults to .superplane/main.yml.
+  string manifest_path = 5;
+}
+message ConfigureFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message DisableFactoryConfigurationSourceRequest { string factory_id = 1; }
+message DisableFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message SyncFactoryConfigurationNowRequest { string factory_id = 1; }
+message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source = 1; }

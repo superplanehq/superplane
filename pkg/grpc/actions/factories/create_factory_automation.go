@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"gorm.io/gorm"
 )
 
 const factoryAutomationDefaultName = "Custom automation"
@@ -21,10 +22,42 @@ func CreateFactoryAutomation(
 ) (*pb.CreateFactoryAutomationResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create automation.")
+	}
+	if req.GetTemplateId() == models.FactoryAppTemplateBacklogID || req.GetTemplateId() == "line-implementation" {
+		factory, err := findFactory(database.DB(ctx), orgID, req.GetFactoryId())
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Failed to restore automation.")
+		}
+		return restoreFactoryAutomation(ctx, deps, factory, req)
+	}
+	var response *pb.CreateFactoryAutomationResponse
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockFactoryForManualConfiguration(tx, orgID, req.GetFactoryId()); err != nil {
+			return err
+		}
+		var err error
+		response, err = createFactoryAutomation(ctx, deps, organizationID, tx, req)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create automation.")
+	}
+	return response, nil
+}
+
+func createFactoryAutomation(
+	ctx context.Context,
+	deps IntakeDependencies,
+	organizationID string,
+	db *gorm.DB,
+	req *pb.CreateFactoryAutomationRequest,
+) (*pb.CreateFactoryAutomationResponse, error) {
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 
-	db := database.DB(ctx)
 	organization, err := models.FindOrganizationByIDInTransaction(db, orgID.String())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
@@ -55,9 +88,6 @@ func CreateFactoryAutomation(
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 	factoryID := factory.ID
-	if templateID == models.FactoryAppTemplateBacklogID || templateID == "line-implementation" {
-		return restoreFactoryAutomation(ctx, deps, factory, req)
-	}
 	if customStageColumn {
 		lines, listErr := factory.ListLines(db)
 		if listErr != nil {
@@ -108,14 +138,15 @@ func CreateFactoryAutomation(
 		if buildErr != nil {
 			return nil, factoryErrorToStatus(buildErr, "failed to configure scheduled intake")
 		}
-		nodes, edges, err = doc.Parse(deps.Registry, orgID.String())
+		nodes, edges, err = doc.ParseInTransaction(deps.Registry, orgID.String(), db)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to build scheduled intake")
 		}
 		description = doc.Metadata.Description
 	}
-	response, err := canvases.CreateCanvas(
+	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
+		db,
 		deps.Registry,
 		deps.Encryptor,
 		deps.AuthService,
