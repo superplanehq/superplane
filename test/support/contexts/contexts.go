@@ -606,7 +606,7 @@ type IntegrationSecretStorage struct {
 func (s *IntegrationSecretStorage) Get(name string) (string, error) {
 	v, ok := s.parentContext.CurrentSecrets[name]
 	if !ok {
-		return "", fmt.Errorf("secret not found: %s", name)
+		return "", fmt.Errorf("secret %s: %w", name, core.ErrIntegrationSecretNotFound)
 	}
 
 	return string(v.Value), nil
@@ -615,6 +615,17 @@ func (s *IntegrationSecretStorage) Get(name string) (string, error) {
 func (s *IntegrationSecretStorage) Delete(name string) error {
 	delete(s.parentContext.CurrentSecrets, name)
 	return nil
+}
+
+func (s *IntegrationSecretStorage) GetOrCreate(name string, generate func() (string, error)) (string, error) {
+	if _, ok := s.parentContext.CurrentSecrets[name]; ok {
+		return s.Get(name)
+	}
+	value, err := generate()
+	if err != nil {
+		return "", err
+	}
+	return value, s.Create(core.IntegrationSecretDefinition{Name: name, Value: value})
 }
 
 func (s *IntegrationSecretStorage) Create(def core.IntegrationSecretDefinition) error {

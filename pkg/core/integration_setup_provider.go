@@ -179,6 +179,8 @@ type IntegrationSecretStorage interface {
 	Create(def IntegrationSecretDefinition) error
 	CreateMany(defs []IntegrationSecretDefinition) error
 	Update(name string, value string) error
+	// GetOrCreate serializes first-time creation and never replaces a stored value.
+	GetOrCreate(name string, generate func() (string, error)) (string, error)
 }
 
 type IntegrationSecretDefinition struct {

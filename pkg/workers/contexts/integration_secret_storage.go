@@ -2,6 +2,7 @@ package contexts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -21,6 +22,32 @@ type IntegrationSecretStorage struct {
 	integration *models.Integration
 	secrets     []models.IntegrationSecret
 	loaded      bool
+}
+
+func (s *IntegrationSecretStorage) GetOrCreate(name string, generate func() (string, error)) (string, error) {
+	var value string
+	err := s.tx.Transaction(func(tx *gorm.DB) error {
+		if err := s.integration.LockInTransaction(tx); err != nil {
+			return err
+		}
+		// Read a fresh snapshot after the row lock, including concurrent creations.
+		storage := NewIntegrationSecretStorage(tx, s.encryptor, s.integration)
+		if err := storage.loadSecrets(); err != nil {
+			return err
+		}
+		if _, err := storage.findSecret(name); err == nil {
+			value, err = storage.Get(name)
+			return err
+		}
+		var err error
+		value, err = generate()
+		if err != nil {
+			return err
+		}
+		return storage.Create(core.IntegrationSecretDefinition{Name: name, Value: value})
+	})
+	s.loaded = false
+	return value, err
 }
 
 func NewIntegrationSecretStorage(tx *gorm.DB, encryptor crypto.Encryptor, integration *models.Integration) *IntegrationSecretStorage {
@@ -55,7 +82,7 @@ func (s *IntegrationSecretStorage) findSecret(name string) (*models.IntegrationS
 		}
 	}
 
-	return nil, fmt.Errorf("secret %s not found", name)
+	return nil, fmt.Errorf("secret %s not found: %w", name, core.ErrIntegrationSecretNotFound)
 }
 
 func (s *IntegrationSecretStorage) Get(name string) (string, error) {
@@ -122,6 +149,9 @@ func (s *IntegrationSecretStorage) Create(def core.IntegrationSecretDefinition) 
 	_, err = s.Get(def.Name)
 	if err == nil {
 		return fmt.Errorf("secret %s already exists", def.Name)
+	}
+	if !errors.Is(err, core.ErrIntegrationSecretNotFound) {
+		return err
 	}
 
 	encryptedValue, err := s.encryptor.Encrypt(

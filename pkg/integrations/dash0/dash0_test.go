@@ -1,6 +1,7 @@
 package dash0
 
 import (
+	"github.com/google/uuid"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,24 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
+
+func TestDash0SyncCreatesDistinctCallbackSecrets(t *testing.T) {
+	var secrets []string
+	for range 2 {
+		integration := &contexts.IntegrationContext{IntegrationID: uuid.NewString(), Configuration: map[string]any{"apiToken": "dummy-token", "baseURL": "https://dash0.invalid"}, Metadata: Metadata{NotificationChannelID: "dummy-channel"}}
+		httpCtx := &contexts.HTTPContext{Responses: []*http.Response{
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"result":[]}}`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))},
+		}}
+		require.NoError(t, (&Dash0{}).Sync(core.SyncContext{Configuration: integration.Configuration, Integration: integration, HTTP: httpCtx}))
+		secret, err := integration.Secrets().Get("webhookSecret")
+		require.NoError(t, err)
+		require.Len(t, secret, 43)
+		require.NotEqual(t, integration.ID().String(), secret)
+		secrets = append(secrets, secret)
+	}
+	require.NotEqual(t, secrets[0], secrets[1])
+}
 
 func Test__Dash0__Sync(t *testing.T) {
 	d := &Dash0{}
