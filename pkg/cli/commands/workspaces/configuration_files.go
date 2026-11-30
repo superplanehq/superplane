@@ -47,6 +47,7 @@ func configurationManifestReferences(content, manifestPath string) ([]string, er
 			ID          string `yaml:"id"`
 			Name        string `yaml:"name"`
 			Run         string `yaml:"run"`
+			AutoAdvance *bool  `yaml:"auto_advance"`
 			Automations []struct {
 				ID      string `yaml:"id"`
 				Name    string `yaml:"name"`
