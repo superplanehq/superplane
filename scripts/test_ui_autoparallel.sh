@@ -24,7 +24,8 @@ args=(
 if [[ -n "${SHARD_COUNT:-}" ]]; then
   source "${script_dir}/lib/shard_args.sh"
   echo "Running UI unit tests shard ${SHARD_INDEX}/${SHARD_COUNT}"
-  args+=(--parallel --shard="${SHARD_INDEX}/${SHARD_COUNT}")
+  # Match the two-core CI agents instead of oversubscribing their workers.
+  args+=(--parallel=2 --shard="${SHARD_INDEX}/${SHARD_COUNT}")
 else
   args+=(--isolate)
 fi
