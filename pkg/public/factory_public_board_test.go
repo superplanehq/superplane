@@ -22,6 +22,37 @@ import (
 	"gorm.io/datatypes"
 )
 
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, _ := openPublicLine(t, r, true)
+
+	paths := map[string]string{
+		"board":  "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/done/board",
+		"socket": "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/done",
+	}
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			params := requestParams{method: http.MethodGet, path: path}
+			if name == "socket" {
+				params.headers = map[string]string{
+					"Connection":            "Upgrade",
+					"Upgrade":               "websocket",
+					"Sec-WebSocket-Version": "13",
+					"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+					"Origin":                "http://localhost:8000",
+				}
+			}
+			response := execRequest(server, params)
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Empty(t, response.Header().Get("Upgrade"))
+			assert.NotContains(t, response.Body.String(), factory.Name)
+		})
+	}
+}
+
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
