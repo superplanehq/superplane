@@ -17,6 +17,7 @@ interface FactoryLineFormProps {
   initialName?: string;
   initialSteps?: FactoryLineStep[];
   isSaving: boolean;
+  configurationManaged?: boolean;
   submitLabel: string;
   errorMessage: string;
   onCancel?: () => void;
@@ -29,6 +30,7 @@ export function FactoryLineForm({
   initialName = "",
   initialSteps,
   isSaving,
+  configurationManaged = false,
   submitLabel,
   errorMessage,
   onCancel,
@@ -109,6 +111,7 @@ export function FactoryLineForm({
           steps={steps}
           apps={apps}
           appById={appById}
+          configurationManaged={configurationManaged}
           onStepsChange={setSteps}
           onAddStep={() => setSteps((current) => [...current, emptyStep()])}
         />

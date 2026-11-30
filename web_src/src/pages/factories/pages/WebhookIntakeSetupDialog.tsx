@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { Webhook } from "lucide-react";
 import { useState } from "react";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 import { CustomAutomationWebhookFields } from "./CustomAutomationWebhookFields";
 import { IntakeSetupDefaultOwner } from "./IntakeDefaultOwnerField";
@@ -79,6 +80,7 @@ export function WebhookIntakeSetupDialog(props: WebhookIntakeSetupDialogProps) {
             {fieldsStep ? WEBHOOK_INTAKE_SETUP_COPY.fieldsHelper : WEBHOOK_INTAKE_SETUP_COPY.description}
           </DialogDescription>
         </DialogHeader>
+        <FactoryConfigurationNotice />
         <form
           className="min-w-0 space-y-6"
           onSubmit={(event) => {
@@ -86,7 +88,7 @@ export function WebhookIntakeSetupDialog(props: WebhookIntakeSetupDialogProps) {
             submit();
           }}
         >
-          <fieldset disabled={setup.pending} className="min-w-0 space-y-6">
+          <fieldset disabled={setup.isManaged || setup.pending} className="min-w-0 space-y-6">
             {fieldsStep ? (
               <>
                 <WebhookIntakeFieldPathInputs

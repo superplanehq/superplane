@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import type {
   FactoriesFactoryLine,
   FactoriesFactoryLineStep as FactoryLineStep,
@@ -25,6 +27,7 @@ import { cn } from "@/lib/utils";
 export function FactoryLineEditPage({ isCreate = false }: { isCreate?: boolean }) {
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { canAct } = usePermissions();
+  const { isManaged } = useFactoryConfigurationPolicy();
   const lineId = firstFactoryLineId(factory);
 
   const canUpdate = canAct("factories", "update");
@@ -72,18 +75,22 @@ export function FactoryLineEditPage({ isCreate = false }: { isCreate?: boolean }
         Board
       </Link>
 
+      <FactoryConfigurationNotice />
       {isInitialLoading ? (
         <p className="text-[13px] text-muted-foreground">Loading…</p>
       ) : (
-        <LineEditCard
-          isCreate={isCreate}
-          line={line}
-          organizationId={organizationId}
-          factoryApps={factoryApps}
-          isSaving={actions.isSaving}
-          onSave={actions.handleSave}
-          onCancel={actions.navigateToFactory}
-        />
+        <fieldset disabled={isCreate && isManaged} className="contents">
+          <LineEditCard
+            isCreate={isCreate}
+            configurationManaged={isManaged}
+            line={line}
+            organizationId={organizationId}
+            factoryApps={factoryApps}
+            isSaving={actions.isSaving}
+            onSave={actions.handleSave}
+            onCancel={actions.navigateToFactory}
+          />
+        </fieldset>
       )}
     </div>
   );
@@ -96,6 +103,7 @@ function resolvePageTitleBase(isCreate: boolean, lineName: string | undefined) {
 
 interface LineEditCardProps {
   isCreate: boolean;
+  configurationManaged: boolean;
   line: FactoriesFactoryLine | null;
   organizationId: string;
   factoryApps: FactoryAutomation[];
@@ -104,7 +112,16 @@ interface LineEditCardProps {
   onCancel: () => void;
 }
 
-function LineEditCard({ isCreate, line, organizationId, factoryApps, isSaving, onSave, onCancel }: LineEditCardProps) {
+function LineEditCard({
+  isCreate,
+  configurationManaged,
+  line,
+  organizationId,
+  factoryApps,
+  isSaving,
+  onSave,
+  onCancel,
+}: LineEditCardProps) {
   const title = isCreate ? "Configure the line" : (line?.name ?? "Edit line");
 
   return (
@@ -122,6 +139,7 @@ function LineEditCard({ isCreate, line, organizationId, factoryApps, isSaving, o
           apps={factoryApps}
           initialName={line?.name}
           initialSteps={line?.steps}
+          configurationManaged={configurationManaged}
           isSaving={isSaving}
           submitLabel={isCreate ? "Create" : "Save"}
           errorMessage={isCreate ? "Failed to create line" : "Failed to update line"}

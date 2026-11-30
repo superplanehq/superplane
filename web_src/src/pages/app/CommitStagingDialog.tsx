@@ -14,11 +14,12 @@ import { useEffect, useState } from "react";
 type CommitStagingDialogProps = {
   open: boolean;
   pending?: boolean;
+  disabled?: boolean;
   onOpenChange: (open: boolean) => void;
   onCommit: (commitMessage: string) => void | Promise<void>;
 };
 
-export function CommitStagingDialog({ open, pending, onOpenChange, onCommit }: CommitStagingDialogProps) {
+export function CommitStagingDialog({ open, pending, disabled, onOpenChange, onCommit }: CommitStagingDialogProps) {
   const [commitMessage, setCommitMessage] = useState("");
 
   useEffect(() => {
@@ -27,7 +28,7 @@ export function CommitStagingDialog({ open, pending, onOpenChange, onCommit }: C
     }
   }, [open]);
 
-  const canSubmit = !pending && commitMessage.trim().length > 0;
+  const canSubmit = !pending && !disabled && commitMessage.trim().length > 0;
 
   const submit = () => {
     if (!canSubmit) return;
@@ -59,7 +60,7 @@ export function CommitStagingDialog({ open, pending, onOpenChange, onCommit }: C
             onKeyDown={handleKeyDown}
             placeholder="Update workflow triggers"
             rows={4}
-            disabled={pending}
+            disabled={pending || disabled}
             data-testid="canvas-commit-message-input"
           />
         </div>

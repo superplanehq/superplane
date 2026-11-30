@@ -1,3 +1,4 @@
+import type { CanvasPageProps } from "@/ui/CanvasPage";
 import type { ReactNode, RefObject } from "react";
 import type { CanvasesCanvas, CanvasesCanvasRun } from "@/api-client";
 
@@ -124,3 +125,32 @@ export function resolveFactoryEmbedSidebars({
     showVersionsSidebar: !factoryEmbed && editSessionActive && !runInspectionChromeActive && !isMemoryMode,
   };
 }
+
+export function resolveFactoryAutoCanvasProps(
+  enabled: boolean,
+  readOnly: boolean,
+  callbacks: { [Key in keyof FactoryLayoutCanvasCallbacks]-?: NonNullable<CanvasPageProps[Key]> },
+): Pick<
+  CanvasPageProps,
+  | "layoutMode"
+  | "onAutoLayoutNodes"
+  | "onNodePositionChange"
+  | "onNodesPositionChange"
+  | "onPlaceholderAdd"
+  | "onPlaceholderConfigure"
+> {
+  if (readOnly) return { layoutMode: enabled ? "factory-auto" : "manual" };
+  if (enabled) {
+    return {
+      layoutMode: "factory-auto",
+      onPlaceholderAdd: callbacks.onPlaceholderAdd,
+      onPlaceholderConfigure: callbacks.onPlaceholderConfigure,
+    };
+  }
+  return { layoutMode: "manual", ...callbacks };
+}
+
+type FactoryLayoutCanvasCallbacks = Pick<
+  CanvasPageProps,
+  "onAutoLayoutNodes" | "onNodePositionChange" | "onNodesPositionChange" | "onPlaceholderAdd" | "onPlaceholderConfigure"
+>;

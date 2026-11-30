@@ -12,10 +12,12 @@ export function renderPage(
   agentHarness?: FactoryOnboardingAgentHarness,
   codexSubscription = false,
   client?: QueryClient,
+  factoryOverrides: Partial<FactoriesFactory> = {},
 ) {
   const factory: FactoriesFactory = {
     ...REFUND_FACTORY,
     onboarding: { ...REFUND_FACTORY.onboarding, agentHarness, codexSubscription },
+    ...factoryOverrides,
   };
   return render(
     <QueryClientProvider client={client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

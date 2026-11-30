@@ -19,6 +19,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"gorm.io/gorm"
 )
@@ -72,10 +73,35 @@ func CreateFactoryCustomAutomation(
 ) (*pb.CreateFactoryCustomAutomationResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create automation.")
+	}
+	var response *pb.CreateFactoryCustomAutomationResponse
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockFactoryForManualConfiguration(tx, orgID, req.GetFactoryId()); err != nil {
+			return err
+		}
+		var err error
+		response, err = createFactoryCustomAutomation(ctx, deps, organizationID, tx, req)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create automation.")
+	}
+	return response, nil
+}
+
+func createFactoryCustomAutomation(
+	ctx context.Context,
+	deps IntakeDependencies,
+	organizationID string,
+	db *gorm.DB,
+	req *pb.CreateFactoryCustomAutomationRequest,
+) (*pb.CreateFactoryCustomAutomationResponse, error) {
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create custom automation")
 	}
 
-	db := database.DB(ctx)
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create custom automation")
@@ -110,12 +136,13 @@ func CreateFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create custom automation")
 	}
-	nodes, edges, err := doc.Parse(deps.Registry, orgID.String())
+	nodes, edges, err := doc.ParseInTransaction(deps.Registry, orgID.String(), db)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to build custom automation")
 	}
-	created, err := canvases.CreateCanvas(
+	created, err := canvases.CreateCanvasInTransaction(
 		ctx,
+		db,
 		deps.Registry,
 		deps.Encryptor,
 		deps.AuthService,
@@ -216,6 +243,9 @@ func UpdateFactoryCustomAutomation(
 	err = db.Transaction(func(tx *gorm.DB) error {
 		factory, err := models.LockAutomationFactory(tx, orgID, factory.ID)
 		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 		current, err := findCustomAutomationCanvas(tx, factory, req.GetAutomationId())

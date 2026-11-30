@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
@@ -26,6 +28,7 @@ type RepairTarget = { id: string; name: string; intake?: FactoriesFactoryIntake;
 
 function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: string; factoryId: string }) {
   const { currentUserId, canAct } = usePermissions();
+  const { isManaged } = useFactoryConfigurationPolicy();
   const recovery = useIntakeOwnerRecoveryData(organizationId, factoryId);
   const [setupOpen, setSetupOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -36,12 +39,20 @@ function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: st
   if (loading || (!failed && affected.length === 0)) return null;
   return (
     <>
+      <FactoryConfigurationNotice />
       <IntakeOwnerRecoveryNotice
         failed={failed}
         connectedMembers={connectedMembers}
         canUpdate={canAct("factories", "update")}
+        configurationLocked={isManaged}
         onRetry={recovery.retry}
-        onSetup={() => (connectedMembers ? setSetupOpen(true) : setConnectOpen(true))}
+        onSetup={() => {
+          if (!connectedMembers) {
+            setConnectOpen(true);
+            return;
+          }
+          if (!isManaged) setSetupOpen(true);
+        }}
       />
       <CodexConnectionSetupDialog
         organizationId={organizationId}
@@ -61,6 +72,7 @@ function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: st
             <DialogTitle>Set default owner</DialogTitle>
             <DialogDescription>Select an owner with Codex connected for each intake.</DialogDescription>
           </DialogHeader>
+          <FactoryConfigurationNotice />
           <div className="flex flex-wrap gap-2">
             {affected.map((item) => (
               <Button
@@ -109,6 +121,9 @@ function ExternalIntakeOwnerRepair({
   intake: FactoriesFactoryIntake;
   initialOwnerId?: string;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const { canAct } = usePermissions();
+  const canUpdate = canAct("factories", "update") && !isManaged;
   const [ownerId, setOwnerId] = useState(initialOwnerId ?? "");
   const update = useUpdateFactoryIntake(organizationId, factoryId);
   return (
@@ -127,12 +142,13 @@ function ExternalIntakeOwnerRepair({
         </p>
       ) : null}
       <Button
-        disabled={!ownerId || update.isPending}
-        onClick={() =>
+        disabled={!canUpdate || !ownerId || update.isPending}
+        onClick={() => {
+          if (!canUpdate) return;
           void update
             .mutateAsync({ intakeId: intake.id!, settings: { ...intake.settings, defaultOwnerId: ownerId } })
-            .catch(() => {})
-        }
+            .catch(() => {});
+        }}
       >
         {update.isPending ? "Saving…" : "Save default owner"}
       </Button>
@@ -210,12 +226,14 @@ function IntakeOwnerRecoveryNotice({
   failed,
   connectedMembers,
   canUpdate,
+  configurationLocked,
   onRetry,
   onSetup,
 }: {
   failed: boolean;
   connectedMembers: boolean;
   canUpdate: boolean;
+  configurationLocked: boolean;
   onRetry: () => void;
   onSetup: () => void;
 }) {
@@ -234,7 +252,7 @@ function IntakeOwnerRecoveryNotice({
           Try again
         </Button>
       ) : canUpdate ? (
-        <Button size="sm" variant="outline" onClick={onSetup}>
+        <Button size="sm" variant="outline" disabled={configurationLocked && connectedMembers} onClick={onSetup}>
           {connectedMembers ? "Set default owner" : "Connect Codex"}
         </Button>
       ) : (

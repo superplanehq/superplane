@@ -99,3 +99,18 @@ describe("Workspace webhook discovery", () => {
     });
   }
 });
+
+describe("GitHub sync discovery", () => {
+  it("keeps sync out of settings navigation and search when Factory-as-Code is enabled", () => {
+    webhookFeatures = ["factory-as-code"];
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsNavigation query="manifest" />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("link", { name: "GitHub sync" })).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "GitHub sync")).toBe(false);
+    view.unmount();
+    webhookFeatures = [];
+  });
+});

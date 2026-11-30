@@ -43,6 +43,11 @@ func putCanvasStaging(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if len(validated) > 0 {
+			if err := lockCanvasWorkspaceForManualConfiguration(tx, canvas); err != nil {
+				return err
+			}
+		}
 		if err := models.LockStagedFilesForUser(tx, canvas.ID, userID); err != nil {
 			return grpcerrors.Internal(err, "failed to stage")
 		}

@@ -435,7 +435,7 @@ func CountFactoriesUsingVCSIntegration(tx *gorm.DB, organizationID, integrationI
 	var count int64
 	err := tx.Model(&Factory{}).
 		Where("organization_id = ?", organizationID).
-		Where("onboarding_config->>'vcs_integration_id' = ?", integrationID.String()).
+		Where("onboarding_config->>'vcs_integration_id' = ? OR EXISTS (SELECT 1 FROM factory_configuration_sources AS source WHERE source.factory_id = factories.id AND source.organization_id = factories.organization_id AND source.integration_id = ? AND source.enabled = TRUE)", integrationID.String(), integrationID).
 		Count(&count).
 		Error
 	return count, err

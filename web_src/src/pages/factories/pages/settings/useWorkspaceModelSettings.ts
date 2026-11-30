@@ -4,6 +4,7 @@ import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
 import type { LLMModelsSwitchProvider, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
@@ -62,9 +63,11 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
 export function useWorkspaceModelSettings() {
   const changeSourceButtonRef = useRef<HTMLButtonElement>(null);
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
+  const configurationPolicy = useFactoryConfigurationPolicy(factory, organizationId);
   const permissions = usePermissions();
   const canRead = permissions.canAct("factories", "read") && !permissions.isLoading;
   const canUpdate = permissions.canAct("factories", "update") && !permissions.isLoading;
+  const canChangeSource = canUpdate && !configurationPolicy.isManaged;
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
@@ -74,9 +77,10 @@ export function useWorkspaceModelSettings() {
     factoryId,
     selection.onSaved,
     factory.onboarding?.codexDefaultOwnerId,
+    configurationPolicy,
   );
   const chooseSource = (target: string) => {
-    if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
+    if ((target === selection.source && target !== "own-key") || !canChangeSource || switcher.saving) return;
     if (target === "subscription") {
       switcher.setDialog({ step: "subscription" });
       return;
@@ -99,6 +103,8 @@ export function useWorkspaceModelSettings() {
     permissionsLoading: permissions.isLoading,
     canRead,
     canUpdate,
+    canChangeSource,
+    isManaged: configurationPolicy.isManaged,
     canCreateIntegration,
     ...providers,
     ...selection,

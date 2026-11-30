@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { useFactoryWebhookMutations } from "@/hooks/useFactoryWebhooks";
@@ -18,6 +19,7 @@ export type WebhookIntakeMode = "new" | "existing";
 export type WebhookIntakeFinish = "created" | "reveal" | "failed";
 
 export function useWebhookIntakeSetup(organizationId: string, factoryId: string) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [mode, setMode] = useState<WebhookIntakeMode>("new");
   const [name, setName] = useState<string>(WEBHOOK_INTAKE_SETUP_COPY.defaultName);
   const [authentication, setAuthentication] = useState<Authentication>("AUTHENTICATION_BEARER");
@@ -34,7 +36,7 @@ export function useWebhookIntakeSetup(organizationId: string, factoryId: string)
   const pending = createWebhook.isPending || createIntake.isPending;
   const webhookReady = mode === "new" ? name.trim() !== "" : webhookId !== "";
   const pathsValid = Object.keys(webhookIntakeFieldPathErrors(paths)).length === 0;
-  const canFinish = webhookReady && pathsValid && (!owner.required || owner.value !== "") && !pending;
+  const canFinish = !isManaged && webhookReady && pathsValid && (!owner.required || owner.value !== "") && !pending;
 
   const ensureWebhook = async (): Promise<Reveal | string> => {
     if (mode === "existing") return webhookId;
@@ -49,6 +51,10 @@ export function useWebhookIntakeSetup(organizationId: string, factoryId: string)
   };
 
   const finish = async (): Promise<WebhookIntakeFinish> => {
+    if (isManaged) {
+      setError(reason);
+      return "failed";
+    }
     setError(undefined);
     try {
       const webhook = await ensureWebhook();
@@ -72,6 +78,7 @@ export function useWebhookIntakeSetup(organizationId: string, factoryId: string)
   };
 
   return {
+    isManaged,
     owner,
     mode,
     setMode,

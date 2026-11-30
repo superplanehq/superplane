@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import {
@@ -13,6 +14,7 @@ import { DATADOG_INTAKE_SETUP_COPY } from "./datadogIntakeSetupCopy";
 import type { IntakeSetupStep } from "./IntakeSetupWizard";
 
 export function useDatadogIntakeSetup(organizationId: string, factoryId: string) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<IntakeSetupStep>("connection");
   const [integrationId, setIntegrationId] = useState("");
   const [serviceName, setServiceName] = useState("");
@@ -63,6 +65,10 @@ export function useDatadogIntakeSetup(organizationId: string, factoryId: string)
   };
 
   const createBoundIntake = async () => {
+    if (isManaged) {
+      setError(reason);
+      return false;
+    }
     const resourceId = serviceName.trim();
     if (!integrationId || !resourceId) return false;
     setError(undefined);
@@ -83,6 +89,7 @@ export function useDatadogIntakeSetup(organizationId: string, factoryId: string)
   };
 
   return {
+    isManaged,
     owner,
     step,
     setStep,

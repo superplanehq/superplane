@@ -24,6 +24,7 @@ import { renderModelSourceSwitchHeader } from "./modelSourceSwitchHeader";
 import { byokProviderProductName } from "./organizationLLMModelsCopy";
 import type { useWorkspaceModelSettings } from "./useWorkspaceModelSettings";
 import { WorkspaceModelSourceSelector } from "./WorkspaceModelSourceSelector";
+import { FactoryConfigurationNotice } from "../../components/FactoryConfigurationNotice";
 
 type Settings = ReturnType<typeof useWorkspaceModelSettings>;
 
@@ -53,6 +54,7 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
         className={cn("max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto", choosing ? "max-w-3xl" : "max-w-lg")}
       >
         {renderSourceDialogHeader(settings, setup)}
+        <FactoryConfigurationNotice factory={settings.factory} organizationId={settings.organizationId} />
         {dialog?.step !== "subscription" && dialog?.step !== "connect" && (
           <SourceDialogBackButton settings={settings} setup={setup} />
         )}
@@ -104,7 +106,11 @@ function renderSourceDialogBody(settings: Settings, setup: CodexSetup) {
       return <CodexConnectionSetupContent setup={setup} />;
     case "warn":
     case "key":
-      return <ProviderSwitchStep settings={settings} dialog={dialog} />;
+      return (
+        <fieldset disabled={settings.isManaged}>
+          <ProviderSwitchStep settings={settings} dialog={dialog} />
+        </fieldset>
+      );
   }
 }
 
@@ -242,7 +248,7 @@ function SubscriptionOwnerStep({ settings }: { settings: Settings }) {
         </Button>
         <Button
           type="button"
-          disabled={!selectedEligible || switcher.saving || eligibility.isFetching}
+          disabled={!settings.canChangeSource || !selectedEligible || switcher.saving || eligibility.isFetching}
           onClick={() => void switcher.saveSwitch("subscription")}
         >
           {changingOwner ? "Save default owner" : "Switch to Codex"}

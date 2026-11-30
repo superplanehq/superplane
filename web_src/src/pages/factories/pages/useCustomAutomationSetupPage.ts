@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import {
   useCreateFactoryCustomAutomation,
   useFactoryCustomAutomation,
@@ -33,6 +34,7 @@ export function useCustomAutomationSetupPage(args: {
   expectedLiveVersionId?: string;
   columnKey?: CustomAutomationColumn;
 }) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy(args.factory, args.organizationId);
   const described = useFactoryCustomAutomation(args.organizationId, args.factoryId, args.automationId);
   const create = useCreateFactoryCustomAutomation(args.organizationId, args.factoryId);
   const update = useUpdateFactoryCustomAutomation(args.organizationId, args.factoryId, args.automationId ?? "");
@@ -82,30 +84,12 @@ export function useCustomAutomationSetupPage(args: {
   const runContext = customAutomationRunContext(columnKey, triggers, runsOnTask);
 
   const save = async () => {
-    const activeTriggers = customAutomationTriggersForRun(triggers, runContext);
-    if (activeTriggers.length === 0) {
-      setSaveError("Add at least one trigger.");
+    const problem = isManaged
+      ? reason
+      : triggerValidationError(customAutomationTriggersForRun(triggers, runContext)) || validationError;
+    if (problem) {
+      setSaveError(problem);
       return false;
-    }
-    const invalidSchedule = activeTriggers.some(
-      (trigger) =>
-        trigger.mode === "scheduled" &&
-        (!trigger.schedule.cronExpression.trim() ||
-          !Number.isFinite(trigger.schedule.utcOffset) ||
-          trigger.schedule.utcOffset < -12 ||
-          trigger.schedule.utcOffset > 14),
-    );
-    if (invalidSchedule) {
-      setSaveError("Enter a cron expression and choose a timezone.");
-      return false;
-    }
-    if (activeTriggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
-      setSaveError("Select a webhook for each webhook trigger.");
-      return false;
-    }
-    if (validationError) {
-      setSaveError(validationError);
-      return;
     }
     setSaveError("");
     const input = {
@@ -187,4 +171,19 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
     (step) => !step.name.trim() || (step.type === "prompt" ? !step.prompt?.trim() : !step.command?.trim()),
   );
   return invalid ? "Add a name and content to each automation step." : "";
+}
+
+function triggerValidationError(triggers: CustomAutomationTrigger[]): string {
+  if (triggers.length === 0) return "Add at least one trigger.";
+  if (triggers.some(invalidScheduledTrigger)) return "Enter a cron expression and choose a timezone.";
+  if (triggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
+    return "Select a webhook for each webhook trigger.";
+  }
+  return "";
+}
+
+function invalidScheduledTrigger(trigger: CustomAutomationTrigger): boolean {
+  if (trigger.mode !== "scheduled") return false;
+  const { cronExpression, utcOffset } = trigger.schedule;
+  return !cronExpression.trim() || !Number.isFinite(utcOffset) || utcOffset < -12 || utcOffset > 14;
 }

@@ -11,6 +11,8 @@ export type SettingsSavePayload = {
 export interface SettingsViewProps {
   initialValues: SettingsValues;
   canUpdateCanvas: boolean;
+  canRenameCanvas?: boolean;
+  nameReadOnlyReason?: string;
   isSaving: boolean;
   onSave: (values: SettingsSavePayload) => Promise<void>;
   onBackToCanvas?: () => void;

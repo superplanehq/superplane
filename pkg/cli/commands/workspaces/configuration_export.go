@@ -88,7 +88,7 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	if !exists {
 		return nil, fmt.Errorf("invalid export response: missing manifest content")
 	}
-	references, err := configurationManifestReferences(manifest.GetContent(), configurationManifestPath)
+	references, err := workspaceconfig.ManifestReferences(manifest.GetContent(), configurationManifestPath)
 	if err != nil {
 		return nil, err
 	}
