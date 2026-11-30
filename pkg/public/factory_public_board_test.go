@@ -111,6 +111,58 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name string
+		key  string
+		line string
+	}{
+		{"invalid workspace with valid line", "workspace", line.ID.String()},
+		{"reported request", "workspace", "default"},
+		{"invalid line with valid workspace", factory.Key, "default"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.key + "/lines/" + test.line + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
+func TestPublicFactoryBoardSocketRejectsMalformedWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	parsed, err := url.Parse(httpServer.URL)
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Origin", "http://localhost:8000")
+	path := "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/workspace/lines/" + line.ID.String()
+	conn, response, err := websocket.DefaultDialer.Dial("ws://"+parsed.Host+path, header)
+	if conn != nil {
+		defer conn.Close()
+	}
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
+	assert.Nil(t, conn)
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
