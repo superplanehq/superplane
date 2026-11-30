@@ -403,6 +403,18 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return factory ? { json: { factory: factoryWithLineMetrics(factory) } } : { json: {} };
       },
     },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/configuration/source(:sync)?"),
+      resolve: (match, method) => {
+        const factory = fixture.factories.find((entry) => entry.id === match[1]);
+        if (!factory) return { status: 404, json: {} };
+        const source = factory.configurationSource ?? { enabled: false, status: "disabled" };
+        if (method === "POST" && match[2] === ":sync") {
+          factory.configurationSource = { ...source, status: "pending" };
+        }
+        return { json: { source: factory.configurationSource ?? source } };
+      },
+    },
     ...factoryAutomationRoutes(fixture),
     ...factoryIntakeRoutes(fixture),
     ...factoryPlanningSessionRoutes(fixture),

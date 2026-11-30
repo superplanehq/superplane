@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -157,8 +158,17 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 		return BuiltInAutomationReset{}, err
 	}
 
+	// Match push delivery's workspace lock order for shared sources.
+	slices.SortFunc(factoryList, func(a, b models.Factory) int {
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
 	var result BuiltInAutomationReset
 	for i := range factoryList {
+		locked, err := models.LockAutomationFactory(tx, organizationID, factoryList[i].ID)
+		if err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+		factoryList[i] = *locked
 		canvasesForFactory, err := factoryList[i].ListCanvases(tx)
 		if err != nil {
 			return BuiltInAutomationReset{}, err

@@ -40,8 +40,9 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 function renderPage(factory: FactoriesFactory = REFUND_FACTORY) {
-  return render(
-    <QueryClientProvider client={new QueryClient()}>
+  const client = new QueryClient();
+  const content = (factory: FactoriesFactory) => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         <TooltipProvider>
           <FactorySettingsLayoutContext.Provider
@@ -55,8 +56,10 @@ function renderPage(factory: FactoriesFactory = REFUND_FACTORY) {
           </FactorySettingsLayoutContext.Provider>
         </TooltipProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(content(factory));
+  return { ...view, rerenderFactory: (next: FactoriesFactory) => view.rerender(content(next)) };
 }
 
 const badgeOnFactory = {
@@ -102,6 +105,24 @@ describe("FactorySettingsGeneralPage", () => {
     await user.click(save);
     expect(mutateAsync).toHaveBeenCalledWith({ name: "Refunds" });
     expect(mutateAsync.mock.calls[0][0]).not.toHaveProperty("description");
+  });
+
+  it("preserves a slug draft when GitHub takes ownership of an unfinished name edit", async () => {
+    const user = userEvent.setup();
+    const view = renderPage();
+    const name = screen.getByTestId("factory-settings-name");
+    const slug = screen.getByLabelText("Slug");
+    await user.clear(name);
+    await user.clear(slug);
+    await user.type(slug, "NEXT");
+    view.rerenderFactory({ ...REFUND_FACTORY, configurationSource: { enabled: true, status: "failed" } });
+
+    expect(name).toBeDisabled();
+    expect(name).toHaveValue(REFUND_FACTORY.name);
+    expect(slug).toBeEnabled();
+    expect(slug).toHaveValue("NEXT");
+    await user.click(screen.getByTestId("factory-settings-save"));
+    expect(mutateAsync).toHaveBeenCalledWith({ key: "NEXT" });
   });
 
   it("shows the public badge toggle and saves it", async () => {

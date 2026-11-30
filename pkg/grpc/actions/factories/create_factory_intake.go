@@ -110,12 +110,6 @@ func CreateFactoryIntake(
 		return nil, factoryErrorToStatus(err, "failed to create factory intake")
 	}
 
-	// Score new work orders on the Backlog canvas before the intake starts
-	// creating them, so a seeded batch is scored as soon as it lands.
-	if err := ensureBacklogCanvas(ctx, deps, db, factory); err != nil {
-		log.Warnf("factory %s: intake starts without a Backlog scorer: %v", factory.ID, err)
-	}
-
 	settings := defaultIntakeSettings()
 	switch source {
 	case models.FactoryIntakeSourceJiraIssues:
@@ -164,32 +158,40 @@ func CreateFactoryIntake(
 		binding = withLinearIntakeScope(binding, settings)
 	}
 
-	canvasID, err := createIntakeCanvas(ctx, deps, intakeCanvasRequest{
-		OrganizationID: orgID,
-		FactoryID:      factoryID,
-		Source:         source,
-		Name:           name,
-		Binding:        binding,
-		Settings:       settings,
+	var canvasID uuid.UUID
+	var intake *models.FactoryIntake
+	err = db.Transaction(func(tx *gorm.DB) error {
+		factory, err := lockFactoryForManualConfiguration(tx, orgID, factory.ID.String())
+		if err != nil {
+			return err
+		}
+		// Install the scorer and intake under one workspace lock. Initial
+		// imports run after commit and never hold this configuration lock.
+		if err := ensureBacklogCanvas(ctx, deps, tx, factory); err != nil {
+			log.Warnf("factory %s: intake starts without a Backlog scorer: %v", factory.ID, err)
+		}
+		canvasID, err = createIntakeCanvas(ctx, deps, tx, intakeCanvasRequest{
+			OrganizationID: orgID,
+			FactoryID:      factoryID,
+			Source:         source,
+			Name:           name,
+			Binding:        binding,
+			Settings:       settings,
+		})
+		if err != nil {
+			return err
+		}
+		intake, err = factory.CreateIntake(tx, canvasID, source)
+		if err != nil {
+			return err
+		}
+		if req.GetPaused() {
+			return intake.SetPaused(tx, true)
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, err
-	}
-
-	intake, err := factory.CreateIntake(db, canvasID, source)
-	if err != nil {
-		// The canvas is live but nothing claims it as an intake, so it would
-		// linger as an unexplained factory app. Retire it.
-		discardIntakeCanvas(db, orgID, canvasID)
 		return nil, factoryErrorToStatus(err, "failed to create factory intake")
-	}
-
-	// Pause before the first batch lands, so a live item that arrives during
-	// the initial import is ignored like every later one.
-	if req.GetPaused() {
-		if err := intake.SetPaused(db, true); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to create factory intake")
-		}
 	}
 
 	// An intake works without a first batch, so a source that cannot be read
@@ -264,6 +266,7 @@ type intakeCanvasRequest struct {
 func createIntakeCanvas(
 	ctx context.Context,
 	deps IntakeDependencies,
+	tx *gorm.DB,
 	request intakeCanvasRequest,
 ) (uuid.UUID, error) {
 	orgID := request.OrganizationID
@@ -272,7 +275,7 @@ func createIntakeCanvas(
 		return uuid.Nil, factoryErrorToStatus(err, "failed to create factory intake")
 	}
 
-	nodes, edges, err := canvasDoc.Parse(deps.Registry, orgID.String())
+	nodes, edges, err := canvasDoc.ParseInTransaction(deps.Registry, orgID.String(), tx)
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build intake automation")
 	}
@@ -281,8 +284,9 @@ func createIntakeCanvas(
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build intake automation")
 	}
 
-	response, err := canvases.CreateCanvas(
+	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
+		tx,
 		deps.Registry,
 		deps.Encryptor,
 		deps.AuthService,

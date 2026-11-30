@@ -13,6 +13,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -24,9 +25,18 @@ func UpdateCanvas(
 	description *string,
 ) (*pb.UpdateCanvasResponse, error) {
 	err := db.Transaction(func(tx *gorm.DB) error {
+		factory, err := lockCanvasWorkspace(tx, canvas)
+		if err != nil {
+			return err
+		}
 		locked, err := lockEditableCanvas(tx, canvas)
 		if err != nil {
 			return err
+		}
+		if factory != nil && name != nil && strings.TrimSpace(*name) != locked.Name {
+			if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+				return err
+			}
 		}
 		return saveCanvasMetadata(tx, locked, name, description)
 	})

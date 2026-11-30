@@ -22,7 +22,23 @@ func CreateFactoryPRFeedbackHandler(
 	organizationID string,
 	req *pb.CreateFactoryPRFeedbackHandlerRequest,
 ) (*pb.CreateFactoryPRFeedbackHandlerResponse, error) {
-	return createFactoryPRFeedbackHandler(ctx, deps, organizationID, database.DB(ctx), req)
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create PR feedback automation.")
+	}
+	var response *pb.CreateFactoryPRFeedbackHandlerResponse
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockFactoryForManualConfiguration(tx, orgID, req.GetFactoryId()); err != nil {
+			return err
+		}
+		var err error
+		response, err = createFactoryPRFeedbackHandler(ctx, deps, organizationID, tx, req)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to create PR feedback automation.")
+	}
+	return response, nil
 }
 
 func createFactoryPRFeedbackHandler(

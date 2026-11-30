@@ -117,7 +117,7 @@ export function useAutomationCardMutations(args: {
 
   const handleDuplicateAutomation = useCallback(
     async (app: FactoryAutomation) => {
-      if (isDuplicating || !app.id) {
+      if (!canCreateApp || isDuplicating || !app.id) {
         return;
       }
       setIsDuplicating(true);
@@ -142,6 +142,7 @@ export function useAutomationCardMutations(args: {
       }
     },
     [
+      canCreateApp,
       createAttachedAutomation.mutateAsync,
       createCanvas.mutateAsync,
       factoryId,
@@ -159,6 +160,7 @@ export function useAutomationCardMutations(args: {
       if (!app.id) {
         return;
       }
+      if (!canDeleteApp) return;
       try {
         await deleteCanvas.mutateAsync(app.id);
         invalidateFactoryApps();
@@ -171,7 +173,7 @@ export function useAutomationCardMutations(args: {
         throw error;
       }
     },
-    [deleteCanvas, factoryKey, invalidateFactoryApps, navigate, organizationId, selectedAppId],
+    [canDeleteApp, deleteCanvas, factoryKey, invalidateFactoryApps, navigate, organizationId, selectedAppId],
   );
 
   const actionsForApp = useCallback(

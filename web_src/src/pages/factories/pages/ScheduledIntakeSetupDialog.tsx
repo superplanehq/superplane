@@ -20,6 +20,8 @@ import { useCreateFactoryAutomation } from "@/hooks/useFactoryData";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 import { getApiErrorMessage } from "@/lib/errors";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 const DEFAULT_PROMPT =
   "Inspect the repository and propose one small, concrete improvement. Verify the problem in the code. Explain what to change, why it matters, and how to verify the result. Do not propose work that is already complete.";
@@ -32,6 +34,7 @@ interface Props {
 }
 
 export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose, onCreated }: Props) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const enabled = useExperimentalFeature(organizationId).has(FEATURE_FACTORY_SCHEDULED_INTAKE);
   const owner = useIntakeOwnerDraft(organizationId, factoryId);
   const create = useCreateFactoryAutomation(organizationId, factoryId);
@@ -43,6 +46,10 @@ export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose,
   if (!enabled) return null;
 
   const submit = async () => {
+    if (isManaged) {
+      setError(reason);
+      return;
+    }
     if (!valid || !schedule.nextRun || Date.parse(schedule.nextRun) <= Date.now() || create.isPending) return;
     setError(undefined);
     try {
@@ -74,6 +81,7 @@ export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose,
             Inspect the workspace repository on a schedule and propose a task in Backlog.
           </DialogDescription>
         </DialogHeader>
+        <FactoryConfigurationNotice />
         <form
           className="space-y-5"
           onSubmit={(event) => {
@@ -81,7 +89,7 @@ export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose,
             void submit();
           }}
         >
-          <fieldset disabled={create.isPending} className="space-y-5">
+          <fieldset disabled={isManaged || create.isPending} className="space-y-5">
             <div className="space-y-2">
               <Label htmlFor="scheduled-intake-name">Name</Label>
               <Input
@@ -117,7 +125,7 @@ export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose,
             <Button type="button" variant="outline" disabled={create.isPending} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!valid || create.isPending}>
+            <Button type="submit" disabled={isManaged || !valid || create.isPending}>
               {create.isPending ? "Creating…" : "Create intake"}
             </Button>
           </DialogFooter>

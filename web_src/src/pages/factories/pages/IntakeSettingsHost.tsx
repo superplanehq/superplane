@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useDeleteFactoryIntake, useUpdateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -50,7 +51,10 @@ function SourceIntakeSettings({
   onClose,
 }: IntakeSettingsHostProps) {
   const { canAct, isLoading: permissionsLoading } = usePermissions();
-  const { canEdit, canReadIntegrations } = intakeSettingsAccess(canAct, permissionsLoading);
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const access = intakeSettingsAccess(canAct, permissionsLoading);
+  const canEdit = access.canEdit && !isManaged;
+  const { canReadIntegrations } = access;
   const automation = useIntakeAutomationCanvas(organizationId, intake.appId);
   const agent = useColumnCanvasAgentEditor(organizationId, intake.appId);
   const updateIntake = useUpdateFactoryIntake(organizationId, factoryId);
@@ -77,13 +81,7 @@ function SourceIntakeSettings({
   const saveError =
     actions.pauseError ??
     (updateIntake.error ? intakeActionErrorMessage(updateIntake.error, INTAKE_SETTINGS_COPY.saveError) : undefined);
-  const watchedRepository =
-    intake.source.id === "dependabot-alerts"
-      ? dependabotRepositoryValue(
-          automation.graph.specNodes?.find((node) => node.component === "github.onDependabotAlert"),
-          repository,
-        )
-      : repository;
+  const watchedRepository = intakeWatchedRepository(intake, automation, repository);
 
   return (
     <IntakeSourceSettingsPopup
@@ -152,12 +150,14 @@ function useIntakeSettingsActions({
   automationRefetch: () => Promise<unknown>;
   onClose: () => void;
 }) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [deleteError, setDeleteError] = useState<string>();
   const [pauseError, setPauseError] = useState<string>();
   const [paused, setPaused] = useState(intake.paused);
   useEffect(() => setPaused(intake.paused), [intake.intakeId, intake.paused]);
   const changePaused = useCallback(
     async (next: boolean) => {
+      if (isManaged) throw new Error(reason);
       setPauseError(undefined);
       try {
         await updateIntake.mutateAsync({ intakeId: intake.intakeId, paused: next });
@@ -167,11 +167,12 @@ function useIntakeSettingsActions({
         throw error;
       }
     },
-    [intake.intakeId, updateIntake],
+    [intake.intakeId, updateIntake, isManaged, reason],
   );
 
   const saveSettings = useCallback(
     async (next: IntakeSourceSettings) => {
+      if (isManaged) throw new Error(reason);
       setPauseError(undefined);
       const normalized = normalizeIntakeSourceSettings(next, intake.source.id);
       await updateIntake.mutateAsync({
@@ -185,10 +186,11 @@ function useIntakeSettingsActions({
       await automationRefetch();
       showSuccessToast("Intake settings saved.");
     },
-    [automationRefetch, intake, updateIntake],
+    [automationRefetch, intake, updateIntake, isManaged, reason],
   );
 
   const removeIntake = useCallback(async () => {
+    if (isManaged) throw new Error(reason);
     setDeleteError(undefined);
     try {
       await deleteIntake.mutateAsync(intake.intakeId);
@@ -197,7 +199,7 @@ function useIntakeSettingsActions({
       setDeleteError(intakeActionErrorMessage(error, INTAKE_SETTINGS_COPY.deleteError));
       throw error;
     }
-  }, [deleteIntake, intake.intakeId, onClose]);
+  }, [deleteIntake, intake.intakeId, onClose, isManaged, reason]);
 
   return { deleteError, saveSettings, removeIntake, paused, changePaused, pauseError };
 }
@@ -265,4 +267,16 @@ function sentryProjectRebind(
     return {};
   }
   return { integrationId: intake.integrationId, resourceId: projects };
+}
+
+function intakeWatchedRepository(
+  intake: ConfiguredLineIntakeSource,
+  automation: ReturnType<typeof useIntakeAutomationCanvas>,
+  repository?: string,
+) {
+  if (intake.source.id !== "dependabot-alerts") return repository;
+  return dependabotRepositoryValue(
+    automation.graph.specNodes?.find((node) => node.component === "github.onDependabotAlert"),
+    repository,
+  );
 }

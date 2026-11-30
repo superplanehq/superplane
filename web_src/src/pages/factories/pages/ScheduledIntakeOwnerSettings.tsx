@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useState } from "react";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -23,6 +25,7 @@ export function ScheduledIntakeOwnerSettings({
   onSaved?: () => void;
 }) {
   const layout = useOptionalFactoriesLayout();
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const { canAct } = usePermissions();
   const [value, setValue] = useState(initialOwnerId ?? String(node.configuration?.defaultOwnerId ?? ""));
   const [pending, setPending] = useState(false);
@@ -31,6 +34,7 @@ export function ScheduledIntakeOwnerSettings({
   const canUpdate = canAct("factories", "update");
   return (
     <div className="space-y-4 p-6">
+      <FactoryConfigurationNotice />
       <IntakeDefaultOwnerField
         organizationId={organizationId}
         factoryId={factoryId}
@@ -45,8 +49,12 @@ export function ScheduledIntakeOwnerSettings({
         </p>
       ) : null}
       <Button
-        disabled={!value || pending || !canUpdate}
+        disabled={isManaged || !value || pending || !canUpdate}
         onClick={async () => {
+          if (!canUpdate || isManaged) {
+            setError(isManaged ? reason : "You do not have permission to change the default owner.");
+            return;
+          }
           setError(undefined);
           setPending(true);
           try {

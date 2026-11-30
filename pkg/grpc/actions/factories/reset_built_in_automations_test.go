@@ -3,7 +3,9 @@ package factories
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -330,5 +332,121 @@ func TestBulkResetBatchesOwnershipReads(t *testing.T) {
 			return nil
 		}))
 		assert.Equal(t, 1, queries, "ownership reads must not grow with template canvas count")
+	}
+}
+
+func TestResetOrganizationBuiltInAutomationsAndPushShareLockOrder(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	first := factoryForOrganization(t, r.Organization.ID)
+	second := factoryForOrganization(t, r.Organization.ID)
+	low, high := first, second
+	if low.ID.String() > high.ID.String() {
+		low, high = high, low
+	}
+	// Name order deliberately opposes the UUID order used by push delivery.
+	lowName, highName := "Z last by name", "A first by name"
+	require.NoError(t, low.Update(db, &lowName, nil, nil))
+	require.NoError(t, high.Update(db, &highName, nil, nil))
+	for _, factory := range []*models.Factory{low, high} {
+		line, err := factory.CreateLine(db, "Delivery", nil)
+		require.NoError(t, err)
+		source := &models.FactoryConfigurationSource{
+			OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+			IntegrationID: uuid.New(), InstallationID: 101, RepositoryID: 201,
+			Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml",
+		}
+		require.NoError(t, source.SaveConfiguration(db, time.Now()))
+	}
+	canvas := installFactoryTemplate(t, r, r.Organization.ID, high.ID, lineImplementationTemplateID, models.ProviderGitHub, nil)
+	gate := db.Begin()
+	require.NoError(t, gate.Error)
+	var operations sync.WaitGroup
+	t.Cleanup(func() {
+		gate.Rollback()
+		finished := make(chan struct{})
+		go func() { operations.Wait(); close(finished) }()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("reset and push operations did not stop")
+		}
+	})
+	_, err := models.LockCanvasForUpdate(gate, r.Organization.ID, canvas.ID)
+	require.NoError(t, err)
+	var gatePID int
+	require.NoError(t, gate.Raw("SELECT pg_backend_pid()").Scan(&gatePID).Error)
+	resetPID := make(chan int, 1)
+	resetResult := make(chan error, 1)
+	operations.Add(1)
+	go func() {
+		defer operations.Done()
+		resetResult <- db.Transaction(func(tx *gorm.DB) error {
+			var pid int
+			if err := tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+				return err
+			}
+			resetPID <- pid
+			result, err := resetOrganizationBuiltInAutomationsInTransaction(ctx, tx, r.Organization.ID, "", testIntakeDependencies(r))
+			if err == nil && result.Reset != 1 {
+				return errors.New("reset did not rebuild the built-in automation")
+			}
+			return err
+		})
+	}()
+	var resetConnection int
+	select {
+	case resetConnection = <-resetPID:
+	case err := <-resetResult:
+		t.Fatalf("reset did not start: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reset did not open a transaction")
+	}
+	require.Eventually(t, func() bool {
+		var blocked bool
+		err := db.Raw("SELECT ? = ANY(pg_blocking_pids(?))", gatePID, resetConnection).Scan(&blocked).Error
+		return err == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond, "reset must reach the gated canvas")
+	pushPID := make(chan int, 1)
+	pushResult := make(chan error, 1)
+	operations.Add(1)
+	go func() {
+		defer operations.Done()
+		pushResult <- db.Transaction(func(tx *gorm.DB) error {
+			var pid int
+			if err := tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+				return err
+			}
+			pushPID <- pid
+			return models.EnqueueFactoryConfigurationPush(tx, 101, 201, "main", time.Now())
+		})
+	}()
+	var pushConnection int
+	select {
+	case pushConnection = <-pushPID:
+	case err := <-pushResult:
+		t.Fatalf("push did not start: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("push did not open a transaction")
+	}
+	require.Eventually(t, func() bool {
+		var blocked bool
+		err := db.Raw("SELECT cardinality(pg_blocking_pids(?)) > 0", pushConnection).Scan(&blocked).Error
+		return err == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond, "push must wait on a workspace held by reset")
+	require.NoError(t, gate.Commit().Error)
+	for _, result := range []<-chan error{resetResult, pushResult} {
+		select {
+		case err := <-result:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("reset and push did not finish without a deadlock")
+		}
+	}
+	for _, factory := range []*models.Factory{low, high} {
+		source, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, factory.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, source.QueueVersion)
 	}
 }

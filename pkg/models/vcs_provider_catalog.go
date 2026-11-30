@@ -1639,6 +1639,17 @@ func SyncVCSProviderBindingRepositories(tx *gorm.DB, integrationID uuid.UUID, pr
 				selected[config.BacklogRepositoryID] = struct{}{}
 			}
 		}
+		var sources []FactoryConfigurationSource
+		if err := tx.Model(&FactoryConfigurationSource{}).
+			Select("factory_configuration_sources.repository_id").
+			Joins("JOIN factories ON factories.id = factory_configuration_sources.factory_id AND factories.organization_id = factory_configuration_sources.organization_id").
+			Where("factory_configuration_sources.integration_id = ? AND factory_configuration_sources.enabled = TRUE AND factories.deleted_at IS NULL", integrationID).
+			Find(&sources).Error; err != nil {
+			return err
+		}
+		for _, source := range sources {
+			selected[source.RepositoryID] = struct{}{}
+		}
 
 		if err := tx.Where("integration_id = ?", integrationID).Delete(&VCSProviderIntegrationRepository{}).Error; err != nil {
 			return err

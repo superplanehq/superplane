@@ -2,7 +2,10 @@ package factories
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,10 +14,66 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/gorm"
 )
+
+func TestRefreshWorkspaceRepositoryAutomationsWaitsForConfigurationCommit(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	risk := resetTestTemplate(t, f.r, f.factory, "risk-score", models.ProviderGitHub, func(doc *yaml.Canvas) {
+		findYAMLNode(t, doc, riskScoreTriggerNodeID).Configuration["repository"] = "acme/app"
+		findYAMLNode(t, doc, "assess-risk").Configuration["additionalInstructions"] = "Old instructions"
+	})
+	enableManagedConfiguration(t, f)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { tx.Rollback() })
+	require.NoError(t, f.factory.LockForUpdate(tx))
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		tx.Rollback()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("repository refresh did not stop")
+		}
+	})
+	go func() {
+		close(started)
+		refreshWorkspaceRepositoryAutomations(f.ctx, testIntakeDependencies(f.r), f.factory)
+		close(finished)
+	}()
+	<-started
+	select {
+	case <-finished:
+		t.Fatal("repository refresh did not wait for the active configuration transaction")
+	case <-time.After(200 * time.Millisecond):
+	}
+	current := resetTestLiveVersion(t, risk)
+	nodes := slices.Clone(current.Nodes)
+	for i := range nodes {
+		if nodes[i].ID == "assess-risk" {
+			nodes[i].Configuration = maps.Clone(nodes[i].Configuration)
+			nodes[i].Configuration["additionalInstructions"] = "Instructions from GitHub"
+		}
+	}
+	version, err := models.CreateCommitVersionWithSpecInTransaction(tx, risk.ID, f.r.User, "Apply configuration", nodes, nil)
+	require.NoError(t, err)
+	require.NoError(t, models.PromoteToLiveInTransaction(tx, version, nodes, current.Edges))
+	require.NoError(t, tx.Commit().Error)
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("repository refresh did not finish after configuration committed")
+	}
+	refreshed := resetTestLiveVersion(t, risk)
+	require.Equal(t, models.WorkspaceRepositoriesExpression, findIntakeNode(refreshed.Nodes, riskScoreTriggerNodeID).Configuration["repository"])
+	require.Equal(t, "Instructions from GitHub", findIntakeNode(refreshed.Nodes, "assess-risk").Configuration["additionalInstructions"])
+}
 
 func TestRefreshWorkspaceRepositoryAutomationsListensOnEveryRepository(t *testing.T) {
 	t.Setenv(config.EnvGitHubAppID, "123")

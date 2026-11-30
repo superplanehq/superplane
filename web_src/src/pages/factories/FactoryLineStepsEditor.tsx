@@ -9,6 +9,7 @@ interface FactoryLineStepsEditorProps {
   steps: DraftStep[];
   apps: FactoryAutomation[];
   appById: Map<string, FactoryAutomation>;
+  configurationManaged?: boolean;
   onStepsChange: (steps: DraftStep[]) => void;
   onAddStep: () => void;
 }
@@ -18,6 +19,7 @@ export function FactoryLineStepsEditor({
   steps,
   apps,
   appById,
+  configurationManaged = false,
   onStepsChange,
   onAddStep,
 }: FactoryLineStepsEditorProps) {
@@ -31,6 +33,7 @@ export function FactoryLineStepsEditor({
               <div className="mb-2 flex justify-end">
                 <button
                   type="button"
+                  disabled={configurationManaged}
                   onClick={() => onStepsChange(steps.filter((_, itemIndex) => itemIndex !== index))}
                   className="text-sm font-medium text-gray-500 hover:text-red-600 dark:text-gray-400 dark:hover:text-red-400"
                 >
@@ -44,6 +47,7 @@ export function FactoryLineStepsEditor({
               step={step}
               apps={apps}
               appById={appById}
+              configurationManaged={configurationManaged}
               onChange={(updated) =>
                 onStepsChange(steps.map((item, itemIndex) => (itemIndex === index ? updated : item)))
               }
@@ -52,7 +56,7 @@ export function FactoryLineStepsEditor({
         </Fragment>
       ))}
 
-      <LineStepAddButton onClick={onAddStep} disabled={apps.length === 0} />
+      <LineStepAddButton onClick={onAddStep} disabled={configurationManaged || apps.length === 0} />
     </LineStepFlow>
   );
 }

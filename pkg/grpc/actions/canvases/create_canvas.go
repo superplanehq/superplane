@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -35,7 +36,25 @@ func CreateCanvas(
 	nodes []models.Node,
 	edges []models.Edge,
 ) (*pb.CreateCanvasResponse, error) {
-	return createCanvas(ctx, nil, uuid.New(), registry, encryptor, authService, webhookBaseURL, organizationID, name, description, factoryID, nodes, edges)
+	var response *pb.CreateCanvasResponse
+	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if factoryID != nil {
+			factory, err := models.LockAutomationFactory(tx, organizationID, *factoryID)
+			if err != nil {
+				return err
+			}
+			if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+				return err
+			}
+		}
+		var err error
+		response, err = createCanvas(ctx, tx, uuid.New(), registry, encryptor, authService, webhookBaseURL, organizationID, name, description, factoryID, nodes, edges)
+		return err
+	})
+	if err != nil {
+		return nil, classifyCanvasCreateError(err)
+	}
+	return response, nil
 }
 
 func CreateCanvasInTransaction(
@@ -230,6 +249,9 @@ func createCanvas(
 
 func classifyCanvasCreateError(err error) error {
 	if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+		return err
+	}
+	if grpcerrors.Code(err) != codes.Unknown {
 		return err
 	}
 

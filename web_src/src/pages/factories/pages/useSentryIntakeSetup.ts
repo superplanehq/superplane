@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import {
@@ -16,6 +17,7 @@ import { useLocation } from "react-router";
 export type SentrySetupStep = "connection" | "project";
 
 export function useSentryIntakeSetup(organizationId: string, factoryId: string) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<SentrySetupStep>("connection");
   const [integrationId, setIntegrationId] = useState("");
   const [projectIds, setProjectIds] = useState<string[]>([]);
@@ -86,6 +88,10 @@ export function useSentryIntakeSetup(organizationId: string, factoryId: string) 
   };
 
   const createBoundIntake = async () => {
+    if (isManaged) {
+      setError(reason);
+      return false;
+    }
     if (!integrationId || projectIds.length === 0) return;
     setError(undefined);
     try {
@@ -107,6 +113,7 @@ export function useSentryIntakeSetup(organizationId: string, factoryId: string) 
   };
 
   return {
+    isManaged,
     owner,
     step,
     setStep,
