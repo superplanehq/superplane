@@ -111,6 +111,34 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "reported link", workspace: "staging", line: "default"},
+		{name: "invalid workspace with valid line", workspace: "staging", line: line.ID.String()},
+		{name: "short workspace key", workspace: "a", line: line.ID.String()},
+		{name: "nonletter workspace key", workspace: "ab1", line: line.ID.String()},
+		{name: "valid workspace with default line", workspace: factory.RouteSegment(), line: "default"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -164,6 +192,20 @@ func TestPublicFactoryBoardSocketRejectsPrivateWorkspace(t *testing.T) {
 	response := execRequest(server, requestParams{
 		method: http.MethodGet,
 		path:   publicBoardSocketPath(r, factory, line),
+	})
+	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardSocketRejectsInvalidWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	response := execRequest(server, requestParams{
+		method: http.MethodGet,
+		path:   "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/staging/lines/" + line.ID.String(),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
