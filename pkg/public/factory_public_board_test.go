@@ -111,6 +111,38 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardReturnsNotFoundForInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	cases := []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "reported route", workspace: "aaaaaa", line: "default"},
+		{name: "invalid workspace with valid line", workspace: "aaaaaa", line: line.ID.String()},
+		{name: "blank workspace reference", workspace: "%20", line: line.ID.String()},
+		{name: "default line remains invalid", workspace: factory.RouteSegment(), line: "default"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := r.Organization.Slug + "/workspaces/" + tc.workspace + "/lines/" + tc.line
+			for _, path := range []string{
+				"/api/v1/public/organizations/" + ref + "/board",
+				"/ws/public/organizations/" + ref,
+			} {
+				response := execRequest(server, requestParams{method: http.MethodGet, path: path})
+				assert.Equal(t, http.StatusNotFound, response.Code, path)
+				assert.Equal(t, "Not found\n", response.Body.String(), path)
+			}
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
