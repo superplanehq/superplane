@@ -2,9 +2,12 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
@@ -109,6 +113,90 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + stale + "/lines/" + line.ID.String() + "/board",
 	})
 	require.Equal(t, http.StatusOK, response.Code)
+}
+
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	testCases := []struct {
+		name         string
+		workspaceRef string
+		lineID       uuid.UUID
+	}{
+		{name: "overlong workspace key", workspaceRef: "default", lineID: line.ID},
+		{name: "short workspace key", workspaceRef: "A", lineID: line.ID},
+		{name: "non-letter workspace key", workspaceRef: "AB1", lineID: line.ID},
+		{name: "blank workspace reference", workspaceRef: "%20", lineID: line.ID},
+		{name: "reported request", workspaceRef: "default", lineID: uuid.Nil},
+		{name: "missing line", workspaceRef: factory.RouteSegment(), lineID: uuid.Nil},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			path := strings.Replace(publicBoardPath(r, factory, line), factory.RouteSegment(), testCase.workspaceRef, 1)
+			path = strings.Replace(path, line.ID.String(), testCase.lineID.String(), 1)
+			response := execRequest(server, requestParams{method: http.MethodGet, path: path})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
+func TestPublicFactoryBoardSocketRejectsInvalidWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	response := execRequest(server, requestParams{
+		method: http.MethodGet,
+		path:   strings.Replace(publicBoardSocketPath(r, factory, line), factory.RouteSegment(), "default", 1),
+		headers: map[string]string{
+			"Connection":            "Upgrade",
+			"Upgrade":               "websocket",
+			"Sec-WebSocket-Version": "13",
+			"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+		},
+	})
+	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardWorkspaceLookupFailureReturnsServerError(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	db := database.Conn()
+	callbackName := "test:public-board-workspace-lookup-failure"
+	lookupError := errors.New("internal workspace lookup failure")
+	injected := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "factories" || !slices.ContainsFunc(tx.Statement.Vars, func(value any) bool {
+			id, ok := value.(uuid.UUID)
+			return ok && id == r.Organization.ID
+		}) {
+			return
+		}
+		injected = true
+		tx.AddError(lookupError)
+	}))
+	t.Cleanup(func() {
+		db.Callback().Query().Remove(callbackName)
+	})
+
+	for _, path := range []string{publicBoardPath(r, factory, line), publicBoardSocketPath(r, factory, line)} {
+		injected = false
+		response := execRequest(server, requestParams{method: http.MethodGet, path: path})
+		require.True(t, injected, path)
+		assert.Equal(t, http.StatusInternalServerError, response.Code, path)
+		assert.Equal(t, "Failed to load board\n", response.Body.String(), path)
+		assert.NotContains(t, response.Body.String(), lookupError.Error(), path)
+	}
 }
 
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
