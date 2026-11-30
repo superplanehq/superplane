@@ -33,9 +33,6 @@ func CreateFactoryAutomation(
 	}
 	var response *pb.CreateFactoryAutomationResponse
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := lockFactoryForManualConfiguration(tx, orgID, req.GetFactoryId()); err != nil {
-			return err
-		}
 		var err error
 		response, err = createFactoryAutomation(ctx, deps, organizationID, tx, req)
 		return err
@@ -83,7 +80,7 @@ func createFactoryAutomation(
 		return nil, factoryErrorToStatus(invalidArgument("column key is invalid"), "failed to create factory automation")
 	}
 	customStageColumn := strings.HasPrefix(columnKey, "custom-")
-	factory, err := findFactory(db, orgID, req.GetFactoryId())
+	factory, err := lockFactoryForManualConfiguration(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
