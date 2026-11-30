@@ -30,7 +30,8 @@ stages:
       - id: implement
         uses: "@superplane/implement"
         with:
-          additional_instructions: Follow AGENTS.md.
+          agent:
+            additional_instructions: Follow AGENTS.md.
 `
 
 func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *bytes.Buffer) {
@@ -253,7 +254,7 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 		case "/api/v1/factories/example/configuration:plan":
 			planned = body
 			require.NoError(t, os.WriteFile(path, []byte("changed after preview"), 0600))
-			_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.agent.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
 		case "/api/v1/factories/example/configuration:apply":
 			assert.Equal(t, "preview-token", body["baseStateToken"])
 			assert.Equal(t, planned["bundle"], body["bundle"])
@@ -275,15 +276,15 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 
 func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
 	manifest := strings.Replace(configurationManifest, `        with:
-          additional_instructions: Follow AGENTS.md.
+          agent:
+            additional_instructions: Follow AGENTS.md.
 `, `        binding:
           integration_id: repository-connection
           resource_id: repository-resource
         with:
-          agents:
-            implementation-agent-no-issue:
-              execution_timeout_seconds: 0
-              skip_setup_commands: false
+          agent:
+            timeout: 0s
+            skip_setup_commands: false
           template:
             draft_pull_requests: false
 `, 1) + `  - key: custom-review
@@ -302,7 +303,7 @@ func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
           template:
             enabled_checks: []
             publish_results: false
-      - id: review
+      - id: review-request
         name: Review request
         uses: "@superplane/review-request"
         with:
@@ -354,7 +355,7 @@ repositories:
       enabled: false
       provider: github
 `
-	source := "apiVersion: v2\nkind: Automation\nname: Review changes\ntriggers:\n  - use: manual\nsteps:\n  - name: Review\n    prompt: Review the changes.\n"
+	source := "apiVersion: v2\nkind: Automation\nname: Review changes\ntriggers:\n  - uses: manual\nsteps:\n  - name: Review\n    prompt: Review the changes.\n"
 	output := t.TempDir()
 	var planned map[string]any
 	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -481,7 +482,7 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				response := map[string]any{"coverage": "Repositories, stages, and automations", "baseStateToken": "token"}
 				if scenario != "unchanged" {
-					response["changes"] = []map[string]string{{"resource": "implementation/implement", "fieldPath": "with.additional_instructions", "previousValue": "old", "requestedValue": "new"}}
+					response["changes"] = []map[string]string{{"resource": "implementation/implement", "fieldPath": "with.agent.additional_instructions", "previousValue": "old", "requestedValue": "new"}}
 				}
 				if scenario == "diagnostics" {
 					response["diagnostics"] = []map[string]string{{"path": ".superplane/main.yml", "field": "stages", "message": "Unsupported stage."}}
@@ -571,7 +572,7 @@ func TestConfigurationPackagesSelectedManifestWithinRoot(t *testing.T) {
 			manifest += "      - id: second-review\n        uses: " + strings.Replace(reference, "review.yml", "./review.yml", 1) + "\n"
 			require.NoError(t, os.WriteFile(filepath.Join(folder, "workspace-1.yml"), []byte(manifest), 0600))
 			require.NoError(t, os.WriteFile(filepath.Join(folder, "workspace-2.yml"), []byte("unrelated manifest"), 0600))
-			source := "apiVersion: v2\nkind: Automation\nname: Shared review\ntriggers:\n  - use: manual\nsteps:\n  - name: Review\n    bash: echo review\n"
+			source := "apiVersion: v2\nkind: Automation\nname: Shared review\ntriggers:\n  - uses: manual\nsteps:\n  - name: Review\n    bash: echo review\n"
 			require.NoError(t, os.WriteFile(".superplane/automations/review.yml", []byte(source), 0600))
 			calls := 0
 			root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -597,7 +598,7 @@ func TestConfigurationPackagesSelectedManifestWithinRoot(t *testing.T) {
 }
 
 func TestConfigurationRejectsUnsafeManifestInputs(t *testing.T) {
-	for _, scenario := range []string{"manifest symlink", "parent symlink", "directory", "outside root", "reference directory", "self reference"} {
+	for _, scenario := range []string{"manifest symlink", "parent symlink", "directory", "outside root", "reference directory", "self reference", "stage concurrency"} {
 		t.Run(scenario, func(t *testing.T) {
 			directory := t.TempDir()
 			manifest := configurationManifest
@@ -622,6 +623,8 @@ func TestConfigurationRejectsUnsafeManifestInputs(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Join(directory, "automations", "review.yml"), 0755))
 			case "self reference":
 				manifest = strings.Replace(manifest, "\"@superplane/implement\"", "./workspace.yml", 1)
+			case "stage concurrency":
+				manifest = strings.Replace(manifest, "    run: implement", "    max_parallelism: 20\n    run: implement", 1)
 
 			}
 			if scenario != "manifest symlink" && scenario != "parent symlink" && scenario != "directory" {

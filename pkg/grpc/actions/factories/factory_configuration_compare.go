@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automationspec"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
@@ -137,12 +136,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		if stage.Name != live.stage.Name {
 			changes = append(changes, configurationChange("stages."+stage.Key, stagePath+".name", live.stage.Name, stage.Name))
 		}
-		if live.stage.StepIndex != nil {
-			previous := configurationMaxParallelism(target.line.Steps[*live.stage.StepIndex].MaxParallelism)
-			if !equalCanvasJSON(previous, stage.MaxParallelism) {
-				changes = append(changes, configurationChange("stages."+stage.Key, stagePath+".max_parallelism", previous, stage.MaxParallelism))
-			}
-		}
+
 		retained := map[string]bool{}
 		for j, automation := range stage.Automations {
 			current := automation.current
@@ -229,11 +223,4 @@ func configurationChangeValue(value any) string {
 	}
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
-}
-
-func configurationMaxParallelism(value *int) *int {
-	if value == nil || *value == models.DefaultFactoryLineStepMaxParallelism {
-		return nil
-	}
-	return value
 }
