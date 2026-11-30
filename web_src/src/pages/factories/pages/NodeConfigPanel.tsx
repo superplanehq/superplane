@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import type {
   ConfigurationField,
   IntegrationsIntegrationDefinition,
@@ -96,6 +98,11 @@ export function NodeConfigPanel({
   onClose?: () => void;
   onSave: (update: NodeConfigurationUpdate) => Promise<void> | void;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const saveConfiguration = (update: NodeConfigurationUpdate) => {
+    if (isManaged) return;
+    return onSave(update);
+  };
   const catalog = useNodeCatalog(node, organizationId);
   const settings = nodeSettingsProps(node, catalog.definition);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -127,7 +134,8 @@ export function NodeConfigPanel({
             </Tooltip>
           ) : null}
         </header>
-        <div className="flex min-h-0 flex-1 flex-col">
+        <FactoryConfigurationNotice />
+        <fieldset disabled={isManaged} className="flex min-h-0 flex-1 flex-col">
           {body ??
             (catalog.loading ? (
               <p className="workspace-body-text px-10 py-6 text-muted-foreground">{NODE_CONFIG_COPY.loading}</p>
@@ -137,7 +145,7 @@ export function NodeConfigPanel({
                 organizationId={organizationId}
                 factoryId={factoryId}
                 factoryKey={factoryKey}
-                onSave={onSave}
+                onSave={saveConfiguration}
               />
             ) : (
               <SettingsTab
@@ -165,7 +173,7 @@ export function NodeConfigPanel({
                 concurrency={node.concurrency}
                 concurrencyMaxOnly={catalog.concurrencyMaxOnly}
                 onSave={(configuration, name, integration, concurrency) =>
-                  onSave({
+                  saveConfiguration({
                     nodeId: node.id ?? "",
                     name,
                     configuration,
@@ -175,7 +183,7 @@ export function NodeConfigPanel({
                 }
               />
             ))}
-        </div>
+        </fieldset>
       </aside>
       {organizationId && catalog.integrationDefinition ? (
         <StepIntegrationConnect

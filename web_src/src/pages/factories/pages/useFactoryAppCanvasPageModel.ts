@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { usePermissions } from "@/contexts/usePermissions";
 import type { FactoryConfigureActions } from "@/pages/app";
 import { useCallback, useRef, useState } from "react";
@@ -17,11 +18,12 @@ export function resolveCanUpdateFactoryAutomation(
 
 export function useFactoryAppCanvasPageModel() {
   const route = useFactoryAppCanvasRoute();
+  const { isManaged } = useFactoryConfigurationPolicy();
   const navigate = useNavigate();
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const configureActionsRef = useRef<FactoryConfigureActions | null>(null);
   const [configureBusy, setConfigureBusy] = useState(false);
-  const canUpdateCanvas = resolveCanUpdateFactoryAutomation(permissionsLoading, canAct);
+  const canUpdateCanvas = resolveCanUpdateFactoryAutomation(permissionsLoading, canAct) && !isManaged;
   const navigateDone = useCallback(() => {
     navigate(
       factoryAppViewPath(route.organizationId, route.factoryKey, route.appId, {
@@ -52,7 +54,7 @@ export function useFactoryAppCanvasPageModel() {
     organizationId: route.organizationId,
     factoryId: route.factoryId,
     appId: route.appId,
-    isConfigure: route.isConfigure,
+    isConfigure: route.isConfigure && !isManaged,
     canRename: canUpdateCanvas,
     savedName: route.canvas?.metadata?.name,
     configureBusy,
@@ -84,7 +86,7 @@ export function useFactoryAppCanvasPageModel() {
     lineId: route.lineId,
     orderNumber: route.orderNumber,
     runId: route.runId,
-    isConfigure: route.isConfigure,
+    isConfigure: route.isConfigure && !isManaged,
     componentsOpen: route.componentsOpen,
     canvas: route.canvas,
     canUpdateCanvas,
@@ -100,7 +102,7 @@ export function useFactoryAppCanvasPageModel() {
     appId: route.appId,
     canvas: route.canvas,
     canvasLoading: route.canvasLoading,
-    isConfigure: route.isConfigure,
+    isConfigure: route.isConfigure && !isManaged,
     configureBusy: titleConfigureBusy || (route.canvasLoading && !route.canvas),
     configureActionsRef,
     back: route.back,

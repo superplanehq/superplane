@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useState, type ComponentProps } from "react";
 import { useFactoryAutomationNavigation } from "@/hooks/useFactoryAutomationNavigation";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -37,6 +39,7 @@ export interface ReviewRequestSettingsPopupProps {
 }
 
 export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const history = useFactoryAutomationNavigation({
     organizationId: props.organizationId,
     factoryId: props.factoryId,
@@ -60,7 +63,7 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
               noun="Review request"
               testId="review-request-settings"
               enabled={editor.enabled}
-              disabled={editor.saving || editor.unavailable}
+              disabled={isManaged || editor.saving || editor.unavailable}
               onEnabledChange={(next) => void editor.setEnabled(next)}
               onDelete={props.onDelete ? () => setConfirmDelete(true) : undefined}
             />
@@ -76,6 +79,7 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
             testId="review-request-settings"
           />
         </PopupHeader>
+        <FactoryConfigurationNotice />
         {history.tab === "runs" ? (
           <FactoryAutomationHistory
             organizationId={props.organizationId}
@@ -90,25 +94,28 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
             renderRunSummary={(run, executions) => <ReviewRequestDecisionSummary run={run} executions={executions} />}
           />
         ) : (
-          <ReviewRequestSettingsConfiguration {...props} editor={editor} />
+          <fieldset disabled={isManaged} className="contents">
+            <ReviewRequestSettingsConfiguration {...props} editor={editor} />
+          </fieldset>
         )}
         {history.tab === "general" ? (
           <PlanningSettingsFooter
             error={editor.saveError}
             saving={editor.saving}
-            disabled={editor.saving || editor.unavailable || editor.findingsMissingDestination}
+            disabled={isManaged || editor.saving || editor.unavailable || editor.findingsMissingDestination}
             onSave={() => void editor.save()}
             testId="review-request-settings-save"
           />
         ) : null}
       </PopupShell>
       <MergeConfidenceDeleteDialog
-        open={confirmDelete}
+        open={confirmDelete && !isManaged}
         pending={props.deletePending ?? false}
         error={deleteError}
         copy={DEFAULT_SPLIT_CONFIG_DELETE_COPY}
         onOpenChange={setConfirmDelete}
         onConfirm={async () => {
+          if (isManaged) return;
           setDeleteError(undefined);
           try {
             await props.onDelete?.();

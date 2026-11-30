@@ -1000,6 +1000,33 @@ describe("LinesPage board stages", () => {
     expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
   });
 
+  it("cancels an open stage save when GitHub management starts and leaves parallelism editable", async () => {
+    const user = userEvent.setup();
+    const factory = customStageFactory();
+    const view = renderLinesBoard(undefined, vi.fn(), factory);
+    await editStages();
+    await user.click(screen.getByRole("switch", { name: "Auto-advance QA" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(screen.getByTestId("save-line-stages-dialog")).toBeVisible();
+
+    view.rerender(
+      <LinesBoardSpecHarness factory={{ ...factory, configurationSource: { enabled: true, status: "failed" } }} />,
+    );
+    expect(screen.queryByTestId("save-line-stages-dialog")).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+
+    updateFactoryLineMutateAsync.mockResolvedValueOnce({});
+    await user.click(screen.getByTestId("lines-phase-menu-0"));
+    await user.click(screen.getByTestId("lines-phase-menu-0-parallelism"));
+    const parallelism = screen.getByTestId("lines-parallelism-input");
+    await user.clear(parallelism);
+    await user.type(parallelism, "20");
+    await user.click(screen.getByTestId("lines-parallelism-save"));
+    await waitFor(() => expect(updateFactoryLineMutateAsync).toHaveBeenCalledTimes(1));
+    expect(updateFactoryLineMutateAsync.mock.calls[0][0]).not.toHaveProperty("stageConfiguration");
+  });
+
   it("edits and saves stage auto-advance settings", async () => {
     const user = userEvent.setup();
     const factory = customStageFactory();

@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryAutomations, useFactoryWorkOrders } from "@/hooks/useFactoryData";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -14,9 +15,10 @@ export function useAutomationsPageModel() {
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const { data: apps = [], isLoading: appsLoading } = useFactoryAutomations(organizationId, factoryId);
   const { data: workOrders = [] } = useFactoryWorkOrders(organizationId, factoryId);
-  const canCreateApp = canAct("canvases", "create");
-  const canUpdateApp = canAct("canvases", "update");
-  const canDeleteApp = canAct("canvases", "delete");
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const canCreateApp = canAct("canvases", "create") && !isManaged;
+  const canUpdateApp = canAct("canvases", "update") && !isManaged;
+  const canDeleteApp = canAct("canvases", "delete") && !isManaged;
   const canUpdateWorkOrders = canAct("work_orders", "update");
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -47,6 +49,7 @@ export function useAutomationsPageModel() {
   });
 
   const handleCreateAutomation = async (input: { name: string; description: string }) => {
+    if (!canCreateApp) return;
     try {
       const result = await createCanvas.mutateAsync({
         name: input.name,

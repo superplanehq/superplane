@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getApiErrorMessage } from "@/lib/errors";
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
@@ -17,6 +18,7 @@ export function usePlanningSettingsDraft({
   onSave: (next: PlanningDraftSettings) => Promise<void> | void;
   onClose: () => void;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [draft, setDraft] = useState(settings);
   const previousSettings = useRef(settings);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
@@ -26,7 +28,7 @@ export function usePlanningSettingsDraft({
   const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
   const busy = saving || savePending;
   const save = async () => {
-    if (busy || agentUnavailable) return;
+    if (isManaged || busy || agentUnavailable) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {
@@ -43,7 +45,7 @@ export function usePlanningSettingsDraft({
     }
   };
   const setPlanningEnabled = async (enabled: boolean) => {
-    if (busy) return;
+    if (isManaged || busy) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {

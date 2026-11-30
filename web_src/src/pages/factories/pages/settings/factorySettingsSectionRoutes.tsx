@@ -43,6 +43,7 @@ import {
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -54,6 +55,11 @@ import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
+  <Route
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
   ...(
     [
       ["organization/fleets", "catalog"],

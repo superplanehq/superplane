@@ -219,6 +219,19 @@ describe("workspace LLM model settings", () => {
     expect(screen.getByText("No models are enabled. Select models or use all available models.")).toBeInTheDocument();
   });
 
+  it("locks the managed model source while keeping model policy editable", async () => {
+    renderPage("AGENT_HARNESS_SUPERPLANE", false, undefined, {
+      configurationSource: { enabled: true, status: "failed" },
+    });
+    expect(screen.getByRole("button", { name: "Change model source" })).toBeDisabled();
+    const anthropic = screen.getByRole("group", { name: "Anthropic models" });
+    const user = userEvent.setup();
+    await user.click(within(anthropic).getByRole("checkbox", { name: "Use all available models" }));
+    await user.click(within(anthropic).getByRole("button", { name: "Save models" }));
+    expect(saveModels).toHaveBeenCalledWith(expect.objectContaining({ inheritParent: true }));
+    expect(switchSource).not.toHaveBeenCalled();
+  });
+
   it("saves inheritance separately for each hosted provider", async () => {
     policy("openai", "hosted", ["gpt-5"]);
     renderPage("AGENT_HARNESS_SUPERPLANE");

@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { ReviewRequestSettingsHost } from "./ReviewRequestSettingsPopup";
 import { REVIEW_REQUEST_TRIGGER_NODE_ID } from "./useReviewRequestSettingsDraft";
 import { ScheduledIntakeOwnerSettings } from "./ScheduledIntakeOwnerSettings";
@@ -67,6 +69,8 @@ export function ColumnAutomationViewPopup({
   onDelete,
   deletePending = false,
 }: ColumnAutomationViewPopupProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
+  const manualEditHref = isManaged ? undefined : editHref;
   const hasGeneral = Boolean(general);
   const hasAgent = Boolean(agent);
   const history = useFactoryAutomationNavigation({
@@ -92,12 +96,12 @@ export function ColumnAutomationViewPopup({
           title={title}
           onClose={onClose}
           actions={
-            history.enabled && editHref ? (
+            history.enabled && manualEditHref ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button asChild variant="ghost" size="icon" className="size-7 text-muted-foreground">
                     <Link
-                      href={editHref}
+                      href={manualEditHref}
                       aria-label={COLUMN_AUTOMATIONS_COPY.editLabel}
                       data-testid="column-automation-view-edit"
                     >
@@ -122,21 +126,24 @@ export function ColumnAutomationViewPopup({
             />
           ) : null}
         </PopupHeader>
-        <ColumnAutomationViewBody
-          intakeSource={intakeSource}
-          history={history}
-          tab={tab}
-          graph={graph}
-          loading={loading}
-          error={error}
-          onRetry={onRetry}
-          canvasId={canvasId}
-          runHrefFor={runHrefFor}
-          editHref={editHref}
-          general={general}
-          agent={agent}
-        />
-        {onDelete ? (
+        <FactoryConfigurationNotice />
+        <fieldset disabled={isManagedConfigurationTab(isManaged, tab)} className="contents">
+          <ColumnAutomationViewBody
+            intakeSource={intakeSource}
+            history={history}
+            tab={tab}
+            graph={graph}
+            loading={loading}
+            error={error}
+            onRetry={onRetry}
+            canvasId={canvasId}
+            runHrefFor={runHrefFor}
+            editHref={manualEditHref}
+            general={general}
+            agent={agent}
+          />
+        </fieldset>
+        {onDelete && !isManaged ? (
           <ColumnAutomationViewFooter
             confirmDelete={confirmDelete}
             deletePending={deletePending}
@@ -431,13 +438,18 @@ function AutomationViewBody({
   editHref?: string;
 }) {
   if (!graph || graph.nodes.length === 0) {
+    const emptyMessage = loading
+      ? COLUMN_AUTOMATIONS_COPY.viewLoading
+      : error
+        ? COLUMN_AUTOMATIONS_COPY.viewError
+        : COLUMN_AUTOMATIONS_COPY.viewEmpty;
     return (
       <section
         className="relative flex min-h-0 flex-1 flex-col items-start gap-3 px-6 py-6"
         aria-label="Automation"
         data-testid="column-automation-view-canvas"
       >
-        <p className="workspace-body-text text-muted-foreground">{viewEmptyMessage(loading, error)}</p>
+        <p className="workspace-body-text text-muted-foreground">{emptyMessage}</p>
         {error && onRetry ? (
           <Button type="button" variant="outline" size="sm" onClick={onRetry}>
             {COLUMN_AUTOMATIONS_COPY.viewRetry}
@@ -468,13 +480,6 @@ function AutomationViewBody({
   );
 }
 
-function viewEmptyMessage(loading: boolean, error: boolean): string {
-  if (loading) {
-    return COLUMN_AUTOMATIONS_COPY.viewLoading;
-  }
-  return error ? COLUMN_AUTOMATIONS_COPY.viewError : COLUMN_AUTOMATIONS_COPY.viewEmpty;
-}
-
 function useScheduledOwnerSettings({
   organizationId,
   factoryId,
@@ -503,4 +508,8 @@ function useScheduledOwnerSettings({
       onSave={(update) => saveNode(update, { notify: false })}
     />
   );
+}
+
+function isManagedConfigurationTab(isManaged: boolean, tab: ColumnAutomationViewTab) {
+  return isManaged && (tab === "general" || tab === "agent");
 }

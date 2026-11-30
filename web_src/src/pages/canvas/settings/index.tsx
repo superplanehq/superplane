@@ -1,6 +1,7 @@
 import type { CanvasesCanvas, OrganizationsOrganization } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useCanvas, useUpdateCanvas } from "@/hooks/useCanvasData";
+import { useCanvasConfigurationPolicy } from "@/hooks/useCanvasConfigurationPolicy";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
@@ -89,18 +90,22 @@ function NormalView({ canvas, organization }: { canvas: CanvasesCanvas; organiza
   const canUpdateCanvas = canAct("canvases", "update");
 
   const updateCanvasMutation = useUpdateCanvas(orgId, resolvedCanvasId);
+  const configuration = useCanvasConfigurationPolicy(orgId, canvas.metadata?.factoryId);
 
   const initialValues = useMemo(() => buildSettingsInitialValues(canvas), [canvas]);
-  const onSave = useSaveCallback(resolvedCanvasId, orgId);
+  const onSave = useSaveCallback(canvas, orgId, configuration);
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-slate-100", appDarkModeClasses.surface)}>
       <PageHeader organizationId={orgId} title={`${canvasName} · Settings`} />
 
+      {configuration.configurationNotice}
       <div className="min-h-0 flex-1 overflow-auto">
         <SettingsView
           initialValues={initialValues}
           canUpdateCanvas={canUpdateCanvas}
+          canRenameCanvas={canUpdateCanvas && !configuration.configurationLocked}
+          nameReadOnlyReason={configuration.readOnlyReason}
           isSaving={updateCanvasMutation.isPending}
           onSave={onSave}
           onBackToCanvas={() => navigate(baseCanvasPath)}
@@ -110,7 +115,13 @@ function NormalView({ canvas, organization }: { canvas: CanvasesCanvas; organiza
   );
 }
 
-function useSaveCallback(canvasId: string, organizationId: string): (values: SettingsSavePayload) => Promise<void> {
+function useSaveCallback(
+  canvas: CanvasesCanvas,
+  organizationId: string,
+  configuration: ReturnType<typeof useCanvasConfigurationPolicy>,
+): (values: SettingsSavePayload) => Promise<void> {
+  const canvasId = canvas.metadata?.id ?? "";
+  const savedName = canvas.metadata?.name ?? "";
   const navigate = useNavigate();
   const updateCanvasMutation = useUpdateCanvas(organizationId, canvasId);
   const baseCanvasPath = appPath(organizationId, canvasId);
@@ -120,6 +131,9 @@ function useSaveCallback(canvasId: string, organizationId: string): (values: Set
       if (!canvasId) {
         return;
       }
+      if (configuration.configurationLocked && values.name.trim() !== savedName) {
+        throw new Error(configuration.readOnlyReason ?? "Workspace configuration is read-only.");
+      }
       await updateCanvasMutation.mutateAsync({
         name: values.name,
         description: values.description,
@@ -127,6 +141,14 @@ function useSaveCallback(canvasId: string, organizationId: string): (values: Set
 
       navigate(baseCanvasPath, { replace: true });
     },
-    [canvasId, updateCanvasMutation, navigate, baseCanvasPath],
+    [
+      canvasId,
+      savedName,
+      configuration.configurationLocked,
+      configuration.readOnlyReason,
+      updateCanvasMutation,
+      navigate,
+      baseCanvasPath,
+    ],
   );
 }

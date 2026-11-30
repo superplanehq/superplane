@@ -27,6 +27,7 @@ import {
   renderCanvasVersionsSidebarPanel,
 } from "@/pages/app/canvasToolSidebarPanelContent";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useCanvasConfigurationPolicy } from "@/hooks/useCanvasConfigurationPolicy";
 import { useComponents } from "@/hooks/useComponentData";
 import {
   canvasKeys,
@@ -67,7 +68,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { getActiveNoteId, restoreActiveNoteFocus } from "@/ui/annotationComponent/noteFocus";
 import { buildBuildingBlockCategories } from "@/ui/buildingBlocks";
 import type { BuildingBlock } from "@/ui/BuildingBlocksSidebar";
-import type { CanvasNode, CanvasPageProps, NewNodeData, NodeEditData } from "@/ui/CanvasPage";
+import type { CanvasNode, NewNodeData, NodeEditData } from "@/ui/CanvasPage";
 import { CANVAS_SIDEBAR_STORAGE_KEY, CanvasPage, type MissingIntegration } from "@/ui/CanvasPage";
 import { CanvasPageLoadingOverlay } from "@/ui/CanvasPage/CanvasPageLoadingOverlay";
 import { resolveFitViewVersionId } from "@/ui/CanvasPage/fitView";
@@ -126,7 +127,11 @@ import { useCanvasLifecycleEventHandlers } from "./useCanvasLifecycleEventHandle
 import { useDraftStagingActions } from "./useDraftStagingActions";
 import { useFactoryConfigureSession, type FactoryConfigureActions } from "./useFactoryConfigureSession";
 import { useFactoryConfigureInitialLayout } from "./useFactoryConfigureInitialLayout";
-import { resolveFactoryEmbedCanvasChrome, resolveFactoryEmbedSidebars } from "./factoryEmbedCanvasChrome";
+import {
+  resolveFactoryAutoCanvasProps,
+  resolveFactoryEmbedCanvasChrome,
+  resolveFactoryEmbedSidebars,
+} from "./factoryEmbedCanvasChrome";
 import { buildDuplicatedEdges, buildDuplicatedNodes } from "./lib/duplicate-nodes";
 import { getNodeIntegrationName, overlayIntegrationWarnings } from "./lib/node-integrations";
 import { renderCanvasNodeCustomField } from "./lib/render-canvas-node-custom-field";
@@ -191,9 +196,11 @@ const RUNNING_RUNS_FILTERS = { states: [...ACTIVE_RUN_API_STATES] };
 function getCanvasVersionEditPermissionState({
   canEditCanvasDraft,
   canvasDeletedRemotely,
+  configurationReadOnlyReason,
 }: {
   canEditCanvasDraft: boolean;
   canvasDeletedRemotely: boolean;
+  configurationReadOnlyReason?: string;
 }) {
   if (canvasDeletedRemotely) {
     return {
@@ -205,7 +212,7 @@ function getCanvasVersionEditPermissionState({
   if (!canEditCanvasDraft) {
     return {
       canStageCanvasVersion: false,
-      tooltip: "You don't have permission to edit this canvas.",
+      tooltip: configurationReadOnlyReason ?? "You don't have permission to edit this canvas.",
     };
   }
 
@@ -215,8 +222,12 @@ function getCanvasVersionEditPermissionState({
   };
 }
 
-function canEditCanvasDraftVersion(canUpdateCanvas: boolean, canAct: (resource: string, action: string) => boolean) {
-  return canUpdateCanvas || canAct("canvases", "update_version");
+function canEditCanvasDraftVersion(
+  canUpdateCanvas: boolean,
+  canAct: (resource: string, action: string) => boolean,
+  configurationLocked: boolean,
+) {
+  return !configurationLocked && (canUpdateCanvas || canAct("canvases", "update_version"));
 }
 
 function whenAllowed<T>(allowed: boolean, value: T): T | undefined {
@@ -246,35 +257,6 @@ function resolveFactoryAwareToggleView(
   }
   return handler;
 }
-
-function resolveFactoryAutoCanvasProps(
-  enabled: boolean,
-  readOnly: boolean,
-  callbacks: { [Key in keyof FactoryLayoutCanvasCallbacks]-?: NonNullable<CanvasPageProps[Key]> },
-): Pick<
-  CanvasPageProps,
-  | "layoutMode"
-  | "onAutoLayoutNodes"
-  | "onNodePositionChange"
-  | "onNodesPositionChange"
-  | "onPlaceholderAdd"
-  | "onPlaceholderConfigure"
-> {
-  if (readOnly) return { layoutMode: enabled ? "factory-auto" : "manual" };
-  if (enabled) {
-    return {
-      layoutMode: "factory-auto",
-      onPlaceholderAdd: callbacks.onPlaceholderAdd,
-      onPlaceholderConfigure: callbacks.onPlaceholderConfigure,
-    };
-  }
-  return { layoutMode: "manual", ...callbacks };
-}
-
-type FactoryLayoutCanvasCallbacks = Pick<
-  CanvasPageProps,
-  "onAutoLayoutNodes" | "onNodePositionChange" | "onNodesPositionChange" | "onPlaceholderAdd" | "onPlaceholderConfigure"
->;
 
 export type { FactoryConfigureActions } from "./useFactoryConfigureSession";
 
@@ -398,7 +380,12 @@ export function AppPage({
     refetchOnReconnect: false,
     refetchOnMount: false,
   });
-  const factoryOwnedApp = isFactoryApp(liveCanvas?.metadata?.factoryId);
+  const owningFactoryId = liveCanvas?.metadata?.factoryId;
+  const factoryOwnedApp = isFactoryApp(owningFactoryId);
+  const { configurationLocked, configurationNotice, readOnlyReason } = useCanvasConfigurationPolicy(
+    organizationId,
+    owningFactoryId,
+  );
   const factoryAutoLayout = factoryConfigure && factoryOwnedApp;
   const urlViewFlags = useMemo(
     () => (factoryOwnedApp ? clampWorkflowViewFlagsForFactoryApp(rawUrlViewFlags) : rawUrlViewFlags),
@@ -630,7 +617,7 @@ export function AppPage({
   const createCanvasMemoryNamespace = useCreateCanvasMemoryNamespace(canvasId!);
   const updateCanvasMemoryNamespace = useUpdateCanvasMemoryNamespace(canvasId!);
   const canUpdateCanvas = canAct("canvases", "update");
-  const canEditCanvasDraft = canEditCanvasDraftVersion(canUpdateCanvas, canAct);
+  const canEditCanvasDraft = canEditCanvasDraftVersion(canUpdateCanvas, canAct, configurationLocked);
   usePageTitle([canvas?.metadata?.name || "Canvas"]);
   const [canvasDeletedRemotely, setCanvasDeletedRemotely] = useState(false);
   const [remoteCanvasUpdatePending, setRemoteCanvasUpdatePending] = useState(false);
@@ -639,6 +626,7 @@ export function AppPage({
   const canvasVersionEditPermission = getCanvasVersionEditPermissionState({
     canEditCanvasDraft,
     canvasDeletedRemotely,
+    configurationReadOnlyReason: readOnlyReason,
   });
   const canStageCanvasVersion = canvasVersionEditPermission.canStageCanvasVersion;
   const isReadOnly = !canStageCanvasVersion || !hasEditableVersion;
@@ -2912,13 +2900,14 @@ export function AppPage({
 
   const handleConfirmCommitStaging = useCallback(
     async (commitMessage: string) => {
+      if (!canStageCanvasVersion) return;
       await handleCommitStaging(commitMessage);
       setCommitDialogOpen(false);
       if (factoryConfigure) {
         onFactoryConfigureSaved?.();
       }
     },
-    [factoryConfigure, handleCommitStaging, onFactoryConfigureSaved],
+    [canStageCanvasVersion, factoryConfigure, handleCommitStaging, onFactoryConfigureSaved],
   );
 
   const handleDiscardStaleStaging = useCallback(async () => {
@@ -3542,7 +3531,7 @@ export function AppPage({
     routeFactoryId,
     canvas,
     headerBanner,
-    canUpdateCanvas,
+    canUpdateCanvas: canUpdateCanvas && !configurationLocked,
     showBottomStatusControls,
     hideAddControls,
     editSessionActive,
@@ -3610,6 +3599,7 @@ export function AppPage({
 
   return (
     <>
+      {configurationNotice}
       <div className="relative h-full w-full">
         <WorkflowPageModeOverlays
           key={`overlays:${stableCanvasViewKey}:reset-${stagingResetNonce}`}
@@ -3744,14 +3734,14 @@ export function AppPage({
           hasUncommittedConsoleDraftChanges={isEditSessionUiReady && hasUncommittedConsoleDraftChanges}
           hasCommittedCanvasDraftChanges={hasCommittedCanvasDraftChanges}
           hasCommittedConsoleDraftChanges={hasCommittedConsoleDraftChanges}
-          onCommitStaging={whenAllowed(canUpdateCanvas, handleOpenCommitDialog)}
+          onCommitStaging={whenAllowed(canStageCanvasVersion, handleOpenCommitDialog)}
           commitStagingPending={commitStagingPending}
           resetStagingPending={resetStagingPending}
           onResetStaging={whenAllowed(canStageCanvasVersion, handleResetStaging)}
           onDiscardStaleStaging={whenAllowed(canStageCanvasVersion, handleDiscardStaleStaging)}
           discardStaleStagingPending={resetStagingPending}
           autoLayoutOnUpdateDisabled={isReadOnly}
-          autoLayoutOnUpdateDisabledTooltip={isReadOnly ? "You don't have permission to edit this canvas." : undefined}
+          autoLayoutOnUpdateDisabledTooltip={canvasVersionEditPermission.tooltip}
           isAutoFocusEnabled={isAutoFocusEnabled}
           onToggleAutoFocus={handleToggleAutoFocus}
           onCancelQueueItem={onCancelQueueItem}
@@ -3811,6 +3801,7 @@ export function AppPage({
       <CommitStagingDialog
         open={commitDialogOpen}
         pending={commitStagingPending}
+        disabled={!canStageCanvasVersion}
         onOpenChange={setCommitDialogOpen}
         onCommit={handleConfirmCommitStaging}
       />

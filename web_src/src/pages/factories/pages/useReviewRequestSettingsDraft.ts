@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useState } from "react";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -30,6 +31,7 @@ export function useReviewRequestSettingsDraft({
   onSaveNode: (update: NodeConfigurationSave) => Promise<void>;
   onClose: () => void;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const agent = graph.specNodes?.find((node) => node.id === REVIEW_REQUEST_AGENT_NODE_ID);
   const trigger = graph.specNodes?.find((node) => node.id === REVIEW_REQUEST_TRIGGER_NODE_ID);
   const [edited, setEdited] = useState<PlanningReviewDraft>();
@@ -43,7 +45,7 @@ export function useReviewRequestSettingsDraft({
 
   const save = async () => {
     const component = draft?.components[0];
-    if (saving || unavailable || findingsMissingDestination || !component || !agent || !draft) return;
+    if (isManaged || saving || unavailable || findingsMissingDestination || !component || !agent || !draft) return;
     setSaving(true);
     setSaveError(undefined);
     try {
@@ -56,7 +58,7 @@ export function useReviewRequestSettingsDraft({
     }
   };
   const setEnabled = async (next: boolean) => {
-    if (saving || !trigger) return;
+    if (isManaged || saving || !trigger) return;
     setSaving(true);
     setSaveError(undefined);
     try {

@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "./components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -26,6 +28,7 @@ export function CreateFactoryAppDialog({
   onCreate,
   showDescription = true,
 }: CreateFactoryAppDialogProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [nameError, setNameError] = useState("");
@@ -46,6 +49,7 @@ export function CreateFactoryAppDialog({
   };
 
   const handleCreate = async () => {
+    if (isManaged) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setNameError("Name is required");
@@ -80,7 +84,8 @@ export function CreateFactoryAppDialog({
           <DialogTitle>Create automation</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <FactoryConfigurationNotice />
+        <fieldset disabled={isManaged} className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="factory-app-name-input">Name</Label>
             <Input
@@ -117,12 +122,12 @@ export function CreateFactoryAppDialog({
               />
             </div>
           ) : null}
-        </div>
+        </fieldset>
 
         <DialogFooter className="flex-row justify-start gap-3 sm:justify-start">
           <LoadingButton
             onClick={() => void handleCreate()}
-            disabled={!name.trim()}
+            disabled={isManaged || !name.trim()}
             loading={isSaving}
             loadingText="Creating..."
             data-testid="factory-app-create-button"
