@@ -5,10 +5,12 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -161,6 +163,10 @@ func deleteInstalledAutomation(tx *gorm.DB, factory *models.Factory, canvas *mod
 func deleteFactoryAutomationCanvas(tx *gorm.DB, canvas *models.Canvas) ([]*models.RunCancellationResult, error) {
 	cancellations, err := canvas.RequestUnfinishedRunCancellation(tx, nil)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return nil, grpcerrors.Conflict(err, "An automation run is busy. Try the change again.")
+		}
 		return nil, err
 	}
 	if err := canvas.CancelQueuedFactoryDispatches(tx); err != nil {

@@ -1,11 +1,13 @@
 package factories
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -297,6 +299,32 @@ func TestFactoryConfigurationRemovesCustomStageAtomically(t *testing.T) {
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 
+	child, err := models.CreateCanvasRunInTransaction(db, f.canvas.ID, "onrun-implement", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(child).Updates(map[string]any{"parent_run_id": run.ID, "parent_workflow_id": removed.ID}).Error)
+	for _, lockedRun := range []*models.CanvasRun{run, child} {
+		// A finalizer can hold a run lock while waiting for apply's line lock.
+		finalizer := db.Begin()
+		require.NoError(t, finalizer.Error)
+		t.Cleanup(func() { _ = finalizer.Rollback().Error })
+		_, err = models.LockCanvasRunInTransaction(finalizer, lockedRun.ID)
+		require.NoError(t, err)
+		busy := f
+		busyContext, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+		busy.ctx = busyContext
+		_, err = busy.apply(bundle, plan.BaseStateToken)
+		cancel()
+		require.Equal(t, codes.Aborted, grpcerrors.Code(err))
+		require.NoError(t, finalizer.Rollback().Error)
+		require.Equal(t, before, configurationResourceCounts(t))
+	}
+
+	for _, expected := range []*models.CanvasRun{run, child} {
+		retained, err := models.FindCanvasRunInTransaction(db, expected.WorkflowID, expected.ID)
+		require.NoError(t, err)
+		require.Equal(t, models.CanvasRunStateStarted, retained.State)
+	}
+
 	const callback = "factory_configuration_stage_publication_failure"
 	publicationReached := false
 	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
@@ -355,6 +383,9 @@ func TestFactoryConfigurationRemovesCustomStageAtomically(t *testing.T) {
 	cancelled, err := models.FindCanvasRunInTransaction(db, removed.ID, run.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.CanvasRunStateCancelling, cancelled.State)
+	cancelledChild, err := models.FindCanvasRunInTransaction(db, child.WorkflowID, child.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasRunStateCancelling, cancelledChild.State)
 	retained, err := models.FindCanvasInTransaction(db, f.r.Organization.ID, moved.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.CanvasColumnKeyVerify, *retained.ColumnKey)
