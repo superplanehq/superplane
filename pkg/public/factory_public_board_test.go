@@ -111,6 +111,56 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	boardPrefix := "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/"
+	socketPrefix := "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/"
+	cases := []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{
+			name: "invalid workspace with valid line UUID",
+			path: boardPrefix + "general/lines/" + line.ID.String() + "/board",
+		},
+		{
+			name: "reported general/default path",
+			path: boardPrefix + "general/lines/default/board",
+		},
+		{
+			name: "valid workspace with non-UUID line",
+			path: boardPrefix + factory.RouteSegment() + "/lines/default/board",
+		},
+		{
+			name: "socket handshake with invalid workspace",
+			path: socketPrefix + "general/lines/" + line.ID.String(),
+			headers: map[string]string{
+				"Connection":            "Upgrade",
+				"Upgrade":               "websocket",
+				"Sec-WebSocket-Version": "13",
+				"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+				"Origin":                "http://localhost:8000",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:  http.MethodGet,
+				path:    tc.path,
+				headers: tc.headers,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
