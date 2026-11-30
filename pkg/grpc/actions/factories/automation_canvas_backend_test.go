@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
@@ -106,6 +107,49 @@ func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
 			require.WithinDuration(t, form[cron].RunAt, yaml[cron].RunAt, time.Second)
 		}
 	}
+}
+
+func TestCanvasAutomationEditsConfigurationSourceByCanvasID(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
+	applyConfigurationBundle(t, f, bundle)
+	canvas := configurationCanvasByName(t, f, "Audit")
+	stored, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, canvas.ID.String())
+	require.NoError(t, err)
+	require.NotEqual(t, canvas.ID, stored.ID)
+
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: testIntakeDependencies(f.r)}}
+	edited := strings.Replace(stored.Source, "Inspect the task.", "Review the task.", 1)
+	updated, err := service.Update(f.ctx, f.r.Organization.ID, canvas.ID, f.r.User, edited)
+	require.NoError(t, err)
+	require.Equal(t, stored.ID, updated.ID)
+	require.Equal(t, stored.Revision+1, updated.Revision)
+	require.Equal(t, edited, updated.YAML)
+
+	for _, id := range []uuid.UUID{stored.ID, canvas.ID} {
+		read, err := service.Read(f.ctx, f.r.Organization.ID, id)
+		require.NoError(t, err)
+		require.Equal(t, updated, read)
+	}
+	listed, err := service.List(f.ctx, automations.Placement{OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID})
+	require.NoError(t, err)
+	require.Equal(t, []automations.Summary{updated.Summary}, listed)
+	current, err := models.FindAutomationSource(db, f.r.Organization.ID, stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, canvas.ID.String(), current.ArtifactID)
+	form, err := DescribeFactoryCustomAutomation(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Review the task.", form.CustomAutomation.Settings.Steps[0].Prompt)
+
+	require.NoError(t, service.Delete(f.ctx, f.r.Organization.ID, canvas.ID))
+	_, err = models.FindAutomationSource(db, f.r.Organization.ID, stored.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = models.FindCanvasInTransaction(db, f.r.Organization.ID, canvas.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
 func TestCanvasAutomationReadTranslatesStoredSourceByArtifactIdentity(t *testing.T) {
@@ -533,6 +577,11 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
 			if tc.name == "leave" {
+				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+				require.NoError(t, err)
+				stored.Source = strings.ReplaceAll(stored.Source, "uses:", "use:")
+				stored.Source = strings.Replace(stored.Source, "run_context: task", "runs_on_task: true", 1)
+				require.NoError(t, stored.Save(db))
 				line, err := factory.CreateLine(db, "Move test", nil)
 				require.NoError(t, err)
 				_, err = UpdateFactoryLine(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryLineRequest{
@@ -543,7 +592,9 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				require.NoError(t, err)
 				moved, err := service.Read(ctx, r.Organization.ID, id)
 				require.NoError(t, err)
-				require.Equal(t, reopened.YAML, moved.YAML)
+				movedDocument, err := automationspec.Parse(moved.YAML)
+				require.NoError(t, err)
+				require.Equal(t, doc.Definition, movedDocument.Definition)
 				require.Equal(t, reopened.Revision+1, moved.Revision)
 				require.Equal(t, "done", moved.Stage)
 			}

@@ -316,6 +316,13 @@ func (s Service) find(ctx context.Context, tx *gorm.DB, organizationID, id uuid.
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, err
 	}
+	record, err = models.FindAutomationSourceByArtifact(tx, organizationID, id.String())
+	if err == nil {
+		return record, nil, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, err
+	}
 	importer, ok := s.Backend.(LegacyImporter)
 	if !ok {
 		return nil, nil, grpcerrors.NotFound(gorm.ErrRecordNotFound, "Automation not found.")
