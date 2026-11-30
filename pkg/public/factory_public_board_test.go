@@ -111,6 +111,32 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidWorkspaceRef(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	workspacePath := "/organizations/" + r.Organization.Slug + "/workspaces/aaaaaa/lines/"
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{"reported board path", "/api/v1/public" + workspacePath + "aaa/board"},
+		{"board with valid line", "/api/v1/public" + workspacePath + line.ID.String() + "/board"},
+		{"socket with valid line", "/ws/public" + workspacePath + line.ID.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   test.path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
