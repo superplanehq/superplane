@@ -35,6 +35,7 @@ import {
   factoryColumnAutomationViewPath,
   factoryDatadogIntakeSetupPath,
   factoryDependabotIntakeSetupPath,
+  factoryAgentPath,
   factoryHomePath,
   factoryGitHubIntakeSetupPath,
   factoryJiraIntakeSetupPath,
@@ -1398,6 +1399,38 @@ describe("LinesPage board stages", () => {
     view.rerender(<LinesBoardSpecHarness path={path} factory={factoryWithStageName("Saved name")} />);
 
     expect(screen.getByTestId("lines-column-title-phase-0")).toHaveTextContent("Saved name");
+  });
+});
+
+describe("LinesPage GitHub configuration", () => {
+  beforeEach(async () => {
+    await resetLinesBoardMocks();
+  });
+
+  it("opens source and sync settings from the GitHub managed chip with the keyboard", async () => {
+    const user = userEvent.setup();
+    const factory = customStageFactory();
+    factory.configurationSource = {
+      enabled: true,
+      status: "failed",
+      source: { repository: "acme/repo", branch: "main", manifestPath: ".superplane/main.yml" },
+    };
+    renderLinesBoard(undefined, vi.fn(), factory);
+
+    const chip = screen.getByRole("button", { name: "GitHub managed" });
+    chip.focus();
+    await user.keyboard("{Enter}");
+    const notice = await screen.findByRole("dialog", { name: "GitHub configuration" });
+    expect(within(notice).getByRole("link", { name: "View source file" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/repo/blob/main/.superplane/main.yml",
+    );
+    expect(within(notice).getByRole("link", { name: "GitHub sync settings" })).toHaveAttribute(
+      "href",
+      factoryAgentPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT) + "#github-sync",
+    );
+    await user.keyboard("{Escape}");
+    expect(chip).toHaveFocus();
   });
 });
 

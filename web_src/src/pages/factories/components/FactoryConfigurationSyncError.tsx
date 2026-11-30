@@ -1,5 +1,7 @@
 import type { FactoryConfigurationSourceState } from "../lib/factoryConfigurationSource";
 import { Link } from "@/components/Link/link";
+import { Button } from "@/components/ui/button";
+import { WorkspaceWarning } from "./WorkspaceWarning";
 
 export function FactoryConfigurationSyncError({
   source,
@@ -10,14 +12,21 @@ export function FactoryConfigurationSyncError({
 }) {
   if (!source?.enabled || (source.status !== "failed" && !source.unresolvedFailure)) return null;
   return (
-    <div role="alert" className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-4 py-3 text-sm">
-      <p className="font-medium">GitHub configuration sync failed</p>
-      <p>
-        {source.successfulAt
-          ? "This workspace retains its last applied configuration."
-          : "No sync has succeeded. This workspace retains its existing configuration."}
-      </p>
-      <Link href={settingsUrl}>View sync errors and recovery controls</Link>
+    <div className="shrink-0 p-3">
+      <WorkspaceWarning
+        title="GitHub configuration sync failed"
+        description={
+          source.successfulAt
+            ? "This workspace retains its last applied configuration."
+            : "No sync has succeeded. This workspace retains its existing configuration."
+        }
+      >
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button asChild size="sm" variant="outline">
+            <Link href={settingsUrl}>View sync errors</Link>
+          </Button>
+        </div>
+      </WorkspaceWarning>
     </div>
   );
 }

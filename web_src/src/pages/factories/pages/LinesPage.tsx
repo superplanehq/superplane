@@ -850,7 +850,6 @@ export function LinesPage() {
         />
       ) : null}
       <div className={factoryKanbanPageClassName}>
-        <FactoryConfigurationNotice />
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
@@ -1025,6 +1024,7 @@ function LineDetailHeader({
   onEditStages?: () => void;
 }) {
   const { data: orgUsers = [] } = useOrganizationUsers(organizationId);
+  const { isManaged } = useFactoryConfigurationPolicy(factory, organizationId);
   const searchRef = useWorkOrdersHeaderShortcuts(state);
   const showPullRequestMerge = useExperimentalFeature(organizationId).has(FEATURE_FACTORY_PULL_REQUEST_MERGE);
   const entries = useMemo(() => buildWorkOrderListEntries(workOrders, factory), [factory, workOrders]);
@@ -1050,8 +1050,9 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.onboarding?.codexSubscription || nextStepsRestore || hostedCreditHeaderKicker ? (
+          isManaged || factory?.onboarding?.codexSubscription || nextStepsRestore || hostedCreditHeaderKicker ? (
             <>
+              <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
