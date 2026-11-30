@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
@@ -109,6 +111,61 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + stale + "/lines/" + line.ID.String() + "/board",
 	})
 	require.Equal(t, http.StatusOK, response.Code)
+}
+
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"board", "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/11111111-2222-3333-4444-555555555555/board"},
+		{"socket", "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/11111111-2222-3333-4444-555555555555"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{method: http.MethodGet, path: route.path})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.NotContains(t, response.Body.String(), "workspaceName")
+		})
+	}
+}
+
+func TestPublicFactoryBoardKeepsDatabaseFailuresAsServerErrors(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"board", publicBoardPath(r, factory, line)},
+		{"socket", publicBoardSocketPath(r, factory, line)},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			db := database.Conn()
+			const callback = "test:public-board-factory-lookup-failure"
+			lookupFailed := false
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*models.Factory); !ok {
+					return
+				}
+				lookupFailed = true
+				tx.AddError(errors.New("factory lookup connection refused"))
+			}))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+			response := execRequest(server, requestParams{method: http.MethodGet, path: route.path})
+			require.True(t, lookupFailed, "request must reach the factory lookup")
+			assert.Equal(t, http.StatusInternalServerError, response.Code)
+		})
+	}
 }
 
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
