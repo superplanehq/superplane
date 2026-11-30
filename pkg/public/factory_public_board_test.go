@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
@@ -34,6 +36,65 @@ func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 		path:   publicBoardPath(r, factory, line),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardRejectsMalformedReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+		socket    bool
+	}{
+		{name: "reported link", workspace: "default", line: "a"},
+		{name: "invalid workspace with valid line", workspace: "default", line: line.ID.String()},
+		{name: "invalid line with public workspace", workspace: factory.RouteSegment(), line: "a"},
+		{name: "socket invalid workspace", workspace: "default", line: line.ID.String(), socket: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line + "/board"
+			var headers map[string]string
+			if test.socket {
+				path = "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line
+				headers = map[string]string{
+					"Connection":            "Upgrade",
+					"Upgrade":               "websocket",
+					"Sec-WebSocket-Version": "13",
+					"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+				}
+			}
+			response := execRequest(server, requestParams{method: http.MethodGet, path: path, headers: headers})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
+func TestPublicFactoryBoardReturnsServerErrorOnWorkspaceLookupFailure(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	db := database.Conn()
+	callback := "test:public-board-workspace-lookup-failure"
+	lookupFailed := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "factories" {
+			lookupFailed = true
+			tx.AddError(errors.New("workspace lookup unavailable"))
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	response := execRequest(server, requestParams{method: http.MethodGet, path: publicBoardPath(r, factory, line)})
+	require.True(t, lookupFailed)
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
 }
 
 func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
