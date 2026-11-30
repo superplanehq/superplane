@@ -36,6 +36,44 @@ func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{
+			name: "invalid workspace with existing line",
+			path: "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/" + line.ID.String() + "/board",
+		},
+		{
+			name: "invalid workspace and line",
+			path: "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/aaa/board",
+		},
+		{
+			name: "invalid line in public workspace",
+			path: "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + factory.RouteSegment() + "/lines/aaa/board",
+		},
+		{
+			name: "socket rejects invalid workspace before upgrade",
+			path: "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/" + line.ID.String(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   test.path,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
