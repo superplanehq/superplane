@@ -290,6 +290,65 @@ func Test__FactoryResourceCleaner__DeletesPullRequestRunLinksBeforePullRequests(
 	assert.Equal(t, int64(0), linkCount)
 }
 
+func Test__FactoryResourceCleaner__DeletesArtifactsCommentsAndPlanningSessions(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Order", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	// Each of these rows has a RESTRICT FK to the work order or the factory.
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeLink,
+		Data: map[string]any{"url": "https://example.com/spec"},
+	})
+	require.NoError(t, err)
+
+	userID := r.User.String()
+	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
+		Body:   "Looks good",
+		Author: factoryevents.WorkOrderCommentAuthor{Kind: factoryevents.CommentAuthorKindUser, UserID: &userID},
+	})
+	require.NoError(t, err)
+
+	session := models.FactoryPlanningSession{
+		ID:              uuid.New(),
+		OrganizationID:  r.Organization.ID,
+		FactoryID:       factory.ID,
+		CreatedByUserID: &r.User,
+		Repository:      "acme/app",
+		Kind:            models.PlanningSessionKindTaskCreation,
+		State:           models.PlanningSessionStateEnded,
+	}
+	require.NoError(t, db.Create(&session).Error)
+	require.NoError(t, db.Create(&models.FactoryPlanningSessionWorkOrder{SessionID: session.ID, WorkOrderID: order.ID}).Error)
+	require.NoError(t, db.Create(&models.PlanningSessionMessage{
+		ID:        uuid.New(),
+		SessionID: session.ID,
+		Role:      "user",
+		Text:      "Plan the order",
+	}).Error)
+
+	require.NoError(t, factory.SoftDelete(db))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, complete, cleanErr := models.NewFactoryResourceCleaner(tx, factory).WithLimit(500).Run()
+		require.NoError(t, cleanErr)
+		assert.True(t, complete)
+		return nil
+	}))
+
+	var factoryCount int64
+	require.NoError(t, db.Unscoped().Model(&models.Factory{}).Where("id = ?", factory.ID).Count(&factoryCount).Error)
+	assert.Equal(t, int64(0), factoryCount)
+
+	var sessionCount int64
+	require.NoError(t, db.Model(&models.FactoryPlanningSession{}).Where("factory_id = ?", factory.ID).Count(&sessionCount).Error)
+	assert.Equal(t, int64(0), sessionCount)
+}
+
 func Test__FactoryResourceCleaner__RespectsLimit(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
