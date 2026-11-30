@@ -290,9 +290,6 @@ func applyFactoryConfigurationStages(tx *gorm.DB, target *factoryConfigurationTa
 		current := byKey[stage.Key].stage
 		current.Name = stage.Name
 		stages = append(stages, current)
-		if current.StepIndex != nil {
-			steps[*current.StepIndex].MaxParallelism = stage.MaxParallelism
-		}
 	}
 	if !factoryConfigurationStagesChanged(target, manifest) && equalCanvasJSON(steps, target.line.Steps) {
 		return nil
