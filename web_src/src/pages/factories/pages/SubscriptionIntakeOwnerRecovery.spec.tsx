@@ -6,11 +6,16 @@ import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecove
 
 const mocks = vi.hoisted(() => ({
   subscription: true,
+  managed: false,
   ownerId: "",
   members: [] as Array<{ userId: string; eligible: boolean }>,
   save: vi.fn(),
   refresh: vi.fn(),
 }));
+vi.mock("@/hooks/useFactoryConfigurationPolicy", () => ({
+  useFactoryConfigurationPolicy: () => ({ isManaged: mocks.managed, reason: "Managed from GitHub" }),
+}));
+vi.mock("../components/FactoryConfigurationNotice", () => ({ FactoryConfigurationNotice: () => null }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
   useOptionalFactoriesLayout: () => ({
     organizationId: "org",
@@ -78,6 +83,7 @@ vi.mock("../codex/CodexConnectionSetupDialog", () => ({
 
 beforeEach(() => {
   mocks.subscription = true;
+  mocks.managed = false;
   mocks.ownerId = "";
   mocks.members = [{ userId: "alice", eligible: true }];
   mocks.save.mockReset();
@@ -94,6 +100,32 @@ function showRecovery() {
 }
 
 describe("Subscription intake owner recovery", () => {
+  it("locks a pending owner change when sync becomes enabled", async () => {
+    const view = showRecovery();
+    fireEvent.click(screen.getByRole("button", { name: "Set default owner" }));
+    fireEvent.click(screen.getByRole("combobox", { name: /Default task owner/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Alice" }));
+    mocks.managed = true;
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <SubscriptionIntakeOwnerRecovery />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save default owner" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save default owner" }));
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+  it("keeps Codex authorization available for managed workspaces", async () => {
+    mocks.managed = true;
+    mocks.members = [];
+    showRecovery();
+    fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Complete Codex sign-in" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save default owner" })).toBeDisabled());
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
   it("hides owner recovery outside subscription mode and keeps a disconnected active default", () => {
     mocks.subscription = false;
     const { rerender } = showRecovery();

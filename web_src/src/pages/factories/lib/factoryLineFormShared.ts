@@ -104,3 +104,12 @@ export function automationNameForLineStep(
   }
   return `Phase ${fallbackIndex + 1}`;
 }
+
+/** Concurrency is editable while GitHub owns stage runner bindings. */
+export function factoryLineBindingsMatch(current: FactoryLineStep[], desired: FactoryLineStep[]): boolean {
+  if (current.length !== desired.length) return false;
+  return current.every((step, index) => {
+    const next = desired[index];
+    return step.type === next.type && step.app?.app === next.app?.app && step.app?.entrypoint === next.app?.entrypoint;
+  });
+}

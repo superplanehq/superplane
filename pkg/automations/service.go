@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -179,6 +180,13 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 		if err != nil {
 			return nil, err
 		}
+		factory, err := models.FindFactory(tx, organizationID, record.FactoryID)
+		if err != nil {
+			return nil, err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+			return nil, err
+		}
 		placement, err := s.artifactPlacement(tx, record, legacy)
 		if err != nil {
 			return nil, err
@@ -221,6 +229,13 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 			}
 		} else if _, err := models.LockAutomationFactory(tx, record.OrganizationID, record.FactoryID); err != nil {
 			return nil, factoryError(err)
+		}
+		factory, err := models.FindFactory(tx, record.OrganizationID, record.FactoryID)
+		if err != nil {
+			return nil, factoryError(err)
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+			return nil, err
 		}
 
 		if err := checkAutomationReferences(tx, placement, doc); err != nil {

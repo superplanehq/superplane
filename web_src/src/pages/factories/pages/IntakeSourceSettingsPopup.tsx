@@ -1,7 +1,9 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 
 import { IntakeAutomaticIntakeSetting } from "./IntakeAutomaticIntakeSetting";
-import { IntakeSettingsHeader } from "./IntakeSettingsHeader";
+import { IntakeSettingsHeader, IntakeSettingsAccessMessage } from "./IntakeSettingsHeader";
 import { IntakeSourceSettingsFooter } from "./IntakeSourceSettingsFooter";
 import { FactoryAutomationHistory } from "./FactoryAutomationHistory";
 import { useFactoryAutomationNavigation } from "@/hooks/useFactoryAutomationNavigation";
@@ -89,9 +91,10 @@ export function IntakeSourceSettingsPopup({
   page = false,
   initialTab = "general",
 }: IntakeSourceSettingsPopupProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const { draft, onDraftChange, getDraft, linearFilterChoices, setLinearFilterChoices } =
     useIntakeSettingsDraft(settings);
-  const editableAgent = editableAgentSlot(agent, canEdit);
+  const editableAgent = editableAgentSlot(agent, canEdit, isManaged);
   const history = useFactoryAutomationNavigation({
     organizationId,
     factoryId,
@@ -112,6 +115,7 @@ export function IntakeSourceSettingsPopup({
         hasAgent={Boolean(editableAgent)}
         onClose={onClose}
       />
+      <FactoryConfigurationNotice />
       {history.tab === "runs" ? (
         <FactoryAutomationHistory
           organizationId={history.organizationId}
@@ -125,40 +129,42 @@ export function IntakeSourceSettingsPopup({
           onRetry={onRetryAutomation}
         />
       ) : (
-        <IntakeSettingsTabPanel
-          automaticIntakeSetting={
-            sourceId === "github-issues" && onPausedChange ? (
-              <IntakeAutomaticIntakeSetting
+        <fieldset disabled={isManaged} className="contents">
+          <IntakeSettingsTabPanel
+            automaticIntakeSetting={
+              <IntakeAutomaticSetting
+                sourceId={sourceId}
                 paused={paused}
-                disabled={savePending || deletePending}
+                savePending={savePending}
+                deletePending={deletePending}
                 onPausedChange={onPausedChange}
               />
-            ) : null
-          }
-          repository={repository}
-          tab={history.tab}
-          sourceId={sourceId}
-          organizationId={organizationId}
-          integrationId={integrationId}
-          resourceId={resourceId}
-          labelOptions={labelOptions}
-          labelOptionsLoading={labelOptionsLoading}
-          draft={draft}
-          linearFilterChoices={linearFilterChoices}
-          onLinearFilterChoicesChange={setLinearFilterChoices}
-          canEdit={canEdit}
-          accessLoading={accessLoading}
-          agent={editableAgent}
-          savePending={savePending}
-          saveError={saveError}
-          deletePending={deletePending}
-          deleteError={deleteError}
-          onDelete={onDelete}
-          onDraftChange={onDraftChange}
-          getDraft={getDraft}
-          onSave={onSave}
-          onClose={onClose}
-        />
+            }
+            repository={repository}
+            tab={history.tab}
+            sourceId={sourceId}
+            organizationId={organizationId}
+            integrationId={integrationId}
+            resourceId={resourceId}
+            labelOptions={labelOptions}
+            labelOptionsLoading={labelOptionsLoading}
+            draft={draft}
+            linearFilterChoices={linearFilterChoices}
+            onLinearFilterChoicesChange={setLinearFilterChoices}
+            canEdit={canEdit}
+            accessLoading={accessLoading}
+            agent={editableAgent}
+            savePending={savePending}
+            saveError={saveError}
+            deletePending={deletePending}
+            deleteError={deleteError}
+            onDelete={onDelete}
+            onDraftChange={onDraftChange}
+            getDraft={getDraft}
+            onSave={onSave}
+            onClose={onClose}
+          />
+        </fieldset>
       )}
       {history.tab !== "general" && canEdit && onDelete ? (
         <IntakeSourceSettingsFooter
@@ -196,8 +202,8 @@ export function IntakeSourceSettingsPopup({
   );
 }
 
-function editableAgentSlot(agent: PlanningReviewAgentSlot | undefined, canEdit: boolean) {
-  if (!canEdit) {
+function editableAgentSlot(agent: PlanningReviewAgentSlot | undefined, canEdit: boolean, isManaged: boolean) {
+  if (!canEdit && !isManaged) {
     return undefined;
   }
   return agent;
@@ -325,6 +331,7 @@ function IntakeGeneralTab({
   onSave,
   onClose,
 }: IntakeGeneralTabProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const ownerField = (
     <IntakeSourceDefaultOwner
       sourceId={sourceId}
@@ -341,16 +348,7 @@ function IntakeGeneralTab({
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-          {!canEdit ? (
-            <p
-              role={accessLoading ? "status" : "alert"}
-              className="rounded-md border border-border bg-muted p-3 text-sm"
-            >
-              {accessLoading
-                ? "Checking access…"
-                : "You do not have permission to change intake settings. Ask an organization admin for access."}
-            </p>
-          ) : null}
+          <IntakeSettingsAccessMessage canEdit={canEdit} isManaged={isManaged} accessLoading={accessLoading} />
           <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
             {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
             {isGitHub && automaticIntakeSetting ? (
@@ -478,5 +476,22 @@ function IntakeFilterFields({
         disabled={!canEdit}
       />
     </>
+  );
+}
+
+function IntakeAutomaticSetting({
+  sourceId,
+  onPausedChange,
+  paused = false,
+  savePending,
+  deletePending,
+}: Pick<IntakeSourceSettingsPopupProps, "sourceId" | "onPausedChange" | "paused" | "savePending" | "deletePending">) {
+  if (sourceId !== "github-issues" || !onPausedChange) return null;
+  return (
+    <IntakeAutomaticIntakeSetting
+      paused={paused}
+      disabled={Boolean(savePending || deletePending)}
+      onPausedChange={onPausedChange}
+    />
   );
 }

@@ -66,6 +66,7 @@ vi.mock("./useGitHubOnboarding", () => ({
 }));
 
 vi.mock("../../layout/factoriesLayoutContext", () => ({
+  useOptionalFactoriesLayout: () => null,
   useFactoriesLayout: () => ({
     organizationId: "org-1",
     factoryId: "factory-1",

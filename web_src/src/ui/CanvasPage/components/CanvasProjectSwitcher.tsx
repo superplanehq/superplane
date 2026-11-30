@@ -139,7 +139,7 @@ export function CanvasProjectSwitcher({
       isSubmittingRef={rename.isSubmittingRef}
       submitRename={rename.submitRename}
       onKeyDown={handleRenameKeyDown}
-      isPending={rename.isPending}
+      disabled={rename.isPending || !canUpdateCanvas}
     />
   ) : (
     <ProjectSearchPopover
@@ -307,7 +307,7 @@ function CanvasRenameInput({
   isSubmittingRef,
   submitRename,
   onKeyDown,
-  isPending,
+  disabled,
 }: {
   inputRef: RefObject<HTMLInputElement | null>;
   draftName: string;
@@ -316,7 +316,7 @@ function CanvasRenameInput({
   isSubmittingRef: RefObject<boolean>;
   submitRename: () => Promise<void>;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
-  isPending: boolean;
+  disabled: boolean;
 }) {
   const handleBlur = () => {
     if (skipBlurSubmitRef.current) {
@@ -337,7 +337,7 @@ function CanvasRenameInput({
       onBlur={handleBlur}
       onKeyDown={onKeyDown}
       aria-label="App name"
-      disabled={isPending}
+      disabled={disabled}
       data-testid="canvas-rename-input"
       className="h-7 px-2.5 py-0 text-center text-[13px] font-medium"
     />

@@ -14,6 +14,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -49,20 +50,41 @@ func UpdateFactoryPRFeedbackHandler(
 		return nil, factoryErrorToStatus(err, "failed to update factory PR feedback handler")
 	}
 
-	if req.Settings != nil {
-		if err := applyPRFeedbackSettings(ctx, deps, db, handler, canvas, req.GetSettings()); err != nil {
-			return nil, err
-		}
-	}
+	if req.Settings != nil || req.Name != nil {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
+			if err != nil {
+				return err
+			}
+			if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+				return err
+			}
+			canvas, err = models.LockCanvasForUpdate(tx, orgID, canvas.ID)
+			if err != nil {
+				return err
+			}
+			if req.Settings != nil {
+				if err := applyPRFeedbackSettings(ctx, deps, tx, handler, canvas, req.GetSettings()); err != nil {
+					return err
+				}
+			}
 
-	if req.Name != nil {
-		name := strings.TrimSpace(req.GetName())
-		if name == "" {
-			return nil, factoryErrorToStatus(invalidArgument("handler name cannot be empty"), "failed to update factory PR feedback handler")
+			if req.Name != nil {
+				name := strings.TrimSpace(req.GetName())
+				if name == "" {
+					return invalidArgument("handler name cannot be empty")
+				}
+				if err := canvases.UpdateCanvasInTransaction(tx, canvas, &name, nil); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update factory PR feedback handler")
 		}
-		if _, err := canvases.UpdateCanvas(ctx, db, canvas, &name, nil); err != nil {
-			return nil, err
-		}
+		canvases.PublishCanvasUpdated(canvas)
 	}
 
 	handler, err = factory.FindPRFeedbackHandler(db, handlerID)

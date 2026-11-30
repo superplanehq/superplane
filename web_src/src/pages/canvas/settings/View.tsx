@@ -5,7 +5,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { IdentityFields } from "./IdentityFields";
 import type { SettingsViewProps } from "./types";
 
-export function SettingsView({ initialValues, canUpdateCanvas, isSaving, onSave, onBackToCanvas }: SettingsViewProps) {
+export function SettingsView({
+  initialValues,
+  canUpdateCanvas,
+  canRenameCanvas = canUpdateCanvas,
+  nameReadOnlyReason,
+  isSaving,
+  onSave,
+  onBackToCanvas,
+}: SettingsViewProps) {
   const [name, setName] = useState(initialValues.name);
   const [description, setDescription] = useState(initialValues.description);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -24,6 +32,11 @@ export function SettingsView({ initialValues, canUpdateCanvas, isSaving, onSave,
       return;
     }
 
+    if (!canRenameCanvas && name.trim() !== initialValues.name) {
+      setSaveMessage(nameReadOnlyReason ?? "Workspace configuration is read-only.");
+      return;
+    }
+
     setSaveMessage(null);
 
     try {
@@ -37,7 +50,7 @@ export function SettingsView({ initialValues, canUpdateCanvas, isSaving, onSave,
       setSaveMessage(errorMessage);
       setTimeout(() => setSaveMessage(null), 3000);
     }
-  }, [canUpdateCanvas, description, name, onSave]);
+  }, [canUpdateCanvas, canRenameCanvas, initialValues.name, nameReadOnlyReason, description, name, onSave]);
 
   return (
     <div className="px-4 py-6">
@@ -60,7 +73,16 @@ export function SettingsView({ initialValues, canUpdateCanvas, isSaving, onSave,
           onNameChange={setName}
           onDescriptionChange={setDescription}
           canUpdateCanvas={canUpdateCanvas}
+          canRenameCanvas={canRenameCanvas}
         />
+        {!canRenameCanvas && name !== initialValues.name ? (
+          <p className="text-sm">
+            Discard the pending name change before saving other settings.
+            <Button variant="link" onClick={() => setName(initialValues.name)}>
+              Discard name change
+            </Button>
+          </p>
+        ) : null}
         <div className="flex items-center gap-4">
           <LoadingButton
             type="button"

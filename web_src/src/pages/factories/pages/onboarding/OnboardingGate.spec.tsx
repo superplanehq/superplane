@@ -24,6 +24,7 @@ let factory: FactoriesFactory;
 let factoryId: string;
 
 vi.mock("../../layout/factoriesLayoutContext", () => ({
+  useOptionalFactoriesLayout: () => null,
   useFactoriesLayout: () => ({
     organizationId: "org-1",
     factoryId,

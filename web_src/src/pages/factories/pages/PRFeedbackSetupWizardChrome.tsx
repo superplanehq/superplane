@@ -1,6 +1,7 @@
 import { BrandArrowArt } from "@/components/branding/BrandArrowArt";
 import "@/components/branding/brandSurface.css";
 import type { ReactNode } from "react";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 import { PR_FEEDBACK_SETTINGS_COPY } from "./prFeedbackSettingsCopy";
 
@@ -16,7 +17,10 @@ export function PRFeedbackSetupWizardShell({
   return (
     <div className="brand-surface brand-configure flex h-full min-h-0" data-testid={testId}>
       <div className="flex min-h-0 flex-1 justify-center overflow-y-auto px-8 py-12 lg:px-12">
-        <div className="my-auto w-full max-w-lg space-y-6">{children}</div>
+        <div className="my-auto w-full max-w-lg space-y-6">
+          <FactoryConfigurationNotice />
+          {children}
+        </div>
       </div>
       {preview}
     </div>

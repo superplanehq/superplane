@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/prbody"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	goyaml "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
@@ -237,10 +238,26 @@ func attachFactoryTemplateColumn(tx *gorm.DB, canvas *models.Canvas, templateID,
 	if !ok || template.columnKey == "" || canvas == nil {
 		return nil
 	}
-	if canvas.ColumnKey != nil && *canvas.ColumnKey == template.columnKey {
-		return nil
-	}
-	return canvas.SetColumnKey(tx, template.columnKey)
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if canvas.FactoryID == nil {
+			return gorm.ErrRecordNotFound
+		}
+		factory, err := models.LockAutomationFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+		if err != nil {
+			return err
+		}
+		locked, err := models.LockCanvasForUpdate(tx, canvas.OrganizationID, canvas.ID)
+		if err != nil {
+			return err
+		}
+		if locked.ColumnKey != nil && *locked.ColumnKey == template.columnKey {
+			return nil
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+			return err
+		}
+		return locked.SetColumnKey(tx, template.columnKey)
+	})
 }
 
 func materializeFactoryTemplate(templateID, provider string, input factoryTemplateInput) (*materializedFactoryTemplate, error) {

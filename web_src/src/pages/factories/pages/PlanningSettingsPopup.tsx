@@ -1,3 +1,5 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { FactoryAutomationSettingsTabs } from "./FactoryAutomationSettingsTabs";
 import { useState } from "react";
 import { ColumnAutomationViewFooter } from "./ColumnAutomationViewPopup";
@@ -62,6 +64,7 @@ export function PlanningSettingsPopup({
   fixed = true,
   initialTab = "general",
 }: PlanningSettingsPopupProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
   const editor = usePlanningSettingsDraft({ settings, agent, savePending, onSave, onClose });
@@ -86,7 +89,7 @@ export function PlanningSettingsPopup({
             tab === "general" ? (
               <PlanningSettingsMenu
                 enabled={editor.draft.enabled}
-                disabled={editor.busy}
+                disabled={editor.busy || isManaged}
                 onEnabledChange={(enabled) => void editor.setPlanningEnabled(enabled)}
               />
             ) : undefined
@@ -102,6 +105,7 @@ export function PlanningSettingsPopup({
             testId="planning-settings"
           />
         </PopupHeader>
+        <FactoryConfigurationNotice />
         {tab === "runs" ? (
           <FactoryAutomationHistory
             organizationId={history.organizationId}
@@ -114,26 +118,28 @@ export function PlanningSettingsPopup({
             onRetry={onRetryAutomation}
           />
         ) : (
-          <PlanningSettingsConfiguration
-            draft={editor.draft}
-            lines={lines}
-            agent={agent}
-            agentDraft={editor.agentDraft}
-            onAgentChange={editor.setEditedAgent}
-            onUpdate={editor.update}
-            onRetry={onRetryAutomation}
-            saving={editor.busy}
-          />
+          <fieldset disabled={isManaged} className="contents">
+            <PlanningSettingsConfiguration
+              draft={editor.draft}
+              lines={lines}
+              agent={agent}
+              agentDraft={editor.agentDraft}
+              onAgentChange={editor.setEditedAgent}
+              onUpdate={editor.update}
+              onRetry={onRetryAutomation}
+              saving={editor.busy}
+            />
+          </fieldset>
         )}
         {tab === "general" && !confirmDelete ? (
           <PlanningSettingsFooter
             error={editor.saveError || saveError}
             saving={editor.busy}
-            disabled={editor.saveDisabled}
+            disabled={editor.saveDisabled || isManaged}
             onSave={() => void editor.save()}
           />
         ) : null}
-        {onDelete ? (
+        {onDelete && !isManaged ? (
           <ColumnAutomationViewFooter
             confirmDelete={confirmDelete}
             deletePending={deletePending}

@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -34,6 +35,7 @@ export function IntakeDefaultOwnerField({
   description?: string;
   onConnectCodex?: () => void;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const labelId = useId();
   const helpId = useId();
   return (
@@ -52,6 +54,7 @@ export function IntakeDefaultOwnerField({
           value={value}
           onChange={onChange}
           disabled={disabled}
+          selectionLocked={isManaged}
           prospectiveSubscription={prospectiveSubscription}
           labelId={labelId}
           helpId={helpId}
@@ -62,7 +65,7 @@ export function IntakeDefaultOwnerField({
           organizationId={organizationId}
           value={value}
           onChange={onChange}
-          disabled={disabled}
+          disabled={disabled || isManaged}
           labelId={labelId}
           helpId={helpId}
         />
@@ -112,6 +115,7 @@ function ConnectedOwnerSelect({
   onChange,
   disabled,
   prospectiveSubscription,
+  selectionLocked,
   labelId,
   helpId,
   onConnectCodex,
@@ -122,6 +126,7 @@ function ConnectedOwnerSelect({
   onChange: (value: string) => void;
   disabled: boolean;
   prospectiveSubscription: boolean;
+  selectionLocked: boolean;
   labelId: string;
   helpId: string;
   onConnectCodex?: () => void;
@@ -138,7 +143,7 @@ function ConnectedOwnerSelect({
       <Select
         value={value}
         onValueChange={onChange}
-        disabled={disabled || eligibility.isPending || eligibility.isError || !hasConnectedMembers}
+        disabled={disabled || selectionLocked || eligibility.isPending || eligibility.isError || !hasConnectedMembers}
         required
       >
         <SelectTrigger aria-labelledby={labelId} aria-describedby={helpId}>
@@ -183,7 +188,7 @@ function ConnectedOwnerSelect({
           onConnectCodex={onConnectCodex}
           onConnected={async () => {
             // Setup refreshes eligibility before invoking this continuation.
-            if (currentUserId) onChange(currentUserId);
+            if (currentUserId && !selectionLocked) onChange(currentUserId);
           }}
         />
       ) : null}

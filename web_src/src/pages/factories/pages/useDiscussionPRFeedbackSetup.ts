@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import { useCreateFactoryPRFeedbackHandler } from "@/hooks/useFactoryPRFeedbackData";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -66,6 +67,7 @@ export function useDiscussionPRFeedbackSetup(
   repository: string,
   vcsProvider?: string,
 ) {
+  const { isManaged, reason } = useFactoryConfigurationPolicy();
   const [step, setStep] = useState<"mention" | "bots">("mention");
   const [mentionRequired, setMentionRequired] = useState(true);
   const [botMode, setBotMode] = useState<DiscussionBotMode>("ignore");
@@ -109,6 +111,10 @@ export function useDiscussionPRFeedbackSetup(
   };
 
   const finish = async (source: PRFeedbackSource) => {
+    if (isManaged) {
+      setError(reason);
+      return undefined;
+    }
     setError(undefined);
     try {
       const bots = discussionBotSettings(botMode, allowedBots);
@@ -131,6 +137,7 @@ export function useDiscussionPRFeedbackSetup(
   };
 
   return {
+    isManaged,
     step,
     setStep,
     mentionRequired,

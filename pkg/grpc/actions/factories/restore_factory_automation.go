@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"gorm.io/gorm"
 )
@@ -18,6 +19,9 @@ func restoreFactoryAutomation(ctx context.Context, deps IntakeDependencies, fact
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		factory, err := models.LockAutomationFactory(tx, factory.OrganizationID, factory.ID)
 		if err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 		name := strings.TrimSpace(req.GetName())

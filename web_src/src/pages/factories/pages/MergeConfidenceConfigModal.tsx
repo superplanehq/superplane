@@ -1,3 +1,4 @@
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import type { RunsSidebarHrefForRun } from "@/components/CanvasToolSidebar/runsSidebarHref";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -55,6 +56,7 @@ export function MergeConfidenceConfigModal({
   fallbackNode,
   initialNodeId,
 }: MergeConfidenceConfigModalProps) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const showAutomationTab = showsAutomationTab(graph, showRunsTab);
   const { tab, setTab, selectedRunId, setSelectedRunId } = useAutomationRunNavigation(showRunsTab, showAutomationTab);
   const selection = useCanvasNodeSelection(graph, initialNodeId);
@@ -69,11 +71,11 @@ export function MergeConfidenceConfigModal({
       title={title}
       page={page}
       onClose={onClose}
-      onDelete={onDelete}
+      onDelete={isManaged ? undefined : onDelete}
       deleteCopy={deleteCopy}
       deletePending={deletePending}
       deleteError={deleteError}
-      confirmDelete={confirmDelete}
+      confirmDelete={confirmDelete && !isManaged}
       onConfirmDelete={() => setConfirmDelete(true)}
       onConfirmDeleteChange={setConfirmDelete}
       tab={tab}
@@ -90,7 +92,10 @@ export function MergeConfidenceConfigModal({
       isResizing={split.isResizing}
       onResizeStart={split.startResize}
       onClosePanel={selectedNode ? () => selection.setSelectedNodeId(null) : undefined}
-      onSaveNode={onSaveNode}
+      onSaveNode={(update) => {
+        if (isManaged) return;
+        return onSaveNode(update);
+      }}
       graph={graph}
       loading={loading}
       error={error}

@@ -196,7 +196,7 @@ function SetupFooter({ setup, onCreated }: { setup: SentryIntakeSetupModel; onCr
       <Button
         type="button"
         className="w-full"
-        disabled={setup.projectIds.length === 0 || setup.createIntake.isPending}
+        disabled={setup.isManaged || setup.projectIds.length === 0 || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {

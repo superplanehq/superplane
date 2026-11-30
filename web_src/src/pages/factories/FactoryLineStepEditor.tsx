@@ -17,6 +17,7 @@ interface FactoryLineStepEditorProps {
   step: DraftStep;
   apps: FactoryAutomation[];
   appById: Map<string, FactoryAutomation>;
+  configurationManaged?: boolean;
   onChange: (step: DraftStep) => void;
 }
 
@@ -26,6 +27,7 @@ export function FactoryLineStepEditor({
   step,
   apps,
   appById,
+  configurationManaged = false,
   onChange,
 }: FactoryLineStepEditorProps) {
   const { data: canvas, isLoading: canvasLoading } = useCanvas(organizationId, step.appId, {
@@ -40,6 +42,7 @@ export function FactoryLineStepEditor({
           <Label htmlFor={`factory-line-step-app-${index}`}>Automation</Label>
           <Select
             value={step.appId || undefined}
+            disabled={configurationManaged}
             onValueChange={(appId) => onChange({ ...step, appId, entrypoint: "" })}
           >
             <SelectTrigger id={`factory-line-step-app-${index}`} className={stepFieldClassName}>
@@ -60,7 +63,7 @@ export function FactoryLineStepEditor({
           <Select
             value={step.entrypoint || undefined}
             onValueChange={(entrypoint) => onChange({ ...step, entrypoint })}
-            disabled={!step.appId || canvasLoading}
+            disabled={configurationManaged || !step.appId || canvasLoading}
           >
             <SelectTrigger id={`factory-line-step-entrypoint-${index}`} className={stepFieldClassName}>
               <SelectValue placeholder={canvasLoading ? "Loading triggers…" : "Select trigger"} />

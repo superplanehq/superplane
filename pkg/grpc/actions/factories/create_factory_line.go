@@ -7,6 +7,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -30,6 +31,9 @@ func CreateFactoryLine(ctx context.Context, organizationID string, req *pb.Creat
 	var line *models.FactoryLine
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
 			return err
 		}
 		steps, err := parseLineSteps(tx, orgID, factory.ID, req.GetSteps())
