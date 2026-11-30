@@ -73,27 +73,22 @@ export function CustomAutomationSourceEditor({
     onSave();
   };
   const form = { saving, deleting, onSave: save, onDelete, onClose };
+  const editYaml = (source: string) => {
+    setFormTriggers(undefined);
+    setSaveError("");
+    model.editYaml(source);
+  };
   if (model.isYamlOpen || !definition) {
     return (
-      <>
-        <div className="flex min-h-0 flex-1 flex-col gap-2 p-5">
-          <Label htmlFor={yamlId}>Automation YAML</Label>
-          <Textarea
-            id={yamlId}
-            value={model.source}
-            onChange={(event) => {
-              setFormTriggers(undefined);
-              setSaveError("");
-              model.editYaml(event.target.value);
-            }}
-            readOnly={saving || deleting}
-            spellCheck={false}
-            data-global-shortcuts="ignore"
-            className="min-h-0 flex-1 resize-none font-mono"
-          />
-        </div>
-        <CustomAutomationSetupFooter {...form} error={saveError || error || model.problem} />
-      </>
+      <CustomAutomationYamlPanel
+        {...form}
+        yamlId={yamlId}
+        source={model.source}
+        problem={model.problem}
+        saveError={saveError}
+        error={error}
+        onEdit={editYaml}
+      />
     );
   }
 
@@ -128,6 +123,57 @@ export function CustomAutomationSourceEditor({
       onRunsOnTaskChange={(runsOnTask) => editTriggers(triggers, runsOnTask)}
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition.agent, hosted))}
     />
+  );
+}
+
+function CustomAutomationYamlPanel({
+  yamlId,
+  source,
+  problem,
+  saveError,
+  error,
+  saving,
+  deleting,
+  onEdit,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  yamlId: string;
+  source: string;
+  problem: string;
+  saveError: string;
+  error: string;
+  saving: boolean;
+  deleting: boolean;
+  onEdit: (source: string) => void;
+  onSave: () => void;
+  onDelete?: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 p-5">
+        <Label htmlFor={yamlId}>Automation YAML</Label>
+        <Textarea
+          id={yamlId}
+          value={source}
+          onChange={(event) => onEdit(event.target.value)}
+          readOnly={saving || deleting}
+          spellCheck={false}
+          data-global-shortcuts="ignore"
+          className="min-h-0 flex-1 resize-none font-mono"
+        />
+      </div>
+      <CustomAutomationSetupFooter
+        saving={saving}
+        deleting={deleting}
+        onSave={onSave}
+        onDelete={onDelete}
+        onClose={onClose}
+        error={saveError || error || problem}
+      />
+    </>
   );
 }
 
