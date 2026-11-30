@@ -111,6 +111,25 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, lineRef := range []string{line.ID.String(), "default"} {
+		t.Run(lineRef, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/sandbox/lines/" + lineRef + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -166,6 +185,30 @@ func TestPublicFactoryBoardSocketRejectsPrivateWorkspace(t *testing.T) {
 		path:   publicBoardSocketPath(r, factory, line),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardSocketRejectsInvalidWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	parsed, err := url.Parse(httpServer.URL)
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Origin", "http://localhost:8000")
+	path := "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/sandbox/lines/" + line.ID.String()
+	conn, response, err := websocket.DefaultDialer.Dial("ws://"+parsed.Host+path, header)
+	if conn != nil {
+		defer conn.Close()
+	}
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
 }
 
 func TestPublicFactoryBoardSocketSendsBoardChangedOnly(t *testing.T) {
