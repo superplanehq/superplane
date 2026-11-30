@@ -8,7 +8,8 @@ import { cn } from "@/lib/utils";
 
 import { OrgUserReference } from "../../OrgUserReference";
 import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
-import { factoryCustomAutomationRunPath } from "../../lib/customAutomationPaths";
+import { factoryHomePath } from "../../lib/factoryPagePaths";
+import { WorkOrderSourceRunDetails } from "./WorkOrderSourceRunDetails";
 import { isMonochromeSourceLogo, type SplitRunRunRef, type SplitRunSource } from "./splitRunSource";
 
 export function WorkOrderSplitRunSource({ source, compact = false }: { source: SplitRunSource; compact?: boolean }) {
@@ -38,6 +39,7 @@ export function WorkOrderSplitRunSource({ source, compact = false }: { source: S
       ) : (
         <ManualSource source={source} />
       )}
+      {source.run && <WorkOrderSourceRunDetails run={source.run} />}
     </div>
   );
 }
@@ -165,7 +167,8 @@ function useSourceRunHref(run?: SplitRunRunRef): string | undefined {
   if (!run || !organizationId || !factoryKey || !lineId) {
     return undefined;
   }
-  return factoryCustomAutomationRunPath(organizationId, factoryKey, run.appId, run.runId);
+  const params = new URLSearchParams({ stageRun: run.runId, lineId });
+  return `${factoryHomePath(organizationId, factoryKey)}?${params.toString()}`;
 }
 
 function CompactNamedSource({ source }: { source: NamedSplitRunSource }) {

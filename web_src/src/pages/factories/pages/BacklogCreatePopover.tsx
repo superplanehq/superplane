@@ -48,32 +48,6 @@ function CreateTriggerButton({
   );
 }
 
-function GhostCardOutline() {
-  return (
-    <svg
-      className={cn(
-        "pointer-events-none absolute inset-0 size-full text-border transition-colors group-hover/create-ghost:text-foreground/40",
-        "group-data-[open]/create-ghost:text-foreground/40",
-      )}
-      aria-hidden
-    >
-      <rect
-        x="1"
-        y="1"
-        width="calc(100% - 2px)"
-        height="calc(100% - 2px)"
-        rx="6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray="12 8"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
 function CreateGhostCard({
   canAdd,
   atCapacity,
@@ -93,12 +67,11 @@ function CreateGhostCard({
         data-testid="lines-backlog-create-ghost"
         data-open={open ? "true" : undefined}
         className={cn(
-          "group/create-ghost relative flex min-h-[4.5rem] w-full flex-col items-center justify-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-5 text-[13px] font-medium tracking-[-0.01em] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-60",
-          open && "bg-muted/70 text-foreground",
+          "flex h-[37px] w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[var(--stage-run-border,var(--border))] px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-foreground/40 hover:bg-muted/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-60",
+          open && "border-foreground/40 bg-muted/70 text-foreground",
         )}
       >
-        <GhostCardOutline />
-        <Plus className="size-4" aria-hidden />
+        <Plus className="size-3.5" aria-hidden />
         {BACKLOG_CREATE_COPY.createWorkOrder}
       </button>
     </PermissionTooltip>

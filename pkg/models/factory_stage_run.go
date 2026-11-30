@@ -1,0 +1,341 @@
+package models
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+const FactoryRunInitiatorKey = "factory_run_initiator"
+
+var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
+
+// FactoryRunContext records the displayed placement at admission, not today's canvas placement.
+type FactoryRunContext struct {
+	FactoryID      string `json:"factoryId"`
+	LineID         string `json:"lineId,omitempty"`
+	StageKey       string `json:"stageKey"`
+	StageName      string `json:"stageName"`
+	AutomationName string `json:"automationName"`
+	TemplateID     string `json:"templateId,omitempty"`
+	Trigger        string `json:"trigger"`
+	InitiatorID    string `json:"initiatorId,omitempty"`
+	InitiatorName  string `json:"initiatorName,omitempty"`
+}
+
+type FactoryStageRunFilters struct {
+	FactoryID    uuid.UUID
+	LineID       string
+	StageKey     string
+	AutomationID string
+	Status       string
+	Search       string
+	Cursor       string
+	Limit        int
+}
+
+type FactoryStageActiveRun struct {
+	CanvasRun   `gorm:"embedded"`
+	ActiveCount int64
+}
+
+type FactoryStageRunTask struct {
+	FactoryWorkOrder `gorm:"embedded"`
+	InvocationID     uuid.UUID
+	StageKey         string
+}
+
+type factoryStageRunCursor struct {
+	CreatedAt time.Time `json:"createdAt"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
+	if r.FactoryContext != nil || r.ParentRunID != nil {
+		return nil
+	}
+	var canvas Canvas
+	if err := tx.Select("id", "factory_id", "name", "column_key", "display_column_key").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
+		return err
+	}
+	if canvas.FactoryID == nil {
+		return nil
+	}
+	var version CanvasVersion
+	if err := tx.Select("nodes").Where("id = ?", r.VersionID).First(&version).Error; err != nil {
+		return err
+	}
+	key := ""
+	if canvas.ColumnKey != nil {
+		key = *canvas.ColumnKey
+	}
+	templateID := FactoryAppTemplateID(version.Nodes)
+	if key == "" {
+		switch {
+		case templateID == "backlog" || templateID == "scheduled-intake" || templateID == "issue-intake" || strings.HasPrefix(templateID, "intake:"):
+			key = "backlog"
+		case templateID == "risk-score" || templateID == "visual-evidence" || templateID == "review-request" || strings.HasPrefix(templateID, "pr-feedback:"):
+			key = "verify"
+		case templateID == "pr-closure":
+			key = "done"
+		}
+	}
+	if canvas.DisplayColumnKey != "" {
+		key = canvas.DisplayColumnKey
+	}
+	if key == "implement" {
+		key = "phase-0"
+	}
+	if key == "" {
+		return nil
+	}
+	context := FactoryRunContext{FactoryID: canvas.FactoryID.String(), StageKey: key, StageName: key, AutomationName: canvas.Name, TemplateID: templateID, Trigger: "Automatic"}
+	for _, node := range version.Nodes {
+		if node.ID == r.NodeID && node.Ref.Trigger != nil {
+			switch node.Ref.Trigger.Name {
+			case "schedule":
+				context.Trigger = "Scheduled"
+			case "start":
+				context.Trigger = "Manual"
+			case "onWebhook":
+				context.Trigger = "Webhook"
+			}
+		}
+	}
+	if initiator, ok := tx.Get(FactoryRunInitiatorKey); ok {
+		user := initiator.(User)
+		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
+	}
+	var lines []FactoryLine
+	if err := tx.Where("factory_id = ?", *canvas.FactoryID).Find(&lines).Error; err != nil {
+		return err
+	}
+	for _, line := range lines {
+		for _, stage := range line.StagesValue() {
+			if stage.Key == context.StageKey {
+				context.StageName = stage.Name
+				break
+			}
+		}
+	}
+	r.FactoryContext = factoryRunContext(context)
+	return nil
+}
+
+// CaptureFactoryEventContext uses the admitted event's task identity for line scope.
+// Request attribution stays outside the automation's user-controlled payload.
+func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) error {
+	if r.FactoryContext == nil {
+		return nil
+	}
+	var event struct {
+		Type string `json:"type"`
+		Data struct {
+			WorkOrder struct {
+				ID string `json:"id"`
+			} `json:"workOrder"`
+		} `json:"data"`
+	}
+	encoded, err := data.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(encoded, &event); err != nil {
+		// Arbitrary trigger payloads do not have to use the factory event envelope.
+		return nil
+	}
+	context := r.FactoryContext.Data()
+	if context.InitiatorID == "" {
+		switch event.Type {
+		case "manual.run":
+			context.Trigger = "Manual"
+		case "scheduler.tick":
+			context.Trigger = "Scheduled"
+		}
+	}
+	if id, err := uuid.Parse(event.Data.WorkOrder.ID); err == nil {
+		var dispatch FactoryWorkOrderLineDispatch
+		err := tx.Where("work_order_id = ? AND factory_id = ?", id, context.FactoryID).Order("created_at DESC, id DESC").First(&dispatch).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil {
+			context.LineID = dispatch.LineID.String()
+		}
+	}
+	r.FactoryContext = factoryRunContext(context)
+	return tx.Model(r).Update("factory_context", r.FactoryContext).Error
+}
+
+// SetFactoryStage captures the dispatch snapshot before the run has an event or execution.
+func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID uuid.UUID, lineID uuid.UUID, stageKey, stageName string) error {
+	if err := r.BeforeCreate(tx); err != nil {
+		return err
+	}
+	context := FactoryRunContext{FactoryID: factoryID.String(), AutomationName: "Automation", Trigger: "Automatic"}
+	if r.FactoryContext != nil {
+		context = r.FactoryContext.Data()
+	}
+	context.LineID, context.StageKey, context.StageName = lineID.String(), stageKey, stageName
+	var canvas Canvas
+	if err := tx.Select("display_column_key", "name").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
+		return err
+	}
+	context.AutomationName = canvas.Name
+	if canvas.DisplayColumnKey != "" {
+		context.StageKey, context.StageName = canvas.DisplayColumnKey, canvas.DisplayColumnKey
+	}
+	r.FactoryContext = factoryRunContext(context)
+	return nil
+}
+
+func ListFactoryStageRuns(tx *gorm.DB, filters FactoryStageRunFilters) ([]CanvasRun, int64, string, error) {
+	query := factoryStageRunQuery(tx, filters)
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return nil, 0, "", err
+	}
+	if filters.Cursor != "" {
+		data, err := base64.RawURLEncoding.DecodeString(filters.Cursor)
+		var cursor factoryStageRunCursor
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.ID == uuid.Nil || cursor.CreatedAt.IsZero() {
+			return nil, 0, "", ErrFactoryStageRunCursor
+		}
+		query = query.Where("(created_at, id) < (?, ?)", cursor.CreatedAt, cursor.ID)
+	}
+	var runs []CanvasRun
+	if err := query.Order("created_at DESC, id DESC").Limit(filters.Limit + 1).Find(&runs).Error; err != nil {
+		return nil, 0, "", err
+	}
+	next := ""
+	if len(runs) > filters.Limit {
+		runs = runs[:filters.Limit]
+		last := runs[len(runs)-1]
+		data, _ := json.Marshal(factoryStageRunCursor{CreatedAt: *last.CreatedAt, ID: last.ID})
+		next = base64.RawURLEncoding.EncodeToString(data)
+	}
+	return runs, count, next, nil
+}
+
+func ListFactoryStageActiveRuns(tx *gorm.DB, factoryID uuid.UUID, lineID string) ([]FactoryStageActiveRun, error) {
+	query := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID, LineID: lineID, Status: "active"}).Select("workflow_runs.*, COUNT(*) OVER (PARTITION BY factory_context->>'stageKey') AS active_count, ROW_NUMBER() OVER (PARTITION BY factory_context->>'stageKey' ORDER BY created_at, id) AS position")
+	var runs []FactoryStageActiveRun
+	err := tx.Table("(?) AS active", query).Where("position <= 3").Order("created_at, id").Scan(&runs).Error
+	return runs, err
+}
+
+func FindFactoryStageRun(tx *gorm.DB, factoryID uuid.UUID, runID uuid.UUID) (*CanvasRun, error) {
+	var run CanvasRun
+	err := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID}).Where("id = ?", runID).First(&run).Error
+	return &run, err
+}
+
+func ListFactoryStageRunTasks(tx *gorm.DB, factoryID uuid.UUID, runs []CanvasRun) ([]FactoryStageRunTask, error) {
+	ids := make([]uuid.UUID, len(runs))
+	for i, run := range runs {
+		ids[i] = run.ID
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rootOf, treeIDs, err := collectRunTreeIDs(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var orders []FactoryWorkOrder
+	if err := tx.Where("factory_id = ? AND source_run_id IN ?", factoryID, treeIDs).Order("created_at, id").Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	tasks := make([]FactoryStageRunTask, 0, len(orders))
+	orderIDs := make([]uuid.UUID, len(orders))
+	for i := range orders {
+		orderIDs[i] = orders[i].ID
+	}
+	var dispatches []FactoryWorkOrderLineDispatch
+	if len(orderIDs) > 0 {
+		if err := tx.Select("DISTINCT ON (work_order_id) work_order_id, current_stage_key").Where("work_order_id IN ?", orderIDs).Order("work_order_id, created_at DESC, id DESC").Find(&dispatches).Error; err != nil {
+			return nil, err
+		}
+	}
+	stages := map[uuid.UUID]string{}
+	for _, dispatch := range dispatches {
+		stages[dispatch.WorkOrderID] = dispatch.CurrentStageKey
+	}
+	for _, order := range orders {
+		stage := stages[order.ID]
+		if order.State == FactoryWorkOrderStateDraft {
+			stage = "backlog"
+		}
+		if order.State == FactoryWorkOrderStateClosed {
+			stage = "done"
+		}
+		tasks = append(tasks, FactoryStageRunTask{FactoryWorkOrder: order, InvocationID: rootOf[*order.SourceRunID], StageKey: stage})
+	}
+	return tasks, nil
+}
+
+func ListFactoryStageRunAutomations(tx *gorm.DB, filters FactoryStageRunFilters) ([]Canvas, error) {
+	var rows []Canvas
+	err := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: filters.FactoryID, LineID: filters.LineID, StageKey: filters.StageKey}).Select("DISTINCT ON (workflow_id) workflow_id AS id, factory_context->>'automationName' AS name").Order("workflow_id, created_at DESC, id DESC").Scan(&rows).Error
+	return rows, err
+}
+
+// FactoryRunForNotification resolves internal work to its visible invocation.
+func FactoryRunForNotification(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error) {
+	for depth := 0; depth < 100; depth++ {
+		var run CanvasRun
+		if err := tx.Where("id = ?", runID).First(&run).Error; err != nil {
+			return nil, err
+		}
+		if run.FactoryContext != nil {
+			return &run, nil
+		}
+		if run.ParentRunID == nil {
+			return nil, nil
+		}
+		runID = *run.ParentRunID
+	}
+	return nil, errors.New("factory run ancestry exceeds maximum depth")
+}
+
+func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRunContext] {
+	value := datatypes.NewJSONType(context)
+	return &value
+}
+
+func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
+	query := tx.Model(&CanvasRun{}).Where("factory_context->>'factoryId' = ?", filters.FactoryID.String())
+	if filters.LineID != "" {
+		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
+	}
+	if filters.StageKey != "" {
+		query = query.Where("factory_context->>'stageKey' = ?", filters.StageKey)
+	}
+	if filters.AutomationID != "" {
+		query = query.Where("workflow_id = ?", filters.AutomationID)
+	}
+	if filters.Search != "" {
+		term := "%" + strings.ToLower(filters.Search) + "%"
+		query = query.Where("(LOWER(factory_context->>'automationName') LIKE ? OR LOWER(factory_context->>'initiatorName') LIKE ? OR id::text LIKE ?)", term, term, term)
+	}
+	switch filters.Status {
+	case "", "all":
+	case "active":
+		query = query.Where("state IN ?", []string{CanvasRunStatePending, CanvasRunStateStarted, CanvasRunStateCancelling})
+	case "queued":
+		query = query.Where("(state = ? OR (state = ? AND NOT EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)))", CanvasRunStatePending, CanvasRunStateStarted)
+	case "running":
+		query = query.Where("state = ? AND EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)", CanvasRunStateStarted)
+	case "cancelling":
+		query = query.Where("state = ?", CanvasRunStateCancelling)
+	default:
+		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
+	}
+	return query
+}

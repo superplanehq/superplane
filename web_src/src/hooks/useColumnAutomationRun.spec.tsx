@@ -48,7 +48,7 @@ function Board({ runsOnTask = false, modes = ["manual"] }: { runsOnTask?: boolea
 }
 
 describe("column manual run", () => {
-  it("runs a mixed no-task Verify automation once and opens its Verify history", async () => {
+  it("starts a mixed no-task Verify automation once and stays on the board", async () => {
     let finish!: (value: { runId: string }) => void;
     mutateAsync.mockImplementation(
       () =>
@@ -70,9 +70,8 @@ describe("column manual run", () => {
     expect(settings).not.toHaveBeenCalled();
     await act(async () => finish({ runId: "run-1" }));
     const params = new URLSearchParams(screen.getByTestId("location").textContent!);
-    expect(params.get("automationColumn")).toBe("verify");
-    expect(params.get("automationRun")).toBe("run-1");
-    expect(params.get("automationTab")).toBe("runs");
+    expect(params.toString()).toBe("");
+    expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("run-1");
   });
 
   it("reports failure and permits retry", async () => {
@@ -87,7 +86,9 @@ describe("column manual run", () => {
     await waitFor(() => expect(showErrorToast).toHaveBeenCalledTimes(1));
     expect(play).toBeEnabled();
     fireEvent.click(play);
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("automationRun=retry"));
+    await waitFor(() =>
+      expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("retry"),
+    );
   });
 
   it.each([
