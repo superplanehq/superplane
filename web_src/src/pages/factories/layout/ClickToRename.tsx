@@ -130,21 +130,23 @@ export function ClickToRename({
     validate,
   });
 
+  const canStartEditing = canEdit && !editing;
+
   return (
     <span className={cn("relative inline-flex max-w-full min-w-0 items-center overflow-visible", className)}>
       <span
         className={cn(
           "min-w-0 whitespace-nowrap",
           editing ? "invisible" : "truncate",
-          canEdit && !editing
+          canStartEditing
             ? "cursor-text rounded-sm hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             : undefined,
         )}
-        title={canEdit && !editing ? "Click to rename" : undefined}
+        title={canStartEditing ? "Click to rename" : undefined}
         data-testid={testId}
-        tabIndex={canEdit && !editing ? 0 : undefined}
+        tabIndex={canStartEditing ? 0 : undefined}
         onMouseDown={(event) => {
-          if (canEdit && !editing) {
+          if (canStartEditing) {
             event.preventDefault();
           }
         }}
@@ -165,7 +167,7 @@ export function ClickToRename({
           onChange={(event) => setDraft(event.target.value)}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
-          disabled={busy}
+          disabled={!canEdit || busy}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? `${testId}-error` : undefined}
           aria-label={ariaLabel}

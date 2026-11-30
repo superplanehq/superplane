@@ -231,6 +231,10 @@ func TestFactoryAsCodeRoutesRequireFeatureAndPermission(t *testing.T) {
 		action string
 	}{
 		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source", "read"},
+		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:disable", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:sync", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update"},
 		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read"},

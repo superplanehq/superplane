@@ -39,3 +39,22 @@ export function IntakeSettingsHeader({
     </PopupHeader>
   );
 }
+
+export function IntakeSettingsAccessMessage({
+  canEdit,
+  isManaged,
+  accessLoading,
+}: {
+  canEdit: boolean;
+  isManaged: boolean;
+  accessLoading: boolean;
+}) {
+  if (canEdit || isManaged) return null;
+  return (
+    <p role={accessLoading ? "status" : "alert"} className="rounded-md border border-border bg-muted p-3 text-sm">
+      {accessLoading
+        ? "Checking access…"
+        : "You do not have permission to change intake settings. Ask an organization admin for access."}
+    </p>
+  );
+}

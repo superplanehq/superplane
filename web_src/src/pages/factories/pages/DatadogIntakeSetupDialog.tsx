@@ -193,7 +193,7 @@ function SetupFooter({ setup, onCreated }: { setup: DatadogIntakeSetupModel; onC
       <Button
         type="button"
         className="w-full"
-        disabled={!setup.serviceName.trim() || setup.createIntake.isPending}
+        disabled={setup.isManaged || !setup.serviceName.trim() || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {

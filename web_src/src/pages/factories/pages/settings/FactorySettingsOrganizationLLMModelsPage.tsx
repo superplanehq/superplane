@@ -1,5 +1,6 @@
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Button } from "@/components/ui/button";
+import { FactoryConfigurationNotice } from "../../components/FactoryConfigurationNotice";
 
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
 import { ModelSourceBody } from "./llmModelSourceBody";
@@ -32,6 +33,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
   const sourceLabel = workspaceModelSourceLabel(settings.source);
   return (
     <div className="flex flex-col gap-4" data-testid="factory-settings-llm-models">
+      <FactoryConfigurationNotice factory={settings.factory} organizationId={settings.organizationId} />
       <FactorySettingsCard>
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 space-y-1">
@@ -47,7 +49,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
             size="sm"
             className="shrink-0"
             aria-label="Change model source"
-            disabled={!settings.canUpdate || settings.switcher.saving}
+            disabled={!settings.canChangeSource || settings.switcher.saving}
             onClick={() => settings.switcher.openDialog()}
           >
             Change
@@ -73,7 +75,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
         <WorkspaceCodexMembers
           organizationId={settings.organizationId}
           factoryId={settings.factoryId}
-          canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
+          canUpdate={settings.canChangeSource && !settings.switcher.saving && settings.subscription.offered}
           defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
           onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("subscription", ownerId)}
         />

@@ -1,6 +1,8 @@
 import { cn } from "@/lib/utils";
 import { Check } from "lucide-react";
 import type { ReactNode } from "react";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 import { FirstRunHeading, FirstRunShell } from "./onboarding/first-run/FirstRunShell";
 import type { FirstRunSphereProps } from "./onboarding/first-run/FirstRunSpherePane";
@@ -35,6 +37,7 @@ export function IntakeSetupWizard({
   resourceStepLabel?: string;
   resourceStepCaption?: string;
 }) {
+  const { isManaged } = useFactoryConfigurationPolicy();
   const visibleStep = showProjectStep ? step : "connection";
   return (
     <FirstRunShell
@@ -50,6 +53,7 @@ export function IntakeSetupWizard({
         <p className="text-[15px] leading-6 text-muted-foreground">{helper}</p>
       </FirstRunHeading>
       <div className="mt-8 space-y-4">
+        <FactoryConfigurationNotice />
         <IntakeSetupStepper
           testId={`${testId}-stepper`}
           integrationName={integrationName}
@@ -58,7 +62,7 @@ export function IntakeSetupWizard({
           showProjectStep={showProjectStep}
           resourceStepLabel={resourceStepLabel}
         >
-          {children}
+          {visibleStep === "project" ? <fieldset disabled={isManaged}>{children}</fieldset> : children}
         </IntakeSetupStepper>
         {footer}
       </div>

@@ -222,6 +222,10 @@ func TestFactoryConfigurationRejectsUnsupportedManifestWithoutWrites(t *testing.
 			require.NotEmpty(t, plan.Diagnostics)
 			require.Equal(t, bundle.ManifestPath, plan.Diagnostics[0].Path)
 			require.Equal(t, tc.field, plan.Diagnostics[0].Field)
+			if tc.name == "unknown field" {
+				require.Positive(t, plan.Diagnostics[0].Line)
+				require.Positive(t, plan.Diagnostics[0].Column)
+			}
 			require.Empty(t, plan.BaseStateToken)
 			_, err := f.apply(bundle, "invalid")
 			require.Error(t, err)

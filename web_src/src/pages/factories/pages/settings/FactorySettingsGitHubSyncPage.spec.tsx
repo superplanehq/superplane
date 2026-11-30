@@ -1,0 +1,193 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "bun:test";
+import { MemoryRouter } from "react-router";
+
+import type { FactoriesFactoryConfigurationSource } from "@/api-client";
+import { GitHubSyncSettings } from "./FactorySettingsGitHubSyncPage";
+
+vi.mock("@/hooks/useIntegrations", () => ({
+  useIntegrationResources: () => ({ data: [{ name: "main" }, { name: "release" }], isLoading: false }),
+}));
+
+const source: FactoriesFactoryConfigurationSource = {
+  enabled: true,
+  status: "failed",
+  source: {
+    repository: "acme/config",
+    repositoryId: "42",
+    installationId: "12",
+    integrationId: "connection",
+    branch: "release/config",
+    manifestPath: ".superplane/team.yaml",
+  },
+  successfulSource: { repository: "acme/previous" },
+  successfulCommit: "11111111abcdef",
+  successfulAt: new Date(Date.now() - 60_000).toISOString(),
+  attemptedCommit: "22222222abcdef",
+  latestAttempt: { commit: "22222222abcdef", source: { repository: "acme/config", branch: "release/config" } },
+  diagnostics: [
+    { path: "shared/review task.yaml", field: "steps[0].prompt", line: 12, column: 4, message: "Prompt is required." },
+  ],
+};
+
+function props() {
+  return {
+    organizationId: "org",
+    source,
+    repositories: [
+      { fullName: "acme/config", repositoryId: "42", installationId: "12", defaultBranch: "main" },
+      { fullName: "acme/another", repositoryId: "77", defaultBranch: "main" },
+    ],
+    canUpdate: true,
+    onRefreshStatus: vi.fn(),
+    onRefreshRepositories: vi.fn(),
+    onConfigure: vi.fn(async () => {}),
+    onSync: vi.fn(async () => {}),
+    onDisable: vi.fn(async () => {}),
+    repositoriesHref: "/repositories",
+    connectionsHref: "/connections",
+  };
+}
+
+function renderSettings(input = props()) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <GitHubSyncSettings {...input} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function openSyncSettings(enabled = true) {
+  fireEvent.click(screen.getByRole("button", { name: enabled ? "Manage sync" : "Configure sync" }));
+  if (enabled) fireEvent.click(screen.getByText("Sync details", { selector: "summary" }));
+}
+
+describe("GitHub sync settings", () => {
+  it("keeps recovery available when GitHub is unavailable and retains the last success until disable completes", async () => {
+    const input = { ...props(), repositories: [], repositoriesUnavailable: true };
+    let finishDisable = () => {};
+    input.onDisable.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDisable = resolve;
+        }),
+    );
+    const view = renderSettings(input);
+    openSyncSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+    expect(input.onSync).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Disable sync" }));
+    expect(input.onDisable).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "11111111" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/previous/commit/11111111abcdef",
+    );
+    expect(screen.queryByRole("button", { name: "Enable sync" })).not.toBeInTheDocument();
+    await act(async () => finishDisable());
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <GitHubSyncSettings {...input} source={{ ...source, enabled: false, status: "disabled" }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Configure sync" })).toBeInTheDocument();
+  });
+
+  it("selects a source outside task repositories and submits an arbitrary YAML filename", async () => {
+    const input = { ...props(), source: { enabled: false, status: "disabled" } };
+    renderSettings(input);
+    openSyncSettings(Boolean(input.source?.enabled));
+    fireEvent.click(screen.getByRole("option", { name: "acme/another" }));
+    fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "teams/delivery.yaml" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable sync" })));
+    expect(input.onConfigure).toHaveBeenCalledWith({
+      repositoryId: 77,
+      branch: "main",
+      manifestPath: "teams/delivery.yaml",
+    });
+  });
+
+  it("links diagnostics to the attempted file and preserves the successful source when editing", () => {
+    renderSettings();
+    openSyncSettings();
+    const diagnostics = screen.getByRole("list", { name: "Sync diagnostics" });
+    expect(within(diagnostics).getByRole("link")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/config/blob/22222222abcdef/shared/review%20task.yaml#L12",
+    );
+    expect(diagnostics).toHaveTextContent("steps[0].prompt");
+    expect(diagnostics).toHaveTextContent(":12:4");
+    fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+    fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "other.yaml" } });
+    fireEvent.click(screen.getByText("Current sync status", { selector: "summary" }));
+    fireEvent.click(screen.getByText("Sync details", { selector: "summary" }));
+    expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: ".superplane/team.yaml" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/config/blob/release%2Fconfig/.superplane/team.yaml",
+    );
+  });
+
+  it("closes sync settings when opening repository settings on the Agent page", () => {
+    renderSettings();
+    openSyncSettings();
+    fireEvent.click(screen.getByText("How GitHub sync works", { selector: "summary" }));
+    fireEvent.click(screen.getByRole("link", { name: "Manage repository settings" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("disables source and recovery mutations without workspace edit permission", () => {
+    renderSettings({ ...props(), canUpdate: false });
+    openSyncSettings();
+    for (const name of ["Sync now", "Edit source", "Disable sync"])
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    expect(screen.getByRole("link", { name: ".superplane/team.yaml" })).toBeInTheDocument();
+  });
+
+  it("reports an API rejection and permits retry without clearing successful state", async () => {
+    const input = props();
+    input.onSync.mockRejectedValueOnce(new Error("Repository access was revoked."));
+    renderSettings(input);
+    openSyncSettings(Boolean(input.source?.enabled));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sync now" })));
+    expect(screen.getByText("Repository access was revoked.")).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sync now" })));
+    expect(input.onSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes a first failure from an update failure and keeps status reload available", () => {
+    const input = {
+      ...props(),
+      source: {
+        ...source,
+        successfulCommit: "",
+        successfulAt: undefined,
+        diagnostics: [
+          {
+            path: ".superplane/team.yaml",
+            field: "$",
+            line: 5,
+            message: 'Invalid workspace YAML:\nline 5: Unknown field "key". Replace stage "key" with "id".',
+          },
+        ],
+      },
+      statusError: "Status request failed.",
+    };
+    renderSettings(input);
+    openSyncSettings(Boolean(input.source?.enabled));
+    expect(screen.queryByRole("link", { name: "11111111" })).not.toBeInTheDocument();
+    expect(screen.getByText(/No successful sync yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Fix the errors below, then select Sync now/)).toBeInTheDocument();
+    const diagnostics = screen.getByRole("list", { name: "Sync diagnostics" });
+    expect(diagnostics).toHaveTextContent('Unknown field "key". Replace stage "key" with "id".');
+    expect(diagnostics).not.toHaveTextContent("$");
+    fireEvent.click(screen.getByRole("button", { name: "Reload status" }));
+    expect(input.onRefreshStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
+  });
+});

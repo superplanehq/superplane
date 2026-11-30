@@ -1,5 +1,6 @@
 import { IntakeSetupDefaultOwner } from "./IntakeDefaultOwnerField";
 import { Button } from "@/components/ui/button";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 import { IntakeSkipInitialImportField } from "./IntakeSkipInitialImportField";
 import { FirstRunHeading, FirstRunShell } from "./onboarding/first-run/FirstRunShell";
@@ -33,28 +34,31 @@ export function GitHubIntakeSetupDialog(props: GitHubIntakeSetupDialogProps) {
         <p className="text-[15px] leading-6 text-muted-foreground">{GITHUB_INTAKE_SETUP_COPY.helper}</p>
       </FirstRunHeading>
       <div className="mt-8 space-y-4">
-        {repository ? (
-          <div className="rounded-xl border border-border bg-card px-4 py-3.5 text-left">
-            <p className="text-[12px] text-muted-foreground">{GITHUB_INTAKE_SETUP_COPY.repositoryLabel}</p>
-            <p
-              className="mt-1 text-[13px] font-medium tracking-[-0.01em] text-foreground"
-              data-testid="github-setup-repository"
-            >
-              {repository}
+        <FactoryConfigurationNotice />
+        <fieldset disabled={setup.isManaged} className="space-y-4">
+          {repository ? (
+            <div className="rounded-xl border border-border bg-card px-4 py-3.5 text-left">
+              <p className="text-[12px] text-muted-foreground">{GITHUB_INTAKE_SETUP_COPY.repositoryLabel}</p>
+              <p
+                className="mt-1 text-[13px] font-medium tracking-[-0.01em] text-foreground"
+                data-testid="github-setup-repository"
+              >
+                {repository}
+              </p>
+            </div>
+          ) : (
+            <p className="text-[13px] text-muted-foreground" data-testid="github-setup-repository-missing">
+              {GITHUB_INTAKE_SETUP_COPY.repositoryMissing}
             </p>
-          </div>
-        ) : (
-          <p className="text-[13px] text-muted-foreground" data-testid="github-setup-repository-missing">
-            {GITHUB_INTAKE_SETUP_COPY.repositoryMissing}
-          </p>
-        )}
-        {setup.error ? (
-          <p className="text-[13px] text-destructive" role="alert">
-            {setup.error}
-          </p>
-        ) : null}
-        <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
-        <SetupFooter setup={setup} onCreated={props.onCreated} />
+          )}
+          {setup.error ? (
+            <p className="text-[13px] text-destructive" role="alert">
+              {setup.error}
+            </p>
+          ) : null}
+          <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.isManaged || setup.createIntake.isPending} />
+          <SetupFooter setup={setup} onCreated={props.onCreated} />
+        </fieldset>
       </div>
     </FirstRunShell>
   );
@@ -76,7 +80,7 @@ function SetupFooter({ setup, onCreated }: { setup: GitHubIntakeSetupModel; onCr
       <Button
         type="button"
         className="w-full"
-        disabled={setup.createIntake.isPending}
+        disabled={setup.isManaged || setup.createIntake.isPending}
         onClick={() => {
           void setup.createGithubIntake().then((created) => {
             if (created) {

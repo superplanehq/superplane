@@ -2,11 +2,13 @@ package factories
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 )
 
@@ -59,6 +61,11 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 			if err != nil {
 				return err
 			}
+			if factoryLineRunnerBindingsChanged(line.Steps, steps) {
+				if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+					return err
+				}
+			}
 			stages, err = line.ReconcileStages(tx, steps)
 			if err != nil {
 				return err
@@ -80,6 +87,11 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 			stages, err = parseFactoryLineStages(line, req.GetStageConfiguration().GetStages())
 			if err != nil {
 				return err
+			}
+			if factoryLineManagedStagesChanged(line.StagesValue(), stages) || len(req.StageConfiguration.AutomationMoves) > 0 {
+				if err := workspaceconfig.RequireManualEdit(tx, factory); err != nil {
+					return err
+				}
 			}
 			if columnColors == nil {
 				columnColors = line.ColumnColorsValue()
@@ -112,4 +124,17 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 	return &pb.UpdateFactoryLineResponse{
 		Line: serializeFactoryLine(line),
 	}, nil
+}
+
+func factoryLineRunnerBindingsChanged(current, desired []models.FactoryLineStep) bool {
+	return !slices.EqualFunc(current, desired, func(a, b models.FactoryLineStep) bool {
+		return a.Type == b.Type && a.AppID == b.AppID && a.Entrypoint == b.Entrypoint
+	})
+}
+
+func factoryLineManagedStagesChanged(current, desired []models.FactoryLineStage) bool {
+	return !slices.EqualFunc(current, desired, func(a, b models.FactoryLineStage) bool {
+		return a.ID == b.ID && a.ConfigurationID == b.ConfigurationID && a.Key == b.Key &&
+			a.Name == b.Name && a.Kind == b.Kind && a.AutoAdvanceEnabled() == b.AutoAdvanceEnabled()
+	})
 }

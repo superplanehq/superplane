@@ -8,6 +8,8 @@ import { Switch } from "@/components/ui/switch";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useDeleteFactory, useSetFactoryVisibility, useUpdateFactory } from "@/hooks/useFactoryData";
+import { useFactoryConfigurationPolicy } from "@/hooks/useFactoryConfigurationPolicy";
+import { FactoryConfigurationNotice } from "../../components/FactoryConfigurationNotice";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
@@ -46,11 +48,12 @@ const MAX_NAME_LENGTH = 128;
 
 export function FactorySettingsGeneralPage() {
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
+  const { isManaged } = useFactoryConfigurationPolicy(factory, organizationId);
   const { account } = useAccount();
   const navigate = useNavigate();
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const updateFactory = useUpdateFactory(organizationId, factoryId);
-  const deleteFactory = useDeleteFactory(organizationId);
+  const { deleteFactory, handleDelete } = useWorkspaceDeletion(organizationId, factoryId, account?.id ?? "");
 
   usePageTitle(["General", "Settings", factory.name ?? "Workspace"]);
 
@@ -72,10 +75,11 @@ export function FactorySettingsGeneralPage() {
   const canPublish = canAct("factories", "publish");
   const savedName = factory.name ?? "";
   const savedKey = factory.key ?? "";
-  const isDirty = name.trim() !== savedName || key !== savedKey;
+  const displayedName = isManaged ? savedName : name;
+  const isDirty = (!isManaged && name.trim() !== savedName) || key !== savedKey;
 
   const handleSave = async () => {
-    const trimmedName = name.trim();
+    const trimmedName = displayedName.trim();
     if (!trimmedName) {
       setNameError("Name is required.");
       return;
@@ -87,7 +91,7 @@ export function FactorySettingsGeneralPage() {
     try {
       const nextSettingsPath = factorySettingsGeneralPathAfterKeyChange(organizationId, savedKey, key);
       await updateFactory.mutateAsync({
-        name: trimmedName,
+        ...(!isManaged ? { name: trimmedName } : {}),
         ...(key !== savedKey ? { key } : {}),
       });
       showSuccessToast("Workspace updated.");
@@ -104,27 +108,17 @@ export function FactorySettingsGeneralPage() {
     }
   };
 
-  const handleDelete = async () => {
-    try {
-      await deleteFactory.mutateAsync(factoryId);
-      clearLastVisitedFactory(account?.id ?? "", organizationId, factoryId);
-      showSuccessToast("Workspace deleted.");
-      navigate(factoryListPath(organizationId));
-    } catch {
-      showErrorToast("Failed to delete workspace.");
-      throw new Error("Failed to delete workspace");
-    }
-  };
-
   return (
     <>
       <FactorySettingsPageFrame title="General" subtitle="Name and slug for this workspace.">
+        <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
         <WorkspaceDetailsSection
-          name={name}
+          name={displayedName}
           factoryKey={key}
           nameError={nameError}
           keyError={keyError}
           canUpdate={canUpdate}
+          nameManaged={isManaged}
           permissionsLoading={permissionsLoading}
           isSaving={updateFactory.isPending}
           isDirty={isDirty}
@@ -182,6 +176,7 @@ interface WorkspaceDetailsSectionProps {
   nameError: string;
   keyError: string;
   canUpdate: boolean;
+  nameManaged: boolean;
   permissionsLoading: boolean;
   isSaving: boolean;
   isDirty: boolean;
@@ -196,6 +191,7 @@ function WorkspaceDetailsSection({
   nameError,
   keyError,
   canUpdate,
+  nameManaged,
   permissionsLoading,
   isSaving,
   isDirty,
@@ -217,7 +213,7 @@ function WorkspaceDetailsSection({
           nameTestId="factory-settings-name"
           avatarTestId="factory-settings-workspace-avatar"
           maxLength={MAX_NAME_LENGTH}
-          disabled={!canUpdate}
+          disabled={!canUpdate || nameManaged}
           error={nameError}
           helperText="This name appears in the sidebar and workspace switcher."
           onNameChange={onNameChange}
@@ -420,4 +416,21 @@ function DangerZoneSection({ canDelete, permissionsLoading, onOpenDelete }: Dang
       </div>
     </FactorySettingsCard>
   );
+}
+
+function useWorkspaceDeletion(organizationId: string, factoryId: string, accountId: string) {
+  const navigate = useNavigate();
+  const deleteFactory = useDeleteFactory(organizationId);
+  const handleDelete = async () => {
+    try {
+      await deleteFactory.mutateAsync(factoryId);
+      clearLastVisitedFactory(accountId, organizationId, factoryId);
+      showSuccessToast("Workspace deleted.");
+      navigate(factoryListPath(organizationId));
+    } catch {
+      showErrorToast("Failed to delete workspace.");
+      throw new Error("Failed to delete workspace");
+    }
+  };
+  return { deleteFactory, handleDelete };
 }

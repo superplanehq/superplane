@@ -231,7 +231,7 @@ function SetupStepBody({ setup }: { setup: ChecksPRFeedbackSetupModel }) {
       return <EmptyChecksMessage />;
     }
     return (
-      <div className="space-y-6">
+      <fieldset disabled={setup.isManaged} className="space-y-6">
         <StatusCheckPicker
           names={setup.checkNames}
           catalog={setup.catalog}
@@ -243,7 +243,7 @@ function SetupStepBody({ setup }: { setup: ChecksPRFeedbackSetupModel }) {
         {setup.catalog.length > 0 ? (
           <MaximumAttemptsField value={setup.maximumAttempts} onChange={setup.setMaximumAttempts} />
         ) : null}
-      </div>
+      </fieldset>
     );
   }
   if (setup.toolsAccess === "suggested") {
@@ -276,6 +276,7 @@ function ToolsStep({ setup }: { setup: ChecksPRFeedbackSetupModel }) {
           selectedIds={setup.runnerIntegrationIds}
           onToggle={setup.setRunnerIntegrationIds}
           onConnect={setup.setConnectName}
+          disabled={setup.isManaged}
         />
       ) : null}
       {setup.usesGitHubActions ? (
@@ -335,6 +336,7 @@ function IntegrationChoiceList({
   selectedIds,
   onToggle,
   onConnect,
+  disabled,
 }: {
   description?: string[];
   definitions: Array<{ name?: string; label?: string }>;
@@ -342,6 +344,7 @@ function IntegrationChoiceList({
   selectedIds: string[];
   onToggle: (ids: string[]) => void;
   onConnect: (name: string) => void;
+  disabled: boolean;
 }) {
   const labeled = definitions.map((definition) => ({
     name: definition.name,
@@ -366,6 +369,7 @@ function IntegrationChoiceList({
               key={row.instanceId ?? row.type}
               row={row}
               selected={Boolean(row.instanceId && selectedIds.includes(row.instanceId))}
+              disabled={disabled}
               onToggle={() => {
                 if (!row.instanceId) {
                   return;
@@ -386,11 +390,13 @@ function IntegrationChoiceRow({
   selected,
   onToggle,
   onConnect,
+  disabled,
 }: {
   row: ChecksHandlerIntegrationRow;
   selected: boolean;
   onToggle: () => void;
   onConnect: () => void;
+  disabled: boolean;
 }) {
   const selectable = Boolean(row.instanceId);
 
@@ -401,7 +407,7 @@ function IntegrationChoiceRow({
           type="button"
           role={selectable ? "option" : undefined}
           aria-selected={selectable ? selected : undefined}
-          disabled={!selectable}
+          disabled={disabled || !selectable}
           onClick={onToggle}
           className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left disabled:cursor-default disabled:opacity-100"
           data-testid={row.instanceId ? `checks-setup-integration-${row.instanceId}` : `checks-setup-type-${row.type}`}
@@ -477,7 +483,7 @@ function SetupFooter({
     <footer className="flex items-center justify-end gap-3 pt-2">
       <Button
         type="button"
-        disabled={setup.createHandler.isPending}
+        disabled={setup.isManaged || setup.createHandler.isPending}
         onClick={() => {
           void setup.finish(source).then((handler) => {
             if (handler?.id) {

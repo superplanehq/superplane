@@ -26,14 +26,13 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
 vi.mock("@/hooks/useComponentData", () => ({
-  useComponent: (_organization: string, component: string) => {
+  useComponent: (_organization: string, agent: string) => {
     const providers: Record<string, string> = {
       runnerSuperPlane: "all",
       runnerCodex: "openai",
       runnerClaudeCode: "anthropic",
     };
-    const provider = providers[component];
-    const model = { name: "model", type: "hosted-model", typeOptions: { hostedModel: { provider } } };
+    const model = { name: "model", type: "hosted-model", typeOptions: { hostedModel: { provider: providers[agent] } } };
     return { data: { configuration: [model] } };
   },
 }));
@@ -63,6 +62,7 @@ vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
 vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({}) }));
 let onboarding: FactoriesFactoryOnboarding | undefined;
 vi.mock("../layout/factoriesLayoutContext", () => ({
+  useOptionalFactoriesLayout: () => null,
   useFactoriesLayout: () => ({
     organizationId: "org",
     factoryId: "factory",

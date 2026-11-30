@@ -34,6 +34,7 @@ vi.mock("@/contexts/usePermissions", () => ({
 
 const layoutIds = { organizationId: "org-1", factoryId: "factory-1", factoryKey: "PAY", routeSegment: "pay" };
 vi.mock("../../layout/factoriesLayoutContext", () => ({
+  useOptionalFactoriesLayout: () => null,
   useFactoriesLayout: () => ({ ...layoutIds, factory, factories }),
 }));
 

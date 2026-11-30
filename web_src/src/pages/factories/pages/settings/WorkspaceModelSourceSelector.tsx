@@ -55,7 +55,7 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
             active={active}
             changingProvider={changingProvider}
             disabled={
-              !settings.canUpdate || settings.switcher.saving || option.disabled || (active && !changingProvider)
+              !settings.canChangeSource || settings.switcher.saving || option.disabled || (active && !changingProvider)
             }
             onChoose={() => settings.chooseSource(option.value)}
           />
