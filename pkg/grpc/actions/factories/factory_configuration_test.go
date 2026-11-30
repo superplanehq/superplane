@@ -47,6 +47,7 @@ func newConfigurationFixture(t *testing.T) configurationFixture {
 		agent.Configuration["thinkingLevel"] = "low"
 		implementationStep(t, agent, "Implementation")["prompt"] = "Keep this installed managed prompt."
 	})
+	require.NoError(t, canvas.SetConfigurationID(database.DB(t.Context()), "implement"))
 	require.NoError(t, canvas.StampFactoryAppTemplateFor(database.DB(t.Context()), "onrun-implement", "line-implementation", 1, models.ProviderGitHub))
 	_, err := models.UpsertCanvasVersionConsoleInTransaction(database.DB(t.Context()), canvas.ID,
 		[]models.ConsolePanel{{ID: "instructions", Type: "markdown", Content: map[string]any{"text": "Preserve this console."}}},
@@ -63,11 +64,13 @@ func newConfigurationFixture(t *testing.T) configurationFixture {
 	for i := range stages {
 		if stages[i].StepIndex != nil {
 			stages[i].Name = phaseName
+			stages[i].ConfigurationID = "implementation"
 		}
 	}
 	require.NoError(t, line.UpdateConfiguration(database.DB(t.Context()), nil, nil, nil, stages))
 	fixture := configurationFixture{r: r, factory: factory, line: line, canvas: canvas, ctx: authentication.SetUserIdInMetadata(t.Context(), r.User.String())}
 	configureConfigurationCatalogIntegration(t, fixture, vcsID, models.ProviderGitHub)
+	fixture.export(t)
 	return fixture
 }
 
@@ -77,6 +80,9 @@ func (f configurationFixture) export(t *testing.T) *pb.FactoryConfigurationBundl
 		FactoryId: f.factory.Key, LineId: f.line.ID.String(),
 	})
 	require.NoError(t, err)
+	line, err := f.factory.FindLine(database.DB(t.Context()), f.line.ID)
+	require.NoError(t, err)
+	*f.line = *line
 	require.Equal(t, factoryConfigurationCoverage, response.Coverage)
 	require.Equal(t, ".superplane/main.yml", response.Bundle.ManifestPath)
 	require.Len(t, response.Bundle.Files, 1)
@@ -329,22 +335,28 @@ func TestFactoryConfigurationGuardsDoNotWrite(t *testing.T) {
 				}
 				require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 				f.line = line
+				f.export(t)
 			case "changed desired input":
 				bundle.Files[0].Content = strings.ReplaceAll(bundle.Files[0].Content, "New instructions", "Other instructions")
 			}
-			if guard == "changed binding" || guard == "different line" {
+			if guard == "changed binding" {
 				fresh := f.plan(t, bundle)
 				require.Empty(t, fresh.Diagnostics, "the target remains supported; only the old token is invalid")
-				if guard == "changed binding" {
-					require.Len(t, fresh.Changes, 1)
-				} else {
-					require.Len(t, fresh.Changes, 1)
-				}
+				require.Len(t, fresh.Changes, 1)
 			}
+			if guard == "different line" {
+				fresh := f.plan(t, bundle)
+				require.NotEmpty(t, fresh.Diagnostics, "another line owns different public stage IDs")
+				require.Equal(t, "stages[0].id", fresh.Diagnostics[0].Field)
+			}
+
 			_, err := f.apply(bundle, plan.BaseStateToken)
 			require.Error(t, err)
-			if guard == "changed binding" || guard == "different line" {
+			if guard == "changed binding" {
 				require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			}
+			if guard == "different line" {
+				require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 			}
 			require.Equal(t, count, configurationRevisionCount(t, f.canvas))
 			if guard == "disabled" {

@@ -107,17 +107,17 @@ func TestFactoryConfigurationPreservesStageRestrictionsWithoutKinds(t *testing.T
 		field  string
 	}{
 		{"added stage", func(m *factoryConfigurationManifest) {
-			m.Stages = append(m.Stages, factoryConfigurationStage{Key: "new", Name: "New"})
+			m.Stages = append(m.Stages, factoryConfigurationStage{ID: "new", Name: "New"})
 		}, "stages"},
 		{"removed stage", func(m *factoryConfigurationManifest) {
 			m.Stages = m.Stages[1:]
 		}, "stages"},
-		{"unknown key", func(m *factoryConfigurationManifest) {
-			m.Stages[1].Key = "unknown"
-		}, "stages[1].key"},
-		{"duplicate key", func(m *factoryConfigurationManifest) {
-			m.Stages[1].Key = m.Stages[0].Key
-		}, "stages[1].key"},
+		{"unknown ID", func(m *factoryConfigurationManifest) {
+			m.Stages[1].ID = "unknown"
+		}, "stages[1].id"},
+		{"duplicate ID", func(m *factoryConfigurationManifest) {
+			m.Stages[1].ID = m.Stages[0].ID
+		}, "stages[1].id"},
 		{"backlog moved", func(m *factoryConfigurationManifest) {
 			m.Stages[0], m.Stages[1] = m.Stages[1], m.Stages[0]
 		}, "stages[0]"},
