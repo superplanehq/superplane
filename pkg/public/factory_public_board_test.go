@@ -111,6 +111,44 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	workspacePath := "/organizations/" + r.Organization.Slug + "/workspaces/aaaaaaaaaaaaaa/lines/"
+	for _, tc := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{name: "board with real line", path: "/api/v1/public" + workspacePath + line.ID.String() + "/board"},
+		{name: "reported board URL", path: "/api/v1/public" + workspacePath + "default/board"},
+		{
+			name: "socket before upgrade",
+			path: "/ws/public" + workspacePath + line.ID.String(),
+			headers: map[string]string{
+				"Connection":            "Upgrade",
+				"Upgrade":               "websocket",
+				"Sec-WebSocket-Version": "13",
+				"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+				"Origin":                "http://localhost:8000",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:  http.MethodGet,
+				path:    tc.path,
+				headers: tc.headers,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
