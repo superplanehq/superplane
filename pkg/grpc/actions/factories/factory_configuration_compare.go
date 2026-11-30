@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automationspec"
@@ -24,75 +23,53 @@ func configurationStagesByKey(target *factoryConfigurationTarget) map[string]*fa
 	return stages
 }
 
-func configurationAutomationByStableIdentity(stage *factoryConfigurationStageTarget, id string) *factoryConfigurationAutomationTarget {
-	for _, current := range stage.automations {
-		if current.id == id {
-			return current
-		}
-		if current.templateID != "" && id == configurationAutomationKey(current)+"-"+configurationCanvasKey(current.canvas.ID) {
-			return current
-		}
-		if current.canvas.FactoryID != nil && current.sourceID == configurationAutomationSourceID(*current.canvas.FactoryID, configurationStagePlacement(stage), id) {
-			return current
+func resolveFactoryConfigurationIdentities(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) {
+	automations := map[string]*factoryConfigurationAutomationTarget{}
+	for _, stage := range target.stages {
+		for _, automation := range stage.automations {
+			automations[automation.id] = automation
 		}
 	}
-	return nil
-}
-
-func resolveFactoryConfigurationIdentities(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) {
-	byKey := configurationStagesByKey(target)
+	target.removed = map[uuid.UUID]bool{}
+	desiredIDs := map[string]bool{}
+	for _, stage := range manifest.Stages {
+		for _, desired := range stage.Automations {
+			desiredIDs[desired.ID] = true
+		}
+	}
+	for _, stage := range target.stages {
+		for _, current := range stage.automations {
+			if !desiredIDs[current.id] {
+				target.removed[current.canvas.ID] = true
+			}
+		}
+	}
 	for i := range manifest.Stages {
 		stage := &manifest.Stages[i]
 		stage.retained = map[uuid.UUID]bool{}
-		live := byKey[stage.Key]
-		if live == nil {
-			continue
-		}
-		claimed := map[*factoryConfigurationAutomationTarget]bool{}
+		live := stage.resolved
 		for j := range stage.Automations {
-			automation := &stage.Automations[j]
-			automation.current = configurationAutomationByStableIdentity(live, automation.ID)
-			if automation.current != nil {
-				claimed[automation.current] = true
-			}
-		}
-		for j := range stage.Automations {
-			automation := &stage.Automations[j]
-			if automation.current == nil {
-				automation.current = configurationAutomationFallback(live, *automation, claimed)
-			}
-			if automation.current != nil {
-				stage.retained[automation.current.canvas.ID] = true
+			desired := &stage.Automations[j]
+			desired.current = automations[desired.ID]
+			desired.placement = configurationStagePlacement(live)
+			if desired.current != nil {
+				stage.retained[desired.current.canvas.ID] = true
+				if live.runner == desired.current || slices.Contains(live.automations, desired.current) {
+					desired.placement = desired.current.placement
+				}
 			}
 		}
 	}
-}
-
-func configurationAutomationFallback(stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, claimed map[*factoryConfigurationAutomationTarget]bool) *factoryConfigurationAutomationTarget {
-	// Keep the historical filename/name priority in live automation order.
-	for _, current := range stage.automations {
-		if claimed[current] {
-			continue
-		}
-		if current.templateID == "" && current.uses == desired.Uses {
-			return current
-		}
-		if current.canvas.Name != desired.Name {
-			continue
-		}
-		if current.templateID != "" && current.uses == desired.Uses {
-			return current
-		}
-		if current.templateID == "" && !strings.HasPrefix(desired.Uses, "@superplane/") {
-			return current
-		}
-	}
-	return nil
 }
 
 func factoryConfigurationStagesChanged(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) bool {
+	if len(manifest.Stages) != len(target.stages) {
+		return true
+	}
 	for i, stage := range manifest.Stages {
-		if stage.Key != target.stages[i].key || stage.Name != target.stages[i].stage.Name {
+		current := target.stages[i].stage
+		desired := stage.resolved.stage
+		if desired.ID != current.ID || desired.Name != current.Name || desired.AutoAdvanceEnabled() != current.AutoAdvanceEnabled() || desired.AgentDisplayKey != current.AgentDisplayKey {
 			return true
 		}
 	}
@@ -104,6 +81,9 @@ func factoryConfigurationAutomationChanged(current *factoryConfigurationAutomati
 }
 
 func factoryConfigurationAutomationContentChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, manifest *factoryConfigurationManifest) bool {
+	if current.placement != desired.placement {
+		return true
+	}
 	if current.templateID != "" {
 		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
 	}
@@ -118,13 +98,16 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 
 func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) []*pb.FactoryConfigurationChange {
 	var changes []*pb.FactoryConfigurationChange
+	if manifest.Name != target.factory.Name {
+		changes = append(changes, configurationChange("workspace", "name", target.factory.Name, manifest.Name))
+	}
 	byKey := configurationStagesByKey(target)
 	previousOrder, requestedOrder := []string{}, []string{}
 	for _, stage := range target.stages {
-		previousOrder = append(previousOrder, stage.key)
+		previousOrder = append(previousOrder, stage.stage.ConfigurationID)
 	}
 	for _, stage := range manifest.Stages {
-		requestedOrder = append(requestedOrder, stage.Key)
+		requestedOrder = append(requestedOrder, stage.ID)
 	}
 	if !slices.Equal(previousOrder, requestedOrder) {
 		changes = append(changes, configurationChange("stages", "stages", previousOrder, requestedOrder))
@@ -133,23 +116,31 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 	for i, stage := range manifest.Stages {
 		live := byKey[stage.Key]
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		if stage.Name != live.stage.Name {
-			changes = append(changes, configurationChange("stages."+stage.Key, stagePath+".name", live.stage.Name, stage.Name))
+		if live == nil {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath, nil, stage))
+		} else if stage.Name != live.stage.Name {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".name", live.stage.Name, stage.Name))
 		}
-
-		retained := map[string]bool{}
+		if live != nil && stage.resolved.stage.AutoAdvanceEnabled() != live.stage.AutoAdvanceEnabled() {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".auto_advance", live.stage.AutoAdvanceEnabled(), stage.resolved.stage.AutoAdvanceEnabled()))
+		}
+		if live != nil && stage.resolved.stage.AgentDisplayKey != live.stage.AgentDisplayKey {
+			changes = append(changes, configurationChange("stages."+stage.ID, stagePath+".agent_display_stage", live.stage.AgentDisplayKey, stage.resolved.stage.AgentDisplayKey))
+		}
 		for j, automation := range stage.Automations {
 			current := automation.current
-			resource := "stages." + stage.Key + ".automations." + automation.ID
+			resource := "stages." + stage.ID + ".automations." + automation.ID
 			if current == nil {
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d]", stagePath, j), nil, automation))
 				continue
 			}
-			retained[current.canvas.ID.String()] = true
 			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
 				continue
 			}
 			seen[current.canvas.ID.String()] = true
+			if current.placement != automation.placement {
+				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].stage", stagePath, j), current.placement, automation.placement))
+			}
 			if current.canvas.Name != automation.Name {
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].name", stagePath, j), current.canvas.Name, automation.Name))
 			}
@@ -171,15 +162,40 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			filePath := manifest.automationPath(automation.Uses)
 			changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
 		}
-		for _, current := range live.automations {
+	}
+	retainedStages := factoryConfigurationStagesByKey(manifest)
+	removedKeys := map[string]bool{}
+	for _, stage := range target.stages {
+		stagePath := "stages"
+		if retainedStages[stage.key] == nil {
+			removedKeys[stage.stage.Key] = true
+			previous := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Name: stage.stage.Name, AutoAdvance: stage.stage.AutoAdvance}
+			changes = append(changes, configurationChange("stages."+stage.stage.ConfigurationID, stagePath, previous, nil))
+		}
+		for i, desired := range manifest.Stages {
+			if desired.Key == stage.key {
+				stagePath = fmt.Sprintf("stages[%d]", i)
+				break
+			}
+		}
+		for _, current := range stage.automations {
 			identity := current.canvas.ID.String()
-			if retained[identity] || seen[identity] {
+			if !target.removed[current.canvas.ID] || seen[identity] {
 				continue
 			}
 			seen[identity] = true
 			previous := factoryConfigurationAutomation{ID: current.id, Name: current.canvas.Name, Uses: current.uses, With: current.settings}
-			resource := "stages." + stage.Key + ".automations." + current.id
+			resource := "stages." + stage.stage.ConfigurationID + ".automations." + current.id
 			changes = append(changes, configurationChange(resource, stagePath+".automations", previous, nil))
+		}
+	}
+	publicIDs := make(map[uuid.UUID]string, len(target.ownership))
+	for _, owner := range target.ownership {
+		publicIDs[owner.CanvasID] = owner.ManifestID
+	}
+	for _, canvas := range target.reads.canvases {
+		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] {
+			changes = append(changes, configurationChange("automations."+publicIDs[canvas.ID], "display_stage", canvas.DisplayColumnKey, ""))
 		}
 	}
 	return changes

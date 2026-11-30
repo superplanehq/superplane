@@ -23,7 +23,7 @@ const configurationManifest = `apiVersion: v2
 kind: Factory
 name: Example workspace
 stages:
-  - key: implementation
+  - id: implementation
     name: Implement
     run: implement
     automations:
@@ -62,7 +62,7 @@ func writeConfigurationInput(t *testing.T) string {
 
 func exportPayload(content string) map[string]any {
 	return map[string]any{
-		"coverage": "Repositories, stages, and automations",
+		"coverage": "Workspace name, repositories, stages, and automations",
 		"bundle": map[string]any{
 			"manifestPath": ".superplane/main.yml",
 			"files":        []map[string]any{{"path": ".superplane/main.yml", "content": content}},
@@ -115,7 +115,7 @@ func TestExportConfigurationProtectsLocalFiles(t *testing.T) {
 	args := []string{"export", "--workspace", "example", "--output-dir", outputDir}
 	root.SetArgs(args)
 	require.NoError(t, root.Execute())
-	require.Contains(t, stdout.String(), "Repositories, stages, and automations")
+	require.Contains(t, stdout.String(), "Workspace name, repositories, stages, and automations")
 	manifest := filepath.Join(outputDir, ".superplane", "main.yml")
 	actual, err := os.ReadFile(manifest)
 	require.NoError(t, err)
@@ -254,14 +254,14 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 		case "/api/v1/factories/example/configuration:plan":
 			planned = body
 			require.NoError(t, os.WriteFile(path, []byte("changed after preview"), 0600))
-			_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.agent.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.agent.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
 		case "/api/v1/factories/example/configuration:apply":
 			assert.Equal(t, "preview-token", body["baseStateToken"])
 			assert.Equal(t, planned["bundle"], body["bundle"])
 			bundle := body["bundle"].(map[string]any)
 			files := bundle["files"].([]any)
 			assert.Equal(t, configurationManifest, files[0].(map[string]any)["content"])
-			_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","changed":true}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations","changed":true}`)
 		default:
 			t.Errorf("unexpected API call: %s", r.URL)
 			http.NotFound(w, r)
@@ -287,14 +287,16 @@ func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
             skip_setup_commands: false
           template:
             draft_pull_requests: false
-`, 1) + `  - key: custom-review
+`, 1) + `  - id: custom-review
     name: Review changes
+    auto_advance: false
     automations:
       - id: review
         name: Review changes
         uses: automations/review.yaml
-  - key: verify
+  - id: verify
     name: Verify
+    auto_advance: true
     automations:
       - id: confidence
         name: Merge confidence
@@ -319,7 +321,7 @@ func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
           pr_feedback:
             mention: ""
             allowed_bots: []
-  - key: backlog
+  - id: backlog
     name: Backlog
     automations:
       - id: issues
@@ -336,7 +338,7 @@ func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
         binding:
           integration_name: "Engineering Linear"
           team_id: engineering
-  - key: done
+  - id: done
     name: Done
     automations: []
 repositories:
@@ -377,11 +379,11 @@ repositories:
 			assert.Equal(t, "automations/review.yaml", files[1].(map[string]any)["path"])
 			assert.Equal(t, source, files[1].(map[string]any)["content"])
 			require.NoError(t, os.WriteFile(filepath.Join(output, ".superplane", "automations", "review.yaml"), []byte("changed after preview"), 0600))
-			_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"custom-review/review","fieldPath":"steps","previousValue":"old","requestedValue":"new"}]}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"custom-review/review","fieldPath":"steps","previousValue":"old","requestedValue":"new"}]}`)
 			return
 		}
 		assert.Equal(t, planned, body["bundle"])
-		_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations","changed":true}`)
+		_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations","changed":true}`)
 	})
 	root.SetArgs([]string{"export", "--workspace", "example", "--output-dir", output})
 	require.NoError(t, root.Execute())
@@ -480,7 +482,7 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 				calls++
 				assert.Equal(t, "/api/v1/factories/example/configuration:plan", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
-				response := map[string]any{"coverage": "Repositories, stages, and automations", "baseStateToken": "token"}
+				response := map[string]any{"coverage": "Workspace name, repositories, stages, and automations", "baseStateToken": "token"}
 				if scenario != "unchanged" {
 					response["changes"] = []map[string]string{{"resource": "implementation/implement", "fieldPath": "with.agent.additional_instructions", "previousValue": "old", "requestedValue": "new"}}
 				}
@@ -541,7 +543,7 @@ func TestConfigurationPlanReadsManifestFromCurrentDirectory(t *testing.T) {
 				require.Len(t, files, 1)
 				assert.Equal(t, configurationManifest, files[0].(map[string]any)["content"])
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations"}`)
+				_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations"}`)
 			})
 			root.SetArgs(args)
 			err := root.Execute()
@@ -569,7 +571,9 @@ func TestConfigurationPackagesSelectedManifestWithinRoot(t *testing.T) {
 				reference = "../automations/review.yml"
 			}
 			manifest := strings.Replace(configurationManifest, "\"@superplane/implement\"", reference, 1)
-			manifest += "      - id: second-review\n        uses: " + strings.Replace(reference, "review.yml", "./review.yml", 1) + "\n"
+			manifest = strings.Replace(manifest, "run: implement", "run: second-review", 1)
+			manifest += "  - id: backlog\n    name: Backlog\n    automations:\n      - id: second-review\n        uses: " + strings.Replace(reference, "review.yml", "./review.yml", 1) + "\n"
+			manifest += "  - id: second-phase\n    name: Second phase\n    run: second-review\n    automations: []\n"
 			require.NoError(t, os.WriteFile(filepath.Join(folder, "workspace-1.yml"), []byte(manifest), 0600))
 			require.NoError(t, os.WriteFile(filepath.Join(folder, "workspace-2.yml"), []byte("unrelated manifest"), 0600))
 			source := "apiVersion: v2\nkind: Automation\nname: Shared review\ntriggers:\n  - uses: manual\nsteps:\n  - name: Review\n    bash: echo review\n"
@@ -588,7 +592,7 @@ func TestConfigurationPackagesSelectedManifestWithinRoot(t *testing.T) {
 				assert.Equal(t, ".superplane/automations/review.yml", files[1].(map[string]any)["path"])
 				assert.Equal(t, source, files[1].(map[string]any)["content"])
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations"}`)
+				_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations"}`)
 			})
 			root.SetArgs([]string{"plan", "--workspace", "example", "--root", ".", "-f", folder + "/workspace-1.yml"})
 			require.NoError(t, root.Execute())
@@ -598,7 +602,7 @@ func TestConfigurationPackagesSelectedManifestWithinRoot(t *testing.T) {
 }
 
 func TestConfigurationRejectsUnsafeManifestInputs(t *testing.T) {
-	for _, scenario := range []string{"manifest symlink", "parent symlink", "directory", "outside root", "reference directory", "self reference", "stage concurrency"} {
+	for _, scenario := range []string{"manifest symlink", "parent symlink", "directory", "outside root", "reference directory", "self reference", "old stage key", "stage concurrency", "duplicate automation ID"} {
 		t.Run(scenario, func(t *testing.T) {
 			directory := t.TempDir()
 			manifest := configurationManifest
@@ -623,9 +627,12 @@ func TestConfigurationRejectsUnsafeManifestInputs(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Join(directory, "automations", "review.yml"), 0755))
 			case "self reference":
 				manifest = strings.Replace(manifest, "\"@superplane/implement\"", "./workspace.yml", 1)
+			case "old stage key":
+				manifest = strings.Replace(manifest, "  - id: implementation", "  - key: implementation", 1)
 			case "stage concurrency":
 				manifest = strings.Replace(manifest, "    run: implement", "    max_parallelism: 20\n    run: implement", 1)
-
+			case "duplicate automation ID":
+				manifest += "  - id: backlog\n    name: Backlog\n    automations:\n      - id: implement\n        uses: '@superplane/implement'\n"
 			}
 			if scenario != "manifest symlink" && scenario != "parent symlink" && scenario != "directory" {
 				require.NoError(t, os.WriteFile(input, []byte(manifest), 0600))
@@ -648,7 +655,7 @@ func TestConfigurationReadsStdinAndFilesystemRoot(t *testing.T) {
 			root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, `{"coverage":"Repositories, stages, and automations"}`)
+				_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, repositories, stages, and automations"}`)
 			})
 			root.SetIn(strings.NewReader(configurationManifest))
 			root.SetArgs(args)
