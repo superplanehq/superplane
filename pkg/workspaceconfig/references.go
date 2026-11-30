@@ -62,14 +62,7 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(content))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&manifest); err != nil {
-		message := err.Error()
-		if strings.Contains(message, "field key not found") {
-			message += "; replace stage key with id"
-		}
-		if strings.Contains(message, "field max_parallelism not found") {
-			message += "; edit stage concurrency in workspace settings"
-		}
-		return nil, fmt.Errorf("invalid Factory manifest: %s", message)
+		return nil, invalidManifestYAMLError(err)
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -140,6 +133,30 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 		}
 	}
 	return references, nil
+}
+
+func invalidManifestYAMLError(err error) error {
+	var typeError *yaml.TypeError
+	if !errors.As(err, &typeError) {
+		return fmt.Errorf("Invalid workspace YAML: %w", err)
+	}
+	messages := make([]string, len(typeError.Errors))
+	for index, message := range typeError.Errors {
+		fieldMessage, _, unknownField := strings.Cut(message, " not found in type ")
+		location, field, hasField := strings.Cut(fieldMessage, ": field ")
+		if !unknownField || !hasField {
+			messages[index] = message
+			continue
+		}
+		messages[index] = fmt.Sprintf("%s: Unknown field %q.", location, field)
+		switch field {
+		case "key":
+			messages[index] += ` Replace stage "key" with "id".`
+		case "max_parallelism":
+			messages[index] += " Set stage concurrency in workspace settings."
+		}
+	}
+	return fmt.Errorf("Invalid workspace YAML:\n%s", strings.Join(messages, "\n"))
 }
 
 func validateConfigurationConnection(id, name *string) error {

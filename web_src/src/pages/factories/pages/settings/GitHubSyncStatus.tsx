@@ -29,10 +29,12 @@ export function GitHubSyncStatus({ source }: SyncStatusProps) {
       </p>
       <SyncSourceLinks source={source} />
       {failure ? (
-        <p role="alert" className="text-destructive">
-          Sync failed. The workspace retains its {source?.successfulCommit ? "last applied" : "existing"} configuration.
-          YAML-covered editing remains locked.
-        </p>
+        <div role="alert" className="space-y-2">
+          <p className="text-destructive">
+            Sync failed. The workspace keeps its {source?.successfulCommit ? "last applied" : "existing"} configuration.
+          </p>
+          <p>Fix the errors below, then select Sync now. To use a different file, select Edit source.</p>
+        </div>
       ) : null}
       <SyncDiagnostics source={failure ?? source} />
       <details>
@@ -128,7 +130,11 @@ function SyncDiagnostics({ source }: { source?: FactoriesFactoryConfigurationSou
   const diagnostics = source?.diagnostics?.length ? source.diagnostics : (source?.latestAttempt?.diagnostics ?? []);
   if (!diagnostics.length) return null;
   return (
-    <ul aria-label="Sync diagnostics" className="space-y-2 rounded-md bg-muted p-3">
+    <ul
+      aria-label="Sync diagnostics"
+      tabIndex={0}
+      className="max-h-60 space-y-2 overflow-y-auto rounded-md bg-muted p-3"
+    >
       {diagnostics.map((diagnostic, index) => (
         <SyncDiagnostic key={index} source={source} diagnostic={diagnostic} />
       ))}
@@ -176,9 +182,9 @@ function SyncDiagnostic({
         ) : (
           location.label
         )}
-        {diagnostic.field ? ` · ${diagnostic.field}` : ""}
+        {diagnostic.field && diagnostic.field !== "$" ? ` · ${diagnostic.field}` : ""}
       </p>
-      <p>{diagnostic.message}</p>
+      <p className="whitespace-pre-wrap break-words">{diagnostic.message}</p>
     </li>
   );
 }

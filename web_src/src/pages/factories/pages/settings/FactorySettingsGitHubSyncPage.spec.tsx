@@ -163,13 +163,29 @@ describe("GitHub sync settings", () => {
   it("distinguishes a first failure from an update failure and keeps status reload available", () => {
     const input = {
       ...props(),
-      source: { ...source, successfulCommit: "", successfulAt: undefined },
+      source: {
+        ...source,
+        successfulCommit: "",
+        successfulAt: undefined,
+        diagnostics: [
+          {
+            path: ".superplane/team.yaml",
+            field: "$",
+            line: 5,
+            message: 'Invalid workspace YAML:\nline 5: Unknown field "key". Replace stage "key" with "id".',
+          },
+        ],
+      },
       statusError: "Status request failed.",
     };
     renderSettings(input);
     openSyncSettings(Boolean(input.source?.enabled));
     expect(screen.queryByRole("link", { name: "11111111" })).not.toBeInTheDocument();
     expect(screen.getByText(/No successful sync yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Fix the errors below, then select Sync now/)).toBeInTheDocument();
+    const diagnostics = screen.getByRole("list", { name: "Sync diagnostics" });
+    expect(diagnostics).toHaveTextContent('Unknown field "key". Replace stage "key" with "id".');
+    expect(diagnostics).not.toHaveTextContent("$");
     fireEvent.click(screen.getByRole("button", { name: "Reload status" }));
     expect(input.onRefreshStatus).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
