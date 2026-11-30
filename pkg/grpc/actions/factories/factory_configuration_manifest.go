@@ -40,13 +40,15 @@ type factoryConfigurationManifest struct {
 
 type factoryConfigurationStage struct {
 	retained    map[uuid.UUID]bool               `yaml:"-" json:"-"`
-	Key         string                           `yaml:"key"`
+	ID          string                           `yaml:"id"`
+	Key         string                           `yaml:"-" json:"-"`
 	Name        string                           `yaml:"name"`
 	Run         string                           `yaml:"run,omitempty"`
 	Automations []factoryConfigurationAutomation `yaml:"automations"`
 }
 
 type factoryConfigurationAutomation struct {
+	placement         string                                `yaml:"-" json:"-"`
 	current           *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
 	ID                string                                `yaml:"id"`
 	Name              string                                `yaml:"name,omitempty"`
@@ -137,11 +139,11 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 	}
 	for i, stage := range root["stages"].Content {
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		fields, diagnostic := configurationFields(stage, stagePath, []string{"key", "name", "run", "automations"}, []string{"key", "name", "automations"})
+		fields, diagnostic := configurationFields(stage, stagePath, []string{"id", "name", "run", "automations"}, []string{"id", "name", "automations"})
 		if diagnostic != nil {
 			return nil, diagnostic
 		}
-		for _, field := range []string{"key", "name", "run"} {
+		for _, field := range []string{"id", "name", "run"} {
 			if fields[field] != nil {
 				if diagnostic := configurationStringNode(fields[field], configurationField(stagePath, field)); diagnostic != nil {
 					return nil, diagnostic
@@ -306,8 +308,7 @@ func configurationSourceDiagnostic(filePath string, err error) *pb.FactoryConfig
 func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) factoryConfigurationManifest {
 	manifest := factoryConfigurationManifest{ManifestPath: factoryConfigurationManifestPath, APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Repositories: target.repositories, Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
 	for _, stage := range target.stages {
-		entry := factoryConfigurationStage{Key: stage.key, Name: stage.stage.Name, Run: stage.run, Automations: []factoryConfigurationAutomation{}}
-
+		entry := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Key: stage.key, Name: stage.stage.Name, Run: stage.run, Automations: []factoryConfigurationAutomation{}}
 		for _, automation := range stage.automations {
 			entry.Automations = append(entry.Automations, factoryConfigurationAutomation{ID: automation.id, Name: automation.canvas.Name, Uses: automation.uses, Binding: automation.exportedBinding, With: factoryConfigurationOverrides(automation.settings, automation.defaultSettings)})
 			if automation.templateID == "" {
@@ -331,7 +332,12 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			addConfigurationDiagnosticLocation(diagnosticResult, manifest.root)
 		}
 	}()
-	for _, check := range []struct{ field, value, want string }{{"apiVersion", manifest.APIVersion, "v2"}, {"kind", manifest.Kind, "Factory"}, {"name", manifest.Name, target.factory.Name}} {
+	if strings.TrimSpace(manifest.Name) == "" {
+		return configurationDiagnostic("name", models.ErrFactoryNameRequired.Error()), nil
+	}
+	manifest.Name = strings.TrimSpace(manifest.Name)
+
+	for _, check := range []struct{ field, value, want string }{{"apiVersion", manifest.APIVersion, "v2"}, {"kind", manifest.Kind, "Factory"}} {
 		if check.value != check.want {
 			return configurationDiagnostic(check.field, fmt.Sprintf("This field must match the selected live resource: %q.", check.want)), nil
 		}
@@ -351,23 +357,27 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 	target.validation = validation
 	byKey := map[string]*factoryConfigurationStageTarget{}
 	for _, stage := range target.stages {
-		byKey[stage.key] = stage
+		byKey[stage.stage.ConfigurationID] = stage
 	}
 	seen := map[string]bool{}
 	names := map[string]bool{}
 	desiredByCanvas := map[string]string{}
-	retainedByStage := map[string]map[string]bool{}
+
 	newNames := map[string]bool{}
 	desiredNames := map[string]string{}
 	sourceNames := map[string]string{}
+	ids := map[string]bool{}
 	for i := range manifest.Stages {
 		stage := &manifest.Stages[i]
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		live := byKey[stage.Key]
-		if live == nil || seen[stage.Key] {
-			return configurationDiagnostic(stagePath+".key", "Use each existing stage key exactly once."), nil
+		live := byKey[stage.ID]
+		if live != nil {
+			stage.Key = live.key
 		}
-		seen[stage.Key] = true
+		if live == nil || seen[stage.ID] {
+			return configurationDiagnostic(stagePath+".id", "Use each existing stage ID exactly once."), nil
+		}
+		seen[stage.ID] = true
 		if strings.TrimSpace(stage.Name) == "" || strings.TrimSpace(stage.Name) != stage.Name || utf8.RuneCountInString(stage.Name) > factoryLineStageNameMaxLength || names[strings.ToLower(stage.Name)] {
 			return configurationDiagnostic(stagePath+".name", "Use a unique stage name of 1 through 64 characters without surrounding spaces."), nil
 		}
@@ -376,8 +386,8 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			return configurationDiagnostic(stagePath+".run", "Keep the existing phase runner binding."), nil
 		}
 
-		ids, automationNames, retained := map[string]bool{}, map[string]bool{}, map[string]bool{}
-		retainedByStage[stage.Key] = retained
+		automationNames, retained := map[string]bool{}, map[string]bool{}
+
 		for j := range stage.Automations {
 			automation := &stage.Automations[j]
 			automationPath := fmt.Sprintf("%s.automations[%d]", stagePath, j)
@@ -390,9 +400,6 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 			automationNames[automation.Name] = true
 			current := automation.current
-			if current != nil && current.owned && current.id != automation.ID {
-				return configurationDiagnostic(automationPath+".id", "Keep the installed manifest ID when you rename this automation."), nil
-			}
 			identity := "new:" + stage.Key + "." + automation.ID
 			if current != nil {
 				identity = current.canvas.ID.String()
@@ -402,9 +409,14 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 			desiredNames[automation.Name] = identity
 			if current == nil {
+				for _, owner := range target.ownership {
+					if owner.ManifestID == automation.ID {
+						return configurationDiagnostic(automationPath+".id", "This automation ID already belongs to another workspace automation."), nil
+					}
+				}
 				for _, existingStage := range target.stages {
 					for _, existing := range existingStage.automations {
-						if existing.canvas.Name == automation.Name {
+						if existing.canvas.Name == automation.Name && !target.removed[existing.canvas.ID] {
 							return configurationDiagnostic(automationPath+".name", "Keep existing automations in their current stages with their existing identities."), nil
 						}
 					}
@@ -430,6 +442,15 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				}
 				newNames[automation.Name] = true
 			} else {
+				phaseRunner := slices.ContainsFunc(target.stages, func(stage *factoryConfigurationStageTarget) bool {
+					return stage.runner == current
+				})
+				if phaseRunner && live.runner != current {
+					return configurationDiagnostic(automationPath+".id", "Declare a phase runner in a phase that uses it."), nil
+				}
+				if current.placement != automation.placement && !models.ValidCanvasColumnKey(automation.placement) {
+					return configurationDiagnostic(automationPath, "Existing automations cannot move to this phase. Use an existing board stage."), nil
+				}
 				identity := current.canvas.ID.String()
 				if retained[identity] {
 					return configurationDiagnostic(automationPath+".id", "Include each automation only once per stage."), nil
@@ -482,7 +503,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				manifest.Sources[filePath] = source
 				placement := configurationStagePlacement(live)
 				if current != nil {
-					placement = current.placement
+					placement = automation.placement
 				}
 				document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, current, placement, manifest.Sources[filePath])
 				if err != nil {
@@ -508,10 +529,10 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 			desiredByCanvas[identity] = string(encoded)
 		}
-		if stage.Run != "" && !slices.ContainsFunc(stage.Automations, func(automation factoryConfigurationAutomation) bool {
-			return automation.ID == stage.Run
-		}) {
-			return configurationDiagnostic(stagePath+".automations", "Keep the automation bound to this phase runner."), nil
+	}
+	for i, stage := range manifest.Stages {
+		if stage.Run != "" && !ids[stage.Run] {
+			return configurationDiagnostic(fmt.Sprintf("stages[%d].run", i), "Include the automation bound to this phase runner."), nil
 		}
 	}
 	if diagnostic := resolveFactoryConfigurationDependencies(manifest, target); diagnostic != nil {
@@ -519,14 +540,14 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 	}
 	checkedRemovals := map[string]bool{}
 	for i, stage := range manifest.Stages {
-		for _, current := range byKey[stage.Key].automations {
+		for _, current := range byKey[stage.ID].automations {
 			identity := current.canvas.ID.String()
-			if retainedByStage[stage.Key][identity] {
+			if stage.retained[current.canvas.ID] {
 				continue
 			}
 			field := fmt.Sprintf("stages[%d].automations", i)
 			if _, retained := desiredByCanvas[identity]; retained {
-				return configurationDiagnostic(field, "Keep shared automations in every existing stage, or remove them from every stage."), nil
+				continue
 			}
 			if checkedRemovals[identity] {
 				continue
@@ -537,13 +558,24 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 		}
 	}
-	if byKey[manifest.Stages[0].Key].stage.Kind != models.FactoryLineStageBacklog {
+	if byKey[manifest.Stages[0].ID].stage.Kind != models.FactoryLineStageBacklog {
 		return configurationDiagnostic("stages[0]", "Backlog must remain first."), nil
 	}
-	if byKey[manifest.Stages[len(manifest.Stages)-1].Key].stage.Kind != models.FactoryLineStageDone {
+	if byKey[manifest.Stages[len(manifest.Stages)-1].ID].stage.Kind != models.FactoryLineStageDone {
 		return configurationDiagnostic("stages", "Done must remain last."), nil
 	}
 	return nil, nil
+}
+
+func configurationRemovedFieldMessage(field string) string {
+	switch field {
+	case "key":
+		return "Use id instead of key."
+	case "max_parallelism":
+		return "Set concurrency in workspace settings. max_parallelism is not supported in YAML."
+	default:
+		return "This field is not supported."
+	}
 }
 
 func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagnostic, root *yaml.Node) {
@@ -576,13 +608,4 @@ func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagn
 		node = next
 	}
 	diagnostic.Message += fmt.Sprintf(" (line %d, column %d)", node.Line, node.Column)
-}
-
-func configurationRemovedFieldMessage(field string) string {
-	switch field {
-	case "max_parallelism":
-		return "Set concurrency in workspace settings. max_parallelism is not supported in YAML."
-	default:
-		return "This field is not supported."
-	}
 }

@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -72,6 +73,9 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 		}
 		if runtimeMoved {
 			origin = target.Key
+			if err := moveFactoryConfigurationContext(tx, canvas, line.ID, target.Key); err != nil {
+				return err
+			}
 		}
 		if destinations[origin] == nil {
 			return invalidArgument("Keep the execution stage for this automation.")
@@ -126,6 +130,21 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 		}
 	}
 	return nil
+}
+
+func moveFactoryConfigurationContext(tx *gorm.DB, canvas *models.Canvas, lineID uuid.UUID, stageKey string) error {
+	owner, err := models.FindFactoryConfigurationAutomationByCanvas(tx, canvas.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stageKey == "phase-0" {
+		stageKey = "implementation"
+	}
+	owner.LineID, owner.StageKey = lineID, stageKey
+	return owner.Save(tx)
 }
 
 func boardSource(display, origin string, saved map[string]bool) string {

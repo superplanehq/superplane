@@ -66,6 +66,7 @@ func Test__UpdateFactory(t *testing.T) {
 			Id:   target.ID.String(),
 			Name: &existing.Name,
 		})
+
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
 		assert.Equal(t, codes.AlreadyExists, code)
