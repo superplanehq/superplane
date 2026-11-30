@@ -489,6 +489,11 @@ describe("LinesPage custom Backlog runs", () => {
   it("explains unavailable custom history and retries without hiding cached runs", async () => {
     const [order] = REVIEW_CANDIDATE_WORK_ORDERS;
     const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockRejectedValue(new Error("History unavailable"));
+    const listStageRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRunSummaries").mockResolvedValue({
+      data: { stages: [] },
+      request: new Request("http://localhost/stage-runs/summary"),
+      response: new Response(),
+    });
     try {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: { ...order, checks: [] } });
@@ -522,6 +527,7 @@ describe("LinesPage custom Backlog runs", () => {
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
+      listStageRuns.mockRestore();
     }
   });
 });

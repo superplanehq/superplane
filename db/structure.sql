@@ -2390,7 +2390,8 @@ CREATE TABLE public.workflow_runs (
     parent_execution_id uuid,
     callbacks jsonb DEFAULT '[]'::jsonb NOT NULL,
     input jsonb DEFAULT '{}'::jsonb NOT NULL,
-    errors jsonb DEFAULT '[]'::jsonb NOT NULL
+    errors jsonb DEFAULT '[]'::jsonb NOT NULL,
+    factory_context jsonb
 );
 
 
@@ -5390,6 +5391,20 @@ CREATE INDEX vcs_provider_repository_sync_jobs_due_idx ON public.vcs_provider_re
 
 
 --
+-- Name: workflow_runs_factory_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_runs_factory_active_idx ON public.workflow_runs USING btree (((factory_context ->> 'factoryId'::text)), ((factory_context ->> 'stageKey'::text)), created_at, id) WHERE ((factory_context IS NOT NULL) AND ((state)::text = ANY ((ARRAY['pending'::character varying, 'started'::character varying, 'cancelling'::character varying])::text[])));
+
+
+--
+-- Name: workflow_runs_factory_stage_history_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_runs_factory_stage_history_idx ON public.workflow_runs USING btree (((factory_context ->> 'factoryId'::text)), ((factory_context ->> 'stageKey'::text)), created_at DESC, id DESC) WHERE (factory_context IS NOT NULL);
+
+
+--
 -- Name: workflows_factory_id_name_active_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6931,7 +6946,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261127160046	f
+20261130184531	f
 \.
 
 

@@ -49,6 +49,7 @@ type CanvasRun struct {
 	CancelledAt       *time.Time
 	CancelledBy       *uuid.UUID
 	FinishedAt        *time.Time
+	FactoryContext    *datatypes.JSONType[FactoryRunContext] `gorm:"type:jsonb"`
 }
 
 type RunDeletionSummary struct {
