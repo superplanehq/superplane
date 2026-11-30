@@ -24,24 +24,20 @@ func (FactoryConfigurationAutomation) TableName() string {
 }
 
 func (a *FactoryConfigurationAutomation) Save(tx *gorm.DB) error {
-	if err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "factory_id"}, {Name: "line_id"}, {Name: "stage_key"}, {Name: "manifest_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"canvas_id", "binding"}),
-	}).Create(a).Error; err != nil {
-		return err
-	}
-	// A canvas has one runtime binding even when several lines own identities.
-	return tx.Model(&FactoryConfigurationAutomation{}).
-		Where("organization_id = ? AND factory_id = ? AND canvas_id = ? AND binding IS DISTINCT FROM ?", a.OrganizationID, a.FactoryID, a.CanvasID, a.Binding).
-		Update("binding", a.Binding).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("factory_id = ? AND canvas_id = ?", a.FactoryID, a.CanvasID).Delete(&FactoryConfigurationAutomation{}).Error; err != nil {
+			return err
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "factory_id"}, {Name: "line_id"}, {Name: "stage_key"}, {Name: "manifest_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"canvas_id", "binding"}),
+		}).Create(a).Error
+	})
 }
 
-func ListFactoryConfigurationAutomations(tx *gorm.DB, organizationID, factoryID, lineID uuid.UUID) ([]FactoryConfigurationAutomation, error) {
+func ListFactoryConfigurationAutomations(tx *gorm.DB, organizationID, factoryID uuid.UUID) ([]FactoryConfigurationAutomation, error) {
 	var records []FactoryConfigurationAutomation
 	query := tx.Where("organization_id = ? AND factory_id = ?", organizationID, factoryID)
-	if lineID != uuid.Nil {
-		query = query.Where("line_id = ?", lineID)
-	}
 	err := query.Order("line_id, stage_key, manifest_id").Find(&records).Error
 	return records, err
 }
