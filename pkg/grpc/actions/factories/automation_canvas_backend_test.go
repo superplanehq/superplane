@@ -26,6 +26,7 @@ import (
 func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -183,6 +184,7 @@ func TestCanvasAutomationReadTranslatesStoredSourceByArtifactIdentity(t *testing
 func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -475,6 +477,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds", "team-tests")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -750,6 +753,7 @@ steps:
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
