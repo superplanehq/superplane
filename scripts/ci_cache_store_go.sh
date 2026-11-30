@@ -18,8 +18,9 @@ set -euo pipefail
 
 DEFAULT_BRANCH="main"
 
-if [[ "${SEMAPHORE_GIT_BRANCH:-}" != "$DEFAULT_BRANCH" ]]; then
-  echo "Branch is not ${DEFAULT_BRANCH}; keep the Go caches as they are."
+# PR builds report the target branch, so the branch name alone is not enough.
+if [[ "${SEMAPHORE_GIT_REF_TYPE:-}" != "branch" || "${SEMAPHORE_GIT_BRANCH:-}" != "$DEFAULT_BRANCH" ]]; then
+  echo "Not a ${DEFAULT_BRANCH} branch build; keep the Go caches as they are."
   exit 0
 fi
 
