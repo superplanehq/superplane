@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -111,6 +112,33 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	_, line := openPublicLine(t, r, true)
+
+	for _, test := range []struct {
+		name      string
+		workspace string
+		lineID    string
+	}{
+		{name: "six-letter workspace", workspace: "aaaaaa", lineID: line.ID.String()},
+		{name: "non-letter workspace", workspace: "ab1", lineID: line.ID.String()},
+		{name: "reported workspace and line", workspace: "aaaaaa", lineID: "a"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.lineID + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -166,6 +194,30 @@ func TestPublicFactoryBoardSocketRejectsPrivateWorkspace(t *testing.T) {
 		path:   publicBoardSocketPath(r, factory, line),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardSocketRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	_, line := openPublicLine(t, r, true)
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+
+	parsed, err := url.Parse(httpServer.URL)
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Origin", "http://localhost:8000")
+	path := "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/aaaaaa/lines/" + line.ID.String()
+	_, response, err := websocket.DefaultDialer.Dial("ws://"+parsed.Host+path, header)
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "Not found\n", string(body))
 }
 
 func TestPublicFactoryBoardSocketSendsBoardChangedOnly(t *testing.T) {
