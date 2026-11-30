@@ -111,6 +111,52 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	cases := []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{"reported path", "default", "backlog"},
+		{"invalid workspace with valid line", "default", line.ID.String()},
+		{"valid workspace with invalid line", factory.RouteSegment(), "backlog"},
+	}
+	routes := []struct {
+		name   string
+		prefix string
+		suffix string
+	}{
+		{"http", "/api/v1/public", "/board"},
+		{"socket", "/ws/public", ""},
+	}
+	for _, c := range cases {
+		for _, route := range routes {
+			t.Run(c.name+"/"+route.name, func(t *testing.T) {
+				response := execRequest(server, requestParams{
+					method: http.MethodGet,
+					path: route.prefix + "/organizations/" + r.Organization.Slug +
+						"/workspaces/" + c.workspace + "/lines/" + c.line + route.suffix,
+					headers: map[string]string{
+						"Connection":            "Upgrade",
+						"Upgrade":               "websocket",
+						"Sec-WebSocket-Version": "13",
+						"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+					},
+				})
+				assert.Equal(t, http.StatusNotFound, response.Code)
+				assert.Equal(t, "Not found\n", response.Body.String())
+				assert.Empty(t, response.Header().Get("Upgrade"))
+			})
+		}
+	}
+}
+
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
