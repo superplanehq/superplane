@@ -66,6 +66,11 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 	copied := proto.Clone(bundle).(*pb.FactoryConfigurationBundle)
 	copied.ManifestPath = "workspaces/second.yaml"
 	copied.Files[0].Path = copied.ManifestPath
+	destinationManifest := manifest
+	destinationManifest.Name = destination.Name
+	content, err = yaml.Marshal(destinationManifest)
+	require.NoError(t, err)
+	copied.Files[0].Content = string(content)
 	plan = other.plan(t, copied)
 	require.Empty(t, plan.Diagnostics)
 	applied, err = other.apply(copied, plan.BaseStateToken)
@@ -77,7 +82,8 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 	require.Equal(t, configurationMapping(t, first).ManifestID, configurationMapping(t, second).ManifestID)
 	currentDestination, err := models.FindFactory(db, f.r.Organization.ID, destination.ID)
 	require.NoError(t, err)
-	require.Equal(t, f.factory.Name, currentDestination.Name)
+	require.Equal(t, destination.Name, currentDestination.Name)
+	require.NotEqual(t, f.factory.Name, currentDestination.Name)
 	require.Equal(t, "DEST", currentDestination.Key)
 
 	before := configurationResourceCounts(t)
