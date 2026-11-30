@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,52 @@ func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + stale + "/lines/" + line.ID.String() + "/board",
 	})
 	require.Equal(t, http.StatusOK, response.Code)
+}
+
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReference(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"board", "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/11111111-2222-3333-4444-555555555555/board"},
+		{"socket", "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/11111111-2222-3333-4444-555555555555"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{method: http.MethodGet, path: route.path})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.NotContains(t, response.Body.String(), "workspaceName")
+		})
+	}
+}
+
+func TestPublicFactoryBoardKeepsDatabaseFailuresAsServerErrors(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"board", publicBoardPath(r, factory, line)},
+		{"socket", publicBoardSocketPath(r, factory, line)},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, route.path, nil)
+			response := httptest.NewRecorder()
+			server.Router.ServeHTTP(response, request)
+			assert.Equal(t, http.StatusInternalServerError, response.Code)
+		})
+	}
 }
 
 func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
