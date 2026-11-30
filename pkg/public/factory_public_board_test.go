@@ -36,6 +36,46 @@ func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
 
+func TestPublicFactoryBoardRejectsInvalidWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	workspacePath := "/organizations/" + r.Organization.Slug + "/workspaces/engineering/lines/"
+	cases := []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{name: "reported board path", path: "/api/v1/public" + workspacePath + "default/board"},
+		{name: "board with valid line UUID", path: "/api/v1/public" + workspacePath + line.ID.String() + "/board"},
+		{
+			name: "socket with valid line UUID",
+			path: "/ws/public" + workspacePath + line.ID.String(),
+			headers: map[string]string{
+				"Connection":            "Upgrade",
+				"Upgrade":               "websocket",
+				"Sec-WebSocket-Version": "13",
+				"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+				"Origin":                "http://localhost:8000",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:  http.MethodGet,
+				path:    tc.path,
+				headers: tc.headers,
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
 func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
