@@ -25,7 +25,10 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 		return source, nil
 	}
 	document, err := automationspec.Parse(authored.Source)
-	if err != nil || document.Name != canvas.Name || validateAutomationCanvasPlacement(document, placement) != nil {
+	if err != nil {
+		return automationspec.RestoreStoredAgentSelection(source, authored.Source)
+	}
+	if document.Name != canvas.Name || validateAutomationCanvasPlacement(document, placement) != nil {
 		return source, nil
 	}
 	// The matching revision preserves authored inheritance and comments.

@@ -189,10 +189,10 @@ func TestFactoryConfigurationRejectsUnsupportedManifestWithoutWrites(t *testing.
 		{"changed runner", "run: implement", "run: other", "stages[1].run"},
 		{"invalid YAML", "apiVersion: v2", "apiVersion: [", "$"},
 		{"unknown field", "kind: Factory", "kind: Factory\nunknown: true", "unknown"},
-		{"null instructions", "additional_instructions: Original instructions", "additional_instructions: null", "stages[1].automations[0].with.agents.implementation-agent-no-issue.additional_instructions"},
-		{"boolean instructions", "additional_instructions: Original instructions", "additional_instructions: true", "stages[1].automations[0].with.agents.implementation-agent-no-issue.additional_instructions"},
-		{"numeric instructions", "additional_instructions: Original instructions", "additional_instructions: 123", "stages[1].automations[0].with.agents.implementation-agent-no-issue.additional_instructions"},
-		{"YAML anchor", "additional_instructions: Original instructions", "additional_instructions: &instructions Original instructions", "stages[1].automations[0].with.agents.implementation-agent-no-issue.additional_instructions"},
+		{"null instructions", "additional_instructions: Original instructions", "additional_instructions: null", "stages[1].automations[0].with.agent.additional_instructions"},
+		{"boolean instructions", "additional_instructions: Original instructions", "additional_instructions: true", "stages[1].automations[0].with.agent.additional_instructions"},
+		{"numeric instructions", "additional_instructions: Original instructions", "additional_instructions: 123", "stages[1].automations[0].with.agent.additional_instructions"},
+		{"YAML anchor", "additional_instructions: Original instructions", "additional_instructions: &instructions Original instructions", "stages[1].automations[0].with.agent.additional_instructions"},
 		{"unsupported alias", "@superplane/implement", "@superplane/planning", "stages[1].automations[0].uses"},
 		{"concurrency without runner", "name: Verify", "name: Verify\n    max_parallelism: 2", "stages[2].max_parallelism"},
 		{"zero concurrency", "run: implement", "run: implement\n    max_parallelism: 0", "stages[1].max_parallelism"},
@@ -336,7 +336,7 @@ func TestFactoryConfigurationGuardsDoNotWrite(t *testing.T) {
 				fresh := f.plan(t, bundle)
 				require.Empty(t, fresh.Diagnostics, "the target remains supported; only the old token is invalid")
 				if guard == "changed binding" {
-					require.Len(t, fresh.Changes, 2)
+					require.Len(t, fresh.Changes, 1)
 				} else {
 					require.Len(t, fresh.Changes, 1)
 				}
