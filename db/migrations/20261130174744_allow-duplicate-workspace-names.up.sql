@@ -1,0 +1,1 @@
+ALTER TABLE factories DROP CONSTRAINT factories_organization_id_name_key;
