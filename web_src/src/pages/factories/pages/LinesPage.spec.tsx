@@ -1893,21 +1893,22 @@ describe("LinesPage board extras", () => {
 
       await user.click(screen.getByTestId(row));
       const popup = screen.getByTestId(templateId ? "merge-confidence-config" : "column-automation-view");
-      const deleteLabel = templateId ? "Delete" : "Delete automation";
-      expect(within(popup).getByRole("button", { name: deleteLabel })).toBeVisible();
+      const deleteTestId = templateId ? "merge-confidence-config-delete" : "column-automation-view-delete";
+      expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
       if (templateId === "pr-closure") {
         expect(within(popup).queryByRole("tab")).not.toBeInTheDocument();
         expect(await within(popup).findByText("No runs yet")).toBeInTheDocument();
       }
       if (templateId === "risk-score") {
         await user.click(within(popup).getByRole("tab", { name: "Runs" }));
-        expect(within(popup).getByRole("button", { name: deleteLabel })).toBeVisible();
+        expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
       }
-      await user.click(within(popup).getByRole("button", { name: deleteLabel }));
+      await user.click(within(popup).getByTestId(deleteTestId));
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
-      await user.click(screen.getByRole("button", { name: "Keep automation" }));
+      const cancellation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(cancellation).getByRole("button", { name: "Keep automation" }));
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
-      await user.click(within(popup).getByRole("button", { name: deleteLabel }));
+      await user.click(within(popup).getByTestId(deleteTestId));
       const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
       await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
 
