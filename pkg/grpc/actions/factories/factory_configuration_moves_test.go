@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -10,6 +11,46 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
+
+func TestFactoryConfigurationRejectsMoveToRunnerPhase(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
+	applyConfigurationBundle(t, f, bundle)
+	original := configurationCanvasByName(t, f, "Audit")
+
+	db := database.DB(t.Context())
+	steps := append([]models.FactoryLineStep{}, f.line.Steps...)
+	steps = append(steps, f.line.Steps[0])
+	require.NoError(t, f.line.UpdateConfiguration(db, nil, steps, nil, nil))
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
+	})
+	require.NoError(t, err)
+	bundle = exported.Bundle
+	var destinationField string
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		var moved factoryConfigurationAutomation
+		for i := range manifest.Stages {
+			manifest.Stages[i].Automations = slices.DeleteFunc(manifest.Stages[i].Automations, func(automation factoryConfigurationAutomation) bool {
+				if automation.ID != original.ConfigurationID {
+					return false
+				}
+				moved = automation
+				return true
+			})
+		}
+		require.NotEmpty(t, moved.ID)
+		require.NotEmpty(t, manifest.Stages[2].Run)
+		destinationField = fmt.Sprintf("stages[2].automations[%d]", len(manifest.Stages[2].Automations))
+		manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, moved)
+	})
+
+	plan := f.plan(t, bundle)
+	require.Len(t, plan.Diagnostics, 1)
+	require.Equal(t, destinationField, plan.Diagnostics[0].Field)
+	require.Contains(t, plan.Diagnostics[0].Message, "cannot move to this phase")
+}
 
 func TestFactoryConfigurationMovesCustomAutomationWithoutReplacingIdentity(t *testing.T) {
 	f := newConfigurationLifecycleFixture(t)

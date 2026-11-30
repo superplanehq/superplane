@@ -448,6 +448,9 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				if phaseRunner && live.runner != current {
 					return configurationDiagnostic(automationPath+".id", "Declare a phase runner in a phase that uses it."), nil
 				}
+				if current.placement != automation.placement && !models.ValidCanvasColumnKey(automation.placement) {
+					return configurationDiagnostic(automationPath, "Existing automations cannot move to this phase. Use an existing board stage."), nil
+				}
 				identity := current.canvas.ID.String()
 				if retained[identity] {
 					return configurationDiagnostic(automationPath+".id", "Include each automation only once per stage."), nil
