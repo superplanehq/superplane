@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,34 @@ func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
+func TestPublicFactoryBoardReturnsNotFoundForMalformedWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{name: "too long", workspace: "aaaaaa", line: line.ID.String()},
+		{name: "reported link", workspace: "aaaaaa", line: "aa"},
+		{name: "too short", workspace: "a", line: line.ID.String()},
+		{name: "non-letter", workspace: "a1", line: line.ID.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+}
+
 func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -166,6 +195,28 @@ func TestPublicFactoryBoardSocketRejectsPrivateWorkspace(t *testing.T) {
 		path:   publicBoardSocketPath(r, factory, line),
 	})
 	assert.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestPublicFactoryBoardSocketRejectsMalformedWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	factory, line := openPublicLine(t, r, true)
+	response := execRequest(server, requestParams{
+		method: http.MethodGet,
+		path:   strings.Replace(publicBoardSocketPath(r, factory, line), factory.RouteSegment(), "aaaaaa", 1),
+		headers: map[string]string{
+			"Connection":            "Upgrade",
+			"Upgrade":               "websocket",
+			"Sec-WebSocket-Version": "13",
+			"Sec-WebSocket-Key":     "dGhlIHNhbXBsZSBub25jZQ==",
+		},
+	})
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.Equal(t, "Not found\n", response.Body.String())
+	assert.Empty(t, response.Header().Get("Upgrade"))
 }
 
 func TestPublicFactoryBoardSocketSendsBoardChangedOnly(t *testing.T) {
