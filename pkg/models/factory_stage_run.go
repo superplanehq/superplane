@@ -128,11 +128,6 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRunContext] {
-	value := datatypes.NewJSONType(context)
-	return &value
-}
-
 // CaptureFactoryEventContext uses the admitted event's task identity for line scope.
 // Request attribution stays outside the automation's user-controlled payload.
 func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) error {
@@ -198,37 +193,6 @@ func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID uuid.UUID, lineID uui
 	}
 	r.FactoryContext = factoryRunContext(context)
 	return nil
-}
-
-func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
-	query := tx.Model(&CanvasRun{}).Where("factory_context->>'factoryId' = ?", filters.FactoryID.String())
-	if filters.LineID != "" {
-		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
-	}
-	if filters.StageKey != "" {
-		query = query.Where("factory_context->>'stageKey' = ?", filters.StageKey)
-	}
-	if filters.AutomationID != "" {
-		query = query.Where("workflow_id = ?", filters.AutomationID)
-	}
-	if filters.Search != "" {
-		term := "%" + strings.ToLower(filters.Search) + "%"
-		query = query.Where("(LOWER(factory_context->>'automationName') LIKE ? OR LOWER(factory_context->>'initiatorName') LIKE ? OR id::text LIKE ?)", term, term, term)
-	}
-	switch filters.Status {
-	case "", "all":
-	case "active":
-		query = query.Where("state IN ?", []string{CanvasRunStatePending, CanvasRunStateStarted, CanvasRunStateCancelling})
-	case "queued":
-		query = query.Where("(state = ? OR (state = ? AND NOT EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)))", CanvasRunStatePending, CanvasRunStateStarted)
-	case "running":
-		query = query.Where("state = ? AND EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)", CanvasRunStateStarted)
-	case "cancelling":
-		query = query.Where("state = ?", CanvasRunStateCancelling)
-	default:
-		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
-	}
-	return query
 }
 
 func ListFactoryStageRuns(tx *gorm.DB, filters FactoryStageRunFilters) ([]CanvasRun, int64, string, error) {
@@ -338,4 +302,40 @@ func FactoryRunForNotification(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error)
 		runID = *run.ParentRunID
 	}
 	return nil, errors.New("factory run ancestry exceeds maximum depth")
+}
+
+func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRunContext] {
+	value := datatypes.NewJSONType(context)
+	return &value
+}
+
+func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
+	query := tx.Model(&CanvasRun{}).Where("factory_context->>'factoryId' = ?", filters.FactoryID.String())
+	if filters.LineID != "" {
+		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
+	}
+	if filters.StageKey != "" {
+		query = query.Where("factory_context->>'stageKey' = ?", filters.StageKey)
+	}
+	if filters.AutomationID != "" {
+		query = query.Where("workflow_id = ?", filters.AutomationID)
+	}
+	if filters.Search != "" {
+		term := "%" + strings.ToLower(filters.Search) + "%"
+		query = query.Where("(LOWER(factory_context->>'automationName') LIKE ? OR LOWER(factory_context->>'initiatorName') LIKE ? OR id::text LIKE ?)", term, term, term)
+	}
+	switch filters.Status {
+	case "", "all":
+	case "active":
+		query = query.Where("state IN ?", []string{CanvasRunStatePending, CanvasRunStateStarted, CanvasRunStateCancelling})
+	case "queued":
+		query = query.Where("(state = ? OR (state = ? AND NOT EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)))", CanvasRunStatePending, CanvasRunStateStarted)
+	case "running":
+		query = query.Where("state = ? AND EXISTS (SELECT 1 FROM workflow_node_executions e WHERE e.run_id = workflow_runs.id)", CanvasRunStateStarted)
+	case "cancelling":
+		query = query.Where("state = ?", CanvasRunStateCancelling)
+	default:
+		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
+	}
+	return query
 }

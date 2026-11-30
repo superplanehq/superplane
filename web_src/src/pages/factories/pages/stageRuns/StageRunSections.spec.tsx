@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, mock } from "bun:test";
+import { columnAutomationRowsSubheader } from "../columnAutomationRowsSubheader";
 import { StageRunSections } from "./StageRunSections";
 import { StageRunResults } from "./StageRunSummary";
 import { StageRunsContext, type StageRunsContextValue } from "./stageRunsContext";
@@ -99,5 +100,23 @@ describe("stage execution navigation", () => {
     );
     expect(screen.queryByText("No task created")).not.toBeInTheDocument();
     expect(screen.getByText("Task outcome unavailable")).toBeVisible();
+  });
+
+  it("keeps an empty stage's automations open without offering collapse", () => {
+    render(
+      <StageRunsContext.Provider value={context()}>
+        {columnAutomationRowsSubheader({
+          title: "Backlog",
+          stageKey: "backlog",
+          automations: [],
+          rowCount: 1,
+          disclosure: { open: false, setOpen: mock(), contentId: "automations" },
+          testId: "rows",
+        })}
+      </StageRunsContext.Provider>,
+    );
+    const toggle = screen.getByRole("button", { name: "Collapse automations for Backlog" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toBeDisabled();
   });
 });

@@ -47,12 +47,12 @@ export function columnAutomationRowsSubheader(args: {
       testId={args.testId}
     />
   );
-  const content = args.disclosure ? (
-    <ColumnAutomationDisclosure
-      disclosure={{ ...args.disclosure, open: args.automations.length === 0 || args.disclosure.open }}
-    >
-      {rows}
-    </ColumnAutomationDisclosure>
+  const disclosure = args.disclosure && {
+    ...args.disclosure,
+    open: args.automations.length === 0 || args.disclosure.open,
+  };
+  const content = disclosure ? (
+    <ColumnAutomationDisclosure disclosure={disclosure}>{rows}</ColumnAutomationDisclosure>
   ) : (
     rows
   );
@@ -61,7 +61,7 @@ export function columnAutomationRowsSubheader(args: {
       stageKey={args.stageKey}
       title={args.title}
       count={args.automations.length}
-      disclosure={args.disclosure}
+      disclosure={disclosure}
     >
       {content}
     </StageRunSections>

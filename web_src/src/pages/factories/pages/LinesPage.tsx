@@ -2114,6 +2114,7 @@ function PhaseBoard({
           factoryKey={factoryKey}
           lineId={lineId}
           column={column}
+          stageKey={stage.key}
           title={stageName(stage.key, column.stepName)}
           parallelism={parallelismByStep[column.stepIndex] ?? column.maxParallelism}
           onSaveParallelism={(value) => void saveParallelism(column.stepIndex, value)}
@@ -2768,6 +2769,7 @@ function PhaseColumn({
   factoryKey,
   lineId,
   column,
+  stageKey,
   title,
   parallelism,
   onSaveParallelism,
@@ -2791,6 +2793,7 @@ function PhaseColumn({
   factoryKey: string;
   lineId?: string;
   column: LinePhaseColumn;
+  stageKey: string;
   title: string;
   parallelism: number;
   onSaveParallelism: (value: number) => void;
@@ -2848,7 +2851,7 @@ function PhaseColumn({
         testId={`lines-phase-column-${column.stepIndex}`}
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
-          stageKey: `phase-${column.stepIndex}`,
+          stageKey,
           disclosure,
           title,
           automations,

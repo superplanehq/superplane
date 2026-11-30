@@ -180,6 +180,7 @@ function StageAutomationsToggle({
       aria-label={`${disclosure?.open ? "Collapse" : "Expand"} automations for ${title}`}
       aria-expanded={disclosure?.open ?? true}
       aria-controls={disclosure?.contentId}
+      disabled={count === 0}
       onClick={() => disclosure?.setOpen(!disclosure.open)}
     >
       <ChevronDown className={cn("size-3", disclosure && !disclosure.open && "-rotate-90")} aria-hidden />

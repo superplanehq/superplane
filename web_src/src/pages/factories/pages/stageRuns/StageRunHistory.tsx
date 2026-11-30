@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import type { FactoriesFactoryStageRun } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useFactoryStageRunHistory } from "@/hooks/useFactoryStageRuns";
 import { useStageRuns } from "./stageRunsContext";
@@ -216,9 +217,12 @@ function StageHistoryFilters({
         </SelectContent>
       </Select>
       <div className="relative ml-auto w-full sm:w-40">
+        <Label htmlFor="stage-run-search" className="sr-only">
+          Search runs
+        </Label>
         <Search className="pointer-events-none absolute left-2 top-2 size-4 text-muted-foreground" aria-hidden />
         <Input
-          aria-label="Search runs"
+          id="stage-run-search"
           placeholder="Search runs"
           value={search}
           onChange={(event) => setFilter("stageRunSearch", event.target.value)}
