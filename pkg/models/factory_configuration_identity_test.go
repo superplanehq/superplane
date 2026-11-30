@@ -2,7 +2,6 @@ package models_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -16,35 +15,27 @@ import (
 func TestFactoryConfigurationIDsPersistAcrossRenamesAndLineUpdates(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("workspace"), "", "")
-	require.NoError(t, err)
-	create := func(name string) *models.Canvas {
-		now := time.Now()
-		version := &models.CanvasVersion{ID: uuid.New(), Nodes: datatypes.NewJSONSlice([]models.Node{}), Edges: datatypes.NewJSONSlice([]models.Edge{}), CreatedAt: &now, UpdatedAt: &now}
-		canvas := &models.Canvas{ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: &factory.ID, LiveVersionID: &version.ID, Name: name, CreatedAt: &now, UpdatedAt: &now}
-		version.WorkflowID = canvas.ID
-		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(canvas).Error; err != nil {
-				return err
-			}
-			return tx.Create(version).Error
-		}))
-		return canvas
-	}
-	first := create("Review Task")
-	second := create("Review-Task")
-	require.Empty(t, first.ConfigurationID)
-	require.Empty(t, second.ConfigurationID)
-	const id = "review-task"
-	require.NoError(t, first.SetConfigurationID(db, id))
-	require.Error(t, second.SetConfigurationID(db, id))
-	name := "Renamed reviewer"
-	require.NoError(t, db.Model(first).Update("name", name).Error)
-	current, err := models.FindCanvasInTransaction(db, r.Organization.ID, first.ID)
-	require.NoError(t, err)
-	require.Equal(t, id, current.ConfigurationID)
+	factory := createWorkspace(t, r.Organization.ID)
+	first := createCanvasNamed(t, r.Organization.ID, r.User, &factory.ID, "Review Task")
+	second := createCanvasNamed(t, r.Organization.ID, r.User, &factory.ID, "Review-Task")
 	line, err := factory.CreateLine(db, "Delivery", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: "manual"}})
 	require.NoError(t, err)
+	const id = "review-task"
+	owner := models.FactoryConfigurationAutomation{
+		OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+		StageKey: "implementation", ManifestID: id, CanvasID: first.ID,
+		Binding: datatypes.JSONMap{"integration_id": "pinned"},
+	}
+	require.NoError(t, owner.Save(db))
+	collision := owner
+	collision.CanvasID = second.ID
+	collision.StageKey = "verify"
+	require.ErrorContains(t, collision.Save(db), "already used")
+	name := "Renamed reviewer"
+	require.NoError(t, db.Model(first).Update("name", name).Error)
+	stored, err := models.FindFactoryConfigurationAutomationByCanvas(db, first.ID)
+	require.NoError(t, err)
+	require.Equal(t, id, stored.ManifestID)
 	stages := line.StagesValue()
 	for _, stage := range stages {
 		require.Empty(t, stage.ConfigurationID)
@@ -66,8 +57,62 @@ func TestFactoryConfigurationIDsPersistAcrossRenamesAndLineUpdates(t *testing.T)
 	}
 	require.NoError(t, db.Create(other).Error)
 	require.Empty(t, other.Stages, "raw creation retains the existing stage behavior")
-	current, err = models.FindCanvasInTransaction(db, r.Organization.ID, first.ID)
+	owner.LineID = other.ID
+	owner.StageKey = "verify"
+	owner.Binding = nil
+	require.NoError(t, owner.Save(db))
+	stored, err = models.FindFactoryConfigurationAutomationByCanvas(db, first.ID)
 	require.NoError(t, err)
-	require.Equal(t, id, current.ConfigurationID)
+	require.Equal(t, id, stored.ManifestID)
+	require.Equal(t, other.ID, stored.LineID)
+	require.Equal(t, "verify", stored.StageKey)
+	require.Equal(t, datatypes.JSONMap{"integration_id": "pinned"}, stored.Binding)
+	require.NoError(t, first.SoftDeleteInTransaction(db))
+	_, err = models.FindFactoryConfigurationAutomationByCanvas(db, first.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, collision.Save(db), "deleted automations do not reserve public IDs")
+}
 
+func TestFactoryConfigurationAutomationSaveRejectsConcurrentIDReuse(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := createWorkspace(t, r.Organization.ID)
+	first := createCanvasNamed(t, r.Organization.ID, r.User, &factory.ID, "First reviewer")
+	second := createCanvasNamed(t, r.Organization.ID, r.User, &factory.ID, "Second reviewer")
+	line, err := factory.CreateLine(db, "Delivery", nil)
+	require.NoError(t, err)
+	type result struct {
+		canvas uuid.UUID
+		err    error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, canvas := range []*models.Canvas{first, second} {
+		go func() {
+			<-start
+			owner := models.FactoryConfigurationAutomation{
+				OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+				StageKey: "verify", ManifestID: "reviewer", CanvasID: canvas.ID,
+				Binding: datatypes.JSONMap{"resource_id": canvas.ID.String()},
+			}
+			results <- result{canvas.ID, owner.Save(db)}
+		}()
+	}
+	close(start)
+	var winner uuid.UUID
+	for range 2 {
+		outcome := <-results
+		if outcome.err != nil {
+			require.ErrorContains(t, outcome.err, "already used")
+			continue
+		}
+		require.Equal(t, uuid.Nil, winner, "only one concurrent writer can claim the ID")
+		winner = outcome.canvas
+	}
+	require.NotEqual(t, uuid.Nil, winner)
+	owners, err := models.ListFactoryConfigurationAutomations(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Len(t, owners, 1)
+	require.Equal(t, winner, owners[0].CanvasID)
+	require.Equal(t, winner.String(), owners[0].Binding["resource_id"])
 }

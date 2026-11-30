@@ -62,7 +62,7 @@ func TestFactoryConfigurationIDChangeReplacesOptionalAutomation(t *testing.T) {
 	require.True(t, result.Changed)
 	replacement := configurationCanvasByName(t, f, "Audit")
 	require.NotEqual(t, original.ID, replacement.ID)
-	require.Equal(t, "audit-v2", replacement.ConfigurationID)
+	require.Equal(t, "audit-v2", configurationMapping(t, replacement).ManifestID)
 	_, err = models.FindCanvasInTransaction(database.DB(t.Context()), f.r.Organization.ID, original.ID)
 	require.Error(t, err)
 	plan = f.plan(t, bundle)

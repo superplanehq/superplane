@@ -31,13 +31,12 @@ const (
 )
 
 type Canvas struct {
-	ID              uuid.UUID
-	OrganizationID  uuid.UUID
-	FactoryID       *uuid.UUID
-	LiveVersionID   *uuid.UUID
-	ConfigurationID string
-	Name            string
-	Description     string
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	FactoryID      *uuid.UUID
+	LiveVersionID  *uuid.UUID
+	Name           string
+	Description    string
 	// ColumnKey is the line-board column this factory event automation is
 	// shown on. Empty when the canvas is not attached to Verify or Done.
 	ColumnKey        *string
@@ -191,11 +190,24 @@ func (c *Canvas) SetDisplayColumn(tx *gorm.DB, key string) error {
 }
 
 func (c *Canvas) SoftDeleteInTransaction(tx *gorm.DB) error {
-	now := time.Now()
-	timestamp := now.Unix()
-
-	newName := fmt.Sprintf("%s (deleted-%d)", c.Name, timestamp)
-	return tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		var stored Canvas
+		if err := tx.Unscoped().Select("id", "organization_id", "factory_id").Where("id = ?", c.ID).First(&stored).Error; err != nil {
+			return err
+		}
+		if stored.FactoryID != nil {
+			factory := &Factory{ID: *stored.FactoryID, OrganizationID: stored.OrganizationID}
+			if err := factory.LockForUpdate(tx.Unscoped()); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		newName := fmt.Sprintf("%s (deleted-%d)", c.Name, now.Unix())
+		if err := tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Where("canvas_id = ?", c.ID).Delete(&FactoryConfigurationAutomation{}).Error
+	})
 }
 
 func FindCanvas(orgID, id uuid.UUID) (*Canvas, error) {

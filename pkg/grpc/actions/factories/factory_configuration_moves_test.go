@@ -33,7 +33,7 @@ func TestFactoryConfigurationRejectsMoveToRunnerPhase(t *testing.T) {
 		var moved factoryConfigurationAutomation
 		for i := range manifest.Stages {
 			manifest.Stages[i].Automations = slices.DeleteFunc(manifest.Stages[i].Automations, func(automation factoryConfigurationAutomation) bool {
-				if automation.ID != original.ConfigurationID {
+				if automation.ID != configurationMapping(t, original).ManifestID {
 					return false
 				}
 				moved = automation
@@ -71,6 +71,7 @@ func TestFactoryConfigurationMovesCustomAutomationWithoutReplacingIdentity(t *te
 	})
 	applyConfigurationBundle(t, f, bundle)
 	original := configurationCanvasByName(t, f, "Audit")
+	originalMapping := configurationMapping(t, original)
 	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
 		manifest.Stages[3].Automations = manifest.Stages[2].Automations
 		manifest.Stages[2].Automations = []factoryConfigurationAutomation{}
@@ -83,7 +84,10 @@ func TestFactoryConfigurationMovesCustomAutomationWithoutReplacingIdentity(t *te
 	require.True(t, result.Changed)
 	moved, err := models.FindCanvasInTransaction(db, f.r.Organization.ID, original.ID)
 	require.NoError(t, err)
-	require.Equal(t, original.ConfigurationID, moved.ConfigurationID)
+	movedMapping := configurationMapping(t, moved)
+	require.Equal(t, originalMapping.ManifestID, movedMapping.ManifestID)
+	require.Equal(t, originalMapping.Binding, movedMapping.Binding)
+	require.Equal(t, "custom-"+second.String(), movedMapping.StageKey)
 	require.Equal(t, "custom-"+second.String(), *moved.ColumnKey)
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)

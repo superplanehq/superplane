@@ -33,8 +33,8 @@ func TestFactoryConfigurationIncludesEveryStageAndPhase(t *testing.T) {
 	stages = []models.FactoryLineStage{byKey["backlog"], byKey["phase-0"], custom, byKey["phase-1"], byKey["verify"], byKey["done"]}
 	require.NoError(t, f.line.UpdateConfiguration(db, nil, nil, nil, stages))
 	closure := resetTestTemplate(t, f.r, f.factory, "pr-closure", models.ProviderGitHub, func(*yaml.Canvas) {})
-	before := configurationResourceCounts(t)
 	bundle := f.export(t)
+	before := configurationResourceCounts(t)
 	var manifest factoryConfigurationManifest
 	require.NoError(t, yamlv3.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
 	require.Len(t, manifest.Stages, 6)

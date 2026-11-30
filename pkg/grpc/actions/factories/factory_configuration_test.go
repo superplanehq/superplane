@@ -47,7 +47,6 @@ func newConfigurationFixture(t *testing.T) configurationFixture {
 		agent.Configuration["thinkingLevel"] = "low"
 		implementationStep(t, agent, "Implementation")["prompt"] = "Keep this installed managed prompt."
 	})
-	require.NoError(t, canvas.SetConfigurationID(database.DB(t.Context()), "implement"))
 	require.NoError(t, canvas.StampFactoryAppTemplateFor(database.DB(t.Context()), "onrun-implement", "line-implementation", 1, models.ProviderGitHub))
 	_, err := models.UpsertCanvasVersionConsoleInTransaction(database.DB(t.Context()), canvas.ID,
 		[]models.ConsolePanel{{ID: "instructions", Type: "markdown", Content: map[string]any{"text": "Preserve this console."}}},
@@ -68,6 +67,8 @@ func newConfigurationFixture(t *testing.T) configurationFixture {
 		}
 	}
 	require.NoError(t, line.UpdateConfiguration(database.DB(t.Context()), nil, nil, nil, stages))
+	owner := models.FactoryConfigurationAutomation{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, StageKey: stages[1].Key, ManifestID: "implement", CanvasID: canvas.ID}
+	require.NoError(t, owner.Save(database.DB(t.Context())))
 	fixture := configurationFixture{r: r, factory: factory, line: line, canvas: canvas, ctx: authentication.SetUserIdInMetadata(t.Context(), r.User.String())}
 	configureConfigurationCatalogIntegration(t, fixture, vcsID, models.ProviderGitHub)
 	fixture.export(t)
@@ -113,6 +114,13 @@ func configurationRevisionCount(t *testing.T, canvas *models.Canvas) int64 {
 	return count
 }
 
+func configurationMapping(t *testing.T, canvas *models.Canvas) *models.FactoryConfigurationAutomation {
+	t.Helper()
+	owner, err := models.FindFactoryConfigurationAutomationByCanvas(database.DB(t.Context()), canvas.ID)
+	require.NoError(t, err)
+	return owner
+}
+
 func configurationResourceCounts(t *testing.T) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -134,8 +142,8 @@ func TestFactoryConfigurationRoundTrip(t *testing.T) {
 	beforeFactory, err := models.FindFactory(database.DB(t.Context()), f.r.Organization.ID, f.factory.ID)
 	require.NoError(t, err)
 	count := configurationRevisionCount(t, f.canvas)
-	resources := configurationResourceCounts(t)
 	bundle := f.export(t)
+	resources := configurationResourceCounts(t)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)

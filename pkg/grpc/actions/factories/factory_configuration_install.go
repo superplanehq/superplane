@@ -284,12 +284,16 @@ func replaceConfigurationCanvasReferences(nodes []models.Node, replacements map[
 }
 
 func configurationShouldSaveOwnership(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
-	return current == nil || current.owned || desired.Binding != nil
+	return current == nil || current.placement != desired.placement || factoryConfigurationBindingChanged(current, desired)
 }
 
 func saveFactoryConfigurationOwnership(tx *gorm.DB, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, canvasID uuid.UUID) error {
-	binding := datatypes.JSONMap{}
-	if desired.prepared.ExplicitBinding != nil {
+	var binding datatypes.JSONMap
+	writeBinding := desired.prepared != nil && (desired.current == nil || !configurationBindingIntentEqual(desired.current, desired.prepared.ExplicitBinding))
+	if writeBinding {
+		binding = datatypes.JSONMap{}
+	}
+	if writeBinding && desired.prepared.ExplicitBinding != nil {
 		encoded, err := json.Marshal(desired.prepared.ExplicitBinding)
 		if err != nil {
 			return err
@@ -299,6 +303,14 @@ func saveFactoryConfigurationOwnership(tx *gorm.DB, target *factoryConfiguration
 		}
 	}
 	owner := models.FactoryConfigurationAutomation{OrganizationID: target.factory.OrganizationID, FactoryID: target.factory.ID, LineID: target.line.ID, StageKey: stage.key, ManifestID: desired.ID, CanvasID: canvasID, Binding: binding}
+	if desired.current != nil && desired.current.placement == desired.placement {
+		for _, existing := range target.ownership {
+			if existing.CanvasID == canvasID {
+				owner.LineID, owner.StageKey = existing.LineID, existing.StageKey
+				break
+			}
+		}
+	}
 	return owner.Save(tx)
 }
 

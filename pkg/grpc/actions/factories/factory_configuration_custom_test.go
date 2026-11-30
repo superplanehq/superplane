@@ -168,6 +168,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	require.NoError(t, f.line.Update(db, nil, steps, nil))
 	// A phase runner can also execute from a board stage without changing its On Run binding.
 	require.NoError(t, canvasesByPlacement["phase-1"].SetColumnKey(db, customStage.Key))
+	revisions := map[uuid.UUID]int64{}
+	for _, canvas := range canvasesByPlacement {
+		revisions[canvas.ID] = configurationRevisionCount(t, canvas)
+	}
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
 	})
@@ -182,6 +186,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, unchanged.Changed)
 	require.Equal(t, before, configurationResourceCounts(t))
+	for _, canvas := range canvasesByPlacement {
+		require.NotEmpty(t, configurationMapping(t, canvas).ManifestID)
+		require.Equal(t, revisions[canvas.ID], configurationRevisionCount(t, canvas))
+	}
 	desiredSources := map[string]string{}
 	for _, file := range bundle.Files[1:] {
 		require.Contains(t, file.Content, "Inspect the task.")

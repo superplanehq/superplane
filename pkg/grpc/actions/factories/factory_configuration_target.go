@@ -70,7 +70,6 @@ type factoryConfigurationAutomationTarget struct {
 	binding         factoryConfigurationBinding
 	exportedBinding *factoryConfigurationBinding
 	explicitBinding *factoryConfigurationBinding
-	owned           bool
 }
 
 func requireFactoryAsCode(tx *gorm.DB, orgID uuid.UUID) error {
@@ -128,6 +127,8 @@ func prepareFactoryConfigurationExport(tx *gorm.DB, orgID uuid.UUID, factoryRef,
 	if err := factory.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
+	// Export uses read committed so every read after waiting for this lock
+	// includes mappings and attachments committed by the previous writer.
 	lines, err := factory.ListLines(tx)
 	if err != nil {
 		return nil, err
@@ -171,17 +172,10 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	if err != nil {
 		return nil, err
 	}
-	canvases, err := factory.ListCanvases(tx)
+	canvases, err := factory.ListCanvases(tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Reorder: true}))
 	if err != nil {
 		return nil, err
-	}
-	slices.SortFunc(canvases, func(a, b models.Canvas) int { return strings.Compare(a.ID.String(), b.ID.String()) })
-	for i := range canvases {
-		canvas, err := models.LockCanvasForUpdate(tx, orgID, canvases[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		canvases[i] = *canvas
 	}
 	if _, err := factory.ListContextRepos(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
 		return nil, err
@@ -392,6 +386,10 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	}
 	customPaths := map[uuid.UUID]string{}
 	usedPaths := map[string]bool{}
+	ownersByCanvas := make(map[uuid.UUID]models.FactoryConfigurationAutomation, len(owners))
+	for _, owner := range owners {
+		ownersByCanvas[owner.CanvasID] = owner
+	}
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
 			if automation.templateID == "" {
@@ -409,37 +407,31 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 			}
 		}
 		for _, automation := range stage.automations {
-			id := automation.canvas.ConfigurationID
-			if id == "" {
+			owner, mapped := ownersByCanvas[automation.canvas.ID]
+			if !mapped {
 				return nil, unsupportedConfigurationTarget("Export this workspace before planning or applying YAML to assign missing public IDs.")
 			}
 
-			for _, owner := range target.ownership {
-				if owner.CanvasID != automation.canvas.ID {
-					continue
+			if len(owner.Binding) > 0 {
+				binding := &factoryConfigurationBinding{}
+				encoded, err := json.Marshal(owner.Binding)
+				if err != nil {
+					return nil, err
 				}
-				if len(owner.Binding) > 0 {
-					binding := &factoryConfigurationBinding{}
-					encoded, err := json.Marshal(owner.Binding)
-					if err != nil {
-						return nil, err
-					}
-					if err := json.Unmarshal(encoded, binding); err != nil {
-						return nil, err
-					}
-					automation.explicitBinding = binding
-					automation.exportedBinding = mergeConfigurationBindingIntent(automation.exportedBinding, binding)
-					if binding.IntegrationID != "" {
-						automation.binding.IntegrationID = binding.IntegrationID
-					}
-					if binding.ResourceID != "" {
-						automation.binding.ResourceID = binding.ResourceID
-					}
-					if binding.TeamID != "" {
-						automation.binding.TeamID = binding.TeamID
-					}
+				if err := json.Unmarshal(encoded, binding); err != nil {
+					return nil, err
 				}
-				automation.owned = true
+				automation.explicitBinding = binding
+				automation.exportedBinding = mergeConfigurationBindingIntent(automation.exportedBinding, binding)
+				if binding.IntegrationID != "" {
+					automation.binding.IntegrationID = binding.IntegrationID
+				}
+				if binding.ResourceID != "" {
+					automation.binding.ResourceID = binding.ResourceID
+				}
+				if binding.TeamID != "" {
+					automation.binding.TeamID = binding.TeamID
+				}
 			}
 
 			if strings.HasPrefix(automation.templateID, "intake:") && automation.binding.IntegrationID != "" {
@@ -451,7 +443,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				automation.exportedBinding = &binding
 			}
 			automation.exportedBinding = portableConfigurationBinding(reads.integrations, automation.exportedBinding)
-			automation.id = id
+			automation.id = owner.ManifestID
 		}
 	}
 	for _, stage := range target.stages {
@@ -574,9 +566,10 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 		Stages       []models.FactoryLineStage
 		Live         factoryConfigurationManifest
 		Revisions    []revision
+		Mappings     []models.FactoryConfigurationAutomation
 		Desired      *factoryConfigurationManifest
 		Dependencies []any
-	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, exportFactoryConfigurationManifest(target), revisions, manifest, dependencies}
+	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, exportFactoryConfigurationManifest(target), revisions, target.ownership, manifest, dependencies}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return "", fmt.Errorf("encode configuration base state: %w", err)

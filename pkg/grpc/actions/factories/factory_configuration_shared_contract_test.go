@@ -49,7 +49,6 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 		agent.Configuration["additionalInstructions"] = "Original instructions"
 		agent.Configuration["thinkingLevel"] = "low"
 	})
-	require.NoError(t, runner.SetConfigurationID(db, f.canvas.ConfigurationID))
 	require.NoError(t, runner.StampFactoryAppTemplateFor(db, "onrun-implement", "line-implementation", 1, models.ProviderGitHub))
 	line, err := destination.CreateLine(db, "Delivery", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: runner.ID, Entrypoint: "onrun-implement"}})
 	require.NoError(t, err)
@@ -61,6 +60,8 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 		stages[index].ConfigurationID = originalStages[index].ConfigurationID
 	}
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	owner := models.FactoryConfigurationAutomation{OrganizationID: f.r.Organization.ID, FactoryID: destination.ID, LineID: line.ID, StageKey: stages[1].Key, ManifestID: configurationMapping(t, f.canvas).ManifestID, CanvasID: runner.ID}
+	require.NoError(t, owner.Save(db))
 	other := configurationFixture{r: f.r, factory: destination, line: line, canvas: runner, ctx: f.ctx}
 	copied := proto.Clone(bundle).(*pb.FactoryConfigurationBundle)
 	copied.ManifestPath = "workspaces/second.yaml"
@@ -73,6 +74,7 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 	second, err := models.FindCanvasByName(db, f.r.Organization.ID, &destination.ID, "Shared review")
 	require.NoError(t, err)
 	require.NotEqual(t, first.ID, second.ID)
+	require.Equal(t, configurationMapping(t, first).ManifestID, configurationMapping(t, second).ManifestID)
 	currentDestination, err := models.FindFactory(db, f.r.Organization.ID, destination.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.factory.Name, currentDestination.Name)

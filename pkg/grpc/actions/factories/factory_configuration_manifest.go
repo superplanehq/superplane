@@ -409,8 +409,8 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 			desiredNames[automation.Name] = identity
 			if current == nil {
-				for _, canvas := range target.reads.canvases {
-					if canvas.ConfigurationID == automation.ID {
+				for _, owner := range target.ownership {
+					if owner.ManifestID == automation.ID {
 						return configurationDiagnostic(automationPath+".id", "This automation ID already belongs to another workspace automation."), nil
 					}
 				}

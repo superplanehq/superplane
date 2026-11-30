@@ -1,10 +1,11 @@
 package models
 
 import (
+	"fmt"
+
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // FactoryConfigurationAutomation keeps manifest identity and explicit binding
@@ -24,14 +25,46 @@ func (FactoryConfigurationAutomation) TableName() string {
 }
 
 func (a *FactoryConfigurationAutomation) Save(tx *gorm.DB) error {
+	if err := validateConfigurationID(a.ManifestID); err != nil {
+		return err
+	}
 	return tx.Transaction(func(tx *gorm.DB) error {
+		factory := &Factory{ID: a.FactoryID, OrganizationID: a.OrganizationID}
+		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		var canvas Canvas
+		if err := tx.Where("id = ? AND organization_id = ? AND factory_id = ?", a.CanvasID, a.OrganizationID, a.FactoryID).First(&canvas).Error; err != nil {
+			return err
+		}
+		if _, err := factory.FindLine(tx, a.LineID); err != nil {
+			return err
+		}
+		if err := removeDeletedFactoryConfigurationAutomations(tx, a.FactoryID); err != nil {
+			return err
+		}
+		var existing []FactoryConfigurationAutomation
+		if err := tx.Where("factory_id = ? AND (manifest_id = ? OR canvas_id = ?)", a.FactoryID, a.ManifestID, a.CanvasID).Find(&existing).Error; err != nil {
+			return err
+		}
+		for _, owner := range existing {
+			if owner.CanvasID != a.CanvasID {
+				return fmt.Errorf("automation ID %q is already used in this workspace", a.ManifestID)
+			}
+			if owner.ManifestID != a.ManifestID {
+				return fmt.Errorf("automation already has public ID %q", owner.ManifestID)
+			}
+			if a.Binding == nil {
+				a.Binding = owner.Binding
+			}
+		}
+		if a.Binding == nil {
+			a.Binding = datatypes.JSONMap{}
+		}
 		if err := tx.Where("factory_id = ? AND canvas_id = ?", a.FactoryID, a.CanvasID).Delete(&FactoryConfigurationAutomation{}).Error; err != nil {
 			return err
 		}
-		return tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "factory_id"}, {Name: "line_id"}, {Name: "stage_key"}, {Name: "manifest_id"}},
-			DoUpdates: clause.AssignmentColumns([]string{"canvas_id", "binding"}),
-		}).Create(a).Error
+		return tx.Create(a).Error
 	})
 }
 
@@ -46,4 +79,9 @@ func FindFactoryConfigurationAutomationByCanvas(tx *gorm.DB, canvasID uuid.UUID)
 	var record FactoryConfigurationAutomation
 	err := tx.Where("canvas_id = ?", canvasID).Order("line_id, stage_key, manifest_id").First(&record).Error
 	return &record, err
+}
+
+func removeDeletedFactoryConfigurationAutomations(tx *gorm.DB, factoryID uuid.UUID) error {
+	deleted := tx.Unscoped().Model(&Canvas{}).Select("id").Where("factory_id = ? AND deleted_at IS NOT NULL", factoryID)
+	return tx.Where("factory_id = ? AND canvas_id IN (?)", factoryID, deleted).Delete(&FactoryConfigurationAutomation{}).Error
 }

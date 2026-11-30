@@ -104,7 +104,8 @@ func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) 
 	return uuid.NewSHA1(factoryID, []byte("factory-configuration\x00"+placement+"\x00"+id))
 }
 
-func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, placement, manifestID, source string, actor uuid.UUID) (func(), error) {
+func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
+	placement := configurationStagePlacement(stage)
 	document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, nil, placement, source)
 	if err != nil {
 		return nil, err
@@ -117,15 +118,11 @@ func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps Int
 	if err != nil {
 		return nil, err
 	}
-	canvas, err := models.FindCanvasInTransaction(tx, factory.OrganizationID, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := canvas.SetConfigurationID(tx, manifestID); err != nil {
+	if err := saveFactoryConfigurationOwnership(tx, target, stage, desired, id); err != nil {
 		return nil, err
 	}
 	authored := models.AutomationSource{
-		ID:             configurationAutomationSourceID(factory.ID, placement, manifestID),
+		ID:             configurationAutomationSourceID(factory.ID, placement, desired.ID),
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID,
 		Name: document.Name, Source: source, Revision: 1,
 		ArtifactID: artifact.ID, ArtifactRevision: artifact.Revision,
