@@ -30,6 +30,9 @@ function storeSource(
   client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
     factories?.map((factory) => (factory.id === factoryId ? { ...factory, configurationSource: confirmed } : factory)),
   );
+  if (source.successfulAt && source.successfulAt !== current?.successfulAt) {
+    refreshAppliedConfiguration(client, organizationId, factoryId);
+  }
   return confirmed;
 }
 
@@ -85,14 +88,15 @@ export function useFactoryConfigurationSource(organizationId: string, factoryId:
       if (signal.aborted || Number(previous?.generation ?? 0) > Number(source.generation ?? 0)) {
         return previous ?? source;
       }
-      const confirmed = storeSource(client, organizationId, factoryId, source);
-      if (source.successfulAt && source.successfulAt !== previous?.successfulAt) {
-        refreshAppliedConfiguration(client, organizationId, factoryId);
-      }
-      return confirmed;
+      return storeSource(client, organizationId, factoryId, source);
     },
     enabled: enabled && Boolean(organizationId && factoryId),
-    refetchInterval: (query) => (query.state.data?.enabled ? 5_000 : false),
+    refetchInterval: (query) => {
+      const source =
+        query.state.data ??
+        client.getQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId))?.configurationSource;
+      return source?.enabled ? 5_000 : false;
+    },
     retry: false,
   });
 }

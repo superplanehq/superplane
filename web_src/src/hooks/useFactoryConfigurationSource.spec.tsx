@@ -82,6 +82,34 @@ describe("workspace configuration source", () => {
     expect(client.getQueryState(appsKey)?.isInvalidated).toBe(true);
   });
 
+  it("refreshes applied data when disable reveals a completed sync", async () => {
+    const { client, wrapper } = setup();
+    const appsKey = factoryQueryKeys.apps("org", "workspace");
+    client.setQueryData(appsKey, []);
+    client.setQueryData(sourceKey(), { enabled: true, status: "syncing" });
+    disableSource.mockResolvedValue({ data: { source: { ...success, enabled: false, status: "disabled" } } });
+    const { result } = renderHook(() => useDisableFactoryConfigurationSource("org", "workspace"), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    expect(client.getQueryState(appsKey)?.isInvalidated).toBe(true);
+    client.setQueryData(appsKey, []);
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    expect(client.getQueryState(appsKey)?.isInvalidated).toBe(false);
+  });
+
+  it("resumes polling after an initial error when the loaded workspace has sync enabled", async () => {
+    focusManager.setFocused(true);
+    const { client, wrapper } = setup();
+    client.setQueryData(detailKey(), { id: "workspace", configurationSource: { enabled: true } });
+    describeSource.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue({ data: { source: success } });
+    const { result } = renderHook(() => useFactoryConfigurationSource("org", "workspace"), { wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await waitFor(() => expect(result.current.data?.status).toBe("successful"), { timeout: 7_000 });
+  }, 10_000);
+
   it("keeps the last confirmed source and success until configure and disable are confirmed", async () => {
     const { client, wrapper } = setup();
     client.setQueryData(sourceKey(), success);
