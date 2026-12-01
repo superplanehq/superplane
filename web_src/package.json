@@ -158,6 +158,7 @@
       "glob": "14.0.2"
     },
     "js-yaml": "$js-yaml",
+    "cross-spawn": "7.1.0",
     "@humanfs/node": "0.16.8",
     "katex": "0.18.2",
     "brace-expansion@1": "1.1.21",
