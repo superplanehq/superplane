@@ -72,7 +72,7 @@ func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
 		{name: "blob size mismatch", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", blob: &gh.Blob{Encoding: gh.Ptr("base64"), Size: gh.Ptr(1)}, message: "size does not match its tree entry"},
 		{name: "invalid base64", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", blob: &gh.Blob{Encoding: gh.Ptr("base64"), Content: gh.Ptr("!!")}, message: "invalid base64"},
 		{name: "truncated blob", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", blob: &gh.Blob{Encoding: gh.Ptr("base64"), Content: gh.Ptr("YQ==")}, message: "decoded Git blob size"},
-		{name: "oversized response", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", blob: &gh.Blob{Encoding: gh.Ptr("base64"), Content: gh.Ptr(strings.Repeat("\n", 1<<20))}, message: "Git blob response exceeds"},
+		{name: "oversized response", directoryMode: "040000", directoryType: "tree", leafMode: "100644", leafType: "blob", blob: &gh.Blob{Encoding: gh.Ptr("base64"), Content: gh.Ptr(strings.Repeat("\n", 4<<20))}, message: "Git blob response exceeds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uses := tc.uses
@@ -99,7 +99,11 @@ func TestLoadGitHubConfigurationRejectsUnsafeAndMissingEntries(t *testing.T) {
 					writeConfigurationGitHubJSON(t, w, map[string]any{"tree": entries})
 				case "/repos/acme/config/git/blobs/manifest":
 					if tc.blob != nil {
-						writeConfigurationGitHubJSON(t, w, tc.blob)
+						content, err := json.Marshal(tc.blob)
+						require.NoError(t, err)
+						w.Header().Set("Content-Type", "application/json")
+						// The loader can close an oversized response before the server finishes writing.
+						_, _ = w.Write(content)
 						return
 					}
 					writeConfigurationGitHubJSON(t, w, map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(manifest))})

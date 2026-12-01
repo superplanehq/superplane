@@ -43,7 +43,12 @@ type CustomAutomationSetupModalProps = {
 };
 
 export function CustomAutomationSetupModal(props: CustomAutomationSetupModalProps) {
-  return props.yamlEnabled ? <AutomationSourceModal {...props} /> : <LegacyAutomationModal {...props} />;
+  const key = props.automationId ?? "new";
+  return props.yamlEnabled ? (
+    <AutomationSourceModal key={key} {...props} />
+  ) : (
+    <LegacyAutomationModal key={key} {...props} />
+  );
 }
 
 function LegacyAutomationModal({
@@ -152,6 +157,7 @@ function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
       automationId={automationId}
       stage={source.data?.stage ?? columnKey}
       initial={source.data?.yaml ?? automationDefinitionYaml(newAutomationDefinition(columnKey))}
+      revision={source.data?.revision}
       onClose={onClose}
     />
   );
@@ -161,15 +167,17 @@ function AutomationSourceDraftModal({
   automationId,
   stage,
   initial,
+  revision,
   onClose,
 }: {
   automationId?: string;
   stage: CustomAutomationColumn;
   initial: string;
+  revision?: number;
   onClose: () => void;
 }) {
   const { organizationId, factoryId } = useFactoriesLayout();
-  const draft = useCustomAutomationSourceDraft(initial, stage);
+  const draft = useCustomAutomationSourceDraft(initial, stage, revision);
   const save = useSaveCustomAutomationSource(organizationId, factoryId, automationId);
   const remove = useDeleteCustomAutomationSource(organizationId, factoryId, automationId);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -187,7 +195,7 @@ function AutomationSourceDraftModal({
 
   const handleSave = () => {
     if (busy) return;
-    save.mutate({ stage, yaml: draft.source }, { onSuccess: onClose });
+    save.mutate({ stage: draft.stage, yaml: draft.source, expectedRevision: draft.revision }, { onSuccess: onClose });
   };
   const handleDelete = () => {
     if (busy) return;
@@ -221,10 +229,16 @@ function AutomationSourceDraftModal({
         <CustomAutomationSourceEditor
           automationId={automationId}
           model={draft}
-          stage={stage}
+          stage={draft.stage}
           saving={save.isPending}
           deleting={remove.isPending}
-          error={save.error && save.variables?.yaml === draft.source ? save.error.message : ""}
+          error={
+            save.error && save.variables?.yaml === draft.source
+              ? save.error.message
+              : draft.hasNewerRevision
+                ? "This automation changed. Your draft is kept. Copy your changes, then reopen the automation to use the current revision."
+                : ""
+          }
           onSave={handleSave}
           onDelete={automationId ? handleDelete : undefined}
           onClose={requestClose}
