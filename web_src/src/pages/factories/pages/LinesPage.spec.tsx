@@ -2495,6 +2495,54 @@ describe("LinesPage stage editing", () => {
     await waitFor(() => expect(screen.queryByTestId("line-stage-edit-toolbar")).not.toBeInTheDocument());
   });
 
+  it("keeps a stage draft and blocks confirmation after the saved stages change", async () => {
+    const user = userEvent.setup();
+    const view = renderLinesBoard();
+    await enterStageEditing(user);
+    await user.type(screen.getByTestId("lines-stage-reorder-phase-0"), "{ArrowRight}");
+    const draftOrder = stageShellOrder();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const updatedFactory: FactoriesFactory = {
+      ...REFUND_FACTORY,
+      lines: REFUND_FACTORY.lines?.map((line) =>
+        line.id === REFUND_LINE_PLAN_ID
+          ? {
+              ...line,
+              stages: [
+                { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG", autoAdvance: true },
+                {
+                  id: "phase-0",
+                  key: "phase-0",
+                  name: "Synced implementation",
+                  kind: "STAGE_KIND_PHASE",
+                  stepIndex: 0,
+                  autoAdvance: true,
+                },
+                {
+                  id: "phase-1",
+                  key: "phase-1",
+                  name: "Verify changes",
+                  kind: "STAGE_KIND_PHASE",
+                  stepIndex: 1,
+                  autoAdvance: true,
+                },
+                { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+                { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE", autoAdvance: true },
+              ] satisfies FactoryLineStage[],
+            }
+          : line,
+      ),
+    };
+    view.rerender(<LinesBoardSpecHarness factory={updatedFactory} />);
+    const confirmation = within(screen.getByTestId("save-line-stages-dialog"));
+    await user.click(confirmation.getByRole("button", { name: "Save changes" }));
+
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+    expect(confirmation.getByRole("alert")).toBeVisible();
+    expect(stageShellOrder()).toEqual(draftOrder);
+  });
+
   it("restores the saved order when changes are discarded", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
