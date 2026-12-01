@@ -412,7 +412,7 @@ func validateCustomAutomationFleet(tx *gorm.DB, organizationID uuid.UUID, fleetI
 	}
 	_, err := models.FindEnabledRunnerFleetForOrganization(tx, organizationID, fleetID)
 	if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
-		return invalidArgument("Select an enabled fleet available to this organization.")
+		return grpcerrors.InvalidArgument(err, "Select an enabled fleet available to this organization.")
 	}
 	return err
 }
