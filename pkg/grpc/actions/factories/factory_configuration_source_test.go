@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -90,7 +91,7 @@ func TestFactoryConfigurationSourceRequiresVerifiedWriteAccessOnSelfHost(t *test
 }
 
 func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testing.T) {
-	for _, change := range []string{"none", "disable", "claim", "revoke account", "disable feature", "suspend installation", "move repository"} {
+	for _, change := range []string{"none", "disable", "claim", "complete", "revoke account", "disable feature", "suspend installation", "move repository"} {
 		t.Run(change, func(t *testing.T) {
 			f := newConfigurationFixture(t)
 			req := configurationSourceRequest(t, f)
@@ -101,6 +102,12 @@ func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testi
 			before, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
 			require.NoError(t, err)
 			generation := before.Generation
+			var running *models.FactoryConfigurationSyncClaim
+			if change == "complete" {
+				running, err = models.ClaimFactoryConfigurationSync(db, time.Now(), 5*time.Minute)
+				require.NoError(t, err)
+				require.NotNil(t, running)
+			}
 			pages := 0
 			http.DefaultTransport.(*configurationSourceGitHubTransport).onCollaborators = func(request *http.Request) error {
 				pages++
@@ -120,6 +127,8 @@ func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testi
 					claim, err := models.ClaimFactoryConfigurationSync(db, time.Now(), 5*time.Minute)
 					require.NoError(t, err)
 					require.NotNil(t, claim)
+				case "complete":
+					return running.Complete(db, "verified-commit", datatypes.JSON(`[]`), datatypes.JSON(`[]`), time.Now())
 				case "revoke account":
 					return db.Model(&models.AccountLinkedAccount{}).Where("account_id = ? AND provider = ?", f.r.Account.ID, models.ProviderGitHub).Update("provider_id", "99").Error
 				case "disable feature":
@@ -157,7 +166,7 @@ func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testi
 				require.False(t, current.Enabled)
 			}
 			if change == "claim" {
-				require.NotNil(t, current.ClaimID)
+				require.NotNil(t, current.ClaimExpiresAt)
 				require.Equal(t, models.FactoryConfigurationSyncStatusSyncing, current.Status)
 			}
 		})

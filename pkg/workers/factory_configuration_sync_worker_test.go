@@ -57,8 +57,7 @@ func TestFactoryConfigurationWorkerRecordsPermanentAndRetryableFailures(t *testi
 			require.NoError(t, err)
 			require.True(t, source.Enabled, "a failed source remains available for retry and disable")
 			require.Equal(t, models.FactoryConfigurationSyncStatusFailed, source.Status)
-			require.Nil(t, source.ClaimID)
-			require.Equal(t, transient, source.Queued)
+			require.Nil(t, source.ClaimExpiresAt)
 			if transient {
 				require.NotNil(t, source.RunAt)
 				require.True(t, source.RunAt.After(time.Now()))
@@ -71,7 +70,7 @@ func TestFactoryConfigurationWorkerRecordsPermanentAndRetryableFailures(t *testi
 			require.NotNil(t, attempt.FinishedAt)
 			require.NotEqual(t, "[]", string(attempt.Diagnostics))
 			require.JSONEq(t, `[]`, string(attempt.Changes))
-			require.Empty(t, source.SuccessfulCommit)
+			require.Nil(t, source.LastSuccessfulAttemptID)
 		})
 	}
 }

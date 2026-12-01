@@ -31,10 +31,11 @@ func TestFactoryConfigurationSyncCommitsNoOpAndUsesIndependentServiceActor(t *te
 	db := database.DB(t.Context())
 	source, err = models.FindFactoryConfigurationSource(db, fixture.factory.OrganizationID, fixture.factory.ID)
 	require.NoError(t, err)
-	require.Equal(t, "matching-export", source.SuccessfulCommit)
-	require.NotNil(t, source.SuccessfulAt)
 	attempt, err := source.LatestAttempt(db)
 	require.NoError(t, err)
+	require.Equal(t, &attempt.ID, source.LastSuccessfulAttemptID)
+	require.Equal(t, "matching-export", attempt.Commit)
+	require.NotNil(t, attempt.FinishedAt)
 	require.Equal(t, models.FactoryConfigurationSyncStatusSuccessful, attempt.Outcome)
 	require.JSONEq(t, `[]`, string(attempt.Changes))
 
@@ -61,7 +62,8 @@ func TestFactoryConfigurationSyncCommitsNoOpAndUsesIndependentServiceActor(t *te
 	var changes []*pb.FactoryConfigurationChange
 	require.NoError(t, json.Unmarshal(attempt.Changes, &changes))
 	require.Equal(t, result.Changes, changes)
-	require.Equal(t, "managed-edit", source.SuccessfulCommit)
+	require.Equal(t, &attempt.ID, source.LastSuccessfulAttemptID)
+	require.Equal(t, "managed-edit", attempt.Commit)
 }
 
 func TestFactoryConfigurationSyncRollsBackWhenHistoryCannotCommit(t *testing.T) {
@@ -91,8 +93,7 @@ func TestFactoryConfigurationSyncRollsBackWhenHistoryCannotCommit(t *testing.T) 
 	require.Equal(t, "Original instructions", findIntakeNode(resetTestLiveVersion(t, fixture.canvas).Nodes, implementationAgentNodeID).Configuration["additionalInstructions"])
 	source, err := models.FindFactoryConfigurationSource(db, fixture.factory.OrganizationID, fixture.factory.ID)
 	require.NoError(t, err)
-	require.Empty(t, source.SuccessfulCommit)
-	require.Nil(t, source.SuccessfulAt)
+	require.Nil(t, source.LastSuccessfulAttemptID)
 	attempt, err := source.LatestAttempt(db)
 	require.NoError(t, err)
 	require.Equal(t, models.FactoryConfigurationSyncStatusSyncing, attempt.Outcome)
