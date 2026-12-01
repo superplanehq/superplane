@@ -97,7 +97,7 @@
     "react-grid-layout": "^1.5.3",
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^3.0.6",
-    "react-router": "^8.3.0",
+    "react-router": "^8.5.1",
     "react-use-websocket": "^4.0.0",
     "recharts": "^3.8.1",
     "rehype-raw": "^7.0.0",
@@ -158,6 +158,7 @@
       "glob": "14.0.2"
     },
     "js-yaml": "$js-yaml",
+    "cross-spawn": "7.1.0",
     "@humanfs/node": "0.16.8",
     "katex": "0.18.2",
     "brace-expansion@1": "1.1.21",

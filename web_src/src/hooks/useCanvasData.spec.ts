@@ -120,21 +120,25 @@ describe("useInfiniteCanvasRuns", () => {
     );
   });
 
-  it("passes run filters to the list runs request", async () => {
+  it("preserves populated run filters across network pages", async () => {
     const queryClient = createQueryClient();
-    canvasesListRuns.mockResolvedValueOnce({
+    canvasesListRuns.mockResolvedValue({
       data: {
-        runs: [],
-        totalCount: 0,
-        hasNextPage: false,
+        runs: [{ id: "run-1" }],
+        totalCount: 2,
+        hasNextPage: true,
+        lastTimestamp: "2026-05-01T00:00:00Z",
       },
     });
 
-    renderHook(
+    const { result } = renderHook(
       () =>
         useInfiniteCanvasRuns("canvas-1", {
           states: ["STATE_FINISHED"],
           results: ["RESULT_FAILED", "RESULT_CANCELLED"],
+          search: " deploy ",
+          triggerIds: ["trigger-2", "trigger-1"],
+          includeTask: true,
         }),
       {
         wrapper: createWrapper(queryClient),
@@ -142,17 +146,57 @@ describe("useInfiniteCanvasRuns", () => {
     );
 
     await waitFor(() => {
-      expect(canvasesListRuns).toHaveBeenCalledWith(
+      expect(result.current.isSuccess).toBe(true);
+    });
+    await result.current.fetchNextPage();
+
+    const expectedQuery = {
+      limit: 25,
+      states: ["STATE_FINISHED"],
+      results: ["RESULT_FAILED", "RESULT_CANCELLED"],
+      search: " deploy ",
+      triggerIds: ["trigger-2", "trigger-1"],
+      includeTask: true,
+    };
+    expect(canvasesListRuns.mock.calls[0][0].query).toStrictEqual(expectedQuery);
+    expect(canvasesListRuns.mock.calls[1][0].query).toStrictEqual({
+      ...expectedQuery,
+      before: "2026-05-01T00:00:00Z",
+    });
+    for (const [request] of canvasesListRuns.mock.calls) {
+      expect(request).toEqual(
         expect.objectContaining({
           path: { canvasId: "canvas-1" },
-          query: {
-            limit: 25,
-            states: ["STATE_FINISHED"],
-            results: ["RESULT_FAILED", "RESULT_CANCELLED"],
-          },
+          signal: expect.any(AbortSignal),
         }),
       );
+    }
+  });
+
+  it("omits empty run filters, false task inclusion, and an empty cursor", async () => {
+    const queryClient = createQueryClient();
+    canvasesListRuns.mockResolvedValue({
+      data: { runs: [], totalCount: 1, lastTimestamp: "" },
     });
+
+    const { result } = renderHook(
+      () =>
+        useInfiniteCanvasRuns("canvas-1", {
+          states: [],
+          results: [],
+          triggerIds: [],
+          search: "",
+          includeTask: false,
+        }),
+      { wrapper: createWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await result.current.fetchNextPage();
+
+    expect(canvasesListRuns).toHaveBeenCalledTimes(2);
+    expect(canvasesListRuns.mock.calls[0][0].query).toStrictEqual({ limit: 25 });
+    expect(canvasesListRuns.mock.calls[1][0].query).toStrictEqual({ limit: 25 });
   });
 
   it("sends includeTask only when the run list asks for task labels", async () => {
