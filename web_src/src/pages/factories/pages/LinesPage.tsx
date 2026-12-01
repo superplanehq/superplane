@@ -1,3 +1,4 @@
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -126,7 +127,6 @@ import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
 import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 import { LineBoardColumnCardList, LineBoardOrderCard, LineBoardWorkOrderCard } from "./LineBoardOrderCard";
-import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
 import {
   buildLinePhaseBoard,
   collectLineBacklogOrders,
@@ -1043,8 +1043,12 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.onboarding?.codexSubscription || nextStepsRestore || hostedCreditHeaderKicker ? (
+          factory?.configurationSource?.enabled ||
+          factory?.onboarding?.codexSubscription ||
+          nextStepsRestore ||
+          hostedCreditHeaderKicker ? (
             <>
+              <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1341,108 +1345,104 @@ function LineDetail({
   };
 
   return (
-    <LineBoardAutomationContext.Provider
-      value={{ automations: manualCustomAutomations, canUpdate: workOrderCardContext.canAssign }}
-    >
-      <div className="flex min-h-0 flex-1 flex-col" data-testid="lines-detail">
-        {steps.length === 0 && !line.stages?.length && backlogOrders.length === 0 && doneOrders.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">No phases yet. Edit this line to add app-driven phases.</p>
-        ) : (
-          <PhaseBoard
-            key={line.id}
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            line={line}
-            workOrders={workOrders}
-            backlogOrders={backlogOrders}
-            verifyOrders={verifyOrders}
-            doneOrders={doneOrders}
-            cardsPending={cardsPending}
-            columnPaging={columnPaging}
-            columns={board}
-            canCreateWorkOrder={canCreateWorkOrder}
-            canRename={canUpdate}
-            canManageStages={canManageStages}
-            stageEditing={stageEditing}
-            onExitStageEditing={onExitStageEditing}
-            onStagesSaved={(created) => {
-              if (created && isColumnKey(created.key)) {
-                addAutomation.openPicker(created.key, created.name);
-              }
-            }}
-            onCreateWorkOrder={onCreateWorkOrder}
-            intakePanel={intakePanel}
-            onAddIntake={onAddIntake}
-            verifyListeners={verifyListeners}
-            onAddPRFeedback={onAddPRFeedback}
-            workOrderCardContext={workOrderCardContext}
-            onOpenWorkOrder={onOpenWorkOrder}
-            analyzingOrderIds={backlogAnalysis.analyzingOrderIds}
-            creditFailureLabels={creditFailureLabels}
-            showColumnAutomations={showColumnAutomations}
-            showAutomationRows={showAutomationRows}
-            colorView={colorView}
-            automationsFor={automationsFor}
-            workspaceAutomationKeys={workspaceAutomationKeys}
-            onAutomationRowAction={handleRowAction}
-            onAddVerifyAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("verify") : undefined}
-            onAddImplementAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("phase-0") : undefined}
-            onAddDoneAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("done") : undefined}
-            onAddStageAutomation={
-              showColumnAutomations && canUpdate
-                ? (key, title) => {
-                    if (isColumnKey(key)) {
-                      addAutomation.openPicker(key, title);
-                    }
-                  }
-                : undefined
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="lines-detail">
+      {steps.length === 0 && !line.stages?.length && backlogOrders.length === 0 && doneOrders.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">No phases yet. Edit this line to add app-driven phases.</p>
+      ) : (
+        <PhaseBoard
+          key={line.id}
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={factoryKey}
+          line={line}
+          workOrders={workOrders}
+          backlogOrders={backlogOrders}
+          verifyOrders={verifyOrders}
+          doneOrders={doneOrders}
+          cardsPending={cardsPending}
+          columnPaging={columnPaging}
+          columns={board}
+          canCreateWorkOrder={canCreateWorkOrder}
+          canRename={canUpdate}
+          canManageStages={canManageStages}
+          stageEditing={stageEditing}
+          onExitStageEditing={onExitStageEditing}
+          onStagesSaved={(created) => {
+            if (created && isColumnKey(created.key)) {
+              addAutomation.openPicker(created.key, created.name);
             }
-          />
-        )}
-        <AddColumnAutomationPicker
-          open={addAutomation.pickerOpen}
-          title={addAutomation.pickerTitle}
-          onClose={addAutomation.closePicker}
-          onSelect={(entry) => {
-            void addAutomation.onSelect(entry);
           }}
-          catalog={addAutomation.catalog}
-          takenIds={addAutomation.takenIds}
-          unavailableReasons={addAutomation.unavailableReasons}
+          onCreateWorkOrder={onCreateWorkOrder}
+          intakePanel={intakePanel}
+          onAddIntake={onAddIntake}
+          verifyListeners={verifyListeners}
+          onAddPRFeedback={onAddPRFeedback}
+          workOrderCardContext={workOrderCardContext}
+          onOpenWorkOrder={onOpenWorkOrder}
+          analyzingOrderIds={backlogAnalysis.analyzingOrderIds}
+          creditFailureLabels={creditFailureLabels}
+          showColumnAutomations={showColumnAutomations}
+          showAutomationRows={showAutomationRows}
+          colorView={colorView}
+          automationsFor={automationsFor}
+          workspaceAutomationKeys={workspaceAutomationKeys}
+          onAutomationRowAction={handleRowAction}
+          onAddVerifyAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("verify") : undefined}
+          onAddImplementAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("phase-0") : undefined}
+          onAddDoneAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("done") : undefined}
+          onAddStageAutomation={
+            showColumnAutomations && canUpdate
+              ? (key, title) => {
+                  if (isColumnKey(key)) {
+                    addAutomation.openPicker(key, title);
+                  }
+                }
+              : undefined
+          }
         />
-        <CreateFactoryAppDialog
-          open={addAutomation.naming}
-          isSaving={addAutomation.isPending}
-          showDescription={false}
-          onClose={addAutomation.closePicker}
-          onCreate={async ({ name }) => {
-            await addAutomation.createNamed(name);
-          }}
+      )}
+      <AddColumnAutomationPicker
+        open={addAutomation.pickerOpen}
+        title={addAutomation.pickerTitle}
+        onClose={addAutomation.closePicker}
+        onSelect={(entry) => {
+          void addAutomation.onSelect(entry);
+        }}
+        catalog={addAutomation.catalog}
+        takenIds={addAutomation.takenIds}
+        unavailableReasons={addAutomation.unavailableReasons}
+      />
+      <CreateFactoryAppDialog
+        open={addAutomation.naming}
+        isSaving={addAutomation.isPending}
+        showDescription={false}
+        onClose={addAutomation.closePicker}
+        onCreate={async ({ name }) => {
+          await addAutomation.createNamed(name);
+        }}
+      />
+      {peekOrderId && peekOrder ? (
+        <LineBoardSplitRunPopup
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={factoryKey}
+          lineId={line.id}
+          lineName={line.name}
+          lineStages={line.stages}
+          peekOrderId={peekOrderId}
+          peekOrder={peekOrder}
+          canDispatch={workOrderCardContext.canDispatch}
+          canUpdate={workOrderCardContext.canAssign}
+          isDispatching={workOrderCardContext.dispatchingOrderIds.has(peekOrderId)}
+          onDispatch={workOrderCardContext.onDispatch}
+          analysisRuns={backlogAnalysis.runsByWorkOrder.get(peekOrderId) ?? []}
+          isAnalyzing={backlogAnalysis.analyzingOrderIds.has(peekOrderId)}
+          factoryApps={apps}
+          manualCustomAutomations={manualCustomAutomations}
+          onClose={onClosePeek}
         />
-        {peekOrderId && peekOrder ? (
-          <LineBoardSplitRunPopup
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            lineId={line.id}
-            lineName={line.name}
-            lineStages={line.stages}
-            peekOrderId={peekOrderId}
-            peekOrder={peekOrder}
-            canDispatch={workOrderCardContext.canDispatch}
-            canUpdate={workOrderCardContext.canAssign}
-            isDispatching={workOrderCardContext.dispatchingOrderIds.has(peekOrderId)}
-            onDispatch={workOrderCardContext.onDispatch}
-            analysisRuns={backlogAnalysis.runsByWorkOrder.get(peekOrderId) ?? []}
-            isAnalyzing={backlogAnalysis.analyzingOrderIds.has(peekOrderId)}
-            factoryApps={apps}
-            manualCustomAutomations={manualCustomAutomations}
-            onClose={onClosePeek}
-          />
-        ) : null}
-      </div>
-    </LineBoardAutomationContext.Provider>
+      ) : null}
+    </div>
   );
 }
 
@@ -1727,6 +1727,7 @@ function PhaseBoard({
   const [parallelismByStep, setParallelismByStep] = useState<Record<number, number>>({});
   const [stagePreview, setStagePreview] = useState<LineBoardStage[] | null>(null);
   const stagePreviewRef = useRef<LineBoardStage[] | null>(null);
+  const stagePreviewBaselineRef = useRef<string | undefined>(undefined);
   const [draggingStageId, setDraggingStageId] = useState<string | null>(null);
   const [draggingCard, setDraggingCard] = useState<ColumnAutomation | null>(null);
   const dragTargetId = useRef<string | null>(null);
@@ -1734,6 +1735,7 @@ function PhaseBoard({
     lineId: string | undefined;
     stages: LineBoardStage[];
     moves: Record<string, AutomationMove>;
+    baseline: string;
   } | null>(null);
   const [addStageOpen, setAddStageOpen] = useState(false);
   const [saveStagesOpen, setSaveStagesOpen] = useState(false);
@@ -1823,6 +1825,12 @@ function PhaseBoard({
   );
   const phaseByStep = useMemo(() => new Map(columns.map((column) => [column.stepIndex, column])), [columns]);
   const editingStages = canManageStages && stageEditing;
+  const savedStagesVersion = JSON.stringify(stagesForSave(orderedStages));
+  const currentStageDraft = stageDraft?.lineId === lineId ? stageDraft : null;
+  const hasNewerStages = Boolean(
+    editingStages && currentStageDraft && currentStageDraft.baseline !== savedStagesVersion,
+  );
+  const stageConflictMessage = "These stages changed. Your draft is kept. Reopen stage editing before saving.";
   const draftStages = editingStages
     ? stageDraft?.lineId === lineId
       ? (stageDraft?.stages ?? orderedStages)
@@ -1838,10 +1846,11 @@ function PhaseBoard({
   const stagesChanged = pendingMoves.length > 0 || (stageChanges ? hasLineStageChanges(stageChanges) : false);
   const stageSaveBusy = savingStages || updateLine.isPending;
   const canRenameCustomStages = canManageStages && !stageSaveBusy;
-  const setDraftStages = (stages: LineBoardStage[]) =>
+  const setDraftStages = (stages: LineBoardStage[], baseline = currentStageDraft?.baseline ?? savedStagesVersion) =>
     setStageDraft({
       lineId,
       stages,
+      baseline,
       moves: Object.fromEntries(
         Object.entries(moves).filter(([, move]) => stages.some((stage) => stage.key === move.destinationKey)),
       ),
@@ -1875,6 +1884,10 @@ function PhaseBoard({
   };
   const saveStages = async () => {
     if (!lineId || !draftStages || stageSaveInFlight.current || updateLine.isPending) return;
+    if (hasNewerStages) {
+      setStageSaveError(stageConflictMessage);
+      return;
+    }
     stageSaveInFlight.current = true;
     setSavingStages(true);
     setStageSaveError("");
@@ -1962,17 +1975,20 @@ function PhaseBoard({
     event.dataTransfer.setData("text/plain", stage.id);
     dragTargetId.current = null;
     stagePreviewRef.current = baseStages;
+    stagePreviewBaselineRef.current = currentStageDraft?.baseline ?? savedStagesVersion;
     setStagePreview(baseStages);
     setDraggingStageId(stage.id);
   };
   const finishStageDrag = () => {
     const next = stagePreviewRef.current;
+    const baseline = stagePreviewBaselineRef.current;
     stagePreviewRef.current = null;
+    stagePreviewBaselineRef.current = undefined;
     dragTargetId.current = null;
     setStagePreview(null);
     setDraggingStageId(null);
     if (next && next !== baseStages) {
-      setDraftStages(next);
+      setDraftStages(next, baseline);
     }
   };
   const moveStageWithKeyboard = (event: KeyboardEvent<HTMLButtonElement>, stage: LineBoardStage) => {
@@ -2020,7 +2036,12 @@ function PhaseBoard({
     const next = { ...moves };
     if (source === stage.key) delete next[card.id];
     else next[card.id] = move;
-    setStageDraft({ lineId, stages: draftStages, moves: next });
+    setStageDraft({
+      lineId,
+      stages: draftStages,
+      moves: next,
+      baseline: currentStageDraft?.baseline ?? savedStagesVersion,
+    });
   };
   const moveCardWithKeyboard = (card: ColumnAutomation, direction: number) => {
     const stages = visibleStages.filter((stage) => supportsCard(stage, card));
@@ -2276,6 +2297,11 @@ function PhaseBoard({
               setSaveStagesOpen(true);
             }}
           />
+          {hasNewerStages && !saveStagesOpen ? (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {stageConflictMessage}
+            </p>
+          ) : null}
           <AddLineStageDialog
             stages={draftStages}
             open={addStageOpen}
@@ -2289,7 +2315,7 @@ function PhaseBoard({
             moves={pendingMoves}
             changes={saveStagesOpen ? stageChanges : null}
             saving={savingStages}
-            error={stageSaveError}
+            error={hasNewerStages ? stageConflictMessage : stageSaveError}
             onCancel={() => setSaveStagesOpen(false)}
             onConfirm={() => void saveStages()}
           />
