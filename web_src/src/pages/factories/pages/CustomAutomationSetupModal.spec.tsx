@@ -11,6 +11,7 @@ import { useCommandPaletteShortcuts } from "@/components/GlobalCommandPalette/ho
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
+import type { PlanningReviewForm } from "./PlanningReviewForm";
 
 const hooks = vi.hoisted(() => ({
   describe: vi.fn(),
@@ -20,6 +21,7 @@ const hooks = vi.hoisted(() => ({
   runs: vi.fn(),
   run: vi.fn(),
   runtime: vi.fn(),
+  editConfiguration: vi.fn<(configuration: Record<string, unknown>) => void>(),
 }));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
@@ -41,7 +43,16 @@ vi.mock("@/hooks/useCanvasWebsocket", () => ({ useCanvasRuntimeWebsocket: hooks.
 vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
 // Agent model controls have separate coverage; retain the real setup form and step selection.
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
-vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
+vi.mock("./PlanningReviewForm", () => ({
+  PlanningReviewForm: ({ draft, onChange }: Parameters<typeof PlanningReviewForm>[0]) => {
+    hooks.editConfiguration.mockImplementation((configuration) => {
+      const component = draft.components[0];
+      const next = { ...component, configuration: { ...component.configuration, ...configuration } };
+      onChange({ ...draft, components: [next] });
+    });
+    return null;
+  },
+}));
 
 const automation: FactoriesFactoryCustomAutomation = {
   automation: { id: "custom-1", name: "Deploy preview" },
@@ -94,12 +105,7 @@ function renderModal(
     <MemoryRouter initialEntries={[`/org/workspaces/sp${search}`]}>
       <BrowserControls />
       <AutomationModalProviders>
-        <CustomAutomationSetupModal
-          automationId={automationId}
-          columnKey={columnKey}
-          yamlEnabled={yamlEnabled}
-          onClose={onClose}
-        />
+        <CustomAutomationSetupModal {...{ automationId, columnKey, yamlEnabled, onClose }} />
       </AutomationModalProviders>
     </MemoryRouter>,
   );
@@ -130,16 +136,12 @@ describe("custom automation configuration run history", () => {
   beforeEach(() => {
     Object.values(hooks).forEach((hook) => hook.mockReset());
     hooks.describe.mockReturnValue({ data: automation });
-    hooks.runs.mockImplementation((canvasId: string) => ({
-      data: {
-        pages: [
-          {
-            runs:
-              canvasId === "custom-1" ? [run] : [{ ...run, id: "other-run", task: { title: "Other automation task" } }],
-          },
-        ],
-      },
-    }));
+    hooks.runs.mockImplementation((canvasId: string) => {
+      const runs = [
+        canvasId === "custom-1" ? run : { ...run, id: "other-run", task: { title: "Other automation task" } },
+      ];
+      return { data: { pages: [{ runs }] } };
+    });
     hooks.run.mockReturnValue({ data: { run } });
   });
 
@@ -182,11 +184,9 @@ describe("custom automation configuration run history", () => {
   it.each(["automationTab=runs", "automationRun=run-1"])("opens explicit history links: %s", (selection) => {
     renderModal(`?customAutomation=custom-1&${selection}`);
     expect(screen.getByRole("tab", { name: "Runs" })).toHaveAttribute("aria-selected", "true");
-    expect(
-      selection.includes("automationRun")
-        ? screen.getByRole("button", { name: "Run history" })
-        : screen.getByRole("table"),
-    ).toBeVisible();
+    const isRun = selection.includes("automationRun");
+    const history = isRun ? screen.getByRole("button", { name: "Run history" }) : screen.getByRole("table");
+    expect(history).toBeVisible();
   });
 
   it("retains unsaved fields and the selected step when switching tabs", async () => {
@@ -273,18 +273,11 @@ describe("custom automation configuration run history", () => {
 });
 
 describe("custom automation YAML draft", () => {
-  const savedYaml = `# Saved from HTTP
-apiVersion: v2
+  const savedYaml = `# Saved from HTTP\napiVersion: v2
 kind: Automation
 name: Preview
-agent:
-  harness: codex
-  model: gpt-5
-  credentials: {source: integration, name: code-review}
-  skip_setup_commands: true
-  skip_repository_checkout: true
-triggers:
-  - uses: task_enters_stage
+agent: {harness: codex, model: gpt-5, credentials: {source: integration, name: code-review}, skip_setup_commands: true, skip_repository_checkout: true}
+triggers: [{uses: task_enters_stage}]
 steps:
   - name: Print marker
     bash: echo original
@@ -299,7 +292,10 @@ steps:
     revision: 1,
   };
 
-  beforeEach(() => hooks.runs.mockReturnValue({ data: { pages: [] } }));
+  beforeEach(() => {
+    hooks.runs.mockReturnValue({ data: { pages: [] } });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(savedAutomation));
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it("opens the form editor when the server verifies it can preserve the automation", async () => {
@@ -334,7 +330,6 @@ steps:
   });
 
   it("blocks the app creation shortcut only while the automation draft is dirty", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
     createApp.mockClear();
     renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const name = await screen.findByLabelText("Automation name");
@@ -371,18 +366,32 @@ steps:
     expect(screen.getByRole("button", { name: "Add step" })).toBeEnabled();
   });
 
-  it.each(["backlog", "custom-qa"] as const)(
-    "round-trips visual and YAML edits on %s without changing identity",
-    async (stage) => {
-      const placed = { ...savedAutomation, stage };
+  it.each([
+    ["top-level", "timeout: 60m\n", "", 7200, ["2h", undefined]],
+    ["agent-only", "", "timeout: 60m, ", 7200, [undefined, "2h"]],
+    ["dual-location", "timeout: 60m\n", "timeout: 60m, ", 7200, ["2h", "2h"]],
+    ["unchanged", "timeout: 60m\n", "timeout: 60m, ", 3600, ["60m", "60m"]],
+    ["nonnumeric", "timeout: 60m\n", "timeout: 60m, ", "7200", ["60m", "60m"]],
+    ["absent", "", "", 7200, ["2h", undefined]],
+  ] as const)(
+    "round-trips visual and YAML edits with %s timeouts without changing identity",
+    async (location, top, nested, next, [timeout, agentTimeout]) => {
+      const stage = location === "agent-only" ? "custom-qa" : "backlog";
+      const yaml =
+        location === "absent"
+          ? savedYaml.replace(/^agent:.*\n/m, "")
+          : savedYaml.replace("agent: {", `${top}agent: {${nested}`);
+      const original = load(yaml) as { agent?: Record<string, unknown> };
+      const placed = { ...savedAutomation, stage, yaml };
       const fetch = vi
-        .spyOn(globalThis, "fetch")
+        .mocked(globalThis.fetch)
         .mockImplementation(async (_url, init) =>
           Response.json(init?.method === "PUT" ? { ...placed, revision: 2 } : placed),
         );
       const onClose = renderModal("?customAutomation=custom-1", "custom-1", stage, true);
       const user = userEvent.setup();
       expect(await screen.findByLabelText("Automation name")).toHaveValue("Preview");
+      act(() => hooks.editConfiguration({ executionTimeoutSeconds: next }));
       await user.click(screen.getByRole("button", { name: /Review.*Review the preview/ }));
       fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Review changes" } });
 
@@ -393,9 +402,11 @@ steps:
       const projected = (screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value;
       expect(load(projected)).toMatchObject({
         name: "Board preview",
-        agent: (load(savedYaml) as Record<string, unknown>).agent,
         steps: [{ name: "Print marker" }, { name: "Review changes", working_directory: "repo" }],
       });
+      const result = load(projected) as { timeout?: string; agent?: Record<string, unknown> };
+      expect(result.timeout).toBe(timeout);
+      expect(result.agent).toEqual(original.agent && { ...original.agent, timeout: agentTimeout });
       const edited = `# Unsaved comment\n${projected.replace("echo original", "echo edited")}`;
       fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });
       await user.click(screen.getByRole("button", { name: "Open visual editor" }));
@@ -412,7 +423,7 @@ steps:
   );
 
   it("keeps invalid YAML editable and confirms before discarding changes", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
+    const fetch = vi.mocked(globalThis.fetch);
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
@@ -434,7 +445,7 @@ steps:
   });
 
   it("saves the column run setting from the visual editor in the YAML definition", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(savedAutomation));
+    const fetch = vi.mocked(globalThis.fetch);
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
 
@@ -456,19 +467,11 @@ steps:
   });
 
   it("retains a rejected draft and shows the server diagnostic", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json(savedAutomation))
-      .mockResolvedValueOnce(
-        Response.json(
-          {
-            diagnostics: [
-              { path: "steps[0].secrets[0]", line: 10, column: 15, message: "Create this secret in the organization." },
-            ],
-          },
-          { status: 400 },
-        ),
-      );
+    const message = "Create this secret in the organization.";
+    const diagnostics = [{ path: "steps[0].secrets[0]", line: 10, column: 15, message }];
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockResolvedValueOnce(Response.json(savedAutomation));
+    fetch.mockResolvedValueOnce(Response.json({ diagnostics }, { status: 400 }));
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
@@ -484,7 +487,6 @@ steps:
   });
 
   it("closes cleanly after visiting YAML and Runs without edits", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
@@ -498,10 +500,8 @@ steps:
   });
 
   it("preserves a dirty draft when the browser Back confirmation is declined", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    const boardPath = "/org/workspaces/sp/lines/line";
-    window.history.replaceState(null, "", boardPath);
+    window.history.replaceState(null, "", "/org/workspaces/sp/lines/line");
 
     function Board() {
       const { search } = useLocation();
