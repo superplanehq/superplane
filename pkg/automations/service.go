@@ -163,11 +163,11 @@ func (s Service) Validate(ctx context.Context, placement Placement, source strin
 }
 
 func (s Service) Create(ctx context.Context, placement Placement, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, uuid.New(), placement, source, false)
+	return s.save(ctx, actor, uuid.New(), placement, source, false, nil)
 }
 
-func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true)
+func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string, expectedRevision *int64) (Automation, error) {
+	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true, expectedRevision)
 }
 
 func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error {
@@ -194,7 +194,7 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 	})
 }
 
-func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool) (Automation, error) {
+func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool, expectedRevision *int64) (Automation, error) {
 	record := &models.AutomationSource{ID: id, OrganizationID: placement.OrganizationID, FactoryID: placement.FactoryID}
 	err := write(ctx, func(tx *gorm.DB) (func(), error) {
 		if err := requireFeatures(tx, record.OrganizationID); err != nil {
@@ -209,6 +209,9 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 			record, legacy, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
 			if err != nil {
 				return nil, err
+			}
+			if expectedRevision != nil && *expectedRevision != record.Revision {
+				return nil, grpcerrors.Conflict(nil, "The automation changed. Reload the current revision before saving your draft.")
 			}
 			placement, err = s.artifactPlacement(tx, record, legacy)
 			if err != nil {
