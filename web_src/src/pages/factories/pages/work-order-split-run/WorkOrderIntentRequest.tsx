@@ -438,7 +438,6 @@ function RequestMessage({
   source?: SplitRunSource;
   asChat?: boolean;
 }) {
-  const stageRunDesign = useStageRunDesign();
   const body = description.trim() ? (
     <WorkOrderDescription
       description={description}
@@ -475,12 +474,17 @@ function RequestMessage({
           </div>
         ) : null}
         {body}
-        {source?.run && stageRunDesign ? (
-          <div className="mt-3 border-t pt-2.5">
-            <WorkOrderSourceRun source={source} />
-          </div>
-        ) : null}
+        {source?.run ? <RequestSourceRun source={source} /> : null}
       </div>
+    </div>
+  );
+}
+
+function RequestSourceRun({ source }: { source: SplitRunSource }) {
+  if (!useStageRunDesign()) return null;
+  return (
+    <div className="mt-3 border-t pt-2.5">
+      <WorkOrderSourceRun source={source} />
     </div>
   );
 }
