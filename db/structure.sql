@@ -600,6 +600,62 @@ CREATE TABLE public.factory_configuration_automations (
 
 
 --
+-- Name: factory_configuration_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_sources (
+    factory_id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    line_id uuid NOT NULL,
+    integration_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    repository_id bigint NOT NULL,
+    repository text NOT NULL,
+    branch text NOT NULL,
+    manifest_path text NOT NULL,
+    service_actor_id uuid NOT NULL,
+    generation bigint DEFAULT 1 NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'disabled'::text NOT NULL,
+    latest_attempt_id uuid,
+    run_at timestamp with time zone,
+    trigger text DEFAULT 'configure'::text NOT NULL,
+    initiating_user_id uuid,
+    claim_expires_at timestamp with time zone,
+    retry_count integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    configured_by_user_id uuid,
+    last_successful_attempt_id uuid,
+    diagnostic_attempt_id uuid,
+    CONSTRAINT factory_configuration_sources_status CHECK ((status = ANY (ARRAY['disabled'::text, 'pending'::text, 'syncing'::text, 'successful'::text, 'failed'::text]))),
+    CONSTRAINT factory_configuration_sources_trigger CHECK ((trigger = ANY (ARRAY['configure'::text, 'push'::text, 'manual'::text, 'retry'::text])))
+);
+
+
+--
+-- Name: factory_configuration_sync_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_sync_attempts (
+    id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    source_snapshot jsonb NOT NULL,
+    trigger text NOT NULL,
+    initiating_user_id uuid,
+    commit text DEFAULT ''::text NOT NULL,
+    outcome text NOT NULL,
+    diagnostics jsonb DEFAULT '[]'::jsonb NOT NULL,
+    changes jsonb DEFAULT '[]'::jsonb NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT factory_configuration_sync_attempts_outcome CHECK ((outcome = ANY (ARRAY['syncing'::text, 'successful'::text, 'failed'::text])))
+);
+
+
+--
 -- Name: factory_intakes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2842,6 +2898,30 @@ ALTER TABLE ONLY public.factory_configuration_automations
 
 
 --
+-- Name: factory_configuration_sources factory_configuration_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_pkey PRIMARY KEY (factory_id);
+
+
+--
+-- Name: factory_configuration_sources factory_configuration_sources_service_actor_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_service_actor_id_key UNIQUE (service_actor_id);
+
+
+--
+-- Name: factory_configuration_sync_attempts factory_configuration_sync_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sync_attempts
+    ADD CONSTRAINT factory_configuration_sync_attempts_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: factory_intakes factory_intakes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3897,6 +3977,27 @@ CREATE INDEX factory_configuration_automations_canvas_id ON public.factory_confi
 --
 
 CREATE UNIQUE INDEX factory_configuration_automations_manifest_id_key ON public.factory_configuration_automations USING btree (factory_id, manifest_id);
+
+
+--
+-- Name: factory_configuration_sources_push; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_push ON public.factory_configuration_sources USING btree (installation_id, repository_id, branch) WHERE enabled;
+
+
+--
+-- Name: factory_configuration_sources_work; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_work ON public.factory_configuration_sources USING btree (run_at) WHERE enabled;
+
+
+--
+-- Name: factory_configuration_sync_attempts_workspace; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_configuration_sync_attempts USING btree (factory_id, started_at DESC);
 
 
 --
@@ -5718,6 +5819,22 @@ ALTER TABLE ONLY public.factory_configuration_automations
 
 
 --
+-- Name: factory_configuration_sources factory_configuration_sources_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_configuration_sync_attempts factory_configuration_sync_attempts_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sync_attempts
+    ADD CONSTRAINT factory_configuration_sync_attempts_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_intakes factory_intakes_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6981,7 +7098,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261201012528	f
+20261201142332	f
 \.
 
 

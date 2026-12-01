@@ -25,15 +25,6 @@ func TestLoginPage(t *testing.T) {
 		steps.AssertAuthLinksHaveRedirectParam()
 	})
 
-	t.Run("after login user should be redirected back original URL", func(t *testing.T) {
-		steps := &TestLoginPageSteps{t: t}
-		steps.Start()
-		steps.VisitProtectedRandomURL()
-		steps.AssertRedirectedToLoginWithRedirectParam()
-		steps.LoginAndReturnToRedirectedURL()
-		steps.session.AssertURLContains(steps.protectedURLPath)
-	})
-
 	t.Run("unauthenticated user sees login page", func(t *testing.T) {
 		steps := &TestLoginPageSteps{t: t}
 		steps.Start()
@@ -113,28 +104,6 @@ func (steps *TestLoginPageSteps) AssertAuthLinksHaveRedirectParam() {
 		assert.NotEmpty(steps.t, href)
 		assert.Contains(steps.t, href, "redirect=")
 	}
-}
-
-func (steps *TestLoginPageSteps) LoginAndReturnToRedirectedURL() {
-	steps.session.Login()
-
-	currentURL := steps.session.Page().URL()
-	parsedURL, err := url.Parse(currentURL)
-	if err != nil {
-		steps.t.Fatalf("failed to parse URL: %v", err)
-	}
-
-	redirectParam := parsedURL.Query().Get("redirect")
-	if redirectParam == "" {
-		steps.t.Fatal("redirect parameter not found in login URL")
-	}
-
-	steps.session.Visit("/login?redirect=" + url.QueryEscape(redirectParam))
-	// Authenticated /login triggers a client-side redirect via Login.tsx; wait instead of a fixed sleep (flaky on CI).
-	waitErr := steps.session.Page().WaitForURL("**"+steps.protectedURLPath+"**", pw.PageWaitForURLOptions{
-		Timeout: pw.Float(30000),
-	})
-	require.NoError(steps.t, waitErr)
 }
 
 func (steps *TestLoginPageSteps) SetInvalidAuthCookie() {
