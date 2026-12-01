@@ -113,7 +113,12 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	})
 	require.Equal(t, http.StatusInternalServerError, deliver(matching, "valid"))
 	require.NoError(t, db.Exec(`DROP TRIGGER reject_configuration_enqueue ON factory_configuration_sources`).Error)
-	require.Equal(t, http.StatusOK, deliver(matching, "valid"))
+	require.Equal(t, http.StatusOK, deliver(strings.Replace(matching, `"installation":{"id":101},`, "", 1), "valid"))
+	for _, source := range sources {
+		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
+		require.NoError(t, err)
+		require.NotNil(t, current.RunAt, "a repository Push can omit installation data")
+	}
 	require.Equal(t, http.StatusOK, deliver(matching, "valid"))
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)

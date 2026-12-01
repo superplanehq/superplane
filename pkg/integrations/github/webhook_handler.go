@@ -292,6 +292,9 @@ func cleanupConfigurationSyncWebhook(handlerContext core.WebhookHandlerContext, 
 	defer cancel()
 	client, fullName, err := configurationWebhookClient(ctx, handlerContext.HTTP, config)
 	if err != nil {
+		if common.IsNotFoundError(err) {
+			return nil
+		}
 		return err
 	}
 	owner, repository, _ := strings.Cut(fullName, "/")

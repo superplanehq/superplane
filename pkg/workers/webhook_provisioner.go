@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/sync/semaphore"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -329,8 +328,8 @@ func (w *WebhookProvisioner) markReady(webhook *models.Webhook, metadata any) er
 			if err := models.EnqueueFactoryConfigurationSyncForWebhook(tx, webhook); err != nil {
 				return err
 			}
-			var current models.Webhook
-			if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, webhook.ID).Error; err != nil {
+			current, err := models.LockUnscopedWebhook(tx, webhook.ID)
+			if err != nil {
 				return err
 			}
 			// A retired claim still owns its returned remote ID until cleanup runs.

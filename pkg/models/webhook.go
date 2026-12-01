@@ -481,6 +481,16 @@ func ListDeletedWebhooks() ([]Webhook, error) {
 	return webhooks, nil
 }
 
+// LockUnscopedWebhook locks a hook even if it was retired during provisioning.
+func LockUnscopedWebhook(tx *gorm.DB, id uuid.UUID) (*Webhook, error) {
+	var webhook Webhook
+	err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&webhook, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &webhook, nil
+}
+
 func LockWebhook(tx *gorm.DB, ID uuid.UUID, integrationNames []string) (*Webhook, error) {
 	var webhook Webhook
 

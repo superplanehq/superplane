@@ -28,7 +28,7 @@ func (s *Server) handleConfigurationSyncWebhook(w http.ResponseWriter, r *http.R
 		return
 	}
 	var push struct {
-		Installation struct {
+		Installation *struct {
 			ID int64 `json:"id"`
 		} `json:"installation"`
 		Repository struct {
@@ -45,7 +45,7 @@ func (s *Server) handleConfigurationSyncWebhook(w http.ResponseWriter, r *http.R
 		http.Error(w, "invalid webhook configuration", http.StatusInternalServerError)
 		return
 	}
-	if push.Repository.ID != config.RepositoryID || push.Installation.ID != config.InstallationID || !strings.HasPrefix(push.Ref, "refs/heads/") {
+	if push.Repository.ID != config.RepositoryID || (push.Installation != nil && push.Installation.ID != config.InstallationID) || !strings.HasPrefix(push.Ref, "refs/heads/") {
 		w.WriteHeader(http.StatusOK)
 		return
 	}

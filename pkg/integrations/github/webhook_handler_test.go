@@ -86,6 +86,40 @@ func TestGitHubConfigurationSyncWebhookCleanupWithoutGrant(t *testing.T) {
 	}
 }
 
+func TestGitHubConfigurationSyncWebhookCleanupMissingResources(t *testing.T) {
+	configureSyncWebhookApp(t)
+	for _, stage := range []string{"installation token", "repository"} {
+		for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusInternalServerError} {
+			t.Run(fmt.Sprintf("%s/%d", stage, status), func(t *testing.T) {
+				responses := []*http.Response{}
+				if stage == "repository" {
+					responses = append(responses, mocks.GitHubResponse(http.StatusCreated, `{"token":"restricted-token","expires_at":"2099-01-01T00:00:00Z"}`))
+				}
+				responses = append(responses, mocks.GitHubResponse(status, `{"message":"response"}`))
+				httpCtx := &contexts.HTTPContext{Responses: responses}
+				err := (&GitHubWebhookHandler{}).Cleanup(core.WebhookHandlerContext{
+					HTTP: httpCtx, Integration: &contexts.IntegrationContext{},
+					Webhook: &contexts.WebhookContext{Configuration: syncWebhookConfiguration(), Metadata: Webhook{ID: 456}},
+				})
+				if status == http.StatusNotFound {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+				}
+				expectedRequests := 1
+				if stage == "repository" {
+					expectedRequests = 2
+				}
+				require.Len(t, httpCtx.Requests, expectedRequests)
+				assert.Equal(t, "/app/installations/42/access_tokens", httpCtx.Requests[0].URL.Path)
+				if stage == "repository" {
+					assert.Equal(t, "/repositories/99", httpCtx.Requests[1].URL.Path)
+				}
+			})
+		}
+	}
+}
+
 func syncWebhookConfiguration() map[string]any {
 	return map[string]any{"type": models.WebhookTypeFactoryConfigurationSync, "installationID": int64(42), "repositoryID": int64(99), "repository": "acme/config"}
 }
