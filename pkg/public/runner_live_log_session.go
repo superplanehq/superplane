@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 )
 
@@ -46,6 +48,9 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
 		return
 	}
+	if !authorizeRunnerLogCanvas(w, r, user, canvasID) {
+		return
+	}
 
 	access, err := runneraction.ResolveLiveLogAccess(database.DB(r.Context()), user.OrganizationID, canvasID, executionID)
 	if err != nil {
@@ -65,6 +70,35 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		StreamURL: "/api/v1/canvases/" + canvasID.String() +
 			"/node-executions/" + executionID.String() + "/runner-logs",
 	})
+}
+
+func authorizeRunnerLogCanvas(w http.ResponseWriter, r *http.Request, user *models.User, canvasID uuid.UUID) bool {
+	var credentialScopes [][]string
+	if claims, ok := middleware.GetScopedTokenClaimsFromContext(r.Context()); ok {
+		credentialScopes = append(credentialScopes, claims.Scopes)
+	}
+	if user.HasAPIKeyCanvasScope() {
+		credentialScopes = append(credentialScopes, apiKeyCanvasScopes(user.APIKeyCanvasIDs))
+	}
+	rule := authorization.AuthorizationRule{
+		Resource: "canvases", Action: "read",
+		ResourcePathParams: []string{authorization.CanvasIDPathParam},
+	}
+	params := map[string]string{authorization.CanvasIDPathParam: canvasID.String()}
+	// Each authenticated restriction must allow the canvas, even when both apply.
+	for _, scopes := range credentialScopes {
+		encoded, err := json.Marshal(scopes)
+		if err != nil {
+			middleware.SetServerError(r.Context(), err, nil)
+			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+			return false
+		}
+		if !authorization.HasRequiredScopedTokenPermissionForScopes(string(encoded), params, rule) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return false
+		}
+	}
+	return true
 }
 
 func writeRunnerLiveLogSessionError(w http.ResponseWriter, r *http.Request, err error) {
