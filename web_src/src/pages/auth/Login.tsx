@@ -365,10 +365,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, []);
 
   useEffect(() => {
-    if (!accountLoading && account && !authError) {
+    if (!accountLoading && account && !isSignedInSsoError) {
       window.location.href = safeRedirect || "/";
     }
-  }, [account, accountLoading, authError, safeRedirect]);
+  }, [account, accountLoading, isSignedInSsoError, safeRedirect]);
 
   useEffect(() => {
     setIsSignupMode(mode === "signup");
@@ -497,7 +497,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const visibleFormError = formError ?? authErrorMessage;
   const showTermsDisclosure =
     !configLoading && !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
-  const showAuthMethods = !configLoading && !isSignupDisabledReturn;
+  const showAuthMethods = !configLoading && !isSignupDisabledReturn && !isSignedInSsoError;
   const logoutHref = redirectQuery ? `/logout${redirectQuery}` : "/logout";
 
   const normalizedLoginEmail = (email: string) => email.trim().toLowerCase();
@@ -884,7 +884,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         </div>
       )}
 
-      {account && authError && (
+      {isSignedInSsoError && (
         <div className="mb-4 space-y-3">
           <p className="text-sm text-gray-600 dark:text-gray-400">Sign out to use a different account.</p>
           <Button variant="outline" className="w-full" asChild>

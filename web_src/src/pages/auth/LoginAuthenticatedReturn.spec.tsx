@@ -62,8 +62,24 @@ describe("Login authenticated return", () => {
       expect(window.location.pathname + window.location.search).toBe(path);
       expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
       expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+      expect(screen.queryByPlaceholderText("you@example.com")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Sign up" })).not.toBeInTheDocument();
     });
   }
+
+  it("redirects a signed-in member for a non-SSO error", async () => {
+    window.location.href = "/login?auth_error=account_blocked";
+    render(
+      <MemoryRouter initialEntries={["/login?auth_error=account_blocked"]}>
+        <Login />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(window.location.pathname + window.location.search).toBe("/");
+    });
+  });
 
   it("shows SSO errors to signed-out users without a sign-out action", async () => {
     accountState.account = null;
@@ -74,6 +90,8 @@ describe("Login authenticated return", () => {
     );
 
     expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES.sso_failed)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("you@example.com")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue with email" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Try again" })).not.toBeInTheDocument();
   });
