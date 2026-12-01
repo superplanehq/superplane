@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { Login } from "./Login";
+import { SSO_AUTH_ERROR_MESSAGES } from "./sso/messages";
 
 const accountState = vi.hoisted(() => ({ account: null as { id: string } | null, loading: false }));
 
@@ -47,6 +48,36 @@ describe("Login authenticated return", () => {
     window.location.href = previousURL;
   });
 
+  for (const code of ["sso_failed", "sso_access_denied"]) {
+    it(`keeps a signed-in member on the ${code} page with a sign-out action`, async () => {
+      const path = `/login?auth_error=${code}${code === "sso_access_denied" ? "&redirect=%2Facme%2Fworkspaces" : ""}`;
+      window.location.href = path;
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <Login />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES[code])).toBeInTheDocument();
+      expect(window.location.pathname + window.location.search).toBe(path);
+      expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
+      expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+    });
+  }
+
+  it("shows SSO errors to signed-out users without a sign-out action", async () => {
+    accountState.account = null;
+    render(
+      <MemoryRouter initialEntries={["/login?auth_error=sso_failed"]}>
+        <Login />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES.sso_failed)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
   it("returns to the requested workspace path", async () => {
     render(
       <MemoryRouter initialEntries={["/login?redirect=%2Facme%2Fworkspaces%3Ftab%3Darchived"]}>
@@ -57,18 +88,5 @@ describe("Login authenticated return", () => {
     await waitFor(() => {
       expect(window.location.pathname + window.location.search).toBe("/acme/workspaces?tab=archived");
     });
-  });
-
-  it("stays on the login page when SSO failed for a signed-in account", async () => {
-    render(
-      <MemoryRouter initialEntries={["/login?auth_error=sso_failed"]}>
-        <Login />
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByText("Single Sign-On failed. Try again.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
-    expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
-    expect(window.location.href).toBe(previousURL);
   });
 });

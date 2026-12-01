@@ -334,6 +334,8 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const magicLinkToken = searchParams.get("magic_link_token");
   const redirectTarget = safeRedirect || "";
   const authError = searchParams.get("auth_error");
+  const ssoErrorMessage = ssoAuthErrorMessage(authError);
+  const isSignedInSsoError = Boolean(account && ssoErrorMessage);
 
   const handleRedirectAfterAuth = useCallback(
     async (response: Response, authRedirectURL?: string) => {
@@ -873,16 +875,20 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         </div>
       )}
 
-      {showAuthMethods && visibleFormError && (
-        <div className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300">
+      {(showAuthMethods || isSignedInSsoError) && visibleFormError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
+        >
           {visibleFormError}
         </div>
       )}
 
-      {showAuthMethods && account && authError && (
-        <div className="mb-4 flex flex-col gap-2">
+      {account && authError && (
+        <div className="mb-4 space-y-3">
+          <p className="text-sm text-gray-600 dark:text-gray-400">Sign out to use a different account.</p>
           <Button variant="outline" className="w-full" asChild>
-            <a href={logoutHref}>Sign out</a>
+            <a href="/logout">Sign out</a>
           </Button>
           <Button className="w-full" asChild>
             <a href="/">Try again</a>
