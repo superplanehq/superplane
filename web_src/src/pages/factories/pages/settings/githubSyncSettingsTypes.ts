@@ -28,6 +28,5 @@ export type GitHubSyncSettingsProps = {
   onConfigure: (selection: GitHubSyncSelection) => Promise<unknown>;
   onSync: () => Promise<unknown>;
   onDisable: () => Promise<unknown>;
-  repositoriesHref: string;
   connectionsHref: string;
 };

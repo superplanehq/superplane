@@ -1,6 +1,5 @@
 import { GitBranch } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Link } from "@/components/Link/link";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -17,7 +16,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { useState } from "react";
 import { factoryConfigurationFailure } from "../../lib/factoryConfigurationSource";
 
-import { factoryAgentPath, factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
+import { factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
@@ -71,7 +70,6 @@ function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configuration
       }
       onSync={() => sync.mutateAsync()}
       onDisable={() => disable.mutateAsync()}
-      repositoriesHref={`${factoryAgentPath(organizationId, factoryRouteSegment(factory))}#agent-cross-repo`}
       connectionsHref={factorySettingsSectionPath(
         organizationId,
         factoryRouteSegment(factory),
@@ -168,7 +166,6 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
               onEditSource={() => setEditing(true)}
             />
           )}
-          <GitHubSyncConfigurationHelp repositoriesHref={props.repositoriesHref} onNavigate={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
     </>
@@ -326,9 +323,6 @@ function GitHubSyncStatusCard({
         {enabled ? (
           <GitHubSyncRecoveryControls settings={settings} runAction={runAction} onEditSource={onEditSource} />
         ) : null}
-        {enabled ? (
-          <p className="text-muted-foreground">Disabling sync keeps the current workspace configuration.</p>
-        ) : null}
       </div>
     </div>
   );
@@ -372,57 +366,5 @@ function GitHubSyncRecoveryControls({
         Disable sync
       </LoadingButton>
     </div>
-  );
-}
-
-function GitHubSyncConfigurationHelp(props: { repositoriesHref: string; onNavigate: () => void }) {
-  return (
-    <details className="text-[12px]">
-      <summary className="cursor-pointer text-muted-foreground">How GitHub sync works</summary>
-      <div className="mt-3 space-y-3 leading-5 text-muted-foreground">
-        <p>
-          Enabling sync immediately applies the selected file. Each successful sync applies the workspace name, stages,
-          automations, and settings declared in YAML.
-        </p>
-        <p>
-          You can edit the workspace while sync is enabled. A later successful sync can overwrite manual changes covered
-          by YAML.
-        </p>
-        <p>
-          YAML does not change workspace repositories.{" "}
-          <Link href={props.repositoriesHref} className="underline" onClick={props.onNavigate}>
-            Manage repository settings
-          </Link>
-          .
-        </p>
-        <p>
-          After a repository change, refresh the informational repositories section from a new export, or omit that
-          section.
-        </p>
-        <details>
-          <summary className="cursor-pointer text-foreground">YAML format and shared files</summary>
-          <p className="mt-2">
-            Start with a CLI workspace export. Keep stage and automation IDs stable when you rename them.
-          </p>
-          <p>
-            Automation paths resolve relative to the workspace file. Multiple workspaces can reference the same
-            automation file.
-          </p>
-          <pre className="mt-3 overflow-x-auto rounded-md bg-muted p-3 text-foreground">{`apiVersion: v2
-kind: Factory
-name: Delivery
-stages:
-  - id: review
-    name: Review
-    automations:
-      - id: review-task
-        name: Review task
-        uses: ./automations/review.yml`}</pre>
-          <p className="mt-2">
-            This excerpt shows the format. Use the complete export to preserve all required stages and automations.
-          </p>
-        </details>
-      </div>
-    </details>
   );
 }

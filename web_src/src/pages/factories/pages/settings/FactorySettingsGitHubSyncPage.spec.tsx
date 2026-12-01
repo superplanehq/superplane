@@ -52,7 +52,6 @@ function props() {
     onConfigure: vi.fn(async () => {}),
     onSync: vi.fn(async () => {}),
     onDisable: vi.fn(async () => {}),
-    repositoriesHref: "/repositories",
     connectionsHref: "/connections",
   };
 }
@@ -199,14 +198,6 @@ describe("GitHub sync settings", () => {
       "href",
       "https://github.com/acme/config/blob/release%2Fconfig/.superplane/team.yaml",
     );
-  });
-
-  it("closes sync settings when opening repository settings on the Agent page", () => {
-    renderSettings();
-    openSyncSettings();
-    fireEvent.click(screen.getByText("How GitHub sync works", { selector: "summary" }));
-    fireEvent.click(screen.getByRole("link", { name: "Manage repository settings" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("disables source and recovery mutations without workspace edit permission", () => {

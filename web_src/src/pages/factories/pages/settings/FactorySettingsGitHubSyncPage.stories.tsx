@@ -54,7 +54,6 @@ const meta = {
     onConfigure: fn(async () => {}),
     onSync: fn(async () => {}),
     onDisable: fn(async () => {}),
-    repositoriesHref: "/repositories",
     connectionsHref: "/connections",
   },
   render: function Interactive(args) {
