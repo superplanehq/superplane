@@ -1,4 +1,4 @@
-import { GitBranch } from "lucide-react";
+import { ChevronDown, GitBranch } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
@@ -13,11 +13,13 @@ import {
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_AS_CODE } from "@/lib/experimentalFeatures";
 import { getApiErrorMessage } from "@/lib/errors";
-import { useState } from "react";
+import { cn } from "@/lib/utils";
+import { useState, type ReactNode } from "react";
 import { factoryConfigurationFailure } from "../../lib/factoryConfigurationSource";
 
 import { factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
+import { IntegrationChoiceIcon } from "../onboarding/onboardingSteps";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { GitHubSyncSourceForm } from "./GitHubSyncSourceForm";
@@ -102,7 +104,6 @@ function canEditSync(props: GitHubSyncSettingsProps): boolean {
 
 export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [actionError, setActionError] = useState("");
   const enabled = Boolean(props.source?.enabled);
   const runAction: RunSyncAction = async (action) => {
@@ -113,59 +114,39 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
       setActionError(getApiErrorMessage(error, "Could not update GitHub sync. Try again."));
     }
   };
-  const showForm = !enabled || editing;
   return (
     <>
       <GitHubSyncOverview
         settings={props}
         onOpen={() => {
-          setEditing(false);
           setActionError("");
           setOpen(true);
         }}
-      />
+      >
+        <GitHubSyncStatusCard settings={props} actionError={actionError} runAction={runAction} />
+      </GitHubSyncOverview>
       <Dialog
         open={open}
         onOpenChange={(nextOpen) => {
           if (!props.saving) setOpen(nextOpen);
         }}
       >
-        <DialogContent className="max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-h-[85vh] w-[calc(100%-2rem)] overflow-y-auto p-8 sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{showForm ? (enabled ? "Edit sync source" : "Sync with GitHub") : "GitHub sync"}</DialogTitle>
-            <DialogDescription>
-              {showForm
-                ? "Choose the repository, branch, and YAML file to sync."
-                : "Manage the source and check the latest sync."}
-            </DialogDescription>
+            <DialogTitle>{enabled ? "Edit sync source" : "Sync with GitHub"}</DialogTitle>
+            <DialogDescription>Choose the repository, branch, and YAML file to sync.</DialogDescription>
           </DialogHeader>
-          {showForm ? (
-            <GitHubSyncSourceEditor
-              settings={props}
-              actionError={actionError}
-              onCancel={() => (enabled ? setEditing(false) : setOpen(false))}
-              onSave={(selection) =>
-                runAction(async () => {
-                  await props.onConfigure(selection);
-                  setEditing(false);
-                  setOpen(false);
-                })
-              }
-            />
-          ) : (
-            <GitHubSyncStatusCard
-              settings={{
-                ...props,
-                onDisable: async () => {
-                  await props.onDisable();
-                  setOpen(false);
-                },
-              }}
-              actionError={actionError}
-              runAction={runAction}
-              onEditSource={() => setEditing(true)}
-            />
-          )}
+          <GitHubSyncSourceEditor
+            settings={props}
+            actionError={actionError}
+            onCancel={() => setOpen(false)}
+            onSave={(selection) =>
+              runAction(async () => {
+                await props.onConfigure(selection);
+                setOpen(false);
+              })
+            }
+          />
         </DialogContent>
       </Dialog>
     </>
@@ -176,7 +157,15 @@ function canConfigureSync(settings: GitHubSyncSettingsProps) {
   return settings.canUpdate && settings.configurationAvailable !== false;
 }
 
-function GitHubSyncOverview({ settings: props, onOpen }: { settings: GitHubSyncSettingsProps; onOpen: () => void }) {
+function GitHubSyncOverview({
+  settings: props,
+  onOpen,
+  children,
+}: {
+  settings: GitHubSyncSettingsProps;
+  onOpen: () => void;
+  children: ReactNode;
+}) {
   const enabled = Boolean(props.source?.enabled);
   const repository = props.source?.source?.repository;
   return (
@@ -190,19 +179,14 @@ function GitHubSyncOverview({ settings: props, onOpen }: { settings: GitHubSyncS
       className="shadow-sm"
       data-testid="agent-github-sync"
       action={
-        <PermissionTooltip allowed={enabled || props.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
-          <Button
-            type="button"
-            size="sm"
-            disabled={props.loading || (!enabled && !canConfigureSync(props))}
-            onClick={onOpen}
-          >
-            {enabled ? "Manage sync" : "Configure sync"}
+        <PermissionTooltip allowed={props.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
+          <Button type="button" size="sm" disabled={!canEditSync(props) || !canConfigureSync(props)} onClick={onOpen}>
+            {enabled ? "Edit source" : "Configure sync"}
           </Button>
         </PermissionTooltip>
       }
     >
-      {repository ? <GitHubSyncSummary source={props.source} /> : null}
+      {repository ? <GitHubSyncSummary source={props.source}>{children}</GitHubSyncSummary> : null}
       {!enabled && !props.loading && !repository ? (
         <p role="status" className="text-[12px] text-muted-foreground">
           Sync is disabled.
@@ -255,7 +239,9 @@ function GitHubSyncSourceEditor({
   );
 }
 
-function GitHubSyncSummary({ source }: Pick<GitHubSyncSettingsProps, "source">) {
+function GitHubSyncSummary({ source, children }: Pick<GitHubSyncSettingsProps, "source"> & { children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const syncSource = source?.source;
   const failed = Boolean(factoryConfigurationFailure(source));
   const labels: Record<string, string> = {
     disabled: "Disabled",
@@ -264,15 +250,38 @@ function GitHubSyncSummary({ source }: Pick<GitHubSyncSettingsProps, "source">) 
     successful: "Last sync succeeded",
     failed: "Sync failed",
   };
+  const status = source?.enabled ? (source.status ?? "pending") : "disabled";
+  const panelId = "github-sync-details";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[12px]">
-      <p className="min-w-0 break-all text-muted-foreground">
-        {source?.source?.repository} · {source?.source?.branch}
-      </p>
-      <p role="status" className={failed ? "text-destructive" : "text-muted-foreground"}>
-        {labels[source?.status ?? "pending"] ?? "Pending"}
-        {failed && source?.status !== "failed" ? " · Previous sync failed" : null}
-      </p>
+    <div className="overflow-hidden rounded-lg border border-border">
+      <Button
+        type="button"
+        variant="ghost"
+        className="h-auto w-full min-w-0 justify-start gap-3 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40"
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        aria-label={`Manage sync for ${syncSource?.repository}`}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <IntegrationChoiceIcon name="github" />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{syncSource?.repository}</span>
+        <span className="max-w-[50%] shrink-0 truncate text-[12px] text-muted-foreground">
+          {syncSource?.branch} ·{" "}
+          <span role="status" className={failed ? "text-destructive" : undefined}>
+            {labels[status] ?? "Pending"}
+            {failed && status !== "failed" ? " · Previous sync failed" : null}
+          </span>
+        </span>
+        <ChevronDown
+          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")}
+          aria-hidden
+        />
+      </Button>
+      {expanded ? (
+        <div id={panelId} className="border-t border-border bg-muted/30 px-3 py-3">
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -292,12 +301,10 @@ function GitHubSyncStatusCard({
   settings,
   actionError,
   runAction,
-  onEditSource,
 }: {
   settings: GitHubSyncSettingsProps;
   actionError: string;
   runAction: RunSyncAction;
-  onEditSource: () => void;
 }) {
   const enabled = Boolean(settings.source?.enabled);
   return (
@@ -308,7 +315,6 @@ function GitHubSyncStatusCard({
         ) : (
           <GitHubSyncStatus source={settings.source} />
         )}
-        {settings.statusError ? <SyncStatusError settings={settings} /> : null}
         {settings.configurationAvailable === false ? (
           <p className="text-muted-foreground">Enable Factory-as-Code in organization settings to change the source.</p>
         ) : null}
@@ -320,9 +326,7 @@ function GitHubSyncStatusCard({
             {actionError}
           </p>
         ) : null}
-        {enabled ? (
-          <GitHubSyncRecoveryControls settings={settings} runAction={runAction} onEditSource={onEditSource} />
-        ) : null}
+        {enabled ? <GitHubSyncRecoveryControls settings={settings} runAction={runAction} /> : null}
       </div>
     </div>
   );
@@ -331,31 +335,22 @@ function GitHubSyncStatusCard({
 function GitHubSyncRecoveryControls({
   settings,
   runAction,
-  onEditSource,
 }: {
   settings: GitHubSyncSettingsProps;
   runAction: RunSyncAction;
-  onEditSource: () => void;
 }) {
   const canEdit = canEditSync(settings);
+  const syncInProgress = settings.source?.status === "pending" || settings.source?.status === "syncing";
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
       <LoadingButton
         size="sm"
         loading={settings.syncing}
-        disabled={!canEdit}
+        disabled={!canEdit || syncInProgress}
         onClick={() => void runAction(settings.onSync)}
       >
         Sync now
       </LoadingButton>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={!canEdit || settings.configurationAvailable === false}
-        onClick={onEditSource}
-      >
-        Edit source
-      </Button>
       <LoadingButton
         size="sm"
         variant="outline"

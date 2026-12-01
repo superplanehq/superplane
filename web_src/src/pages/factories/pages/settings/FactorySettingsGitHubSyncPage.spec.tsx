@@ -67,11 +67,33 @@ function renderSettings(input: GitHubSyncSettingsProps = props()) {
 }
 
 function openSyncSettings(enabled = true) {
-  fireEvent.click(screen.getByRole("button", { name: enabled ? "Manage sync" : "Configure sync" }));
+  fireEvent.click(screen.getByRole("button", { name: enabled ? "Manage sync for acme/config" : "Configure sync" }));
   if (enabled) fireEvent.click(screen.getByText("Sync details", { selector: "summary" }));
 }
 
 describe("GitHub sync settings", () => {
+  it("expands sync details inline and opens source editing separately", () => {
+    renderSettings();
+    const row = screen.getByRole("button", { name: "Manage sync for acme/config" });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(row);
+    expect(screen.queryByRole("button", { name: "Sync now" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("combobox", { name: "Branch" })).toBeVisible();
+    expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Change repository" }));
+    expect(within(dialog).getByRole("option", { name: "acme/another" })).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("option", { name: "acme/another" }));
+    expect(within(dialog).getByRole("combobox", { name: "Branch" })).toBeVisible();
+    expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
   it("keeps recovery available when GitHub is unavailable and retains the last success until disable completes", async () => {
     const input = { ...props(), repositories: [], repositoriesUnavailable: true };
     let finishDisable = () => {};
@@ -125,7 +147,10 @@ describe("GitHub sync settings", () => {
       const input = { ...props(), source: enabled ? source : undefined };
       renderSettings(input);
       openSyncSettings(enabled);
-      if (enabled) fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+      if (enabled) {
+        fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+        fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
+      }
       fireEvent.click(screen.getByRole("option", { name: "acme/another" }));
       fireEvent.click(screen.getByRole("combobox", { name: "Branch" }));
       fireEvent.click(await screen.findByRole("option", { name: "release" }));
@@ -192,7 +217,7 @@ describe("GitHub sync settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
     fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "other.yaml" } });
     fireEvent.click(screen.getByText("Current sync status", { selector: "summary" }));
-    fireEvent.click(screen.getByText("Sync details", { selector: "summary" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Sync details", { selector: "summary" }));
     expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: ".superplane/team.yaml" })).toHaveAttribute(
       "href",
@@ -252,7 +277,7 @@ describe("GitHub sync settings", () => {
   });
 
   for (const status of ["pending", "syncing"]) {
-    it(`keeps unresolved diagnostics visible after reloading a ${status} retry`, () => {
+    it(`keeps diagnostics and blocks another sync during a ${status} retry`, () => {
       renderSettings({
         ...props(),
         source: {
@@ -273,6 +298,7 @@ describe("GitHub sync settings", () => {
       expect(within(diagnostics).getByRole("link").getAttribute("href")).toBe(
         "https://github.com/acme/config/blob/22222222abcdef/shared/review%20task.yaml#L12",
       );
+      expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
     });
   }

@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { useEffect, useState } from "react";
 
-import { RepositoryPicker } from "../onboarding/onboardingSteps";
+import { IntegrationChoiceIcon, RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 import { BranchPicker } from "./BranchPicker";
 
@@ -83,10 +83,13 @@ function sourceDraftIsValid(model: ReturnType<typeof useGitHubSyncSourceDraft>, 
 export function GitHubSyncSourceForm(props: SourceFormProps) {
   const model = useGitHubSyncSourceDraft(props);
   const { draft, setDraft, selected } = model;
-  const canSave = sourceDraftIsValid(model, props.disabled);
+  const [pickingRepository, setPickingRepository] = useState(false);
+  const showRepositoryPicker = pickingRepository || !draft.repository;
+  const canSave = !showRepositoryPicker && sourceDraftIsValid(model, props.disabled);
+  const repositoryNames = props.repositories.flatMap((candidate) => (candidate.fullName ? [candidate.fullName] : []));
 
   return (
-    <div data-testid="factory-settings-github-sync-source">
+    <div className="min-w-0" data-testid="factory-settings-github-sync-source">
       <form
         className="space-y-5"
         onSubmit={(event) => {
@@ -99,31 +102,71 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
           });
         }}
       >
-        <p className="text-[12px] text-muted-foreground">Choose a GitHub repository with write access.</p>
         {model.hasNewerSource ? (
           <p role="alert" className="text-[12px] text-destructive">
             This source changed. Your draft is kept. Copy your changes, then reopen source editing before saving.
           </p>
         ) : null}
-        <GitHubRepositoryAvailability {...props} />
-        <GitHubSyncRepositoryFields settings={props} model={model} />
-        <GitHubSyncManifestPathField
-          value={draft.manifestPath}
-          disabled={props.disabled}
-          onChange={(manifestPath) => setDraft((current) => ({ ...current, manifestPath }))}
-        />
-        <p className="text-[12px] text-muted-foreground">
-          Enabling sync applies this file immediately. You can still edit the workspace. A later successful sync can
-          overwrite manual changes covered by YAML. Failed syncs preserve the current configuration.
-        </p>
-        <div className="flex gap-2">
-          <LoadingButton type="submit" loading={props.saving} disabled={!canSave}>
-            {props.source?.enabled ? "Save source" : "Enable sync"}
-          </LoadingButton>
+        {showRepositoryPicker ? (
+          <div className="flex flex-col gap-6">
+            <p className="text-[12px] text-muted-foreground">Choose a GitHub repository with write access.</p>
+            <RepositoryPicker
+              host="github"
+              repos={repositoryNames}
+              selectedRepo={selected?.fullName ?? draft.repository}
+              listClassName="max-h-96 min-h-72"
+              disabled={props.disabled}
+              onSelect={(repository) => {
+                model.selectRepository(repository);
+                setPickingRepository(false);
+              }}
+            />
+            <GitHubRepositoryAvailability {...props} />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <IntegrationChoiceIcon name="github" />
+                <p className="min-w-0 truncate text-[13px] font-medium">{draft.repository}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={props.disabled}
+                onClick={() => setPickingRepository(true)}
+              >
+                Change repository
+              </Button>
+            </div>
+            <GitHubSyncBranchField settings={props} model={model} />
+            <GitHubSyncManifestPathField
+              value={draft.manifestPath}
+              disabled={props.disabled}
+              onChange={(manifestPath) => setDraft((current) => ({ ...current, manifestPath }))}
+            />
+            <p className="text-[12px] text-muted-foreground">
+              Enabling sync applies this file immediately. You can still edit the workspace. A later successful sync can
+              overwrite manual changes covered by YAML. Failed syncs preserve the current configuration.
+            </p>
+          </>
+        )}
+        <div className="flex justify-end gap-2">
+          {showRepositoryPicker && draft.repository ? (
+            <Button type="button" variant="outline" disabled={props.saving} onClick={() => setPickingRepository(false)}>
+              Back
+            </Button>
+          ) : null}
           {props.onCancel ? (
             <Button type="button" variant="outline" disabled={props.saving} onClick={props.onCancel}>
               Cancel
             </Button>
+          ) : null}
+          {!showRepositoryPicker ? (
+            <LoadingButton type="submit" loading={props.saving} disabled={!canSave}>
+              {props.source?.enabled ? "Save source" : "Enable sync"}
+            </LoadingButton>
           ) : null}
         </div>
       </form>
@@ -131,7 +174,7 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
   );
 }
 
-function GitHubSyncRepositoryFields({
+function GitHubSyncBranchField({
   settings,
   model,
 }: {
@@ -139,9 +182,6 @@ function GitHubSyncRepositoryFields({
   model: ReturnType<typeof useGitHubSyncSourceDraft>;
 }) {
   const { draft, setDraft, selected } = model;
-  const repositoryNames = settings.repositories.flatMap((candidate) =>
-    candidate.fullName ? [candidate.fullName] : [],
-  );
   const branches = useQuery({
     queryKey: ["factory-configuration-branches", settings.organizationId, settings.factoryId, selected?.repositoryId],
     queryFn: async () => {
@@ -158,32 +198,23 @@ function GitHubSyncRepositoryFields({
     retry: false,
   });
   return (
-    <>
-      <RepositoryPicker
-        host="github"
-        repos={repositoryNames}
-        selectedRepo={selected?.fullName ?? draft.repository}
-        disabled={settings.disabled}
-        onSelect={model.selectRepository}
+    <div className="min-w-0 space-y-2">
+      <Label htmlFor="github-sync-branch">Branch</Label>
+      <BranchPicker
+        id="github-sync-branch"
+        branch={draft.branch}
+        choices={repositoryBranchChoices(branches.data ?? [], draft.branch)}
+        loading={branches.isLoading}
+        disabled={settings.disabled || !selected}
+        allowCustomBranch
+        onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
       />
-      <div className="min-w-0 space-y-2">
-        <Label htmlFor="github-sync-branch">Branch</Label>
-        <BranchPicker
-          id="github-sync-branch"
-          branch={draft.branch}
-          choices={repositoryBranchChoices(branches.data ?? [], draft.branch)}
-          loading={branches.isLoading}
-          disabled={settings.disabled || !selected}
-          allowCustomBranch
-          onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
-        />
-        {branches.isError ? (
-          <p role="alert" className="text-[12px] text-destructive">
-            {getApiErrorMessage(branches.error, "Could not load branches. Enter a branch name or try again.")}
-          </p>
-        ) : null}
-      </div>
-    </>
+      {branches.isError ? (
+        <p role="alert" className="text-[12px] text-destructive">
+          {getApiErrorMessage(branches.error, "Could not load branches. Enter a branch name or try again.")}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
