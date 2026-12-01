@@ -24,8 +24,6 @@ export const FEATURE_MODEL_STATUS = "model_status";
 /** Organization experimental feature: custom model provider on the BYOK settings page. Requires organization BYOK. */
 export const FEATURE_ORGANIZATION_BYOK_CUSTOM_PROVIDER = "organization_byok_custom_provider";
 
-export const FEATURE_FACTORY_AS_CODE = "factory-as-code";
-
 /** Organization experimental feature: Pull request status and Mergeable badge on task cards. */
 export const FEATURE_FACTORY_PULL_REQUEST_MERGE = "factory_pull_request_merge";
 

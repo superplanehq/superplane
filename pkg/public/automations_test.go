@@ -22,7 +22,7 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAutomationAPIUsesFactoryPermissionsAndFactoryAsCode(t *testing.T) {
+func TestAutomationAPIUsesFactoryPermissionsWithoutEnrollment(t *testing.T) {
 	resources := support.Setup(t)
 	server, token := automationAPITestServer(t, resources)
 	orgID := resources.Organization.ID
@@ -38,10 +38,14 @@ func TestAutomationAPIUsesFactoryPermissionsAndFactoryAsCode(t *testing.T) {
 	}
 	require.Equal(t, http.StatusUnauthorized, execRequest(server, requestParams{method: http.MethodGet, path: endpoint}).Code)
 
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureFactories))
+	require.Equal(t, http.StatusForbidden, list(factory.ID))
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
-	require.Equal(t, http.StatusNotFound, list(factory.ID))
+
+	require.Equal(t, http.StatusOK, list(factory.ID))
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactoryAsCode))
 	require.Equal(t, http.StatusOK, list(factory.ID))
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureFactoryAsCode))
 	require.Equal(t, http.StatusNotFound, list(uuid.New()))
 
 	input, err := json.Marshal(automationWriteRequest{
@@ -94,12 +98,7 @@ func TestAutomationAPIPublishesInTheSelectedStage(t *testing.T) {
 
 	db := database.DB(t.Context())
 	orgID := resources.Organization.ID
-	for _, feature := range []string{
-		features.FeatureFactories,
-		features.FeatureFactoryAsCode,
-	} {
-		require.NoError(t, models.EnableExperimentalFeature(orgID, feature))
-	}
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
 	support.AssignOpenSystemTrial(t, orgID)
 	provider, model := models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"
 	const pinnedModel = "anthropic/claude-opus-5-5::revision"

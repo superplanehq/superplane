@@ -101,7 +101,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 	var response *pb.ApplyFactoryConfigurationResponse
 	var notifications []func()
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := requireFactoryAsCode(tx, orgID); err != nil {
+		if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 			return err
 		}
 		target, err := lockFactoryConfigurationTarget(tx, orgID, req.GetFactoryId(), req.GetLineId())

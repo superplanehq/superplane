@@ -96,7 +96,7 @@ describe("FactorySettingsWebhooksPage", () => {
         spec: { enabledExperimentalFeatures: [] },
       });
       client.setQueryData(experimentalFeaturesKeys.registry(), {
-        features: [{ id: "factory-as-code", released: false }],
+        features: [],
       });
       const view = renderPage(client);
       if (canRead) {

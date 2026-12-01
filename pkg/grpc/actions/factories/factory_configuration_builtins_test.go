@@ -54,7 +54,6 @@ func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 			support.CompleteFactoryOnboarding(t, factory)
 			funding := models.UsageFundingSourceBYOK
 			component := "runnerOpenRouter"
