@@ -1,5 +1,6 @@
 import { factoriesListFactoryConfigurationSourceBranches } from "@/api-client";
 import { useQuery } from "@tanstack/react-query";
+import { ExternalLink } from "lucide-react";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { repositoryBranchChoices } from "@/lib/repositoryBranchChoices";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -9,8 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useState } from "react";
 
+import { factoryConfigurationSourceFileUrl } from "../../lib/factoryConfigurationSource";
 import { RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 import { BranchPicker } from "./BranchPicker";
@@ -138,15 +141,12 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
         <GitHubSyncManifestPathField
           value={draft.manifestPath}
           disabled={props.disabled}
+          savedFileUrl={factoryConfigurationSourceFileUrl(props.source?.source)}
           onChange={(manifestPath) => setDraft((current) => ({ ...current, manifestPath }))}
         />
         {repositoriesNeedAttention && !pickingRepository ? (
           <GitHubRepositoryAvailability {...props} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
         ) : null}
-        <p className="text-[12px] text-muted-foreground">
-          Enabling sync applies this file immediately. You can still edit the workspace. A later successful sync can
-          overwrite manual changes covered by YAML. Failed syncs preserve the current configuration.
-        </p>
         <div className="flex justify-end gap-2">
           {props.onCancel ? (
             <Button type="button" variant="outline" disabled={props.saving} onClick={props.onCancel}>
@@ -319,17 +319,42 @@ function GitHubRepositoryAvailability(
   );
 }
 
-function GitHubSyncManifestPathField(props: { value: string; disabled: boolean; onChange: (path: string) => void }) {
+function GitHubSyncManifestPathField(props: {
+  value: string;
+  disabled: boolean;
+  savedFileUrl?: string;
+  onChange: (path: string) => void;
+}) {
   return (
     <div className="space-y-2">
       <Label htmlFor="github-sync-path">Factory YAML path</Label>
-      <Input
-        id="github-sync-path"
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        disabled={props.disabled}
-        required
-      />
+      <div className="relative">
+        <Input
+          id="github-sync-path"
+          value={props.value}
+          onChange={(event) => props.onChange(event.target.value)}
+          disabled={props.disabled}
+          className={props.savedFileUrl ? "pr-9" : undefined}
+          required
+        />
+        {props.savedFileUrl ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                asChild
+                variant="ghost"
+                size="icon-xs"
+                className="absolute top-1/2 right-0.5 -translate-y-1/2 rounded-md text-muted-foreground"
+              >
+                <a href={props.savedFileUrl} target="_blank" rel="noreferrer" aria-label="View YAML file in a new tab">
+                  <ExternalLink className="size-4" aria-hidden />
+                </a>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>View YAML file</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>
       <p className="text-[12px] text-muted-foreground">
         Path from the repository root, for example .superplane/main.yml.
       </p>

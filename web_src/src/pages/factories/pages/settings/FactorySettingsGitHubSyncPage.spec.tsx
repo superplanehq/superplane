@@ -84,7 +84,6 @@ function openSource(configured = true) {
 
 function openStatus() {
   fireEvent.click(statusToggle());
-  fireEvent.click(screen.getByText("Sync details", { selector: "summary" }));
 }
 
 describe("GitHub sync settings", () => {
@@ -118,6 +117,7 @@ describe("GitHub sync settings", () => {
     expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
     fireEvent.click(statusToggle());
     expect(screen.getByRole("button", { name: "Sync now" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "11111111" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
     fireEvent.click(row);
     expect(screen.queryByRole("combobox", { name: "Branch" })).not.toBeInTheDocument();
@@ -220,6 +220,7 @@ describe("GitHub sync settings", () => {
     fireEvent.change(screen.getByPlaceholderText("Find a branch"), { target: { value: "release/config" } });
     fireEvent.click(screen.getByRole("option", { name: 'Use "release/config"' }));
     fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "teams/delivery.yaml" } });
+    expect(screen.queryByRole("link", { name: "View YAML file in a new tab" })).not.toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable sync" })));
     expect(input.onConfigure).toHaveBeenCalledWith({
       repositoryId: 77,
@@ -347,7 +348,9 @@ describe("GitHub sync settings", () => {
     expect(row.getAttribute("aria-expanded")).toBe("true");
     await act(async () => failSave());
     expect(screen.getByText("Could not save source.")).toBeVisible();
-    expect(within(screen.getByTestId("factory-settings-github-sync-status")).queryByText("Could not save source.")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("factory-settings-github-sync-status")).queryByText("Could not save source."),
+    ).not.toBeInTheDocument();
     expect(screen.getByLabelText("Factory YAML path")).toHaveValue("updated.yaml");
     expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
 
@@ -375,10 +378,12 @@ describe("GitHub sync settings", () => {
     expect(diagnostics).toHaveTextContent(":12:4");
     fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "other.yaml" } });
     expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View YAML file" })).toHaveAttribute(
+    const savedFile = screen.getByRole("link", { name: "View YAML file in a new tab" });
+    expect(savedFile).toHaveAttribute(
       "href",
       "https://github.com/acme/config/blob/release%2Fconfig/.superplane/team.yaml",
     );
+    expect(savedFile).toHaveAttribute("target", "_blank");
   });
 
   it("disables source and recovery mutations without workspace edit permission", () => {
@@ -389,7 +394,7 @@ describe("GitHub sync settings", () => {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Branch" })).toBeDisabled();
     expect(screen.getByLabelText("Factory YAML path")).toBeDisabled();
-    expect(screen.getByRole("link", { name: "View YAML file" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View YAML file in a new tab" })).toBeInTheDocument();
   });
 
   it("reports an API rejection and permits retry without clearing successful state", async () => {
@@ -398,7 +403,9 @@ describe("GitHub sync settings", () => {
     renderSettings(input);
     openStatus();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sync now" })));
-    expect(within(screen.getByTestId("factory-settings-github-sync-status")).getByText("Repository access was revoked.")).toHaveAttribute("role", "alert");
+    expect(
+      within(screen.getByTestId("factory-settings-github-sync-status")).getByText("Repository access was revoked."),
+    ).toHaveAttribute("role", "alert");
     expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sync now" })));
     expect(input.onSync).toHaveBeenCalledTimes(2);

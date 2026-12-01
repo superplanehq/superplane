@@ -1,4 +1,4 @@
-import { ChevronDown, GitBranch } from "lucide-react";
+import { ChevronDown, GitBranch, RefreshCw } from "lucide-react";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -12,7 +12,7 @@ import {
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_AS_CODE } from "@/lib/experimentalFeatures";
 import { getApiErrorMessage } from "@/lib/errors";
-import { cn } from "@/lib/utils";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { useState, type ReactNode } from "react";
 import { factoryConfigurationFailure } from "../../lib/factoryConfigurationSource";
 
@@ -94,7 +94,14 @@ function repositoryCatalogProps(catalog: ReturnType<typeof useGitHubOnboarding>)
   };
 }
 
-type RunSyncAction = (action: () => Promise<unknown>) => Promise<void>;
+async function runAction(action: () => Promise<unknown>, setError: (message: string) => void) {
+  setError("");
+  try {
+    await action();
+  } catch (error) {
+    setError(getApiErrorMessage(error, "Could not update GitHub sync. Try again."));
+  }
+}
 
 function canEditSync(props: GitHubSyncSettingsProps): boolean {
   const busy = Boolean(props.saving || props.syncing || props.disabling);
@@ -105,62 +112,26 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   const [configuring, setConfiguring] = useState(false);
   // Polling must preserve drafts; reset the editor only after its own successful save.
   const [sourceSaveCount, setSourceSaveCount] = useState(0);
-  const [actionError, setActionError] = useState("");
-  const hasRepository = Boolean(props.source?.source?.repository);
-  const runAction: RunSyncAction = async (action) => {
-    setActionError("");
-    try {
-      await action();
-    } catch (error) {
-      setActionError(getApiErrorMessage(error, "Could not update GitHub sync. Try again."));
-    }
-  };
-  return (
-    <GitHubSyncOverview
+  const [sourceError, setSourceError] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const savedSource = props.source?.source;
+  const repository = savedSource?.repository;
+  const sourceEditor = (
+    <GitHubSyncSourceEditor
+      key={sourceSaveCount}
       settings={props}
-      configuring={configuring}
-      onOpen={() => {
-        setActionError("");
-        setConfiguring(true);
-      }}
-    >
-      <div className="space-y-4">
-        <GitHubSyncSourceEditor
-          key={sourceSaveCount}
-          settings={props}
-          actionError={actionError}
-          onCancel={hasRepository ? undefined : () => setConfiguring(false)}
-          onSave={(selection) =>
-            runAction(async () => {
-              await props.onConfigure(selection);
-              setSourceSaveCount((count) => count + 1);
-              setConfiguring(false);
-            })
-          }
-        />
-        {hasRepository ? <GitHubSyncStatusCard settings={props} runAction={runAction} /> : null}
-      </div>
-    </GitHubSyncOverview>
+      actionError={sourceError}
+      onCancel={repository ? undefined : () => setConfiguring(false)}
+      onSave={(selection) =>
+        runAction(async () => {
+          await props.onConfigure(selection);
+          setSourceSaveCount((count) => count + 1);
+          setConfiguring(false);
+        }, setSourceError)
+      }
+    />
   );
-}
 
-function canConfigureSync(settings: GitHubSyncSettingsProps) {
-  return settings.canUpdate && settings.configurationAvailable !== false;
-}
-
-function GitHubSyncOverview({
-  settings: props,
-  configuring,
-  onOpen,
-  children,
-}: {
-  settings: GitHubSyncSettingsProps;
-  configuring: boolean;
-  onOpen: () => void;
-  children: ReactNode;
-}) {
-  const enabled = Boolean(props.source?.enabled);
-  const repository = props.source?.source?.repository;
   return (
     <FactorySettingsCard
       id="github-sync"
@@ -174,7 +145,15 @@ function GitHubSyncOverview({
       action={
         !repository ? (
           <PermissionTooltip allowed={props.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
-            <Button type="button" size="sm" disabled={!canEditSync(props) || !canConfigureSync(props)} onClick={onOpen}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!canEditSync(props) || props.configurationAvailable === false}
+              onClick={() => {
+                setSourceError("");
+                setConfiguring(true);
+              }}
+            >
               Configure sync
             </Button>
           </PermissionTooltip>
@@ -182,24 +161,48 @@ function GitHubSyncOverview({
       }
     >
       {repository ? (
-        <GitHubSyncSummary source={props.source} saving={props.saving}>
-          {children}
-        </GitHubSyncSummary>
-      ) : null}
-      {!repository && configuring ? (
-        <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-3">{children}</div>
-      ) : null}
-      {!enabled && !props.loading && !repository && !configuring ? (
-        <p role="status" className="text-[12px] text-muted-foreground">
-          Sync is disabled.
-        </p>
-      ) : null}
-      {props.loading ? (
-        <p role="status" className="text-[13px] text-muted-foreground">
-          Loading sync status...
-        </p>
-      ) : null}
-      {props.statusError ? <SyncStatusError settings={props} /> : null}
+        <div className="space-y-2">
+          <GitHubSyncDisclosure
+            title="Configuration source"
+            icon={<IntegrationChoiceIcon name="github" size={16} />}
+            summary={
+              <span className="block truncate">{[repository, savedSource?.branch].filter(Boolean).join(" · ")}</span>
+            }
+            disabled={props.saving}
+          >
+            {sourceEditor}
+          </GitHubSyncDisclosure>
+          <GitHubSyncDisclosure
+            title="Sync status"
+            icon={<RefreshCw className="size-4 text-muted-foreground" aria-hidden />}
+            summary={<GitHubSyncStatusSummary settings={props} />}
+          >
+            <GitHubSyncStatusCard
+              settings={props}
+              actionError={syncError}
+              onSync={() => void runAction(props.onSync, setSyncError)}
+              onDisable={() => void runAction(props.onDisable, setSyncError)}
+            />
+          </GitHubSyncDisclosure>
+        </div>
+      ) : (
+        <>
+          {configuring ? (
+            <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-3">{sourceEditor}</div>
+          ) : null}
+          {!props.source?.enabled && !props.loading && !configuring ? (
+            <p role="status" className="text-[12px] text-muted-foreground">
+              Sync is disabled.
+            </p>
+          ) : null}
+          {props.loading ? (
+            <p role="status" className="text-[13px] text-muted-foreground">
+              Loading sync status...
+            </p>
+          ) : null}
+          {props.statusError ? <SyncStatusError settings={props} /> : null}
+        </>
+      )}
     </FactorySettingsCard>
   );
 }
@@ -217,9 +220,10 @@ function GitHubSyncSourceEditor({
 }) {
   return (
     <>
-      {actionError ? (
-        <p role="alert" className="text-[13px] text-destructive">
-          {actionError}
+      {actionError ? <SyncActionError message={actionError} /> : null}
+      {settings.configurationAvailable === false ? (
+        <p className="mb-3 text-[13px] text-muted-foreground">
+          Enable Factory-as-Code in organization settings to change the source.
         </p>
       ) : null}
       <GitHubSyncSourceForm
@@ -232,13 +236,47 @@ function GitHubSyncSourceEditor({
   );
 }
 
-function GitHubSyncSummary({
-  source,
-  saving,
+function GitHubSyncDisclosure({
+  title,
+  icon,
+  summary,
   children,
-}: Pick<GitHubSyncSettingsProps, "source" | "saving"> & { children: ReactNode }) {
-  const [expanded, setExpanded] = useState(false);
-  const syncSource = source?.source;
+  disabled,
+}: {
+  title: string;
+  icon: ReactNode;
+  summary: ReactNode;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <Collapsible disabled={disabled} className="overflow-hidden rounded-lg border border-border">
+      <CollapsibleTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="group h-auto w-full min-w-0 justify-start gap-2 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40 sm:gap-3"
+        >
+          {icon}
+          <span className="shrink-0 text-[13px] font-medium">{title}</span>
+          <span className="min-w-0 flex-1 whitespace-normal text-right text-[12px] text-muted-foreground">
+            {summary}
+          </span>
+          <ChevronDown
+            className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+            aria-hidden
+          />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="min-w-0 border-t border-border bg-muted/30 px-3 py-3">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function GitHubSyncStatusSummary({ settings }: { settings: GitHubSyncSettingsProps }) {
+  const { source, statusError, loading } = settings;
   const failed = Boolean(factoryConfigurationFailure(source));
   const labels: Record<string, string> = {
     disabled: "Disabled",
@@ -248,39 +286,18 @@ function GitHubSyncSummary({
     failed: "Sync failed",
   };
   const status = source?.enabled ? (source.status ?? "pending") : "disabled";
-  const panelId = "github-sync-details";
+  if (statusError)
+    return (
+      <span role="status" className="text-destructive">
+        Status unavailable
+      </span>
+    );
+  if (loading) return <span role="status">Loading...</span>;
   return (
-    <div className="overflow-hidden rounded-lg border border-border">
-      <Button
-        type="button"
-        variant="ghost"
-        className="h-auto w-full min-w-0 justify-start gap-3 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40"
-        disabled={saving}
-        aria-expanded={expanded}
-        aria-controls={panelId}
-        aria-label={`Manage sync for ${syncSource?.repository}`}
-        onClick={() => setExpanded((current) => !current)}
-      >
-        <IntegrationChoiceIcon name="github" />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{syncSource?.repository}</span>
-        <span className="max-w-[50%] shrink-0 truncate text-[12px] text-muted-foreground">
-          {syncSource?.branch} ·{" "}
-          <span role="status" className={failed ? "text-destructive" : undefined}>
-            {labels[status] ?? "Pending"}
-            {failed && status !== "failed" ? " · Previous sync failed" : null}
-          </span>
-        </span>
-        <ChevronDown
-          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")}
-          aria-hidden
-        />
-      </Button>
-      {expanded ? (
-        <div id={panelId} className="border-t border-border bg-muted/30 px-3 py-3">
-          {children}
-        </div>
-      ) : null}
-    </div>
+    <span role="status" className={failed ? "text-destructive" : undefined}>
+      {labels[status] ?? "Pending"}
+      {failed && status !== "failed" ? " · Previous sync failed" : null}
+    </span>
   );
 }
 
@@ -295,60 +312,44 @@ function SyncStatusError({ settings }: { settings: GitHubSyncSettingsProps }) {
   );
 }
 
-function GitHubSyncStatusCard({
-  settings,
-  runAction,
-}: {
+type SyncControlsProps = {
   settings: GitHubSyncSettingsProps;
-  runAction: RunSyncAction;
-}) {
-  const enabled = Boolean(settings.source?.enabled);
+  onSync: () => void;
+  onDisable: () => void;
+};
+
+function SyncActionError({ message }: { message: string }) {
   return (
-    <div data-testid="factory-settings-github-sync-status">
-      <div className="space-y-4 text-[13px]">
-        {settings.loading && !settings.source ? (
-          <p role="status">Loading sync status...</p>
-        ) : (
-          <GitHubSyncStatus source={settings.source} />
-        )}
-        {settings.configurationAvailable === false ? (
-          <p className="text-muted-foreground">Enable Factory-as-Code in organization settings to change the source.</p>
-        ) : null}
-        {!settings.canUpdate ? (
-          <p className="text-muted-foreground">You need workspace edit permission to change or retry sync.</p>
-        ) : null}
-        {enabled ? <GitHubSyncRecoveryControls settings={settings} runAction={runAction} /> : null}
-      </div>
+    <p role="alert" className="text-[13px] text-destructive">
+      {message}
+    </p>
+  );
+}
+
+function GitHubSyncStatusCard({ actionError, ...controls }: SyncControlsProps & { actionError: string }) {
+  const { settings } = controls;
+  return (
+    <div className="space-y-4 text-[13px]" data-testid="factory-settings-github-sync-status">
+      {settings.statusError ? <SyncStatusError settings={settings} /> : null}
+      {actionError ? <SyncActionError message={actionError} /> : null}
+      <GitHubSyncStatus source={settings.source} />
+      {!settings.canUpdate ? (
+        <p className="text-muted-foreground">You need workspace edit permission to change or retry sync.</p>
+      ) : null}
+      {settings.source?.enabled ? <GitHubSyncRecoveryControls {...controls} /> : null}
     </div>
   );
 }
 
-function GitHubSyncRecoveryControls({
-  settings,
-  runAction,
-}: {
-  settings: GitHubSyncSettingsProps;
-  runAction: RunSyncAction;
-}) {
+function GitHubSyncRecoveryControls({ settings, onSync, onDisable }: SyncControlsProps) {
   const canEdit = canEditSync(settings);
   const syncInProgress = settings.source?.status === "pending" || settings.source?.status === "syncing";
   return (
     <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
-      <LoadingButton
-        size="sm"
-        loading={settings.syncing}
-        disabled={!canEdit || syncInProgress}
-        onClick={() => void runAction(settings.onSync)}
-      >
+      <LoadingButton size="sm" loading={settings.syncing} disabled={!canEdit || syncInProgress} onClick={onSync}>
         Sync now
       </LoadingButton>
-      <LoadingButton
-        size="sm"
-        variant="outline"
-        loading={settings.disabling}
-        disabled={!canEdit}
-        onClick={() => void runAction(settings.onDisable)}
-      >
+      <LoadingButton size="sm" variant="outline" loading={settings.disabling} disabled={!canEdit} onClick={onDisable}>
         Disable sync
       </LoadingButton>
     </div>
