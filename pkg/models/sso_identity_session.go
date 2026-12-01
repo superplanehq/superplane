@@ -61,27 +61,8 @@ func FindUnrevokedSSOIdentitySession(tx *gorm.DB, connectionID uuid.UUID, sessio
 // A revoked row is finished. A sign-in older than unusedBefore belongs to an
 // account cookie that can no longer exist. The delete is limited.
 func DeleteUnusedSSOIdentitySessions(tx *gorm.DB, unusedBefore time.Time, limit int) (int64, error) {
-	if limit <= 0 {
-		return 0, nil
-	}
-	// One OR cannot use both indexes. Each arm of the union can.
-	var ids []uuid.UUID
-	err := tx.Raw(`
-		SELECT id FROM (
-			SELECT id FROM sso_identity_sessions WHERE revoked_at IS NOT NULL
-			UNION
-			SELECT id FROM sso_identity_sessions WHERE created_at < ?
-		) candidates
-		LIMIT ?
-	`, unusedBefore, limit).Scan(&ids).Error
-	if err != nil || len(ids) == 0 {
-		return 0, err
-	}
-	result := tx.Where("id IN ?", ids).Delete(&SSOIdentitySession{})
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	return result.RowsAffected, nil
+	// PostgreSQL can combine the revoked_at and created_at indexes with BitmapOr.
+	return deleteRowsLimited(tx, &SSOIdentitySession{}, limit, "revoked_at IS NOT NULL OR created_at < ?", unusedBefore)
 }
 
 func (identity *SSOIdentity) RevokeIDPSessions(tx *gorm.DB, at time.Time) error {
