@@ -21,7 +21,6 @@ vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
       if (id === "model_status") return modelStatusEnabled;
-      if (id === "factory-as-code") return false;
       return true;
     },
     isLoading: false,

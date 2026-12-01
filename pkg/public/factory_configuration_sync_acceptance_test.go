@@ -39,9 +39,7 @@ import (
 func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T) {
 	resources := support.Setup(t)
 	db := database.DB(t.Context())
-	for _, feature := range []string{features.FeatureFactories, features.FeatureFactoryAsCode} {
-		require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, feature))
-	}
+	require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, features.FeatureFactories))
 	enableConfigurationSyncTestModel(t, resources)
 	github := newConfigurationSyncGitHub(t)
 	server, token := automationAPITestServer(t, resources)
