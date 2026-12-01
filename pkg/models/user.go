@@ -531,6 +531,7 @@ func CountActiveUsersByOrganizationIDs(orgIDs []string) (map[string]int64, error
 		Table("users").
 		Select("organization_id, COUNT(*) AS count").
 		Where("deleted_at IS NULL").
+		Where("type <> ?", UserTypeManagedService).
 		Where("organization_id IN ?", orgIDs).
 		Group("organization_id").
 		Scan(&rows).
