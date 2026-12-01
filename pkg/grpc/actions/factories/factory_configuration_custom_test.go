@@ -142,7 +142,7 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	placements := []string{"backlog", "implement", "verify", "done", "phase-1", customStage.Key}
 	canvasesByPlacement := make(map[string]*models.Canvas, len(placements))
 	for _, placement := range placements {
-		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\nrun_context: task\ntriggers:\n  - uses: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
 		if placement == customStage.Key {
 			source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 		}

@@ -24,7 +24,7 @@ func TestFactoryConfigurationRejectsScheduledMoveToCustomStage(t *testing.T) {
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
 	source := bundle.Files[1]
-	source.Content = strings.Replace(source.Content, "run_context: task", "run_context: workspace", 1)
+	source.Content = strings.Replace(source.Content, "run_context: [task]", "run_context: [workspace]", 1)
 	source.Content = strings.Replace(source.Content, "uses: manual", "uses: schedule\n    config:\n      cron: '0 9 * * *'", 1)
 	applyConfigurationBundle(t, f, bundle)
 	unchanged := f.plan(t, bundle)
@@ -39,7 +39,7 @@ func TestFactoryConfigurationRejectsScheduledMoveToCustomStage(t *testing.T) {
 	plan := f.plan(t, bundle)
 	require.Len(t, plan.Diagnostics, 1)
 	require.Equal(t, source.Path, plan.Diagnostics[0].Path)
-	require.Equal(t, "triggers", plan.Diagnostics[0].Field)
+	require.Equal(t, "triggers[0].uses", plan.Diagnostics[0].Field)
 	require.Contains(t, plan.Diagnostics[0].Message, "Custom stage automations support only")
 	require.Empty(t, plan.BaseStateToken)
 	require.Equal(t, before, configurationResourceCounts(t))

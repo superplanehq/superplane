@@ -2,6 +2,7 @@ package automationspec_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ steps:
 		t.Fatalf("unexpected defaults: %+v", document.Definition)
 	}
 	if len(document.Triggers) != 2 || document.Triggers[0].ID != "" || document.Triggers[1].ID != "" ||
-		document.Triggers[0].Config.Timezone != "5.5" || document.Triggers[1].Config.Timezone != "0" {
+		document.Triggers[0].Config.Timezone != "5.5" || document.Triggers[1].Config.Timezone != "" {
 		t.Fatalf("unexpected schedules: %+v", document.Triggers)
 	}
 	if len(document.Steps) != 2 || document.Steps[0].Bash != "git status --short\n  # Indentation and the final newline matter.\n" ||
@@ -134,6 +135,17 @@ func TestParseRejectsInvalidDefinitionAtItsSource(t *testing.T) {
 		{"extra document", definitionHeader + manualTrigger + bashStep + "---\nname: extra\n", "$", 9, 1},
 		{"webhook without ID", definitionHeader + "triggers:\n  - uses: webhook\n    config: {cron: \"0 9 * * *\"}\n" + bashStep, "triggers[0].config.webhook_id", 6, 13},
 		{"invalid webhook ID", definitionHeader + "triggers:\n  - uses: webhook\n    config: {webhook_id: jira}\n" + bashStep, "triggers[0].config.webhook_id", 6, 26},
+		{"automation context", definitionHeader + "run_context: task\n" + manualTrigger + bashStep, "run_context", 4, 1},
+		{"scalar trigger context", definitionHeader + manualTrigger + "    run_context: task\n" + bashStep, "triggers[0].run_context", 6, 18},
+		{"empty trigger contexts", definitionHeader + manualTrigger + "    run_context: []\n" + bashStep, "triggers[0].run_context", 6, 18},
+		{"null trigger contexts", definitionHeader + manualTrigger + "    run_context: null\n" + bashStep, "triggers[0].run_context", 6, 18},
+		{"duplicate trigger context", definitionHeader + manualTrigger + "    run_context: [task, task]\n" + bashStep, "triggers[0].run_context[1]", 6, 25},
+		{"unknown trigger context", definitionHeader + manualTrigger + "    run_context: [both]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"task schedule context", definitionHeader + "triggers:\n  - uses: schedule\n    run_context: [task]\n    config: {cron: '0 9 * * *'}\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"workspace task event context", definitionHeader + "triggers:\n  - uses: task_enters_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"workspace task exit context", definitionHeader + "triggers:\n  - uses: task_leaves_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"workspace PR context", definitionHeader + "triggers:\n  - uses: pull_request_updated\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"task webhook context", definitionHeader + "triggers:\n  - uses: webhook\n    run_context: [task]\n    config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -262,46 +274,130 @@ func TestParseRejectsReplacedFields(t *testing.T) {
 func TestParseResolvesExecutionContext(t *testing.T) {
 	webhook := "{uses: webhook, config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}}"
 	for _, test := range []struct {
-		name, context, triggers, resolved string
-		valid                             bool
+		name, triggers string
+		resolved       [][]string
 	}{
-		{"schedule and manual", "", "[{uses: schedule, config: {cron: '0 9 * * *', timezone: '-3.5'}}, {uses: manual}]", "workspace", true},
-		{"task event", "", "[{uses: task_enters_stage}]", "dynamic", true},
-		{"webhook", "", "[" + webhook + "]", "workspace", true},
-		{"webhook and task event", "", "[" + webhook + ", {uses: task_enters_stage}]", "dynamic", true},
-		{"webhook and manual", "", "[" + webhook + ", {uses: manual}]", "dynamic", true},
-		{"webhook and workspace manual", "workspace", "[" + webhook + ", {uses: manual}]", "workspace", true},
-		{"manual task", "task", "[{uses: manual}]", "task", true},
-		{"manual workspace", "workspace", "[{uses: manual}]", "workspace", true},
-		{"task schedule", "task", "[{uses: schedule, config: {cron: '0 9 * * *'}}]", "", false},
-		{"task webhook", "task", "[" + webhook + "]", "", false},
-		{"workspace task event", "workspace", "[{uses: task_enters_stage}]", "", false},
-		{"mixed schedule contexts", "", "[{uses: task_enters_stage}, {uses: schedule, config: {cron: '0 9 * * *'}}]", "", false},
+		{"manual default", "[{uses: manual}]", [][]string{{"task"}}},
+		{"schedule and manual defaults", "[{uses: schedule, config: {cron: '0 9 * * *', timezone: '-3.5'}}, {uses: manual}]", [][]string{{"workspace"}, {"task"}}},
+		{"schedule and task entry", "[{uses: task_enters_stage}, {uses: schedule, config: {cron: '0 9 * * *'}}]", [][]string{{"task"}, {"workspace"}}},
+		{"schedule and task exit", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_leaves_stage}]", [][]string{{"workspace"}, {"task"}}},
+		{"schedule and PR update", "[{uses: schedule, run_context: [workspace], config: {cron: '0 9 * * *'}}, {uses: pull_request_updated, run_context: [task]}]", [][]string{{"workspace"}, {"task"}}},
+		{"webhook default", "[" + webhook + "]", [][]string{{"workspace"}}},
+		{"webhook and task event", "[" + webhook + ", {uses: task_enters_stage}]", [][]string{{"workspace"}, {"task"}}},
+		{"webhook and manual", "[" + webhook + ", {uses: manual}]", [][]string{{"workspace"}, {"task"}}},
+		{"manual task", "[{uses: manual, run_context: [task]}]", [][]string{{"task"}}},
+		{"manual workspace", "[{uses: manual, run_context: [workspace]}]", [][]string{{"workspace"}}},
+		{"manual both contexts", "[{uses: manual, run_context: [task, workspace]}]", [][]string{{"task", "workspace"}}},
+		{"manual reversed contexts", "[{uses: manual, run_context: [workspace, task]}]", [][]string{{"task", "workspace"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			source := definitionHeader
-			if test.context != "" {
-				source += "run_context: " + test.context + "\n"
-			}
-			document, err := automationspec.Parse(source + "triggers: " + test.triggers + "\n" + bashStep)
-			if !test.valid {
-				if err == nil {
-					t.Fatal("expected incompatible context diagnostic")
-				}
-				return
-			}
+			document, err := automationspec.Parse(definitionHeader + "triggers: " + test.triggers + "\n" + bashStep)
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved := "dynamic"
-			if document.RunsOnTask != nil {
-				resolved = "workspace"
-				if *document.RunsOnTask {
-					resolved = "task"
-				}
+			var resolved [][]string
+			for _, trigger := range document.Triggers {
+				resolved = append(resolved, trigger.ResolvedRunContext())
 			}
-			if resolved != test.resolved {
-				t.Fatalf("execution context = %s, want %s", resolved, test.resolved)
+			if !reflect.DeepEqual(resolved, test.resolved) {
+				t.Fatalf("execution contexts = %v, want %v", resolved, test.resolved)
+			}
+		})
+	}
+}
+
+func TestTriggerRoundTripPreservesAuthoredFields(t *testing.T) {
+	source := definitionHeader + `triggers:
+  - id: scheduled
+    uses: schedule
+    config: {cron: '0 9 * * *'}
+  - id: selected-task
+    uses: manual
+    run_context: [workspace, task]
+  - id: task-exits
+    uses: task_leaves_stage
+steps:
+  - name: Inspect
+    prompt: Inspect the repository.
+`
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reparsed, err := automationspec.Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reparsed.Triggers, document.Triggers) || reparsed.Triggers[0].RunContext != nil || reparsed.Triggers[2].RunContext != nil || strings.Contains(encoded, "timezone:") {
+		t.Fatalf("trigger fields changed during round trip: %s", encoded)
+	}
+}
+
+func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
+	for _, test := range []struct {
+		name, triggers, path string
+		stage                automationspec.Stage
+	}{
+		{"Backlog board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Backlog},
+		{"Verify dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", automationspec.Verify},
+		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", automationspec.Implement},
+		{"Done dual manual", "[{uses: manual, run_context: [task, workspace]}]", "triggers[0].run_context", automationspec.Done},
+		{"mixed Backlog schedule and entry", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_enters_stage}]", "", automationspec.Backlog},
+		{"mixed Verify schedule and PR", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: pull_request_updated}]", "", automationspec.Verify},
+		{"custom stage manual", "[{uses: manual}]", "", "custom-checks"},
+		{"custom stage entry and webhook", "[{uses: task_enters_stage}, {uses: webhook, config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}}]", "", "custom-checks"},
+		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", "custom-checks"},
+		{"custom stage schedule", "[{uses: schedule, config: {cron: '0 9 * * *'}}]", "triggers[0].uses", "custom-checks"},
+		{"custom stage exit", "[{uses: task_leaves_stage}]", "triggers[0].uses", "custom-checks"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document, err := automationspec.Parse(definitionHeader + "triggers: " + test.triggers + "\n" + bashStep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = automationspec.ValidateStage(document, test.stage)
+			if test.path == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var diagnostic *automationspec.Diagnostic
+			if !errors.As(err, &diagnostic) || diagnostic.Path != test.path {
+				t.Fatalf("expected stage diagnostic at %s, got %v", test.path, err)
+			}
+		})
+	}
+}
+
+func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
+	for _, test := range []struct{ triggers, path string }{
+		{"[{uses: manual}]", ""},
+		{"[{uses: manual, run_context: [task]}]", ""},
+		{"[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context"},
+		{"[{uses: manual, run_context: [task, workspace]}]", "triggers[0].run_context"},
+		{"[{uses: manual}, {uses: task_enters_stage}]", "triggers"},
+		{"[{uses: task_enters_stage}]", "triggers"},
+	} {
+		t.Run(test.triggers, func(t *testing.T) {
+			document, err := automationspec.Parse(definitionHeader + "triggers: " + test.triggers + "\n" + bashStep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = automationspec.ValidateDispatch(document)
+			if test.path == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var diagnostic *automationspec.Diagnostic
+			if !errors.As(err, &diagnostic) || diagnostic.Path != test.path {
+				t.Fatalf("expected dispatch diagnostic at %s, got %v", test.path, err)
 			}
 		})
 	}
