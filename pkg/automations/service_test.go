@@ -74,12 +74,12 @@ func TestServiceKeepsSourceAndBackendRevisionTogether(t *testing.T) {
 		return read
 	}
 	require.Equal(t, first, readSource())
-	_, err = service.Update(ctx, orgID, first.ID, resources.User, automationSource+"# A second save\n")
+	_, err = service.Update(ctx, orgID, first.ID, resources.User, automationSource+"# A second save\n", nil)
 	require.NoError(t, err)
 	beforeFailure := readSource()
 	require.EqualValues(t, 2, beforeFailure.Revision)
 
-	_, err = service.Update(ctx, orgID, first.ID, resources.User, failedSource)
+	_, err = service.Update(ctx, orgID, first.ID, resources.User, failedSource, nil)
 	require.ErrorIs(t, err, errCannotPublish)
 	require.Equal(t, beforeFailure, readSource())
 	currentFactory, err = models.FindFactory(db, orgID, factory.ID)
@@ -93,7 +93,7 @@ func TestServiceKeepsSourceAndBackendRevisionTogether(t *testing.T) {
 	saves := make(chan saveResult, 2)
 	for _, command := range []string{"echo alpha", "echo beta"} {
 		go func() {
-			saved, err := service.Update(ctx, orgID, first.ID, resources.User, strings.Replace(automationSource, "echo ready", command, 1))
+			saved, err := service.Update(ctx, orgID, first.ID, resources.User, strings.Replace(automationSource, "echo ready", command, 1), nil)
 			saves <- saveResult{saved, err}
 		}()
 	}

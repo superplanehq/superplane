@@ -45,7 +45,7 @@ steps: [{name: Inspect, prompt: Inspect the changes.}]
 	qualified := strings.Replace(source, "model: sonnet", "model: openai::sonnet", 1)
 	created, err := service.Create(ctx, placement, r.User, qualified)
 	require.NoError(t, err)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.NoError(t, err)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ steps: [{name: Inspect, prompt: Inspect the changes.}]
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceHosted, nil, &inherit)
 	require.NoError(t, err)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.ErrorContains(t, err, "agent.model")
 	other, err := service.Create(ctx, placement, r.User, strings.Replace(source, "Inspect task", "Review task", 1))
 	require.NoError(t, err)
