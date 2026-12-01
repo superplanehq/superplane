@@ -45,12 +45,20 @@ func (identity *SSOIdentity) RevokeSessions(tx *gorm.DB, at time.Time) error {
 		err := tx.Model(&SSOIdentity{}).
 			Where("connection_id = ? AND id = ?", identity.ConnectionID, identity.ID).
 			Updates(map[string]any{
-				"sessions_revoked_at": at,
+				"sessions_revoked_at": gorm.Expr("GREATEST(COALESCE(sessions_revoked_at, ?), ?)", at, at),
 				"updated_at":          time.Now(),
 			}).Error
 		if err != nil {
 			return err
 		}
+		var stored SSOIdentity
+		err = tx.Select("sessions_revoked_at").
+			Where("connection_id = ? AND id = ?", identity.ConnectionID, identity.ID).
+			First(&stored).Error
+		if err != nil {
+			return err
+		}
+		identity.SessionsRevokedAt = stored.SessionsRevokedAt
 		return identity.RevokeIDPSessions(tx, at)
 	})
 }
