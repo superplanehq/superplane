@@ -306,6 +306,28 @@ describe("SsoSettingsView", () => {
     expect(screen.getByRole("button", { name: "Activate" })).toBeEnabled();
   });
 
+  it("shows the unverified email warning on a passed test", () => {
+    renderSettings({
+      licensed: true,
+      domains: [verifiedDomain],
+      tokens: [],
+      connection: {
+        ...draftConnection,
+        preset: "PRESET_ENTRA",
+        lastTestedAt: "2026-11-14T12:00:00Z",
+        lastTest: {
+          ok: true,
+          error:
+            "Your identity provider did not confirm your email address. Ask your administrator to check the SSO setup. Add the optional claim xms_edov to the ID token.",
+        },
+      },
+    });
+    expect(screen.getByText(/Last test passed on/)).toHaveTextContent(
+      "Add the optional claim xms_edov to the ID token.",
+    );
+    expect(screen.getByText(/optional claims email and xms_edov/)).toBeInTheDocument();
+  });
+
   it("confirms required enforcement before it selects that option", async () => {
     const user = userEvent.setup();
     const calls = renderSettings({

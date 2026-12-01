@@ -8,7 +8,8 @@ export function testResultText(connection: SsoConnection | null | undefined) {
   const when = connection.lastTestedAt ? new Date(connection.lastTestedAt).toLocaleString() : "";
   if (result.ok) {
     const who = result.email ? ` as ${result.email}` : "";
-    return when ? `Last test passed on ${when}${who}.` : `Last test passed${who}.`;
+    const passed = when ? `Last test passed on ${when}${who}.` : `Last test passed${who}.`;
+    return result.error ? `${passed} ${result.error}` : passed;
   }
   const error = result.error ?? "";
   return when ? `Last test failed on ${when}: ${error}` : `Last test failed: ${error}`;

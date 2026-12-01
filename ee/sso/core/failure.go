@@ -7,14 +7,17 @@ const (
 	CodeFailed          = "sso_failed"
 	CodeAccessDenied    = "sso_access_denied"
 	CodeAccountConflict = "sso_account_conflict"
+	CodeEmailUnverified = "sso_email_unverified"
 	CodeSeatLimit       = "sso_seat_limit"
 	CodeNotLicensed     = "sso_not_licensed"
 	CodeAccountBlocked  = "account_blocked"
 )
 
 // Failure is a sign-in result the browser can show.
+// Detail is a claim source. It is never an email address.
 type Failure struct {
-	Code string
+	Code   string
+	Detail string
 }
 
 func (f *Failure) Error() string {
@@ -28,12 +31,20 @@ func Fail(code string) error {
 	return &Failure{Code: code}
 }
 
+func FailWithDetail(code, detail string) error {
+	return &Failure{Code: code, Detail: detail}
+}
+
 func CodeOf(err error) string {
-	if err == nil {
-		return ""
-	}
 	if failure, ok := err.(*Failure); ok {
 		return failure.Code
+	}
+	return ""
+}
+
+func DetailOf(err error) string {
+	if failure, ok := err.(*Failure); ok {
+		return failure.Detail
 	}
 	return ""
 }

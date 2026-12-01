@@ -253,6 +253,12 @@ function ProviderIdentity({ draft }: { draft: SsoDraft }) {
         onChange={draft.setPreset}
         options={PRESETS}
       />
+      {draft.preset === "PRESET_ENTRA" ? (
+        <p className="text-[12px] text-muted-foreground">
+          The app registration needs the optional claims email and xms_edov in the ID token. In Token configuration,
+          choose Add optional claim, then ID, then email and xms_edov.
+        </p>
+      ) : null}
       <TextField
         id="sso-display-name"
         label="Display name"

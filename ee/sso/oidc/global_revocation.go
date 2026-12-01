@@ -46,10 +46,10 @@ func (a *Adapter) VerifyGlobalRevocation(ctx context.Context, conn *models.SSOCo
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	idToken, err := provider.Verifier(&oidc.Config{
+	idToken, err := a.verifyIDToken(ctx, provider, cfg.Issuer, raw, &oidc.Config{
 		ClientID:        audience,
 		SkipExpiryCheck: true,
-	}).Verify(a.clientContext(ctx), raw)
+	})
 	if err != nil {
 		return "", time.Time{}, revocationError(verificationDetail(err))
 	}

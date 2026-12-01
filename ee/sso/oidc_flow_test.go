@@ -10,13 +10,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
@@ -34,6 +37,7 @@ type fakeOIDC struct {
 	extraClaims     map[string]any
 	discoveryStatus int
 	discoveryBody   string
+	jwksRequests    atomic.Int32
 }
 
 func newFakeOIDC(t *testing.T) (*fakeOIDC, *httptest.Server) {
@@ -68,6 +72,7 @@ func (f *fakeOIDC) serve(w http.ResponseWriter, r *http.Request) {
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	case "/jwks":
+		f.jwksRequests.Add(1)
 		writeJSON(w, map[string]any{"keys": []any{map[string]string{
 			"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "test",
 			"n": base64.RawURLEncoding.EncodeToString(f.key.N.Bytes()),
@@ -232,7 +237,6 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 			}{
 				{name: "missing"},
 				{name: "false", claim: false},
-				{name: "not a boolean", claim: "true"},
 			} {
 				t.Run(source+"/"+accountState+"/"+verification.name, func(t *testing.T) {
 					f := newFlow(t)
@@ -269,7 +273,7 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 					require.NoError(t, err)
 
 					response := f.callback(t, conn, fake, callbackOptions{})
-					require.Contains(t, response.Header().Get("Location"), "auth_error=sso_account_conflict")
+					require.Contains(t, response.Header().Get("Location"), "auth_error=sso_email_unverified")
 					for _, cookie := range response.Result().Cookies() {
 						require.NotEqual(t, "account_token", cookie.Name)
 					}
@@ -303,6 +307,167 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestVerifiedEmailClaimSources(t *testing.T) {
+	t.Run("entra xms_edov links and a later sign-in needs no claim", func(t *testing.T) {
+		f, fake, conn := activatedFakeConnection(t, models.SSOPresetEntra, func(fake *fakeOIDC) {
+			fake.emailVerified = nil
+			fake.extraClaims = map[string]any{"xms_edov": true}
+		})
+		response := f.callback(t, conn, fake, callbackOptions{})
+		require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
+
+		delete(fake.extraClaims, "xms_edov")
+		fake.emailVerified = nil
+		response = f.callback(t, conn, fake, callbackOptions{})
+		require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
+	})
+
+	for _, tc := range []struct {
+		name   string
+		preset string
+		source string
+		setup  func(*fakeOIDC)
+	}{
+		{name: "entra missing", preset: models.SSOPresetEntra, source: "id_token"},
+		{
+			name: "entra false", preset: models.SSOPresetEntra, source: "id_token",
+			setup: func(fake *fakeOIDC) { fake.extraClaims = map[string]any{"xms_edov": false} },
+		},
+		{
+			name: "okta", preset: models.SSOPresetOkta, source: "id_token",
+			setup: func(fake *fakeOIDC) { fake.extraClaims = map[string]any{"xms_edov": true} },
+		},
+		{
+			name: "generic", preset: models.SSOPresetGeneric, source: "id_token",
+			setup: func(fake *fakeOIDC) { fake.extraClaims = map[string]any{"xms_edov": true} },
+		},
+		{
+			name: "userinfo", preset: models.SSOPresetOkta, source: "userinfo",
+			setup: func(fake *fakeOIDC) {
+				fake.omitEmail = true
+				fake.emailVerified = false
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, fake, conn := activatedFakeConnection(t, tc.preset, func(fake *fakeOIDC) {
+				fake.emailVerified = nil
+				if tc.setup != nil {
+					tc.setup(fake)
+				}
+			})
+			fields := log.Fields{}
+			response := f.callback(t, conn, fake, callbackOptions{fields: fields})
+			require.Contains(t, response.Header().Get("Location"), "auth_error=sso_email_unverified")
+			require.Equal(t, "email_unverified", fields["sso_failure_reason"])
+			require.Equal(t, tc.source, fields["sso_failure_detail"])
+			raw, err := json.Marshal(fields)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), fake.email)
+		})
+	}
+
+	t.Run("userinfo string true links", func(t *testing.T) {
+		f, fake, conn := activatedFakeConnection(t, models.SSOPresetOkta, func(fake *fakeOIDC) {
+			fake.omitEmail = true
+			fake.emailVerified = "true"
+		})
+		response := f.callback(t, conn, fake, callbackOptions{})
+		require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
+	})
+}
+
+func activatedFakeConnection(t *testing.T, preset string, prepare func(*fakeOIDC)) (*flow, *fakeOIDC, *models.SSOConnection) {
+	t.Helper()
+	f := newFlow(t)
+	f.setOwnerEmail("owner@example.com")
+	f.verifyExample()
+	require.NoError(t, models.ApplyInstallationMetadata(database.Conn(), func(metadata *models.InstallationMetadata) {
+		metadata.AllowPrivateNetworkAccess = true
+	}))
+	fake, _ := newFakeOIDC(t)
+	fake.emailVerified = nil
+	if prepare != nil {
+		prepare(fake)
+	}
+	if preset == models.SSOPresetEntra {
+		if fake.extraClaims == nil {
+			fake.extraClaims = map[string]any{}
+		}
+		fake.extraClaims["oid"] = fake.subject
+	}
+	input := connectionInput(true)
+	input.Preset = preset
+	input.Issuer = fake.issuer
+	conn := f.put(input)
+	f.markTested(conn)
+	_, err := f.service.ActivateConnection(f.ctx(), f.r.Organization.ID)
+	require.NoError(t, err)
+	conn, err = models.FindSSOConnectionByID(database.Conn(), conn.ID)
+	require.NoError(t, err)
+	return f, fake, conn
+}
+
+func TestConnectionTestWarnsWhenTheEmailIsUnconfirmed(t *testing.T) {
+	f := newFlow(t)
+	f.setOwnerEmail("owner@example.com")
+	f.verifyExample()
+	require.NoError(t, models.ApplyInstallationMetadata(database.Conn(), func(metadata *models.InstallationMetadata) {
+		metadata.AllowPrivateNetworkAccess = true
+	}))
+	fake, _ := newFakeOIDC(t)
+	fake.emailVerified = nil
+	fake.extraClaims = map[string]any{"oid": fake.subject}
+	input := connectionInput(true)
+	input.Preset = models.SSOPresetEntra
+	input.Issuer = fake.issuer
+	conn := f.put(input)
+	settings := "/" + f.r.Organization.Slug + "/workspaces/line/settings/organization/sso"
+	response := f.testCallback(t, conn, fake, f.r.Account, settings)
+	location, err := url.Parse(response.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "ok", location.Query().Get("sso_test"))
+	saved, err := models.FindSSOConnectionByID(database.Conn(), conn.ID)
+	require.NoError(t, err)
+	require.Contains(t, string(saved.LastTestResult), "did not confirm your email address")
+	require.Contains(t, string(saved.LastTestResult), "Add the optional claim xms_edov to the ID token.")
+}
+
+func TestUnknownRevocationKeyRefreshesJWKSOncePerMinute(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	current := time.Now()
+	f.service.Now = func() time.Time { return current }
+	f.service.adapter.Now = f.service.Now
+	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
+	baseline := fake.jwksRequests.Load()
+	require.Greater(t, baseline, int32(0))
+
+	rejectUnknownKey := func() {
+		t.Helper()
+		token := jwtLib.NewWithClaims(jwtLib.SigningMethodRS256, jwtLib.MapClaims{
+			"iss": fake.issuer,
+			"sub": "client-1",
+			"aud": revocationAudience(f, conn),
+			"exp": current.Add(5 * time.Minute).Unix(),
+			"iat": current.Unix(),
+			"nbf": current.Add(-5 * time.Minute).Unix(),
+			"jti": "unknown-key",
+		})
+		token.Header["kid"] = "missing"
+		token.Header["typ"] = "global-token-revocation+jwt"
+		signed, err := token.SignedString(fake.key)
+		require.NoError(t, err)
+		recorder, _ := postGlobalRevocation(t, f, conn.ID, "Bearer "+signed, issSubBody(t, fake.issuer, fake.subject))
+		require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	}
+	rejectUnknownKey()
+	rejectUnknownKey()
+	require.Equal(t, baseline, fake.jwksRequests.Load())
+	current = current.Add(time.Minute + time.Second)
+	rejectUnknownKey()
+	require.Equal(t, baseline+1, fake.jwksRequests.Load())
 }
 
 func TestAllowedStartQueryDropsUnknownKeys(t *testing.T) {
@@ -482,6 +647,7 @@ type callbackOptions struct {
 	keepNonce       bool
 	dropCookie      bool
 	otherConnection bool
+	fields          log.Fields
 }
 
 func (f *flow) callback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC, options callbackOptions) *httptest.ResponseRecorder {
@@ -511,6 +677,9 @@ func (f *flow) callback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC
 			}
 			callback.AddCookie(cookie)
 		}
+	}
+	if options.fields != nil {
+		callback = callback.WithContext(logging.WithRequestLogFields(callback.Context(), options.fields))
 	}
 	response := httptest.NewRecorder()
 	f.service.AuthHandler().ServeHTTP(response, callback)

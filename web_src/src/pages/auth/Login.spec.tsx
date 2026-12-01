@@ -581,4 +581,17 @@ describe("Login Single Sign-On", () => {
     renderLogin("/login?auth_error=sso_failed");
     expect(await screen.findByText("Single Sign-On failed. Try again.")).toBeInTheDocument();
   });
+
+  it("shows an unverified email message from the login URL", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => mockAuthConfig()),
+    );
+    renderLogin("/login?auth_error=sso_email_unverified");
+    expect(
+      await screen.findByText(
+        "Your identity provider did not confirm your email address. Ask your administrator to check the SSO setup.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

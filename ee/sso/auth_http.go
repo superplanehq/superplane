@@ -233,7 +233,14 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		if code == "" {
 			code = core.CodeFailed
 		}
-		s.failLogin(w, r, code, code, conn)
+		reason := code
+		if code == core.CodeEmailUnverified {
+			reason = "email_unverified"
+			if detail := core.DetailOf(err); detail != "" {
+				logging.AddRequestLogFields(r.Context(), map[string]any{"sso_failure_detail": detail})
+			}
+		}
+		s.failLogin(w, r, code, reason, conn)
 		return
 	}
 	if err := authentication.IssueAccountSessionWithClaims(w, r, s.Signer, result.AccountID, result.SessionStart, map[string]string{
@@ -257,9 +264,13 @@ func (s *Service) finishTest(w http.ResponseWriter, r *http.Request, conn *model
 		outcome = "failure"
 		result = "failed"
 		reason = "callback"
-		_ = s.recordTest(r.Context(), conn, false, err.Error(), "", "", "")
+		_ = s.recordTest(r.Context(), conn, false, err.Error(), "", "", "", "")
 	} else {
-		_ = s.recordTest(r.Context(), conn, true, "", identity.Subject, identity.Email, identity.Name)
+		note := ""
+		if identity != nil && !identity.EmailVerified {
+			note = unverifiedEmailNote(conn.Preset)
+		}
+		_ = s.recordTest(r.Context(), conn, true, "", identity.Subject, identity.Email, identity.Name, note)
 	}
 	fields := map[string]any{
 		"action": "sso_test", "object": "sso_connection", "outcome": outcome,
@@ -455,7 +466,7 @@ func (s *Service) failStart(w http.ResponseWriter, r *http.Request, conn *models
 func (s *Service) failTest(w http.ResponseWriter, r *http.Request, conn *models.SSOConnection, reason, redirect string, err error) {
 	logSSOFailure(r, conn, "sso_test", reason)
 	if conn != nil && recordsTestFailure(reason) {
-		_ = s.recordTest(r.Context(), conn, false, testFailureText(reason, conn, err), "", "", "")
+		_ = s.recordTest(r.Context(), conn, false, testFailureText(reason, conn, err), "", "", "", "")
 	}
 	http.Redirect(w, r, s.testResultURL(r, conn, redirect, "failed", reason), http.StatusFound) // #nosec G710 -- target is an internal settings path from the request or the organization slug.
 }
@@ -556,6 +567,14 @@ func recordsTestFailure(reason string) bool {
 	default:
 		return false
 	}
+}
+
+func unverifiedEmailNote(preset string) string {
+	note := "Your identity provider did not confirm your email address. Ask your administrator to check the SSO setup."
+	if preset == models.SSOPresetEntra {
+		return note + " Add the optional claim xms_edov to the ID token."
+	}
+	return note
 }
 
 func testFailureText(reason string, conn *models.SSOConnection, err error) string {

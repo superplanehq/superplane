@@ -14,17 +14,23 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	EmailSourceIDToken  = "id_token"
+	EmailSourceUserInfo = "userinfo"
+)
+
 // ExternalIdentity is the person the protocol adapter authenticated.
 type ExternalIdentity struct {
-	Subject       string
-	IDPSubject    string
-	Email         string
-	EmailVerified bool
-	Name          string
-	SessionID     string
-	AuthTime      time.Time
-	RawIDToken    string
-	Claims        map[string]any
+	Subject          string
+	IDPSubject       string
+	Email            string
+	EmailVerified    bool
+	EmailClaimSource string
+	Name             string
+	SessionID        string
+	AuthTime         time.Time
+	RawIDToken       string
+	Claims           map[string]any
 }
 
 // LoginRequest is the start of an SP-initiated or IdP-initiated sign-in.

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,7 +19,10 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const providerCacheTTL = time.Hour
+const (
+	providerCacheTTL    = time.Hour
+	jwksRefreshInterval = time.Minute
+)
 
 // Doer performs one outbound HTTP request. Production uses the SSRF-safe client.
 type Doer interface {
@@ -35,6 +39,8 @@ type Adapter struct {
 
 	mu    sync.Mutex
 	cache map[string]cachedProvider
+	keys  map[string]*oidc.RemoteKeySet
+	jwks  jwksRefreshGate
 }
 
 type cachedProvider struct {
@@ -44,10 +50,45 @@ type cachedProvider struct {
 
 type doerTransport struct {
 	doer Doer
+	now  func() time.Time
+	jwks *jwksRefreshGate
 }
 
 func (t doerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.jwks != nil && jwksRefreshRequest(req) && !t.jwks.allow(req.URL.String(), t.now()) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Status:     "429 Too Many Requests",
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	}
 	return t.doer.Do(req)
+}
+
+// jwksRefreshGate allows one provider key refresh per URL in each interval.
+// go-oidc fetches the key set again when the token key id is not in the cache.
+type jwksRefreshGate struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (g *jwksRefreshGate) allow(rawURL string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.until == nil {
+		g.until = map[string]time.Time{}
+	}
+	if next, ok := g.until[rawURL]; ok && now.Before(next) {
+		return false
+	}
+	g.until[rawURL] = now.Add(jwksRefreshInterval)
+	return true
+}
+
+func jwksRefreshRequest(req *http.Request) bool {
+	return req != nil && req.Method == http.MethodGet && req.Header.Get("Cache-Control") == "no-cache" && req.URL != nil
 }
 
 func (a *Adapter) Protocol() string { return models.SSOProtocolOIDC }
@@ -63,8 +104,40 @@ func (a *Adapter) allowHTTP(ctx context.Context) bool {
 	return a.AllowHTTP != nil && a.AllowHTTP(ctx)
 }
 
+func (a *Adapter) verifyIDToken(ctx context.Context, provider *oidc.Provider, issuer, raw string, config *oidc.Config) (*oidc.IDToken, error) {
+	var metadata struct {
+		JWKS string   `json:"jwks_uri"`
+		Algs []string `json:"id_token_signing_alg_values_supported"`
+	}
+	if err := provider.Claims(&metadata); err != nil {
+		return nil, err
+	}
+	if metadata.JWKS == "" {
+		return nil, fmt.Errorf("the identity provider did not publish a key set")
+	}
+	next := *config
+	if len(next.SupportedSigningAlgs) == 0 {
+		next.SupportedSigningAlgs = metadata.Algs
+	}
+	return oidc.NewVerifier(issuer, a.keySet(ctx, metadata.JWKS), &next).Verify(a.clientContext(ctx), raw)
+}
+
+func (a *Adapter) keySet(ctx context.Context, jwksURL string) oidc.KeySet {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.keys == nil {
+		a.keys = map[string]*oidc.RemoteKeySet{}
+	}
+	if existing := a.keys[jwksURL]; existing != nil {
+		return existing
+	}
+	created := oidc.NewRemoteKeySet(a.clientContext(ctx), jwksURL)
+	a.keys[jwksURL] = created
+	return created
+}
+
 func (a *Adapter) clientContext(ctx context.Context) context.Context {
-	client := &http.Client{Transport: doerTransport{doer: a.Doer}}
+	client := &http.Client{Transport: doerTransport{doer: a.Doer, now: a.now, jwks: &a.jwks}}
 	ctx = oidc.ClientContext(ctx, client)
 	return context.WithValue(ctx, oauth2.HTTPClient, client)
 }
@@ -163,7 +236,7 @@ func (a *Adapter) HandleCallback(ctx context.Context, conn *models.SSOConnection
 	if raw == "" {
 		return nil, fmt.Errorf("identity provider did not return an ID token")
 	}
-	idToken, err := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}).Verify(a.clientContext(ctx), raw)
+	idToken, err := a.verifyIDToken(ctx, provider, cfg.Issuer, raw, &oidc.Config{ClientID: cfg.ClientID})
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +248,11 @@ func (a *Adapter) HandleCallback(ctx context.Context, conn *models.SSOConnection
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, err
 	}
-	identity := identityFromClaims(cfg, idToken.Subject, raw, claims)
-	if identity.Email == "" {
-		if err := a.fillEmailFromUserInfo(a.clientContext(ctx), provider, token, cfg, idToken.Subject, identity); err != nil {
-			return nil, err
-		}
+	identity := identityFromClaims(conn.Preset, cfg, idToken.Subject, raw, claims)
+	if identity.Email != "" {
+		identity.EmailClaimSource = core.EmailSourceIDToken
+	} else if err := a.fillEmailFromUserInfo(a.clientContext(ctx), provider, token, conn.Preset, cfg, idToken.Subject, identity); err != nil {
+		return nil, err
 	}
 	if identity.Subject == "" || identity.Email == "" {
 		return nil, fmt.Errorf("the ID token has no subject or email")
@@ -237,10 +310,10 @@ func (a *Adapter) VerifyLogoutToken(ctx context.Context, conn *models.SSOConnect
 	}
 	// A logout token may omit exp. Signature, issuer, and audience stay checked.
 	// A present exp is checked below. iat limits how old the token can be.
-	idToken, err := provider.Verifier(&oidc.Config{
+	idToken, err := a.verifyIDToken(ctx, provider, cfg.Issuer, raw, &oidc.Config{
 		ClientID:        cfg.ClientID,
 		SkipExpiryCheck: true,
-	}).Verify(a.clientContext(ctx), raw)
+	})
 	if err != nil {
 		return "", "", err
 	}
@@ -342,7 +415,7 @@ func (a *Adapter) provider(ctx context.Context, conn *models.SSOConnection, issu
 	return provider, nil
 }
 
-func (a *Adapter) fillEmailFromUserInfo(ctx context.Context, provider *oidc.Provider, token *oauth2.Token, cfg models.OIDCConnectionConfig, subject string, identity *core.ExternalIdentity) error {
+func (a *Adapter) fillEmailFromUserInfo(ctx context.Context, provider *oidc.Provider, token *oauth2.Token, preset string, cfg models.OIDCConnectionConfig, subject string, identity *core.ExternalIdentity) error {
 	info, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
 	if err != nil {
 		return err
@@ -356,12 +429,33 @@ func (a *Adapter) fillEmailFromUserInfo(ctx context.Context, provider *oidc.Prov
 	}
 	if identity.Email == "" {
 		identity.Email = claimString(claims, cfg.EmailClaim)
-		identity.EmailVerified, _ = claims["email_verified"].(bool)
+		identity.EmailVerified = emailConfirmed(claims, preset)
+		if identity.Email != "" {
+			identity.EmailClaimSource = core.EmailSourceUserInfo
+		}
 	}
 	if identity.Name == "" {
 		identity.Name = claimString(claims, cfg.NameClaim)
 	}
 	return nil
+}
+
+func emailConfirmed(claims map[string]any, preset string) bool {
+	if claimTrue(claims, "email_verified") {
+		return true
+	}
+	return preset == models.SSOPresetEntra && claimTrue(claims, "xms_edov")
+}
+
+func claimTrue(claims map[string]any, name string) bool {
+	switch value := claims[name].(type) {
+	case bool:
+		return value
+	case string:
+		return strings.EqualFold(strings.TrimSpace(value), "true")
+	default:
+		return false
+	}
 }
 
 func claimString(claims map[string]any, name string) string {
@@ -376,7 +470,7 @@ func claimString(claims map[string]any, name string) string {
 	return text
 }
 
-func identityFromClaims(cfg models.OIDCConnectionConfig, verifiedSubject, raw string, claims map[string]any) *core.ExternalIdentity {
+func identityFromClaims(preset string, cfg models.OIDCConnectionConfig, verifiedSubject, raw string, claims map[string]any) *core.ExternalIdentity {
 	subject := claimString(claims, cfg.SubjectClaim)
 	if subject == "" && cfg.SubjectClaim == "sub" {
 		subject = verifiedSubject
@@ -385,12 +479,11 @@ func identityFromClaims(cfg models.OIDCConnectionConfig, verifiedSubject, raw st
 	if value, ok := claims["auth_time"].(float64); ok {
 		authTime = time.Unix(int64(value), 0)
 	}
-	verified, _ := claims["email_verified"].(bool)
 	return &core.ExternalIdentity{
 		Subject:       subject,
 		IDPSubject:    verifiedSubject,
 		Email:         claimString(claims, cfg.EmailClaim),
-		EmailVerified: verified,
+		EmailVerified: emailConfirmed(claims, preset),
 		Name:          claimString(claims, cfg.NameClaim),
 		SessionID:     claimString(claims, "sid"),
 		AuthTime:      authTime,

@@ -720,7 +720,7 @@ func TestRecordTestDoesNotRestoreADisabledConnection(t *testing.T) {
 	_, err = f.service.DisableConnection(f.ctx(), f.r.Organization.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, f.service.recordTest(f.ctx(), loaded, true, "", "subject", "ada@example.com", "Ada"))
+	require.NoError(t, f.service.recordTest(f.ctx(), loaded, true, "", "subject", "ada@example.com", "Ada", ""))
 
 	saved, err := models.FindSSOConnectionByOrganization(database.Conn(), f.r.Organization.ID)
 	require.NoError(t, err)
@@ -745,7 +745,7 @@ func TestRecordTestSkipsAReplacedConfiguration(t *testing.T) {
 	input.ClientSecret = ""
 	_, err = f.service.PutConnection(f.ctx(), f.r.Organization.ID, f.r.Account.ID, input)
 	require.NoError(t, err)
-	require.NoError(t, f.service.recordTest(f.ctx(), loaded, true, "", "subject", "ada@example.com", "Ada"))
+	require.NoError(t, f.service.recordTest(f.ctx(), loaded, true, "", "subject", "ada@example.com", "Ada", ""))
 
 	saved, err := models.FindSSOConnectionByOrganization(database.Conn(), f.r.Organization.ID)
 	require.NoError(t, err)
