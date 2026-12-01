@@ -130,4 +130,18 @@ describe("WorkOrderSplitRunSource", () => {
       expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
     });
   }
+
+  it("keeps the run history link on phones", () => {
+    const desktopWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    try {
+      renderInFactory(AUTOMATION_SOURCE);
+
+      expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
+        "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
+      );
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: desktopWidth });
+    }
+  });
 });

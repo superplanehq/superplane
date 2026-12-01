@@ -8,7 +8,9 @@ import { cn } from "@/lib/utils";
 
 import { OrgUserReference } from "../../OrgUserReference";
 import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
+import { factoryCustomAutomationRunPath } from "../../lib/customAutomationPaths";
 import { factoryHomePath } from "../../lib/factoryPagePaths";
+import { useMobileFactoryShell } from "../../mobile/useMobileFactoryShell";
 import { WorkOrderSourceRunDetails } from "./WorkOrderSourceRunDetails";
 import { isMonochromeSourceLogo, type SplitRunRunRef, type SplitRunSource } from "./splitRunSource";
 
@@ -164,9 +166,12 @@ function useSourceRunHref(run?: SplitRunRunRef): string | undefined {
   const layout = useOptionalFactoriesLayout();
   const [searchParams] = useSearchParams();
   const lineId = sourceRunLineId(searchParams.get("lineId"), layout?.factory?.lines);
+  const mobile = useMobileFactoryShell();
   if (!run || !organizationId || !factoryKey || !lineId) {
     return undefined;
   }
+  // The phone board cannot open stage run summaries yet.
+  if (mobile) return factoryCustomAutomationRunPath(organizationId, factoryKey, run.appId, run.runId);
   const params = new URLSearchParams({ stageRun: run.runId, lineId });
   return `${factoryHomePath(organizationId, factoryKey)}?${params.toString()}`;
 }
