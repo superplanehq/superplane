@@ -30,6 +30,7 @@ import {
 import { DEFAULT_CHECKS_BY_ORDER_ID } from "./workOrderCheckFixtures";
 import type {
   FactoriesFactory,
+  FactoriesConfigureFactoryConfigurationSourceBody,
   FactoriesFactoryAgentResource,
   FactoriesFactoryLine,
   FactoriesFactoryMcpClient,
@@ -403,6 +404,7 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return factory ? { json: { factory: factoryWithLineMetrics(factory) } } : { json: {} };
       },
     },
+    factoryConfigurationSourceRoute(fixture),
     ...factoryAutomationRoutes(fixture),
     ...factoryIntakeRoutes(fixture),
     ...factoryPlanningSessionRoutes(fixture),
@@ -454,6 +456,41 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     },
     ...factoryModelSettingsRoutes(fixture),
   ];
+}
+
+function factoryConfigurationSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/configuration/source(:sync|:disable)?"),
+    resolve: (match, method, body) => {
+      const factory = fixture.factories.find((entry) => entry.id === match[1]);
+      if (!factory) return { status: 404, json: {} };
+      const source = factory.configurationSource ?? { enabled: false, status: "disabled" };
+      if (method === "PUT") {
+        const request = (body ?? {}) as FactoriesConfigureFactoryConfigurationSourceBody;
+        const repository = fixture.githubOnboarding?.repositories?.find(
+          (entry) => entry.repositoryId === String(request.repositoryId),
+        );
+        factory.configurationSource = {
+          ...source,
+          enabled: true,
+          status: "pending",
+          source: {
+            ...source.source,
+            repositoryId: String(request.repositoryId),
+            repository: repository?.fullName,
+            installationId: repository?.installationId,
+            branch: request.branch,
+            manifestPath: request.manifestPath,
+            lineId: request.lineId,
+          },
+        };
+      }
+      if (method === "POST" && match[2] === ":sync") factory.configurationSource = { ...source, status: "pending" };
+      if (method === "POST" && match[2] === ":disable")
+        factory.configurationSource = { ...source, enabled: false, status: "disabled" };
+      return { json: { source: factory.configurationSource ?? source } };
+    },
+  };
 }
 
 function mergedOnboarding(

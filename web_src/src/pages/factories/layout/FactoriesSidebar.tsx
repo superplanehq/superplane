@@ -62,7 +62,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
         factoryKey={factoryKey}
         showAgent={isWorkspaceAgentNavVisible({
           permissionsLoading,
-          canUpdateFactories: hasPermission("factories", "update"),
+          canReadFactories: hasPermission("factories", "read"),
         })}
       />
       <div className="flex-1" />
