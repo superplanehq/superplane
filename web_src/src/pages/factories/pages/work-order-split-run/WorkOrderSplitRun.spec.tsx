@@ -304,6 +304,62 @@ describe("WorkOrderSplitRunPopup", () => {
     };
   });
 
+  it.each([undefined, "inspect-task", "other-automation"])(
+    "starts an eligible Backlog automation from a draft popup with previous automation=%s",
+    async (previousAutomationId) => {
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      const requests: unknown[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}/artifacts`) {
+          return Response.json({ artifacts: [] });
+        }
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}`) {
+          return Response.json({ order: DRAFT_WORK_ORDER });
+        }
+        if (
+          request.method === "POST" &&
+          path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/custom-automations/inspect-task:run`
+        ) {
+          requests.push(await request.json());
+          return Response.json({ runId: "first-run" });
+        }
+        return originalFetch(input, init);
+      });
+      const props = {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER, {
+          demoArtifacts: false,
+          backlogCustomRuns: previousAutomationId
+            ? [
+                {
+                  canvasId: previousAutomationId,
+                  workOrderId: DRAFT_WORK_ORDER.id!,
+                  run: { id: "previous-run", state: "STATE_FINISHED", result: "RESULT_PASSED" },
+                },
+              ]
+            : [],
+        }),
+        manualCustomAutomations: [
+          { id: "inspect-task", name: "Inspect task", columnKey: "backlog" as const },
+          { id: "inspect-pr", name: "Inspect pull request", columnKey: "verify" as const },
+        ],
+        canUpdate: true,
+      };
+      const popup = renderPopup(props);
+      const backlog = await screen.findByRole("region", { name: "Backlog automations" });
+      expect(within(backlog).queryByText("Inspect pull request")).not.toBeInTheDocument();
+      await userEvent.click(within(backlog).getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(requests).toEqual([{ workOrderId: DRAFT_WORK_ORDER.id }]));
+
+      popup.rerenderPopup({ ...props, canUpdate: false });
+      expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
+    },
+  );
+
   it("shows a failed Backlog run before a planning session exists and clears it for a newer run", async () => {
     const failed: BacklogAnalysisRun = {
       canvasId: "backlog-canvas",
