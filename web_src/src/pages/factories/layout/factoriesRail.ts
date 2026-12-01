@@ -40,12 +40,12 @@ export function isAgentPath(pathname: string): boolean {
 
 export function isWorkspaceAgentNavVisible({
   permissionsLoading,
-  canUpdateFactories,
+  canReadFactories,
 }: {
   permissionsLoading: boolean;
-  canUpdateFactories: boolean;
+  canReadFactories: boolean;
 }): boolean {
-  return !permissionsLoading && canUpdateFactories;
+  return !permissionsLoading && canReadFactories;
 }
 
 /** One or two letters from a display name, for the icon rail. */
