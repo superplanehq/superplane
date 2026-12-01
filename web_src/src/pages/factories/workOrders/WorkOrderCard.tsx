@@ -1,7 +1,6 @@
 import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { formatRelative } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
-import { Bot, Clock } from "lucide-react";
 import { Link } from "react-router";
 import {
   getWorkOrderAttentionReasons,
@@ -25,9 +24,11 @@ import { WorkOrderPullRequestChip, WorkOrderMergeableChip } from "./WorkOrderPul
 import { CardOwnerMark, type WorkOrderRowCallbacks } from "./WorkOrderRowActions";
 import { WorkOrderSourceIcon } from "./WorkOrderSourceIcon";
 import { WorkOrderStatusIcon } from "./WorkOrderStatusIcon";
+import { WorkOrderAgentQuestionChip, WorkOrderCardPlanningStatus } from "./WorkOrderCardPlanningStatus";
 import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
+import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_FACTORY_STAGE_RUNS } from "@/lib/experimentalFeatures";
 
 const EMPTY_ADDRESSING_FEEDBACK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ADDRESSING_FEEDBACK_LABELS: ReadonlyMap<string, string> = new Map();
@@ -157,16 +158,9 @@ export function WorkOrderCard({
   const meta = getWorkOrderDisplayStatusMeta(entry.displayStatus);
   const destination = interactive ? (href ?? workOrderOpenPath(organizationId, factoryKey, entry.order.number)) : "";
   const updatedAt = entry.updatedAtMs > 0 ? new Date(entry.updatedAtMs) : null;
-  const isDraft = entry.displayStatus === "draft";
-  const planningSession = entry.order.planningSession;
-  const runnerState =
-    isDraft && planningSession?.state !== "ended" && planningSession?.waitState !== "pending"
-      ? planningSession?.runnerState
-      : undefined;
-  const planningQueued = runnerState === "queued" || runnerState === "pending";
-  const { showAgentQuestion, agentWorking } = draftCardActionFlags(
-    isDraft,
-    isAnalyzing && !planningQueued,
+  const { isDraft, planningSession, runnerState, showAgentQuestion, agentWorking } = cardPlanningState(
+    entry,
+    isAnalyzing,
     hasAgentQuestion,
   );
   const cardPullRequest = selectWorkOrderCardPullRequest(pullRequests, entry.id);
@@ -174,6 +168,7 @@ export function WorkOrderCard({
   const mergeConfidenceChecks = mergeConfidence ? mergeConfidence.checks : entry.order.checkScores;
   const pullRequestMerge = useExperimentalFeature(organizationId ? organizationId : null);
   const showPullRequestMerge = pullRequestMerge.has(FEATURE_FACTORY_PULL_REQUEST_MERGE);
+  const stageRunDesign = pullRequestMerge.has(FEATURE_FACTORY_STAGE_RUNS);
   const attentionReasons = visibleWorkOrderCardAttentionReasons(
     getWorkOrderAttentionReasons(entry.order, {
       addressingFeedback: addressingFeedbackOrderIds.has(entry.id),
@@ -185,12 +180,14 @@ export function WorkOrderCard({
     showPullRequestMerge,
     mergeConfidenceChecks,
   );
+  const createdByRun = useStageRuns()?.newTasks[entry.id];
   return (
     <article
       className={cn(
-        "group relative w-full rounded-md border border-border bg-card p-2.5 shadow-sm",
+        "work-order-card group relative w-full rounded-md border border-border bg-card p-2.5 shadow-sm",
         interactive && "transition hover:border-foreground/20 hover:shadow",
         interactive && WORK_ORDER_CARD_HOVER_SURFACE_CLASS,
+        createdByRun && "stage-run-new-task",
         className,
       )}
       data-testid={`work-order-card-${entry.id}`}
@@ -204,6 +201,7 @@ export function WorkOrderCard({
           displayStatus={entry.displayStatus}
           statusLabel={meta.label}
           title={entry.title}
+          stageRunDesign={stageRunDesign}
           showOwnerCorner
           organizationId={organizationId}
           entry={entry}
@@ -215,9 +213,11 @@ export function WorkOrderCard({
         <WorkOrderCardPlanningStatus
           state={showAgentQuestion ? undefined : runnerState}
           blockedByParallelismLimit={planningSession?.blockedByParallelismLimit}
+          stageRunDesign={stageRunDesign}
         />
         <WorkOrderCardStatusRow
           entryId={entry.id}
+          stageRunDesign={stageRunDesign}
           reasons={attentionReasons}
           feedbackLabel={addressingFeedbackLabels.get(entry.id)}
           checksPassedLabel={checksPassedLabels.get(entry.id)}
@@ -232,6 +232,8 @@ export function WorkOrderCard({
           entryId={entry.id}
           source={source}
           updatedAt={updatedAt}
+          createdByRun={createdByRun}
+          stageRunDesign={stageRunDesign}
           clarityScore={clarityScore}
           confidenceScore={confidenceScore}
           showClarity={showClarity}
@@ -245,11 +247,24 @@ export function WorkOrderCard({
   );
 }
 
+function cardPlanningState(entry: WorkOrderListEntry, isAnalyzing: boolean, hasAgentQuestion: boolean) {
+  const isDraft = entry.displayStatus === "draft";
+  const planningSession = entry.order.planningSession;
+  const runnerState =
+    isDraft && planningSession?.state !== "ended" && planningSession?.waitState !== "pending"
+      ? planningSession?.runnerState
+      : undefined;
+  const planningQueued = runnerState === "queued" || runnerState === "pending";
+  const flags = draftCardActionFlags(isDraft, isAnalyzing && !planningQueued, hasAgentQuestion);
+  return { isDraft, planningSession, runnerState, ...flags };
+}
+
 function WorkOrderCardTitleRow({
   entryId,
   displayStatus,
   statusLabel,
   title,
+  stageRunDesign,
   showOwnerCorner,
   organizationId,
   entry,
@@ -261,6 +276,7 @@ function WorkOrderCardTitleRow({
   displayStatus: WorkOrderListEntry["displayStatus"];
   statusLabel: string;
   title: string;
+  stageRunDesign: boolean;
   showOwnerCorner: boolean;
   organizationId: string;
   entry: WorkOrderListEntry;
@@ -271,7 +287,14 @@ function WorkOrderCardTitleRow({
   return (
     <div className="flex min-w-0 items-center gap-2">
       <WorkOrderStatusIcon status={displayStatus} title={statusLabel} aria-label={statusLabel} />
-      <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">{title}</h3>
+      <h3
+        className={cn(
+          "min-w-0 flex-1 truncate font-medium leading-5 text-foreground",
+          stageRunDesign ? "text-sm" : "text-[13px]",
+        )}
+      >
+        {title}
+      </h3>
       {showOwnerCorner ? (
         <div className="flex shrink-0 items-center gap-0.5" data-testid={`work-order-card-title-trailing-${entryId}`}>
           <CardOwnerMark
@@ -280,6 +303,7 @@ function WorkOrderCardTitleRow({
             canAssign={canAssign}
             isAssigneesSaving={isAssigneesSaving}
             onAssigneesSave={onAssigneesSave}
+            stageRunDesign={stageRunDesign}
           />
         </div>
       ) : null}
@@ -304,51 +328,9 @@ function WorkOrderCardOpenControl({
   return <Link to={destination} className="absolute inset-0 z-0 rounded-md" aria-label={`Open ${title}`} />;
 }
 
-function WorkOrderCardPlanningStatus({
-  state,
-  blockedByParallelismLimit,
-}: {
-  state?: string;
-  blockedByParallelismLimit?: boolean;
-}) {
-  if (state !== "pending" && state !== "queued" && state !== "running") {
-    return null;
-  }
-  const queued = state === "queued" || state === "pending";
-  const atParallelismLimit = state === "pending" && blockedByParallelismLimit;
-  const Icon = queued ? Clock : Bot;
-
-  return (
-    <div className="mt-1.5 space-y-1" role="status" aria-label="Planning status">
-      <span
-        className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-          queued
-            ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-            : "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-        )}
-      >
-        <Icon className="size-3 shrink-0" aria-hidden />
-        {queued ? "Queued for planning" : "Planning"}
-      </span>
-      {queued ? (
-        <div className="text-[11px] leading-4 text-muted-foreground">
-          {atParallelismLimit ? <p>Parallelism limit reached.</p> : null}
-          <p>
-            {atParallelismLimit
-              ? "Starts automatically when a slot is free."
-              : state === "pending"
-                ? "Waiting for scheduling."
-                : "Starts automatically when a runner is available."}
-          </p>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function WorkOrderCardStatusRow({
   entryId,
+  stageRunDesign,
   reasons,
   feedbackLabel,
   checksPassedLabel,
@@ -360,6 +342,7 @@ function WorkOrderCardStatusRow({
   mergeConfidenceChecks,
 }: {
   entryId: string;
+  stageRunDesign: boolean;
   reasons: WorkOrderAttentionReason[];
   feedbackLabel?: string;
   checksPassedLabel?: string;
@@ -376,21 +359,28 @@ function WorkOrderCardStatusRow({
   }
 
   return (
-    <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1">
-      {hasAgentQuestion ? <WorkOrderAgentQuestionChip entryId={entryId} /> : null}
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-1", stageRunDesign ? "mt-px" : "mt-1.5")}>
+      {hasAgentQuestion ? <WorkOrderAgentQuestionChip entryId={entryId} stageRunDesign={stageRunDesign} /> : null}
       {cardPullRequest ? (
         <>
-          <WorkOrderPullRequestChip pullRequest={cardPullRequest.pullRequest} extraCount={cardPullRequest.extraCount} />
+          <WorkOrderPullRequestChip
+            pullRequest={cardPullRequest.pullRequest}
+            extraCount={cardPullRequest.extraCount}
+            stageRunDesign={stageRunDesign}
+          />
           {showPullRequestMerge &&
           workOrderCardPullRequestShowsMergeable(cardPullRequest.pullRequest, mergeConfidenceChecks) ? (
-            <WorkOrderMergeableChip />
+            <WorkOrderMergeableChip stageRunDesign={stageRunDesign} />
           ) : null}
         </>
       ) : null}
-      {showCredit ? <WorkOrderAttentionChip reason="failed" label={creditLabel} /> : null}
+      {showCredit ? (
+        <WorkOrderAttentionChip reason="failed" label={creditLabel} stageRunDesign={stageRunDesign} />
+      ) : null}
       {reasons.map((reason) => (
         <WorkOrderAttentionChip
           key={reason}
+          stageRunDesign={stageRunDesign}
           reason={reason}
           label={attentionChipLabel(reason, { feedbackLabel, checksPassedLabel, failedLabel })}
         />
@@ -415,23 +405,12 @@ function attentionChipLabel(
   return undefined;
 }
 
-function WorkOrderAgentQuestionChip({ entryId }: { entryId: string }) {
-  return (
-    <span
-      className="inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-400"
-      data-testid={`work-order-card-agent-question-${entryId}`}
-      title="Agent question"
-    >
-      <Bot className="size-3 shrink-0" aria-hidden />
-      <span className="truncate">Agent question</span>
-    </span>
-  );
-}
-
 function WorkOrderCardMetaRow({
   entryId,
   source,
   updatedAt,
+  createdByRun,
+  stageRunDesign,
   clarityScore,
   confidenceScore,
   showClarity = true,
@@ -443,6 +422,8 @@ function WorkOrderCardMetaRow({
   entryId: string;
   source: ReturnType<typeof workOrderCardSource>;
   updatedAt: Date | null;
+  createdByRun?: string;
+  stageRunDesign: boolean;
   clarityScore?: number;
   confidenceScore?: number;
   showClarity?: boolean;
@@ -451,7 +432,8 @@ function WorkOrderCardMetaRow({
   reviewMetrics?: { key: string; name: string; score: number }[];
   isAnalyzing: boolean;
 }) {
-  const updatedLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const relativeLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const updatedLabel = createdByRun ? `${createdByRun} · ${relativeLabel}` : relativeLabel;
   const hasScore = (showClarity && clarityScore != null) || (showConfidenceScore && confidenceScore != null);
   const showActions = hasScore || isAnalyzing;
   const showTrailing = showActions || mergeConfidence != null;
@@ -461,7 +443,10 @@ function WorkOrderCardMetaRow({
       <div className="flex min-w-0 flex-1 items-center gap-2" data-testid={`work-order-card-footer-leading-${entryId}`}>
         {source ? <WorkOrderSourceIcon entryId={entryId} source={source} /> : null}
         <span
-          className="truncate text-[11px] font-medium leading-[0.875rem] text-muted-foreground"
+          className={cn(
+            "truncate leading-[0.875rem] text-muted-foreground",
+            stageRunDesign ? "text-xs" : "text-[11px] font-medium",
+          )}
           title={updatedAt ? `Updated ${updatedAt.toLocaleString()}` : undefined}
         >
           {updatedLabel}
