@@ -1,11 +1,12 @@
 import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { formatRelative } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
-import { Bot, Clock } from "lucide-react";
 import { Link } from "react-router";
 import {
   getWorkOrderAttentionReasons,
   getWorkOrderFailedAttentionLabel,
+  WORK_ORDER_CHIP_CLASSNAME,
+  WORK_ORDER_CHIP_TONE,
   type WorkOrderAttentionReason,
 } from "../lib/workOrderAttention";
 import {
@@ -26,6 +27,7 @@ import { CardOwnerMark, type WorkOrderRowCallbacks } from "./WorkOrderRowActions
 import { WorkOrderSourceIcon } from "./WorkOrderSourceIcon";
 import { WorkOrderStatusIcon } from "./WorkOrderStatusIcon";
 import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
+import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 
@@ -185,12 +187,14 @@ export function WorkOrderCard({
     showPullRequestMerge,
     mergeConfidenceChecks,
   );
+  const createdByRun = useStageRuns()?.newTasks[entry.id];
   return (
     <article
       className={cn(
-        "group relative w-full rounded-md border border-border bg-card p-2.5 shadow-sm",
+        "work-order-card group relative w-full rounded-md border border-border bg-card p-2.5 shadow-sm",
         interactive && "transition hover:border-foreground/20 hover:shadow",
         interactive && WORK_ORDER_CARD_HOVER_SURFACE_CLASS,
+        createdByRun && "stage-run-new-task",
         className,
       )}
       data-testid={`work-order-card-${entry.id}`}
@@ -232,6 +236,7 @@ export function WorkOrderCard({
           entryId={entry.id}
           source={source}
           updatedAt={updatedAt}
+          createdByRun={createdByRun}
           clarityScore={clarityScore}
           confidenceScore={confidenceScore}
           showClarity={showClarity}
@@ -271,7 +276,7 @@ function WorkOrderCardTitleRow({
   return (
     <div className="flex min-w-0 items-center gap-2">
       <WorkOrderStatusIcon status={displayStatus} title={statusLabel} aria-label={statusLabel} />
-      <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">{title}</h3>
+      <h3 className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground">{title}</h3>
       {showOwnerCorner ? (
         <div className="flex shrink-0 items-center gap-0.5" data-testid={`work-order-card-title-trailing-${entryId}`}>
           <CardOwnerMark
@@ -316,19 +321,10 @@ function WorkOrderCardPlanningStatus({
   }
   const queued = state === "queued" || state === "pending";
   const atParallelismLimit = state === "pending" && blockedByParallelismLimit;
-  const Icon = queued ? Clock : Bot;
 
   return (
-    <div className="mt-1.5 space-y-1" role="status" aria-label="Planning status">
-      <span
-        className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-          queued
-            ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-            : "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-        )}
-      >
-        <Icon className="size-3 shrink-0" aria-hidden />
+    <div className="mt-px space-y-1" role="status" aria-label="Planning status">
+      <span className={cn(WORK_ORDER_CHIP_CLASSNAME, queued ? WORK_ORDER_CHIP_TONE.amber : WORK_ORDER_CHIP_TONE.blue)}>
         {queued ? "Queued for planning" : "Planning"}
       </span>
       {queued ? (
@@ -376,7 +372,7 @@ function WorkOrderCardStatusRow({
   }
 
   return (
-    <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1">
+    <div className="mt-px flex min-w-0 flex-wrap items-center gap-1">
       {hasAgentQuestion ? <WorkOrderAgentQuestionChip entryId={entryId} /> : null}
       {cardPullRequest ? (
         <>
@@ -418,11 +414,10 @@ function attentionChipLabel(
 function WorkOrderAgentQuestionChip({ entryId }: { entryId: string }) {
   return (
     <span
-      className="inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-400"
+      className={cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE.blue)}
       data-testid={`work-order-card-agent-question-${entryId}`}
       title="Agent question"
     >
-      <Bot className="size-3 shrink-0" aria-hidden />
       <span className="truncate">Agent question</span>
     </span>
   );
@@ -432,6 +427,7 @@ function WorkOrderCardMetaRow({
   entryId,
   source,
   updatedAt,
+  createdByRun,
   clarityScore,
   confidenceScore,
   showClarity = true,
@@ -443,6 +439,7 @@ function WorkOrderCardMetaRow({
   entryId: string;
   source: ReturnType<typeof workOrderCardSource>;
   updatedAt: Date | null;
+  createdByRun?: string;
   clarityScore?: number;
   confidenceScore?: number;
   showClarity?: boolean;
@@ -451,7 +448,8 @@ function WorkOrderCardMetaRow({
   reviewMetrics?: { key: string; name: string; score: number }[];
   isAnalyzing: boolean;
 }) {
-  const updatedLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const relativeLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const updatedLabel = createdByRun ? `${createdByRun} · ${relativeLabel}` : relativeLabel;
   const hasScore = (showClarity && clarityScore != null) || (showConfidenceScore && confidenceScore != null);
   const showActions = hasScore || isAnalyzing;
   const showTrailing = showActions || mergeConfidence != null;
@@ -461,7 +459,7 @@ function WorkOrderCardMetaRow({
       <div className="flex min-w-0 flex-1 items-center gap-2" data-testid={`work-order-card-footer-leading-${entryId}`}>
         {source ? <WorkOrderSourceIcon entryId={entryId} source={source} /> : null}
         <span
-          className="truncate text-[11px] font-medium leading-[0.875rem] text-muted-foreground"
+          className="truncate text-xs leading-[0.875rem] text-muted-foreground"
           title={updatedAt ? `Updated ${updatedAt.toLocaleString()}` : undefined}
         >
           {updatedLabel}
