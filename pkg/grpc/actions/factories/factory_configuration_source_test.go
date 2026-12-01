@@ -308,3 +308,38 @@ func (t *configurationSourceGitHubTransport) RoundTrip(request *http.Request) (*
 	}
 	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
+
+func TestFactoryConfigurationSourceRetainsDiagnosticAttemptDuringRetry(t *testing.T) {
+	f := newConfigurationFixture(t)
+	req := configurationSourceRequest(t, f)
+	db := database.DB(t.Context())
+	deps := testIntakeDependencies(f.r)
+	_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	now := time.Now()
+	claim, err := models.ClaimFactoryConfigurationSync(db, now, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	diagnostics := datatypes.JSON(`[{"path":"old.yml","line":9,"message":"Invalid YAML"}]`)
+	require.NoError(t, claim.Fail(db, "failed-commit", diagnostics, nil, now))
+	req.ManifestPath = "new.yml"
+	_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	retry, err := models.ClaimFactoryConfigurationSync(db, now.Add(time.Second), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, retry)
+	response, err := DescribeFactoryConfigurationSource(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	require.Equal(t, retry.Attempt.ID.String(), response.Source.LatestAttempt.Id)
+	require.Empty(t, response.Source.LatestAttempt.Commit)
+	require.NotNil(t, response.Source.DiagnosticAttempt)
+	require.Equal(t, claim.Attempt.ID.String(), response.Source.DiagnosticAttempt.Id)
+	require.Equal(t, "failed-commit", response.Source.DiagnosticAttempt.Commit)
+	require.Equal(t, "config/workspaces", response.Source.DiagnosticAttempt.Source.Repository)
+	require.Equal(t, ".superplane/main.yml", response.Source.DiagnosticAttempt.Source.ManifestPath)
+	require.Equal(t, response.Source.Diagnostics, response.Source.DiagnosticAttempt.Diagnostics)
+	require.NoError(t, retry.Complete(db, "retry-commit", datatypes.JSON(`[]`), datatypes.JSON(`[]`), now.Add(2*time.Second)))
+	response, err = DescribeFactoryConfigurationSource(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	require.Nil(t, response.Source.DiagnosticAttempt)
+}

@@ -232,6 +232,7 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	}{
 		{"GET", "/api/v1/factories/{factory_id}/configuration", "read", true},
 		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update", true},
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update", true},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update", true},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update", true},
 		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read", false},
