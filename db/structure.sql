@@ -5656,10 +5656,24 @@ CREATE UNIQUE INDEX sso_identity_sessions_active_session ON public.sso_identity_
 
 
 --
+-- Name: sso_identity_sessions_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identity_sessions_created_at ON public.sso_identity_sessions USING btree (created_at);
+
+
+--
 -- Name: sso_identity_sessions_identity; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX sso_identity_sessions_identity ON public.sso_identity_sessions USING btree (identity_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: sso_identity_sessions_revoked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identity_sessions_revoked ON public.sso_identity_sessions USING btree (revoked_at) WHERE (revoked_at IS NOT NULL);
 
 
 --

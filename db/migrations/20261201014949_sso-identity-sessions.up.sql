@@ -15,3 +15,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_sessions_active_session
 CREATE INDEX IF NOT EXISTS sso_identity_sessions_identity
     ON sso_identity_sessions (identity_id)
     WHERE revoked_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS sso_identity_sessions_created_at
+    ON sso_identity_sessions (created_at);
+
+CREATE INDEX IF NOT EXISTS sso_identity_sessions_revoked
+    ON sso_identity_sessions (revoked_at)
+    WHERE revoked_at IS NOT NULL;
