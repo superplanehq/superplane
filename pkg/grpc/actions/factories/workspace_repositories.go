@@ -45,6 +45,9 @@ func refreshWorkspaceRepositoryAutomations(ctx context.Context, deps IntakeDepen
 // node of the workspace provider that listens on the workspace, so each
 // webhook covers the current workspace repositories.
 func republishWorkspaceRepositoryAutomations(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory) error {
+	if err := factory.LockForUpdate(tx); err != nil {
+		return err
+	}
 	provider := factory.OnboardingConfigValue().EffectiveVCSProvider()
 	if provider != models.ProviderGitHub && provider != models.ProviderBitbucket {
 		return nil
