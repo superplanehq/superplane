@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/models"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +25,9 @@ const (
 
 func factoryErrorToStatus(err error, internalMessage string) error {
 	if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+		return err
+	}
+	if grpcerrors.Code(err) != codes.Unknown {
 		return err
 	}
 
