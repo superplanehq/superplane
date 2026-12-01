@@ -143,21 +143,16 @@ function settingsEdit(
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
   const agent = { ...definition.agent };
-  let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {
     patch.steps = automationDefinitionSteps(after.steps as PlanningReviewStep[]);
   }
-  if (
-    after.executionTimeoutSeconds !== before.executionTimeoutSeconds &&
-    typeof after.executionTimeoutSeconds === "number"
-  ) {
-    const timeout = automationTimeout(after.executionTimeoutSeconds);
-    if (definition.timeout !== undefined || definition.agent?.timeout === undefined) patch.timeout = timeout;
-    if (definition.agent?.timeout !== undefined) {
-      agent.timeout = timeout;
-      agentChanged = true;
-    }
-  }
+  let agentChanged = applyTimeoutEdit(
+    before.executionTimeoutSeconds,
+    after.executionTimeoutSeconds,
+    definition,
+    patch,
+    agent,
+  );
   if (after.skipSetupCommands !== before.skipSetupCommands) {
     agent.skip_setup_commands = after.skipSetupCommands === true;
     agentChanged = true;
@@ -173,4 +168,20 @@ function settingsEdit(
   }
   if (agentChanged) patch.agent = Object.values(agent).some((value) => value !== undefined) ? agent : undefined;
   return patch;
+}
+
+function applyTimeoutEdit(
+  previous: unknown,
+  next: unknown,
+  definition: AutomationDefinition,
+  patch: Partial<AutomationDefinition>,
+  agent: NonNullable<AutomationDefinition["agent"]>,
+): boolean {
+  if (next === previous || typeof next !== "number") return false;
+  const timeout = automationTimeout(next);
+  // Preserve authored locations, including definitions with both timeouts.
+  if (definition.timeout !== undefined || definition.agent?.timeout === undefined) patch.timeout = timeout;
+  if (definition.agent?.timeout === undefined) return false;
+  agent.timeout = timeout;
+  return true;
 }
