@@ -152,6 +152,12 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, err
 		}
 	}
+	if err := validateCustomAutomationFleet(tx, placement.OrganizationID, source.Fleet); err != nil {
+		if grpcerrors.Code(err) == codes.InvalidArgument {
+			return nil, nil, source.Diagnostic("fleet", grpcerrors.StatusMessage(err))
+		}
+		return nil, nil, err
+	}
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err
 	}
@@ -369,6 +375,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		}
 	}
 	return &customAutomationSettings{
+		FleetID:                source.Fleet,
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
