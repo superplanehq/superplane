@@ -9,7 +9,7 @@
   },
   "overrides": {
     "@forge/manifest": {
-      "glob": "14.0.2"
+      "glob": "14.0.6"
     },
     "prosemirror-view": "1.42.6"
   }
