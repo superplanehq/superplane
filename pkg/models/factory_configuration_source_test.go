@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestFactoryConfigurationSyncRetainsQueuedPushAcrossCompletion(t *testing.T) {
@@ -92,6 +94,123 @@ func TestFactoryConfigurationSyncCoalescingKeepsQueuePosition(t *testing.T) {
 	assert.Equal(t, second.FactoryID, claim.Source.FactoryID)
 }
 
+// Push fan-out must use a bounded number of database round trips.
+func TestFactoryConfigurationPushBatchesMatchingWorkspaces(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var matching []*FactoryConfigurationSource
+	for range 8 {
+		matching = append(matching, configurationSourceFixture(t))
+	}
+	for _, change := range []string{"installation", "repository", "branch", "disabled"} {
+		source := configurationSourceFixture(t)
+		switch change {
+		case "installation":
+			source.InstallationID++
+		case "repository":
+			source.RepositoryID++
+		case "branch":
+			source.Branch = "other"
+		}
+		require.NoError(t, source.SaveConfiguration(db, now))
+		if change == "disabled" {
+			require.NoError(t, source.Disable(db, now))
+		}
+	}
+	var before []FactoryConfigurationSource
+	require.NoError(t, db.Order("factory_id").Find(&before).Error)
+	queries := &configurationPushQueries{Interface: db.Logger}
+	source := matching[0]
+	rollback := errors.New("rollback push")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, EnqueueFactoryConfigurationPush(tx, source.InstallationID, source.RepositoryID, source.Branch, now))
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	var rolledBack []FactoryConfigurationSource
+	require.NoError(t, db.Order("factory_id").Find(&rolledBack).Error)
+	assert.Equal(t, before, rolledBack, "webhook rollback must roll back the entire fan-out")
+	require.NoError(t, EnqueueFactoryConfigurationPush(db.Session(&gorm.Session{Logger: queries}), source.InstallationID, source.RepositoryID, source.Branch, now))
+	assert.LessOrEqual(t, queries.count, 4, "push query count must not grow with workspace count")
+	for _, previous := range before {
+		stored, err := FindFactoryConfigurationSource(db, previous.OrganizationID, previous.FactoryID)
+		require.NoError(t, err)
+		if !previous.Enabled || previous.InstallationID != source.InstallationID || previous.RepositoryID != source.RepositoryID || previous.Branch != source.Branch {
+			assert.Equal(t, previous, *stored)
+			continue
+		}
+		assert.Equal(t, previous.QueueVersion+1, stored.QueueVersion)
+		assert.True(t, stored.Queued)
+		assert.Equal(t, previous.RunAt, stored.RunAt, "pushes preserve the oldest pending work")
+		assert.Equal(t, FactoryConfigurationSyncTriggerPush, stored.Trigger)
+		assert.Nil(t, stored.InitiatingUserID)
+		assert.Equal(t, previous.OrganizationID, stored.OrganizationID)
+	}
+}
+
+func TestFactoryConfigurationPushRechecksSourceAfterWorkspaceLock(t *testing.T) {
+	for _, disable := range []bool{false, true} {
+		t.Run(map[bool]string{false: "changed branch", true: "disabled"}[disable], func(t *testing.T) {
+			require.NoError(t, database.TruncateTables())
+			source := configurationSourceFixture(t)
+			db := database.DB(t.Context())
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			configure := db.Begin()
+			require.NoError(t, configure.Error)
+			defer configure.Rollback()
+			factory := &Factory{ID: source.FactoryID, OrganizationID: source.OrganizationID}
+			require.NoError(t, factory.LockForUpdate(configure))
+			push := db.Begin()
+			require.NoError(t, push.Error)
+			defer push.Rollback()
+			require.NoError(t, push.Exec("SET LOCAL lock_timeout = '5s'").Error)
+			var pid int
+			require.NoError(t, push.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+			done := make(chan error, 1)
+			installationID, repositoryID, branch := source.InstallationID, source.RepositoryID, source.Branch
+			go func() {
+				done <- EnqueueFactoryConfigurationPush(push, installationID, repositoryID, branch, now)
+			}()
+			require.Eventually(t, func() bool {
+				var blocked bool
+				err := db.Raw("SELECT cardinality(pg_blocking_pids(?)) > 0", pid).Scan(&blocked).Error
+				return err == nil && blocked
+			}, 3*time.Second, 10*time.Millisecond, "push must wait for the workspace before locking its source")
+			if disable {
+				require.NoError(t, source.Disable(configure, now))
+			} else {
+				// Keep the goroutine's input immutable while changing the stored selection.
+				changed := *source
+				changed.Branch = "other"
+				require.NoError(t, changed.SaveConfiguration(configure, now))
+			}
+			require.NoError(t, configure.Commit().Error)
+			require.NoError(t, <-done)
+			require.NoError(t, push.Commit().Error)
+			stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+			require.NoError(t, err)
+			assert.NotEqual(t, FactoryConfigurationSyncTriggerPush, stored.Trigger)
+			if disable {
+				assert.False(t, stored.Queued)
+			} else {
+				assert.Equal(t, "other", stored.Branch)
+				assert.Equal(t, source.QueueVersion+1, stored.QueueVersion)
+			}
+		})
+	}
+}
+
+type configurationPushQueries struct {
+	logger.Interface
+	count int
+}
+
+func (l *configurationPushQueries) Trace(ctx context.Context, begin time.Time, query func() (string, int64), err error) {
+	l.count++
+	l.Interface.Trace(ctx, begin, query, err)
+}
+
 func TestFactoryConfigurationSyncConcurrentWorkersClaimOnce(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	source := configurationSourceFixture(t)
@@ -163,7 +282,7 @@ func TestFactoryConfigurationSyncSkipsWorkspaceBeingEnqueued(t *testing.T) {
 	assert.Equal(t, available.FactoryID, outcome.claim.Source.FactoryID)
 	require.NoError(t, worker.Commit().Error)
 
-	require.NoError(t, busy.Enqueue(enqueue, FactoryConfigurationSyncTriggerPush, nil, now))
+	require.NoError(t, EnqueueFactoryConfigurationPush(enqueue, busy.InstallationID, busy.RepositoryID, busy.Branch, now))
 	require.NoError(t, enqueue.Commit().Error)
 	next, err := ClaimFactoryConfigurationSync(db, now, time.Minute)
 	require.NoError(t, err)
