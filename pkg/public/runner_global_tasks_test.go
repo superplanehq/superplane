@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
@@ -17,8 +20,10 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestRunnerListsTasksByState(t *testing.T) {
@@ -276,7 +281,7 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	db := database.DB(t.Context())
 	order, err := factory.FindWorkOrder(db, uuid.MustParse(first.ID))
 	require.NoError(t, err)
-	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected})
+	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected, Run: &factoryevents.RunRef{ID: ctx.RunID}})
 	require.NoError(t, err)
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, "a closed task does not block a new one: %s", rec.Body.String())
@@ -289,6 +294,195 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape("https://example.com/none"), "")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// A retained, unexpired credential must not cancel replacement work. Pausing
+// body decoding also tests cancellation committed after request authorization.
+func TestRunnerCloseRejectsInactiveCaller(t *testing.T) {
+	for _, transition := range []string{"execution cancellation", "run cancellation", "execution completion"} {
+		for _, afterAuth := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/after-auth=%t", transition, afterAuth), func(t *testing.T) {
+				r := support.Setup(t)
+				t.Setenv("JWT_SECRET", "test")
+				ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+				db := database.DB(t.Context())
+				_, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+				require.NoError(t, err)
+				token := runnerTokenFrom(runner.AttachScopedRunnerEnv(db, ctx, nil, 60, nil))
+				require.NotEmpty(t, token)
+				server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/runner/task/close", strings.NewReader(`{}`))
+				req.Header.Set("Authorization", "Bearer "+token)
+				rec := httptest.NewRecorder()
+				done := make(chan struct{})
+				if afterAuth {
+					body := &pausedRunnerCloseBody{Reader: strings.NewReader(`{}`), entered: make(chan struct{}), resume: make(chan struct{})}
+					req.Body = body
+					defer close(body.resume)
+					go func() { server.Router.ServeHTTP(rec, req); close(done) }()
+					select {
+					case <-body.entered:
+					case <-time.After(5 * time.Second):
+						t.Fatal("request did not reach body decoding")
+					}
+				}
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					execution, err := models.FindNodeExecutionInTransaction(tx, uuid.MustParse(ctx.WorkflowID), ctx.ID)
+					if err != nil {
+						return err
+					}
+					switch transition {
+					case "execution cancellation":
+						return execution.RequestCancellation(tx, nil)
+					case "execution completion":
+						_, err = execution.PassInTransaction(tx, nil)
+						return err
+					default:
+						run, err := models.FindUnscopedCanvasRun(tx, ctx.RunID)
+						if err != nil {
+							return err
+						}
+						_, err = run.RequestCancellation(tx, nil)
+						return err
+					}
+				}))
+				_, err = runner.ParseRunnerToken(jwt.NewSigner("test"), token)
+				require.NoError(t, err, "denial must not be token expiry")
+				_, replacementID := customAutomationRunnerToken(t, order, "implement", "manual", map[string]any{"workOrder": map[string]any{"id": order.ID.String()}})
+				if afterAuth {
+					req.Body.(*pausedRunnerCloseBody).resume <- struct{}{}
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("close did not finish")
+					}
+				} else {
+					server.Router.ServeHTTP(rec, req)
+				}
+				assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				persisted, err := factory.FindWorkOrder(db, order.ID)
+				require.NoError(t, err)
+				assert.Equal(t, models.FactoryWorkOrderStateOpen, persisted.State)
+				assert.Empty(t, persisted.Result)
+				replacement, err := models.FindUnscopedCanvasRun(db, replacementID)
+				require.NoError(t, err)
+				assert.Equal(t, models.CanvasRunStateStarted, replacement.State)
+				assert.Nil(t, replacement.CancelledAt)
+			})
+		}
+	}
+}
+
+type pausedRunnerCloseBody struct {
+	*strings.Reader
+	entered chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (b *pausedRunnerCloseBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.entered); <-b.resume })
+	return b.Reader.Read(p)
+}
+
+func (b *pausedRunnerCloseBody) Close() error { return nil }
+
+func TestPendingRunnerTokenAuthorizesCloseOnlyAfterStart(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	execution, err := models.FindNodeExecutionInTransaction(db, uuid.MustParse(ctx.WorkflowID), ctx.ID)
+	require.NoError(t, err)
+	// Pending is fixture setup; starting is the lifecycle transition under test.
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStatePending).Error)
+	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	token := runnerTokenFrom(runner.AttachScopedRunnerEnv(db, ctx, nil, 60, nil))
+	require.NotEmpty(t, token)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.NoError(t, execution.StartInTransaction(db))
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func TestRunnerCloseRollsBackOnReplacementRunContention(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	_, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	_, replacementID := customAutomationRunnerToken(t, order, "implement", "manual", map[string]any{"workOrder": map[string]any{"id": order.ID.String()}})
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	_, err = models.LockCanvasRunInTransaction(tx, replacementID)
+	require.NoError(t, err)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	persisted, err := factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryWorkOrderStateOpen, persisted.State)
+	assert.Empty(t, persisted.Result)
+}
+
+func TestRunnerCloseSerializesBeforeCancellation(t *testing.T) {
+	for _, executionOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("execution-only=%t", executionOnly), func(t *testing.T) {
+			r := support.Setup(t)
+			ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+			db := database.DB(t.Context())
+			_, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+			require.NoError(t, err)
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			changed, err := order.CloseFromExecution(tx, models.CanvasNodeExecution{
+				ID: ctx.ID, WorkflowID: uuid.MustParse(ctx.WorkflowID), RunID: ctx.RunID, NodeID: ctx.NodeID,
+			}, models.FactoryWorkOrderResultCompleted)
+			require.NoError(t, err)
+			require.True(t, changed)
+			// Another connection cannot cancel the caller before close commits.
+			cancel := func(tx *gorm.DB) error {
+				if executionOnly {
+					execution, err := models.FindNodeExecutionInTransaction(tx, uuid.MustParse(ctx.WorkflowID), ctx.ID)
+					if err != nil {
+						return err
+					}
+					return execution.RequestCancellation(tx, nil)
+				}
+				run, err := models.FindUnscopedCanvasRun(tx, ctx.RunID)
+				if err != nil {
+					return err
+				}
+				_, err = run.RequestCancellation(tx, nil)
+				return err
+			}
+			err = db.Transaction(func(other *gorm.DB) error {
+				if err := other.Exec("SET LOCAL lock_timeout = '100ms'").Error; err != nil {
+					return err
+				}
+				return cancel(other)
+			})
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, "55P03", pgErr.Code)
+			persisted, err := factory.FindWorkOrder(db, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, models.FactoryWorkOrderStateOpen, persisted.State, "close has not committed")
+			require.NoError(t, tx.Commit().Error)
+			require.NoError(t, db.Transaction(cancel))
+			persisted, err = factory.FindWorkOrder(db, order.ID)
+			require.NoError(t, err)
+			assert.Equal(t, models.FactoryWorkOrderStateClosed, persisted.State)
+			assert.Equal(t, models.FactoryWorkOrderResultCompleted, persisted.Result)
+		})
+	}
 }
 
 func TestRunnerClosesThisTaskOnce(t *testing.T) {
