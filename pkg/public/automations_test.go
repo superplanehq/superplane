@@ -201,6 +201,24 @@ steps:
 	require.EqualValues(t, 2, second.Revision)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, first.ID)
 	require.NoError(t, err)
+	stale := &automationWriteRequest{
+		YAML: strings.Replace(source, "echo second", "echo stale", 1), ExpectedRevision: &first.Revision,
+	}
+	call(http.MethodPut, path, stale, http.StatusConflict)
+	var unchanged automations.Automation
+	require.NoError(t, json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK).Body.Bytes(), &unchanged))
+	require.Equal(t, second, unchanged)
+	afterConflict, err := models.FindLiveCanvasVersionInTransaction(db, first.ID)
+	require.NoError(t, err)
+	require.Equal(t, live.ID, afterConflict.ID, "a stale draft must not publish an automation revision")
+
+	source += "# Save after loading the current revision.\n"
+	fresh := call(http.MethodPut, path, &automationWriteRequest{YAML: source, ExpectedRevision: &second.Revision}, http.StatusOK)
+	require.NoError(t, json.Unmarshal(fresh.Body.Bytes(), &second))
+	require.EqualValues(t, 3, second.Revision)
+	require.Equal(t, source, second.YAML)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, first.ID)
+	require.NoError(t, err)
 	require.Len(t, live.Edges, 1)
 	require.Len(t, live.Nodes, 2)
 	for _, node := range live.Nodes {
