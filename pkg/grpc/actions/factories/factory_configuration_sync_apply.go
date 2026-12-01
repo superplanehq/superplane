@@ -1,0 +1,57 @@
+package factories
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+// ApplyFactoryConfigurationSync is an internal worker entry point. Its authority
+// comes from a current database claim, never from the request's user or fields.
+func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies, claim *models.FactoryConfigurationSyncClaim, bundle *pb.FactoryConfigurationBundle, baseStateToken, commit string) (*pb.ApplyFactoryConfigurationResponse, error) {
+	var response *pb.ApplyFactoryConfigurationResponse
+	var notifications []func()
+	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		source, err := claim.LockCurrent(tx, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := requireFactoryAsCode(tx, source.OrganizationID); err != nil {
+			return err
+		}
+		if err := source.ValidateAccess(tx); err != nil {
+			return err
+		}
+		target, err := lockFactoryConfigurationTarget(tx, source.OrganizationID, source.FactoryID.String(), source.LineID.String())
+		if err != nil {
+			return err
+		}
+		actorContext := authentication.SetUserIdInMetadata(ctx, source.ServiceActorID.String())
+		application := factoryConfigurationApplication{target: target, actor: source.ServiceActorID, bundle: bundle, baseStateToken: baseStateToken}
+		response, notifications, err = application.apply(actorContext, tx, deps)
+		if err != nil {
+			return factoryErrorToStatus(err, "Failed to apply workspace configuration.")
+		}
+		changes := response.Changes
+		if changes == nil {
+			changes = []*pb.FactoryConfigurationChange{}
+		}
+		encoded, err := json.Marshal(changes)
+		if err != nil {
+			return err
+		}
+		return claim.Complete(tx, commit, datatypes.JSON(encoded), datatypes.JSON("[]"), time.Now())
+	})
+	if err != nil {
+		return nil, err
+	}
+	publishFactoryConfigurationNotifications(notifications)
+	return response, nil
+}

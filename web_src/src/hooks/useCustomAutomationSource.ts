@@ -39,7 +39,7 @@ type AutomationSourceProblem = {
   diagnostics?: AutomationSourceDiagnostic[];
 };
 
-type SaveInput = { stage: CustomAutomationColumn; yaml: string };
+type SaveInput = { stage: CustomAutomationColumn; yaml: string; expectedRevision?: number };
 
 function automationSourceKey(organizationId: string, factoryId: string, automationId?: string) {
   return ["automation-source", organizationId, factoryId, automationId] as const;
@@ -57,10 +57,12 @@ export function useCustomAutomationSource(organizationId: string, factoryId: str
 export function useSaveCustomAutomationSource(organizationId: string, factoryId: string, automationId?: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ stage, yaml }: SaveInput) =>
+    mutationFn: ({ stage, yaml, expectedRevision }: SaveInput) =>
       automationSourceRequest<AutomationSource>(organizationId, automationId, {
         method: automationId ? "PUT" : "POST",
-        body: JSON.stringify(automationId ? { yaml } : { factory_id: factoryId, stage, yaml }),
+        body: JSON.stringify(
+          automationId ? { yaml, expected_revision: expectedRevision } : { factory_id: factoryId, stage, yaml },
+        ),
       }),
     onSuccess: (source) => {
       client.setQueryData(automationSourceKey(organizationId, factoryId, source.id), source);

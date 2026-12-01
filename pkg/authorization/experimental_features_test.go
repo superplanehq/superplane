@@ -231,6 +231,8 @@ func TestFactoryAsCodeRoutesRequireFeatureAndPermission(t *testing.T) {
 		action string
 	}{
 		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
+		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update"},
 		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read"},
@@ -285,5 +287,47 @@ func TestFactoryAsCodeRoutesRequireFeatureAndPermission(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestConfigurationSourceRecoveryKeepsPermissionsWithoutFactoryAsCode(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("sync-recovery-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+
+	for _, route := range []struct {
+		method string
+		path   string
+		action string
+	}{
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source", "read"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:sync", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:disable", "update"},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			permission := "factories:" + route.action
+			for _, scenario := range []struct {
+				name        string
+				permissions actionPermissionChecker
+				scopes      []string
+				want        codes.Code
+			}{
+				{"matching permission", actionPermissionChecker{permission: true}, []string{permission}, codes.OK},
+				{"missing permission", actionPermissionChecker{}, []string{permission}, codes.NotFound},
+				{"missing token scope", actionPermissionChecker{permission: true}, []string{"work_orders:read"}, codes.NotFound},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					request := httptestRequest(t, map[string]string{
+						"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String(),
+						"x-token-scopes": marshalScopes(t, scenario.scopes),
+					})
+					_, err := NewGatewayAuthorizer(scenario.permissions).AuthorizeHTTP(t.Context(), request,
+						HTTPRoute{Method: route.method, Pattern: route.path}, nil)
+					require.Equal(t, scenario.want, status.Code(err))
+				})
+			}
+		})
 	}
 }
