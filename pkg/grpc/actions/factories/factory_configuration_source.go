@@ -363,6 +363,24 @@ func serializeFactoryConfigurationSource(tx *gorm.DB, source *models.FactoryConf
 	if err != nil || attempt == nil {
 		return result, err
 	}
+	result.LatestAttempt, err = serializeFactoryConfigurationSyncAttempt(attempt)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Diagnostics) == 0 {
+		return result, nil
+	}
+	diagnosticAttempt, err := source.DiagnosticAttempt(tx)
+	if err != nil {
+		return nil, err
+	}
+	if diagnosticAttempt != nil {
+		result.DiagnosticAttempt, err = serializeFactoryConfigurationSyncAttempt(diagnosticAttempt)
+	}
+	return result, err
+}
+
+func serializeFactoryConfigurationSyncAttempt(attempt *models.FactoryConfigurationSyncAttempt) (*pb.FactoryConfigurationSyncAttempt, error) {
 	item := &pb.FactoryConfigurationSyncAttempt{Id: attempt.ID.String(), Generation: attempt.Generation, Trigger: attempt.Trigger, InitiatingUserId: serializeOptionalID(attempt.InitiatingUserID), Commit: attempt.Commit, Outcome: attempt.Outcome, StartedAt: timestamppb.New(attempt.StartedAt), FinishedAt: configurationSourceTimestamp(attempt.FinishedAt)}
 	if err := json.Unmarshal(attempt.SourceSnapshot, &item.Source); err != nil {
 		return nil, err
@@ -373,8 +391,7 @@ func serializeFactoryConfigurationSource(tx *gorm.DB, source *models.FactoryConf
 	if err := json.Unmarshal(attempt.Changes, &item.Changes); err != nil {
 		return nil, err
 	}
-	result.LatestAttempt = item
-	return result, nil
+	return item, nil
 }
 
 func configurationSourceTimestamp(value *time.Time) *timestamppb.Timestamp {

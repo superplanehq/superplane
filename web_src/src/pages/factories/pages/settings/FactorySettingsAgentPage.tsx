@@ -1,9 +1,11 @@
+import { useEffect } from "react";
+import { useLocation } from "react-router";
 import { Blocks } from "lucide-react";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { FEATURE_WORKSPACE_SKILLS } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_AS_CODE, FEATURE_WORKSPACE_SKILLS } from "@/lib/experimentalFeatures";
 
 import { AgentResourceConnectionDialog } from "./AgentResourceConnectionDialog";
 import { factoryAgentMcpConnectionPath, factoryRouteSegment } from "../../lib/factoryPagePaths";
@@ -13,6 +15,7 @@ import { MCPAddPicker } from "./MCPAddPicker";
 import { MCPCatalogSetupDialog } from "./MCPCatalogSetupDialog";
 import { MCPServerList } from "./MCPServerList";
 import { useMCPPage } from "./useMCPPage";
+import { WorkspaceGitHubSyncSection } from "./FactorySettingsGitHubSyncPage";
 import { WorkspaceRepositoriesCard } from "./WorkspaceRepositoriesSection";
 import { WorkspaceSetupStepsSection } from "./WorkspaceSetupStepsSection";
 import { WorkspaceSkillsSection } from "./WorkspaceSkillsSection";
@@ -21,6 +24,12 @@ export function FactorySettingsAgentPage() {
   const page = useMCPPage();
   const { has } = useExperimentalFeature(page.organizationId);
   const showSkills = has(FEATURE_WORKSPACE_SKILLS);
+  const showGitHubSync = has(FEATURE_FACTORY_AS_CODE) || Boolean(page.factory?.configurationSource?.enabled);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!hash) return;
+    document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
+  }, [hash, showGitHubSync]);
   usePageTitle([AGENT_RESOURCES_COPY.agentTitle, page.factory?.name ?? "Workspace"]);
 
   return (
@@ -42,6 +51,7 @@ export function FactorySettingsAgentPage() {
           factory={page.factory}
           canUpdate={page.canUpdate}
         />
+        <WorkspaceGitHubSyncSection />
         <WorkspaceMCPServers page={page} />
         {showSkills ? (
           <WorkspaceSkillsSection
