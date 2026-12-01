@@ -303,7 +303,7 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const agent = settings?.agent;
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -319,10 +319,10 @@ export function customAutomationDraft(
           credentials: customAutomationCredentials(agent),
           ...(customProvider ? { llmProvider: "custom" } : {}),
           steps,
-          machineType: settings?.fleetId || "e1-large-amd64",
-          executionTimeoutSeconds: customAutomationTimeout(settings?.executionTimeoutSeconds),
-          skipSetupCommands: settings?.skipSetupCommands === true,
-          skipRepositoryCheckout: settings?.skipRepositoryCheckout === true,
+          machineType: fleetId || "e1-large-amd64",
+          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+          skipSetupCommands: skipSetupCommands === true,
+          skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
         concurrency: { max: "5", key: "" },
       },
