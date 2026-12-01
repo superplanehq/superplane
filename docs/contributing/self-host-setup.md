@@ -63,3 +63,20 @@ grants `github_enterprise` and set the hostname allowlist. See
 - GitHub webhooks reach `{WEBHOOKS_BASE_URL}/api/v1/github/app/webhook`.
 - Fleet Manager polls SuperPlane with `superplaneUrl` and the token from
   the YAML.
+
+## 6. Enable GitHub configuration sync (optional)
+
+Open workspace agent settings, then **GitHub sync**. Select the source repository,
+branch, and YAML file. SuperPlane creates a Push webhook on that repository.
+The callback uses `{WEBHOOKS_BASE_URL}/api/v1/webhooks/{id}`. The GitHub App does
+not need an app-level Push subscription.
+
+Check **Automatic sync** separately from the last YAML sync result. If webhook
+setup fails or is missing, select **Sync now** to retry. Manual YAML sync remains
+available while webhook setup recovers. Existing sources create their hook when
+saved or when **Sync now** is selected.
+
+The API and regular workers need the same GitHub App credentials, encryption
+keys, and public webhook URL. Apply database migrations, then deploy both before enabling this feature. Keep
+the webhook provisioner, webhook cleanup worker, and configuration sync worker
+enabled. No new runner dependency is required.

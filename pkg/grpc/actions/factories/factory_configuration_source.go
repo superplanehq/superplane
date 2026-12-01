@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -167,6 +168,9 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		if err := reconcileConfigurationSourceBindings(tx, previousIntegration, source.IntegrationID); err != nil {
 			return err
 		}
+		if _, err := models.EnsureFactoryConfigurationSyncWebhook(ctx, tx, encryption.ForDB(tx, deps.Encryptor), source); err != nil {
+			return err
+		}
 		result, err = serializeFactoryConfigurationSource(tx, source, true)
 		return err
 	})
@@ -207,6 +211,9 @@ func SyncFactoryConfigurationNow(ctx context.Context, deps IntakeDependencies, o
 	source, err := changeFactoryConfigurationSource(ctx, deps, organizationID, req.GetFactoryId(), func(tx *gorm.DB, source *models.FactoryConfigurationSource, actor uuid.UUID) error {
 		if !source.Enabled {
 			return grpcerrors.FailedPrecondition(nil, "Configuration sync is disabled.")
+		}
+		if _, err := models.EnsureFactoryConfigurationSyncWebhook(ctx, tx, encryption.ForDB(tx, deps.Encryptor), source); err != nil {
+			return err
 		}
 		return source.Enqueue(tx, models.FactoryConfigurationSyncTriggerManual, &actor, time.Now())
 	})
@@ -322,6 +329,9 @@ func reconcileConfigurationSourceBindings(tx *gorm.DB, previous, current uuid.UU
 		ids[0], ids[1] = ids[1], ids[0]
 	}
 	for _, id := range ids {
+		if err := models.RetireUnusedFactoryConfigurationSyncWebhooks(tx, id); err != nil {
+			return err
+		}
 		if _, err := models.FindVCSProviderIntegrationBinding(tx, id); errors.Is(err, gorm.ErrRecordNotFound) {
 			continue // A removed installation must not prevent disable.
 		} else if err != nil {
@@ -337,7 +347,7 @@ func reconcileConfigurationSourceBindings(tx *gorm.DB, previous, current uuid.UU
 func loadFactoryConfigurationSourceSummary(tx *gorm.DB, factory *models.Factory, latest bool) (*pb.FactoryConfigurationSource, error) {
 	source, err := models.FindFactoryConfigurationSource(tx, factory.OrganizationID, factory.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return &pb.FactoryConfigurationSource{Status: models.FactoryConfigurationSyncStatusDisabled}, nil
+		return &pb.FactoryConfigurationSource{Status: models.FactoryConfigurationSyncStatusDisabled, WebhookStatus: "disabled"}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -370,10 +380,14 @@ func serializeFactoryConfigurationSource(tx *gorm.DB, source *models.FactoryConf
 	if err != nil {
 		return nil, err
 	}
-	return serializeFactoryConfigurationSourceWithAttempts(source, attempts, latest)
+	hooks, err := models.ListFactoryConfigurationSyncWebhooks(tx, []models.FactoryConfigurationSource{*source})
+	if err != nil {
+		return nil, err
+	}
+	return serializeFactoryConfigurationSourceWithAttempts(source, attempts, hooks[source.FactoryID], latest)
 }
 
-func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, latest bool) (*pb.FactoryConfigurationSource, error) {
+func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, hook *models.Webhook, latest bool) (*pb.FactoryConfigurationSource, error) {
 	result := &pb.FactoryConfigurationSource{
 		Enabled: source.Enabled, Status: source.Status, Generation: source.Generation,
 		Source: &pb.FactoryConfigurationSourceSnapshot{
@@ -382,6 +396,14 @@ func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfi
 			ManifestPath: source.ManifestPath, ConfiguredByUserId: serializeOptionalID(source.ConfiguredByUserID),
 		},
 		ServiceActorId: source.ServiceActorID.String(), LatestAttemptId: serializeOptionalID(source.LatestAttemptID),
+		WebhookStatus: "disabled",
+	}
+	if source.Enabled {
+		result.WebhookStatus = "missing"
+		if hook != nil {
+			result.WebhookStatus = hook.State
+			result.WebhookError = hook.SetupError()
+		}
 	}
 	attempt, err := configurationAttemptForSource(source, attempts, source.LatestAttemptID)
 	if err != nil {
