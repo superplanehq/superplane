@@ -35,13 +35,17 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to list configuration sources.")
 	}
+	attempts, err := loadFactoryConfigurationSourceAttempts(db, orgID, sources)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to list configuration attempts.")
+	}
 	serialized := serializeFactories(factories, groupFactoryLinesByFactoryID(lines))
 	byID := make(map[string]*pb.Factory, len(serialized))
 	for _, factory := range serialized {
 		byID[factory.Id] = factory
 	}
 	for i := range sources {
-		state, err := serializeFactoryConfigurationSource(db, &sources[i], false)
+		state, err := serializeFactoryConfigurationSourceWithAttempts(&sources[i], attempts, false)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Failed to list configuration sources.")
 		}

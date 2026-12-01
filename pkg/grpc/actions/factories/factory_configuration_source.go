@@ -150,7 +150,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 			previousIntegration = source.IntegrationID
 		}
 		// Do not overwrite source controls or a worker claim that changed during GitHub verification.
-		if source.Generation != observed.Generation || !equalConfigurationSourceID(source.ClaimID, observed.ClaimID) || !equalConfigurationSourceID(source.LatestAttemptID, observed.LatestAttemptID) {
+		if source.Generation != observed.Generation || !equalConfigurationSourceTime(source.ClaimExpiresAt, observed.ClaimExpiresAt) || !equalConfigurationSourceID(source.LatestAttemptID, observed.LatestAttemptID) {
 			return grpcerrors.FailedPrecondition(nil, "The configuration source or sync attempt changed. Try again.")
 		}
 		source.LineID = target.line.ID
@@ -181,6 +181,13 @@ func equalConfigurationSourceID(left, right *uuid.UUID) bool {
 		return left == right
 	}
 	return *left == *right
+}
+
+func equalConfigurationSourceTime(left, right *time.Time) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Equal(*right)
 }
 
 func DisableFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.DisableFactoryConfigurationSourceRequest) (*pb.DisableFactoryConfigurationSourceResponse, error) {
@@ -338,49 +345,97 @@ func loadFactoryConfigurationSourceSummary(tx *gorm.DB, factory *models.Factory,
 	return serializeFactoryConfigurationSource(tx, source, latest)
 }
 
+func loadFactoryConfigurationSourceAttempts(tx *gorm.DB, organizationID uuid.UUID, sources []models.FactoryConfigurationSource) (map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, error) {
+	ids := make([]uuid.UUID, 0, 3*len(sources))
+	for i := range sources {
+		for _, id := range []*uuid.UUID{sources[i].LatestAttemptID, sources[i].LastSuccessfulAttemptID, sources[i].DiagnosticAttemptID} {
+			if id != nil {
+				ids = append(ids, *id)
+			}
+		}
+	}
+	attempts, err := models.ListFactoryConfigurationSyncAttempts(tx, organizationID, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, len(attempts))
+	for i := range attempts {
+		byID[attempts[i].ID] = &attempts[i]
+	}
+	return byID, nil
+}
+
 func serializeFactoryConfigurationSource(tx *gorm.DB, source *models.FactoryConfigurationSource, latest bool) (*pb.FactoryConfigurationSource, error) {
+	attempts, err := loadFactoryConfigurationSourceAttempts(tx, source.OrganizationID, []models.FactoryConfigurationSource{*source})
+	if err != nil {
+		return nil, err
+	}
+	return serializeFactoryConfigurationSourceWithAttempts(source, attempts, latest)
+}
+
+func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, latest bool) (*pb.FactoryConfigurationSource, error) {
 	result := &pb.FactoryConfigurationSource{
 		Enabled: source.Enabled, Status: source.Status, Generation: source.Generation,
-		Source:         &pb.FactoryConfigurationSourceSnapshot{LineId: source.LineID.String(), IntegrationId: source.IntegrationID.String(), InstallationId: source.InstallationID, RepositoryId: source.RepositoryID, Repository: source.Repository, Branch: source.Branch, ManifestPath: source.ManifestPath, ConfiguredByUserId: serializeOptionalID(source.ConfiguredByUserID)},
+		Source: &pb.FactoryConfigurationSourceSnapshot{
+			LineId: source.LineID.String(), IntegrationId: source.IntegrationID.String(), InstallationId: source.InstallationID,
+			RepositoryId: source.RepositoryID, Repository: source.Repository, Branch: source.Branch,
+			ManifestPath: source.ManifestPath, ConfiguredByUserId: serializeOptionalID(source.ConfiguredByUserID),
+		},
 		ServiceActorId: source.ServiceActorID.String(), LatestAttemptId: serializeOptionalID(source.LatestAttemptID),
-		LastAttemptAt: configurationSourceTimestamp(source.LastAttemptAt), AttemptedCommit: source.AttemptedCommit,
-		SuccessfulCommit: source.SuccessfulCommit, SuccessfulAt: configurationSourceTimestamp(source.SuccessfulAt),
 	}
-	if len(source.Diagnostics) > 0 {
-		if err := json.Unmarshal(source.Diagnostics, &result.Diagnostics); err != nil {
-			return nil, err
-		}
-	}
-	if source.SuccessfulAt != nil && len(source.SuccessfulSourceSnapshot) > 0 {
-		if err := json.Unmarshal(source.SuccessfulSourceSnapshot, &result.SuccessfulSource); err != nil {
-			return nil, err
-		}
-	}
-	if !latest {
-		return result, nil
-	}
-	attempt, err := source.LatestAttempt(tx)
-	if err != nil || attempt == nil {
-		return result, err
-	}
-	result.LatestAttempt, err = serializeFactoryConfigurationSyncAttempt(attempt)
+	attempt, err := configurationAttemptForSource(source, attempts, source.LatestAttemptID)
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Diagnostics) == 0 {
-		return result, nil
+	if attempt != nil {
+		result.LastAttemptAt = timestamppb.New(attempt.StartedAt)
+		result.AttemptedCommit = attempt.Commit
 	}
-	diagnosticAttempt, err := source.DiagnosticAttempt(tx)
+	successful, err := configurationAttemptForSource(source, attempts, source.LastSuccessfulAttemptID)
 	if err != nil {
 		return nil, err
 	}
-	if diagnosticAttempt != nil {
-		result.DiagnosticAttempt, err = serializeFactoryConfigurationSyncAttempt(diagnosticAttempt)
+	if successful != nil {
+		result.SuccessfulCommit = successful.Commit
+		result.SuccessfulAt = configurationSourceTimestamp(successful.FinishedAt)
+		if err := json.Unmarshal(successful.SourceSnapshot, &result.SuccessfulSource); err != nil {
+			return nil, err
+		}
+	}
+	diagnostic, err := configurationAttemptForSource(source, attempts, source.DiagnosticAttemptID)
+	if err != nil {
+		return nil, err
+	}
+	if diagnostic != nil {
+		if err := json.Unmarshal(diagnostic.Diagnostics, &result.Diagnostics); err != nil {
+			return nil, err
+		}
+	}
+	if latest {
+		result.LatestAttempt, err = serializeFactoryConfigurationSyncAttempt(attempt)
+		if err != nil {
+			return nil, err
+		}
+		result.DiagnosticAttempt, err = serializeFactoryConfigurationSyncAttempt(diagnostic)
 	}
 	return result, err
 }
 
+func configurationAttemptForSource(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, id *uuid.UUID) (*models.FactoryConfigurationSyncAttempt, error) {
+	if id == nil {
+		return nil, nil
+	}
+	attempt := attempts[*id]
+	if attempt == nil || attempt.OrganizationID != source.OrganizationID || attempt.FactoryID != source.FactoryID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return attempt, nil
+}
+
 func serializeFactoryConfigurationSyncAttempt(attempt *models.FactoryConfigurationSyncAttempt) (*pb.FactoryConfigurationSyncAttempt, error) {
+	if attempt == nil {
+		return nil, nil
+	}
 	item := &pb.FactoryConfigurationSyncAttempt{Id: attempt.ID.String(), Generation: attempt.Generation, Trigger: attempt.Trigger, InitiatingUserId: serializeOptionalID(attempt.InitiatingUserID), Commit: attempt.Commit, Outcome: attempt.Outcome, StartedAt: timestamppb.New(attempt.StartedAt), FinishedAt: configurationSourceTimestamp(attempt.FinishedAt)}
 	if err := json.Unmarshal(attempt.SourceSnapshot, &item.Source); err != nil {
 		return nil, err

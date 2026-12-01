@@ -32,39 +32,30 @@ var (
 )
 
 type FactoryConfigurationSource struct {
-	FactoryID                uuid.UUID `gorm:"primaryKey"`
-	OrganizationID           uuid.UUID
-	LineID                   uuid.UUID
-	IntegrationID            uuid.UUID
-	InstallationID           int64
-	RepositoryID             int64
-	Repository               string
-	Branch                   string
-	ManifestPath             string
-	ServiceActorID           uuid.UUID
-	Generation               int64
-	Enabled                  bool
-	Status                   string
-	LatestAttemptID          *uuid.UUID
-	LastAttemptAt            *time.Time
-	AttemptedCommit          string
-	SuccessfulCommit         string
-	SuccessfulAt             *time.Time
-	SuccessfulSourceSnapshot datatypes.JSON
-	Diagnostics              datatypes.JSON
-	Queued                   bool
-	RunAt                    *time.Time
-	Trigger                  string
-	InitiatingUserID         *uuid.UUID
-	ConfiguredByUserID       *uuid.UUID
-	QueueVersion             int64
-	ClaimedAt                *time.Time
-	ClaimExpiresAt           *time.Time
-	ClaimID                  *uuid.UUID
-	ClaimedQueueVersion      int64
-	RetryCount               int
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
+	FactoryID               uuid.UUID `gorm:"primaryKey"`
+	OrganizationID          uuid.UUID
+	LineID                  uuid.UUID
+	IntegrationID           uuid.UUID
+	InstallationID          int64
+	RepositoryID            int64
+	Repository              string
+	Branch                  string
+	ManifestPath            string
+	ServiceActorID          uuid.UUID
+	Generation              int64
+	Enabled                 bool
+	Status                  string
+	LatestAttemptID         *uuid.UUID
+	LastSuccessfulAttemptID *uuid.UUID
+	DiagnosticAttemptID     *uuid.UUID
+	RunAt                   *time.Time
+	Trigger                 string
+	InitiatingUserID        *uuid.UUID
+	ConfiguredByUserID      *uuid.UUID
+	ClaimExpiresAt          *time.Time
+	RetryCount              int
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
 }
 
 // FactoryConfigurationSyncAttempt keeps the selected source independent of
@@ -88,7 +79,6 @@ type FactoryConfigurationSyncAttempt struct {
 type FactoryConfigurationSyncClaim struct {
 	Source  FactoryConfigurationSource
 	Attempt FactoryConfigurationSyncAttempt
-	ClaimID uuid.UUID
 }
 
 func (FactoryConfigurationSource) TableName() string {
@@ -123,19 +113,13 @@ func (s *FactoryConfigurationSource) LatestAttempt(tx *gorm.DB) (*FactoryConfigu
 	return &attempt, err
 }
 
-// DiagnosticAttempt finds the immutable context for diagnostics retained across
-// source changes and retries. Interrupted attempts can have different diagnostics.
-func (s *FactoryConfigurationSource) DiagnosticAttempt(tx *gorm.DB) (*FactoryConfigurationSyncAttempt, error) {
-	var attempt FactoryConfigurationSyncAttempt
-	err := tx.Where("organization_id = ? AND factory_id = ? AND outcome = ? AND diagnostics = ?::jsonb", s.OrganizationID, s.FactoryID, FactoryConfigurationSyncStatusFailed, string(s.Diagnostics)).
-		Order("started_at DESC").First(&attempt).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+func ListFactoryConfigurationSyncAttempts(tx *gorm.DB, organizationID uuid.UUID, attemptIDs []uuid.UUID) ([]FactoryConfigurationSyncAttempt, error) {
+	if len(attemptIDs) == 0 {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &attempt, nil
+	var attempts []FactoryConfigurationSyncAttempt
+	err := tx.Where("organization_id = ? AND id IN ?", organizationID, attemptIDs).Find(&attempts).Error
+	return attempts, err
 }
 
 // SaveConfiguration is called after source selection and public-ID setup.
@@ -160,15 +144,10 @@ func (s *FactoryConfigurationSource) SaveConfiguration(tx *gorm.DB, now time.Tim
 			}
 			desired.ServiceActorID = existing.ServiceActorID
 			desired.Generation = existing.Generation + 1
-			desired.QueueVersion = existing.QueueVersion + 1
 			desired.CreatedAt = existing.CreatedAt
 			desired.LatestAttemptID = existing.LatestAttemptID
-			desired.LastAttemptAt = existing.LastAttemptAt
-			desired.AttemptedCommit = existing.AttemptedCommit
-			desired.SuccessfulCommit = existing.SuccessfulCommit
-			desired.SuccessfulAt = existing.SuccessfulAt
-			desired.SuccessfulSourceSnapshot = existing.SuccessfulSourceSnapshot
-			desired.Diagnostics = existing.Diagnostics
+			desired.LastSuccessfulAttemptID = existing.LastSuccessfulAttemptID
+			desired.DiagnosticAttemptID = existing.DiagnosticAttemptID
 		} else {
 			actor, err := CreateFactoryConfigurationServiceActor(tx, s.OrganizationID, s.FactoryID)
 			if err != nil {
@@ -176,19 +155,15 @@ func (s *FactoryConfigurationSource) SaveConfiguration(tx *gorm.DB, now time.Tim
 			}
 			desired.ServiceActorID = actor.ID
 			desired.Generation = 1
-			desired.QueueVersion = 1
 			desired.CreatedAt = now
-			desired.SuccessfulSourceSnapshot = datatypes.JSON(`{}`)
-			desired.Diagnostics = datatypes.JSON(`[]`)
 		}
 		desired.Enabled = true
 		desired.Status = FactoryConfigurationSyncStatusPending
-		desired.Queued = true
 		desired.RunAt = &now
 		desired.Trigger = FactoryConfigurationSyncTriggerConfigure
 		desired.ConfiguredByUserID = desired.InitiatingUserID
 		desired.RetryCount = 0
-		desired.clearClaim()
+		desired.ClaimExpiresAt = nil
 		desired.UpdatedAt = now
 		if err := tx.Save(&desired).Error; err != nil {
 			return err
@@ -214,9 +189,8 @@ func (s *FactoryConfigurationSource) Disable(tx *gorm.DB, now time.Time) error {
 		current.Enabled = false
 		current.Generation++
 		current.Status = FactoryConfigurationSyncStatusDisabled
-		current.Queued = false
 		current.RunAt = nil
-		current.clearClaim()
+		current.ClaimExpiresAt = nil
 		current.UpdatedAt = now
 		if err := tx.Save(current).Error; err != nil {
 			return err
@@ -290,13 +264,11 @@ func EnqueueFactoryConfigurationPush(tx *gorm.DB, installationID, repositoryID i
 			Where("factory_id = ANY(?::uuid[])", pq.Array(factoryIDs)).
 			Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch).
 			Updates(map[string]any{
-				"run_at":             gorm.Expr("CASE WHEN queued THEN LEAST(run_at, ?) ELSE ? END", now, now),
-				"queued":             true,
-				"queue_version":      gorm.Expr("queue_version + 1"),
+				"run_at":             gorm.Expr("LEAST(run_at, ?)", now),
 				"trigger":            FactoryConfigurationSyncTriggerPush,
 				"initiating_user_id": nil,
 				"retry_count":        0,
-				"status":             gorm.Expr("CASE WHEN claim_id IS NOT NULL AND claim_expires_at > ? THEN status ELSE ? END", now, FactoryConfigurationSyncStatusPending),
+				"status":             gorm.Expr("CASE WHEN claim_expires_at > ? THEN status ELSE ? END", now, FactoryConfigurationSyncStatusPending),
 				"updated_at":         now,
 			}).Error
 	})
@@ -308,7 +280,7 @@ func ClaimFactoryConfigurationSync(tx *gorm.DB, now time.Time, lease time.Durati
 		// Lock the workspace first, as enqueue and disable do, before the source
 		// and the attempt insert's foreign key locks.
 		var factory Factory
-		ready := "((claim_id IS NULL AND queued = TRUE AND run_at <= ?) OR (claim_id IS NOT NULL AND claim_expires_at <= ?))"
+		ready := "((claim_expires_at IS NULL AND run_at <= ?) OR claim_expires_at <= ?)"
 		err := tx.Select("factories.*").
 			Joins("JOIN factory_configuration_sources ON factory_configuration_sources.factory_id = factories.id").
 			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "factories"}, Options: "SKIP LOCKED"}).
@@ -351,24 +323,17 @@ func ClaimFactoryConfigurationSync(tx *gorm.DB, now time.Time, lease time.Durati
 		if err := tx.Create(&attempt).Error; err != nil {
 			return err
 		}
-		claimID := uuid.New()
 		expiresAt := now.Add(lease)
-		source.ClaimID = &claimID
-		source.ClaimedAt = &now
 		source.ClaimExpiresAt = &expiresAt
-		source.ClaimedQueueVersion = source.QueueVersion
-		source.Queued = false
 		source.RunAt = nil
 		source.RetryCount++
 		source.Status = FactoryConfigurationSyncStatusSyncing
 		source.LatestAttemptID = &attempt.ID
-		source.LastAttemptAt = &now
-		source.AttemptedCommit = ""
 		source.UpdatedAt = now
 		if err := tx.Save(&source).Error; err != nil {
 			return err
 		}
-		claimed = &FactoryConfigurationSyncClaim{Source: source, Attempt: attempt, ClaimID: claimID}
+		claimed = &FactoryConfigurationSyncClaim{Source: source, Attempt: attempt}
 		return nil
 	})
 	return claimed, err
@@ -384,7 +349,7 @@ func (c *FactoryConfigurationSyncClaim) LockCurrent(tx *gorm.DB, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	if !source.Enabled || source.Generation != c.Source.Generation || source.ClaimID == nil || *source.ClaimID != c.ClaimID || source.ClaimExpiresAt == nil || !source.ClaimExpiresAt.After(now) || source.LatestAttemptID == nil || *source.LatestAttemptID != c.Attempt.ID {
+	if !source.Enabled || source.Generation != c.Source.Generation || source.ClaimExpiresAt == nil || !source.ClaimExpiresAt.After(now) || source.LatestAttemptID == nil || *source.LatestAttemptID != c.Attempt.ID {
 		return nil, ErrFactoryConfigurationClaimExpired
 	}
 	return source, nil
@@ -392,14 +357,11 @@ func (c *FactoryConfigurationSyncClaim) LockCurrent(tx *gorm.DB, now time.Time) 
 
 func (c *FactoryConfigurationSyncClaim) SetCommit(tx *gorm.DB, commit string) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		source, err := c.LockCurrent(tx, time.Now())
+		_, err := c.LockCurrent(tx, time.Now())
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&c.Attempt).Update("commit", commit).Error; err != nil {
-			return err
-		}
-		return tx.Model(source).Update("attempted_commit", commit).Error
+		return tx.Model(&c.Attempt).Update("commit", commit).Error
 	})
 }
 
@@ -413,22 +375,23 @@ func (c *FactoryConfigurationSyncClaim) Complete(tx *gorm.DB, commit string, cha
 			return err
 		}
 		source.Status = FactoryConfigurationSyncStatusSuccessful
-		if source.Queued {
+		if source.RunAt != nil {
 			source.Status = FactoryConfigurationSyncStatusPending
 		}
-		source.AttemptedCommit = commit
-		source.SuccessfulCommit = commit
-		source.SuccessfulAt = &now
-		source.SuccessfulSourceSnapshot = c.Attempt.SourceSnapshot
-		source.Diagnostics = configurationJSON(diagnostics)
+		source.LastSuccessfulAttemptID = &c.Attempt.ID
+		source.DiagnosticAttemptID = nil
 		source.RetryCount = 0
-		source.clearClaim()
+		source.ClaimExpiresAt = nil
 		source.UpdatedAt = now
 		return tx.Save(source).Error
 	})
 }
 
 func (c *FactoryConfigurationSyncClaim) Fail(tx *gorm.DB, commit string, diagnostics datatypes.JSON, retryAt *time.Time, now time.Time) error {
+	var messages []json.RawMessage
+	if err := json.Unmarshal(configurationJSON(diagnostics), &messages); err != nil {
+		return err
+	}
 	return tx.Transaction(func(tx *gorm.DB) error {
 		source, err := c.LockCurrent(tx, now)
 		if err != nil {
@@ -438,17 +401,18 @@ func (c *FactoryConfigurationSyncClaim) Fail(tx *gorm.DB, commit string, diagnos
 			return err
 		}
 		source.Status = FactoryConfigurationSyncStatusFailed
-		if source.Queued {
+		if source.RunAt != nil {
 			source.Status = FactoryConfigurationSyncStatusPending
 		} else if retryAt != nil {
-			source.Queued = true
 			source.RunAt = retryAt
 			source.Trigger = FactoryConfigurationSyncTriggerRetry
 			source.InitiatingUserID = nil
 		}
-		source.AttemptedCommit = commit
-		source.Diagnostics = configurationJSON(diagnostics)
-		source.clearClaim()
+		source.DiagnosticAttemptID = nil
+		if len(messages) > 0 {
+			source.DiagnosticAttemptID = &c.Attempt.ID
+		}
+		source.ClaimExpiresAt = nil
 		source.UpdatedAt = now
 		return tx.Save(source).Error
 	})
@@ -513,30 +477,21 @@ func lockFactoryConfigurationSource(tx *gorm.DB, organizationID, factoryID uuid.
 
 func (s *FactoryConfigurationSource) enqueue(tx *gorm.DB, trigger string, userID *uuid.UUID, now time.Time) error {
 	// Keep the oldest pending work in place while allowing pushes to advance a retry.
-	if !s.Queued || s.RunAt == nil || now.Before(*s.RunAt) {
+	if s.RunAt == nil || now.Before(*s.RunAt) {
 		s.RunAt = &now
 	}
-	s.Queued = true
-	s.QueueVersion++
 	s.Trigger = trigger
 	s.InitiatingUserID = userID
 	s.RetryCount = 0
-	if s.ClaimID == nil || s.ClaimExpiresAt == nil || !s.ClaimExpiresAt.After(now) {
+	if s.ClaimExpiresAt == nil || !s.ClaimExpiresAt.After(now) {
 		s.Status = FactoryConfigurationSyncStatusPending
 	}
 	s.UpdatedAt = now
 	return tx.Save(s).Error
 }
 
-func (s *FactoryConfigurationSource) clearClaim() {
-	s.ClaimID = nil
-	s.ClaimedAt = nil
-	s.ClaimExpiresAt = nil
-	s.ClaimedQueueVersion = 0
-}
-
 func (s *FactoryConfigurationSource) finishInterruptedAttempt(tx *gorm.DB, now time.Time, message string) error {
-	if s.ClaimID == nil || s.LatestAttemptID == nil {
+	if s.ClaimExpiresAt == nil || s.LatestAttemptID == nil {
 		return nil
 	}
 	diagnostics, err := json.Marshal([]map[string]string{{"field": "source", "message": message}})
