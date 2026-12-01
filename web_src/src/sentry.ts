@@ -19,6 +19,9 @@ export const IGNORED_CONSOLE_MESSAGES = [
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
   /^move of an UNKNOWN touch\b/,
   /^end of an UNKNOWN touch\b/,
+  // Locator development-tool compatibility warnings do not indicate application failures.
+  /^\[locatorjs\]: (?:loading: )?Unsupported React renderer, only bundle type 1 \(development\) is supported but 0 \(production\) is found$/,
+  /^\[locator-js\] React instance \(react-dom v\d+\.\d+\.\d+\) is not supported$/,
 ];
 
 // True when a console message matches a known third-party pattern we ignore.
