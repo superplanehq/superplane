@@ -300,6 +300,19 @@ function AgentPanel({
             </ImplementSettingRow>
           </div>
         ) : null}
+        <div className={appearance === "card" ? "col-span-2" : undefined} role="group" aria-label="Runner fleet">
+          <ImplementSettingRow label="Runner fleet" description="The fleet that runs this automation.">
+            <ConfigurationFieldRenderer
+              field={{ name: "machineType", label: "Runner fleet", type: "runner-fleet", required: true }}
+              hideLabel
+              value={component.configuration.machineType ?? "e1-large-amd64"}
+              onChange={(value) => setConfigurationField("machineType", value)}
+              organizationId={organizationId}
+              readOnly={disabled}
+              allowExpressions={false}
+            />
+          </ImplementSettingRow>
+        </div>
         {showConcurrency ? (
           view !== "full" ? (
             <ImplementSettingRow
