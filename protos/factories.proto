@@ -3999,6 +3999,8 @@ message FactoryConfigurationSource {
   // Included by source controls. Normal workspace data carries the summary.
   FactoryConfigurationSyncAttempt latest_attempt = 12;
   FactoryConfigurationSourceSnapshot successful_source = 13;
+  // Failed attempt that owns retained diagnostics, including during retries.
+  FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
 }
 
 message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }

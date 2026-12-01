@@ -14,6 +14,8 @@ vi.mock("@/api-client", () => ({
   factoriesDisableFactoryConfigurationSource: disableSource,
 }));
 
+import { GitHubSyncStatus } from "@/pages/factories/pages/settings/GitHubSyncStatus";
+import { render, screen, within } from "@testing-library/react";
 import { factoryQueryKeys } from "./useFactoryData";
 import {
   useFactoryConfigurationSource,
@@ -182,6 +184,47 @@ describe("workspace configuration source", () => {
     });
     expect(client.getQueryData(sourceKey())).toMatchObject(configured);
     expect(client.getQueryData(detailKey())).toMatchObject({ configurationSource: { enabled: true, generation: "2" } });
+  });
+
+  it("keeps diagnostic links on the failed source while retries retain diagnostics", async () => {
+    const { wrapper } = setup();
+    const failed = {
+      ...success,
+      status: "failed",
+      source: { repository: "acme/original", branch: "main", manifestPath: "old.yaml" },
+      latestAttempt: {
+        id: "failed-attempt",
+        outcome: "failed",
+        commit: "failed-commit",
+        source: { repository: "acme/original", branch: "main", manifestPath: "old.yaml" },
+      },
+      diagnostics: [{ line: 9, message: "Invalid YAML" }],
+    };
+    describeSource.mockResolvedValue({ data: { source: failed } });
+    const { result } = renderHook(() => useFactoryConfigurationSource("org", "workspace"), { wrapper });
+    await waitFor(() => expect(result.current.data?.status).toBe("failed"));
+    for (const commit of ["", "retry-commit"]) {
+      describeSource.mockResolvedValue({
+        data: {
+          source: {
+            ...failed,
+            status: "syncing",
+            source: { repository: "acme/new", branch: "release", manifestPath: "new.yaml" },
+            latestAttempt: { id: "retry", outcome: "syncing", commit },
+          },
+        },
+      });
+      await act(async () => {
+        await result.current.refetch();
+      });
+      const view = render(<GitHubSyncStatus source={result.current.data} />);
+      expect(
+        within(screen.getByRole("list", { name: "Sync diagnostics" }))
+          .getByRole("link")
+          .getAttribute("href"),
+      ).toBe("https://github.com/acme/original/blob/failed-commit/old.yaml#L9");
+      view.unmount();
+    }
   });
 
   it("polls while mounted and retains failure through retry until a successful check", async () => {

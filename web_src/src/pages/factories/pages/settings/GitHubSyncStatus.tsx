@@ -148,10 +148,10 @@ function diagnosticLocation(
   diagnostic: FactoriesFactoryConfigurationDiagnostic,
 ) {
   const context = source ?? {};
-  const path = diagnostic.path || context.source?.manifestPath || "";
   const snapshot = context.latestAttempt?.source || context.source;
+  const path = diagnostic.path || snapshot?.manifestPath || "";
   const commit = context.latestAttempt?.commit || context.attemptedCommit;
-  const fileUrl = factoryConfigurationSourceFileUrl({ ...snapshot, manifestPath: path }, commit);
+  const fileUrl = commit ? factoryConfigurationSourceFileUrl({ ...snapshot, manifestPath: path }, commit) : undefined;
   const lineAnchor = diagnostic.line ? `#L${diagnostic.line}` : "";
   return {
     label: `${path}${diagnosticCoordinates(diagnostic)}`,

@@ -6,6 +6,16 @@ export type FactoryConfigurationSourceState = FactoriesFactoryConfigurationSourc
 
 export function factoryConfigurationFailure(source?: FactoryConfigurationSourceState) {
   if (!source?.enabled) return undefined;
+  if (source.diagnosticAttempt) {
+    const attempt = source.diagnosticAttempt;
+    return {
+      ...source,
+      source: attempt.source,
+      latestAttempt: attempt,
+      attemptedCommit: attempt.commit,
+      diagnostics: attempt.diagnostics,
+    };
+  }
   if (source.status === "failed") return source;
   if (source.unresolvedFailure) return source.unresolvedFailure;
   // The server retains diagnostics while a retry is pending, including after reload.

@@ -199,9 +199,26 @@ describe("GitHub sync settings", () => {
 
   for (const status of ["pending", "syncing"]) {
     it(`keeps unresolved diagnostics visible after reloading a ${status} retry`, () => {
-      renderSettings({ ...props(), source: { ...source, status } });
+      renderSettings({
+        ...props(),
+        source: {
+          ...source,
+          status,
+          attemptedCommit: "",
+          latestAttempt: {
+            outcome: "syncing",
+            commit: "retry-commit",
+            source: { repository: "acme/new", manifestPath: "new.yml" },
+          },
+          diagnosticAttempt: { ...source.latestAttempt, diagnostics: source.diagnostics },
+        },
+      });
       openSyncSettings();
-      expect(screen.getByRole("list", { name: "Sync diagnostics" })).toHaveTextContent("Prompt is required.");
+      const diagnostics = screen.getByRole("list", { name: "Sync diagnostics" });
+      expect(diagnostics).toHaveTextContent("Prompt is required.");
+      expect(within(diagnostics).getByRole("link").getAttribute("href")).toBe(
+        "https://github.com/acme/config/blob/22222222abcdef/shared/review%20task.yaml#L12",
+      );
       expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
     });
   }

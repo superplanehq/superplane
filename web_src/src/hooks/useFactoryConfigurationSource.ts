@@ -38,9 +38,7 @@ function preserveSyncFailure(
   current?: FactoryConfigurationSourceState,
 ): FactoryConfigurationSourceState {
   const failure =
-    source.status === "failed" || source.latestAttempt?.outcome === "failed" || source.diagnostics?.length
-      ? source
-      : current?.unresolvedFailure;
+    source.status === "failed" || source.latestAttempt?.outcome === "failed" ? source : current?.unresolvedFailure;
   const failureResolved =
     !source.enabled ||
     source.status === "successful" ||
