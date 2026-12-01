@@ -4,6 +4,8 @@ import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
+import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
+import { FactoryConfigurationSyncError } from "../components/FactoryConfigurationSyncError";
 import { useFactoryWebsocket } from "@/hooks/useFactoryWebsocket";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation, useParams } from "react-router";
@@ -18,7 +20,7 @@ import {
   replaceFactoryKeySegment,
   resolveFactoryByKey,
 } from "../lib/factoryKeyResolution";
-import { firstFactoryLineId } from "../lib/factoryPagePaths";
+import { factoryAgentPath, firstFactoryLineId } from "../lib/factoryPagePaths";
 import { clearLastVisitedFactory, recordLastVisitedFactory } from "../lib/lastVisitedFactory";
 import { useFactoriesThemeClass } from "../lib/useFactoriesThemeClass";
 import { MobileWorkspaceSwitcher } from "./MobileWorkspaceSwitcher";
@@ -101,6 +103,7 @@ function MobileFactoryShell({
   const { canAct } = usePermissions();
   const { data: describedFactory, error: factoryError } = useFactory(organizationId, factoryId);
   const factory = describedFactory ?? factories.find((item) => item.id === factoryId) ?? null;
+  const configurationSource = useWorkspaceConfigurationStatus(organizationId, factoryId, factory);
   const routeSegment = factoryRouteSegment(factory) || factoryKey;
   const brokenIntegrationsBanner = useBrokenIntegrationsBanner(organizationId, factoryId, routeSegment);
   const canCreateWorkOrder = canAct("work_orders", "create");
@@ -130,10 +133,11 @@ function MobileFactoryShell({
       factoryKey: factory?.key ?? factoryKey,
       routeSegment,
       factory,
+      configurationSource,
       factories,
       openCreateWorkOrder,
     }),
-    [organizationId, factoryId, factory, factoryKey, routeSegment, factories, openCreateWorkOrder],
+    [organizationId, factoryId, factory, factoryKey, routeSegment, factories, openCreateWorkOrder, configurationSource],
   );
 
   if (factoryError) {
@@ -153,6 +157,10 @@ function MobileFactoryShell({
             </header>
           ) : null}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <FactoryConfigurationSyncError
+              source={configurationSource}
+              settingsUrl={`${factoryAgentPath(organizationId, routeSegment)}#github-sync`}
+            />
             {brokenIntegrationsBanner ? <div className="shrink-0 p-4">{brokenIntegrationsBanner}</div> : null}
             <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none">
               {children ?? <Outlet />}
