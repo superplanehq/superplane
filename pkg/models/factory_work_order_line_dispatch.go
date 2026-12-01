@@ -474,10 +474,10 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if stageKey == "" {
 		stageKey = fmt.Sprintf("phase-%d", stepIndex)
 	}
-	for _, stage := range l.StagesValue() {
-		if stage.Key == stageKey {
-			stageName = stage.Name
-			break
+	if stage, ok := l.StageByKey(stageKey); ok {
+		stageName = stage.Name
+		if display, ok := l.StageByKey(stage.AgentDisplayKey); ok {
+			stageKey, stageName = display.Key, display.Name
 		}
 	}
 	if err := run.SetFactoryStage(tx, l.FactoryID, l.LineID, stageKey, stageName); err != nil {
