@@ -4007,6 +4007,9 @@ message FactoryConfigurationSource {
   FactoryConfigurationSourceSnapshot successful_source = 13;
   // Failed attempt that owns retained diagnostics, including during retries.
   FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
+  // disabled, missing, pending, provisioning, ready, or failed.
+  string webhook_status = 15;
+  string webhook_error = 16;
 }
 
 message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }

@@ -2030,6 +2030,11 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if webhook.IsConfigurationSync() {
+		s.handleConfigurationSyncWebhook(w, r, webhook, body)
+		return
+	}
+
 	if webhook.IsManaged() {
 		if code, err := s.authenticateFactoryWebhook(r.Context(), webhook, r.Header, body); err != nil {
 			track.complete(r.Context(), code, 0)

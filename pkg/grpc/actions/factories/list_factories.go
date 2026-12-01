@@ -39,13 +39,17 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to list configuration attempts.")
 	}
+	hooks, err := models.ListFactoryConfigurationSyncWebhooks(db, sources)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to list configuration webhooks.")
+	}
 	serialized := serializeFactories(factories, groupFactoryLinesByFactoryID(lines))
 	byID := make(map[string]*pb.Factory, len(serialized))
 	for _, factory := range serialized {
 		byID[factory.Id] = factory
 	}
 	for i := range sources {
-		state, err := serializeFactoryConfigurationSourceWithAttempts(&sources[i], attempts, false)
+		state, err := serializeFactoryConfigurationSourceWithAttempts(&sources[i], attempts, hooks[sources[i].FactoryID], false)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Failed to list configuration sources.")
 		}

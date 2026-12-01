@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -196,7 +195,7 @@ func (s *FactoryConfigurationSource) Disable(tx *gorm.DB, now time.Time) error {
 			return err
 		}
 		*s = *current
-		return nil
+		return RetireUnusedFactoryConfigurationSyncWebhooks(tx, s.IntegrationID)
 	})
 }
 
@@ -241,36 +240,6 @@ func (s *FactoryConfigurationSource) Enqueue(tx *gorm.DB, trigger string, userID
 		}
 		*s = *current
 		return nil
-	})
-}
-
-func EnqueueFactoryConfigurationPush(tx *gorm.DB, installationID, repositoryID int64, branch string, now time.Time) error {
-	return tx.Transaction(func(tx *gorm.DB) error {
-		// Lock every workspace in ID order before updating sources, matching claims
-		// and source edits without a round trip for each workspace.
-		var factoryIDs []string
-		err := tx.Model(&Factory{}).
-			Joins("JOIN factory_configuration_sources AS source ON source.factory_id = factories.id AND source.organization_id = factories.organization_id").
-			Where("source.enabled = TRUE AND source.installation_id = ? AND source.repository_id = ? AND source.branch = ?", installationID, repositoryID, branch).
-			Order("factories.id").
-			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "factories"}}).
-			Pluck("factories.id", &factoryIDs).Error
-		if err != nil || len(factoryIDs) == 0 {
-			return err
-		}
-		// Recheck the selection after waiting for workspace locks. Preserve claims
-		// and history while advancing retries and retaining the oldest queued work.
-		return tx.Model(&FactoryConfigurationSource{}).
-			Where("factory_id = ANY(?::uuid[])", pq.Array(factoryIDs)).
-			Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch).
-			Updates(map[string]any{
-				"run_at":             gorm.Expr("LEAST(run_at, ?)", now),
-				"trigger":            FactoryConfigurationSyncTriggerPush,
-				"initiating_user_id": nil,
-				"retry_count":        0,
-				"status":             gorm.Expr("CASE WHEN claim_expires_at > ? THEN status ELSE ? END", now, FactoryConfigurationSyncStatusPending),
-				"updated_at":         now,
-			}).Error
 	})
 }
 
