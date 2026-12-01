@@ -413,6 +413,10 @@ func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfi
 	}
 	if latest {
 		result.LatestAttempt, err = serializeFactoryConfigurationSyncAttempt(attempt)
+		if err != nil {
+			return nil, err
+		}
+		result.DiagnosticAttempt, err = serializeFactoryConfigurationSyncAttempt(diagnostic)
 	}
 	return result, err
 }
