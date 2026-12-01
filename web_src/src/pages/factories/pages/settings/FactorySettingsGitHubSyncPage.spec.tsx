@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "bun:test";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
 
 import type { FactoriesFactoryConfigurationSource } from "@/api-client";
 import { GitHubSyncSettings } from "./FactorySettingsGitHubSyncPage";
-import type { GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
+import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 
 const { listBranches } = vi.hoisted(() => ({
   listBranches: vi.fn(async ({ query }: { query?: { repositoryId?: string } }) => ({
@@ -72,26 +73,32 @@ function openSyncSettings(enabled = true) {
 }
 
 describe("GitHub sync settings", () => {
-  it("expands sync details inline and opens source editing separately", () => {
+  it("edits source fields inline and opens a dialog only to choose the repository", () => {
     renderSettings();
     const row = screen.getByRole("button", { name: "Manage sync for acme/config" });
     expect(row).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(row);
     expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("combobox", { name: "Branch" })).toBeVisible();
+    expect(screen.getByLabelText("Factory YAML path")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Sync now" })).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    fireEvent.click(row);
-    expect(screen.queryByRole("button", { name: "Sync now" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("combobox", { name: "Branch" })).toBeVisible();
-    expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Change repository" }));
+    expect(within(dialog).queryByRole("combobox", { name: "Branch" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Factory YAML path")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("option", { name: "acme/another" })).toBeVisible();
-    fireEvent.click(within(dialog).getByRole("option", { name: "acme/another" }));
-    expect(within(dialog).getByRole("combobox", { name: "Branch" })).toBeVisible();
-    expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("option", { name: "acme/config" }));
+    expect(screen.getByRole("combobox", { name: "Branch" })).toHaveTextContent("release/config");
+    expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("option", { name: "acme/another" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Branch" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
+    fireEvent.click(row);
+    expect(screen.queryByRole("combobox", { name: "Branch" })).not.toBeInTheDocument();
   });
 
   for (const loadFailed of [false, true]) {
@@ -103,14 +110,14 @@ describe("GitHub sync settings", () => {
         repositoriesError: loadFailed ? "Could not refresh repositories. Try again." : undefined,
       };
       renderSettings(input);
-      fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
-      const dialog = within(screen.getByRole("dialog"));
-      expect(dialog.getByRole("combobox", { name: "Branch" })).toBeDisabled();
-      expect(dialog.getByRole("button", { name: "Save source" })).toBeDisabled();
-      expect(dialog.getByText(/repositor(y is|ies are) unavailable/)).toBeVisible();
-      if (input.repositoriesError) expect(dialog.getByText(input.repositoriesError)).toBeVisible();
-      expect(dialog.getByRole("link", { name: "Manage connections" })).toHaveAttribute("href", input.connectionsHref);
-      fireEvent.click(dialog.getByRole("button", { name: "Refresh repositories" }));
+      openSyncSettings();
+      const editor = within(screen.getByTestId("factory-settings-github-sync-source"));
+      expect(editor.getByRole("combobox", { name: "Branch" })).toBeDisabled();
+      expect(editor.getByRole("button", { name: "Save source" })).toBeDisabled();
+      expect(editor.getByText(/repositor(y is|ies are) unavailable/)).toBeVisible();
+      if (input.repositoriesError) expect(editor.getByText(input.repositoriesError)).toBeVisible();
+      expect(editor.getByRole("link", { name: "Manage connections" })).toHaveAttribute("href", input.connectionsHref);
+      fireEvent.click(editor.getByRole("button", { name: "Refresh repositories" }));
       expect(input.onRefreshRepositories).toHaveBeenCalledTimes(1);
     });
   }
@@ -143,7 +150,7 @@ describe("GitHub sync settings", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole("button", { name: "Configure sync" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable sync" })).toBeInTheDocument();
   });
 
   it("selects a first source, accepts an unlisted branch, and submits an arbitrary YAML filename", async () => {
@@ -168,10 +175,7 @@ describe("GitHub sync settings", () => {
       const input = { ...props(), source: enabled ? source : undefined };
       renderSettings(input);
       openSyncSettings(enabled);
-      if (enabled) {
-        fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
-        fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
-      }
+      if (enabled) fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
       fireEvent.click(screen.getByRole("option", { name: "acme/another" }));
       fireEvent.click(screen.getByRole("combobox", { name: "Branch" }));
       fireEvent.click(await screen.findByRole("option", { name: "release" }));
@@ -191,7 +195,6 @@ describe("GitHub sync settings", () => {
       const input = props();
       const view = renderSettings(input);
       openSyncSettings();
-      fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
       if (dirty) fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "draft.yaml" } });
       view.rerender(
         <QueryClientProvider client={new QueryClient()}>
@@ -216,14 +219,69 @@ describe("GitHub sync settings", () => {
       if (dirty) {
         expect(within(screen.getByTestId("factory-settings-github-sync-source")).getByRole("alert")).toBeVisible();
         expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+        const row = screen.getByRole("button", { name: "Manage sync for acme/another" });
+        fireEvent.click(row);
+        fireEvent.click(row);
         expect(screen.getByLabelText("Factory YAML path")).toHaveValue("synced.yaml");
       }
+      expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "updated.yaml" } });
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
-      expect(input.onConfigure).toHaveBeenCalledWith({ repositoryId: 77, branch: "main", manifestPath: "synced.yaml" });
+      expect(input.onConfigure).toHaveBeenCalledWith({
+        repositoryId: 77,
+        branch: "main",
+        manifestPath: "updated.yaml",
+      });
     });
   }
+
+  it("retains an inline draft after a failed save and resets it after a successful save", async () => {
+    const input = props();
+    const onConfigure = vi.fn(async (_selection: GitHubSyncSelection) => {});
+    onConfigure.mockRejectedValueOnce(new Error("Could not save source."));
+    function SettingsWithSavedSource() {
+      const [saved, setSaved] = useState(source);
+      return (
+        <GitHubSyncSettings
+          {...input}
+          source={saved}
+          onConfigure={async (selection) => {
+            await onConfigure(selection);
+            setSaved((current) => ({
+              ...current,
+              source: {
+                ...current.source,
+                repositoryId: String(selection.repositoryId),
+                branch: selection.branch,
+                manifestPath: selection.manifestPath,
+              },
+            }));
+          }}
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <SettingsWithSavedSource />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    openSyncSettings();
+    fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "updated.yaml" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
+    expect(screen.getByText("Could not save source.")).toBeVisible();
+    expect(screen.getByLabelText("Factory YAML path")).toHaveValue("updated.yaml");
+    expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
+    expect(screen.getByLabelText("Factory YAML path")).toHaveValue("updated.yaml");
+    expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
+    expect(
+      within(screen.getByTestId("factory-settings-github-sync-source")).queryByRole("alert"),
+    ).not.toBeInTheDocument();
+    expect(onConfigure).toHaveBeenCalledTimes(2);
+  });
 
   it("links diagnostics to the attempted file and preserves the successful source when editing", () => {
     renderSettings();
@@ -235,10 +293,7 @@ describe("GitHub sync settings", () => {
     );
     expect(diagnostics).toHaveTextContent("steps[0].prompt");
     expect(diagnostics).toHaveTextContent(":12:4");
-    fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
     fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "other.yaml" } });
-    fireEvent.click(screen.getByText("Current sync status", { selector: "summary" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByText("Sync details", { selector: "summary" }));
     expect(screen.getByRole("link", { name: "11111111" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: ".superplane/team.yaml" })).toHaveAttribute(
       "href",
@@ -249,8 +304,10 @@ describe("GitHub sync settings", () => {
   it("disables source and recovery mutations without workspace edit permission", () => {
     renderSettings({ ...props(), canUpdate: false });
     openSyncSettings();
-    for (const name of ["Sync now", "Edit source", "Disable sync"])
+    for (const name of ["Sync now", "Change repository", "Save source", "Disable sync"])
       expect(screen.getByRole("button", { name })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Branch" })).toBeDisabled();
+    expect(screen.getByLabelText("Factory YAML path")).toBeDisabled();
     expect(screen.getByRole("link", { name: ".superplane/team.yaml" })).toBeInTheDocument();
   });
 
