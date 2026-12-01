@@ -40,6 +40,7 @@ export function ConsoleAutomationCard({
   actionBusy,
   onStopRun,
   onRerunStep,
+  onRestartRun,
   manualRun,
 }: {
   automation: ConsoleAutomation;
@@ -56,6 +57,7 @@ export function ConsoleAutomationCard({
   actionBusy: boolean;
   onStopRun?: (run: { appId: string; runId: string }) => void;
   onRerunStep?: (phase: SplitRunPhase) => void;
+  onRestartRun?: () => void;
   manualRun?: ManualCustomAutomation;
 }) {
   const { latest } = automation;
@@ -99,10 +101,7 @@ export function ConsoleAutomationCard({
     stopPhase,
     requestStop: stopping.request,
   });
-  const rerunStep =
-    canStopRun && onRerunStep && shownStatus === "failed" && shownPhase?.stepIndex != null
-      ? () => onRerunStep(shownPhase)
-      : undefined;
+  const retry = cardRetry(canStopRun, shownStatus, shownPhase, onRerunStep, onRestartRun);
   return (
     <Frame
       variant="default"
@@ -137,7 +136,7 @@ export function ConsoleAutomationCard({
               factoryKey={factoryKey}
               orderNumber={orderNumber}
               onStop={stopRun}
-              onRetry={rerunStep}
+              onRetry={retry}
               actionBusy={actionBusy}
             />
           </FramePanel>
@@ -145,6 +144,18 @@ export function ConsoleAutomationCard({
       </Collapsible>
     </Frame>
   );
+}
+
+function cardRetry(
+  canStopRun: boolean,
+  status: ConsoleDisplayStatus,
+  phase?: SplitRunPhase,
+  onRerunStep?: (phase: SplitRunPhase) => void,
+  onRestartRun?: () => void,
+) {
+  if (!canStopRun || status !== "failed") return undefined;
+  if (onRerunStep && phase?.stepIndex != null) return () => onRerunStep(phase);
+  return onRestartRun;
 }
 
 function logsRunAction(
