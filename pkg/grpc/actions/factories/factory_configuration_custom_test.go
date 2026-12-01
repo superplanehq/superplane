@@ -30,8 +30,7 @@ func TestFactoryConfigurationCustomDispatchRoundTrip(t *testing.T) {
 			support.AssignOpenSystemTrial(t, r.Organization.ID)
 			upsertHostedOnboardingProvider(t, db)
 			ctx, deps := onboardingContext(r), onboardingDeps(r)
-			feature := features.FeatureFactoryAsCode
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
+			feature := features.FeatureFactories
 			source := `apiVersion: v2
 kind: Automation
 name: Inspect task

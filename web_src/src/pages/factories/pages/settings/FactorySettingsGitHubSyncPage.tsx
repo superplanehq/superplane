@@ -9,8 +9,6 @@ import {
   useFactoryConfigurationSource,
   useSyncFactoryConfigurationNow,
 } from "@/hooks/useFactoryData";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_AS_CODE } from "@/lib/experimentalFeatures";
 import { getApiErrorMessage } from "@/lib/errors";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { useState, type ReactNode } from "react";
@@ -28,22 +26,10 @@ import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncS
 export type { GitHubSyncSelection } from "./githubSyncSettingsTypes";
 
 export function WorkspaceGitHubSyncSection() {
-  const { organizationId, factory, configurationSource } = useFactoriesLayout();
-  const { has } = useExperimentalFeature(organizationId);
-  const configurationAvailable = has(FEATURE_FACTORY_AS_CODE);
-  if (!configurationAvailable && !(configurationSource ?? factory?.configurationSource)?.enabled) return null;
-  return <WorkspaceGitHubSyncSettings configurationAvailable={configurationAvailable} />;
-}
-
-function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configurationAvailable: boolean }) {
   const { organizationId, factoryId, factory, configurationSource } = useFactoriesLayout();
   const savedSource = configurationSource ?? factory?.configurationSource;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
-  const status = useFactoryConfigurationSource(
-    organizationId,
-    factoryId,
-    configurationAvailable || Boolean(savedSource?.enabled),
-  );
+  const status = useFactoryConfigurationSource(organizationId, factoryId);
   const catalog = useGitHubOnboarding(organizationId, { poll: false, pollWhileSynchronizing: true });
   const configure = useConfigureFactoryConfigurationSource(organizationId, factoryId);
   const sync = useSyncFactoryConfigurationNow(organizationId, factoryId);
@@ -54,11 +40,10 @@ function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configuration
       organizationId={organizationId}
       factoryId={factoryId}
       source={status.data ?? savedSource}
-      loading={status.isPending && (configurationAvailable || Boolean(savedSource?.enabled))}
+      loading={status.isPending}
       statusError={status.isError ? getApiErrorMessage(status.error, "Could not load sync status.") : undefined}
       onRefreshStatus={() => void status.refetch()}
       {...repositoryCatalogProps(catalog)}
-      configurationAvailable={configurationAvailable}
       canUpdate={!permissionsLoading && canAct("factories", "update")}
       saving={configure.isPending}
       syncing={sync.isPending}
@@ -148,7 +133,7 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
             <Button
               type="button"
               size="sm"
-              disabled={!canEditSync(props) || props.configurationAvailable === false}
+              disabled={!canEditSync(props)}
               onClick={() => {
                 setSourceError("");
                 setConfiguring(true);
@@ -221,14 +206,9 @@ function GitHubSyncSourceEditor({
   return (
     <>
       {actionError ? <SyncActionError message={actionError} /> : null}
-      {settings.configurationAvailable === false ? (
-        <p className="mb-3 text-[13px] text-muted-foreground">
-          Enable Factory-as-Code in organization settings to change the source.
-        </p>
-      ) : null}
       <GitHubSyncSourceForm
         {...settings}
-        disabled={!canEditSync(settings) || settings.configurationAvailable === false || Boolean(settings.statusError)}
+        disabled={!canEditSync(settings) || Boolean(settings.statusError)}
         onCancel={onCancel}
         onSave={onSave}
       />

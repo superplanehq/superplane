@@ -21,7 +21,7 @@ func ListFactoryConfigurationSourceBranches(ctx context.Context, deps IntakeDepe
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to load the workspace.")
 	}
-	if err := requireFactoryAsCode(db, factory.OrganizationID); err != nil {
+	if err := requireFactoryConfigurationAccess(db, factory.OrganizationID); err != nil {
 		return nil, factoryErrorToStatus(err, "Configuration sync is unavailable.")
 	}
 	if _, err := requireFactoryConfigurationEditor(ctx, db, deps, factory); err != nil {

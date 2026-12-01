@@ -1,6 +1,4 @@
 import type { FactoriesFactory } from "@/api-client";
-import { FEATURE_FACTORY_AS_CODE } from "@/lib/experimentalFeatures";
-import { useExperimentalFeature } from "./useExperimentalFeature";
 import { useFactoryConfigurationSource } from "./useFactoryConfigurationSource";
 
 export function useWorkspaceConfigurationStatus(
@@ -8,11 +6,6 @@ export function useWorkspaceConfigurationStatus(
   factoryId: string,
   factory?: FactoriesFactory | null,
 ) {
-  const { has } = useExperimentalFeature(organizationId || null);
-  const { data } = useFactoryConfigurationSource(
-    organizationId,
-    factoryId,
-    has(FEATURE_FACTORY_AS_CODE) || factory?.configurationSource?.enabled === true,
-  );
+  const { data } = useFactoryConfigurationSource(organizationId, factoryId);
   return data ?? factory?.configurationSource;
 }
