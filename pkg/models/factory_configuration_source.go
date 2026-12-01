@@ -282,12 +282,26 @@ func EnqueueFactoryConfigurationPush(tx *gorm.DB, installationID, repositoryID i
 func ClaimFactoryConfigurationSync(tx *gorm.DB, now time.Time, lease time.Duration) (*FactoryConfigurationSyncClaim, error) {
 	var claimed *FactoryConfigurationSyncClaim
 	err := tx.Transaction(func(tx *gorm.DB) error {
+		// Lock the workspace first, as enqueue and disable do, before the source
+		// and the attempt insert's foreign key locks.
+		var factory Factory
+		ready := "((claim_id IS NULL AND queued = TRUE AND run_at <= ?) OR (claim_id IS NOT NULL AND claim_expires_at <= ?))"
+		err := tx.Select("factories.*").
+			Joins("JOIN factory_configuration_sources ON factory_configuration_sources.factory_id = factories.id").
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "factories"}, Options: "SKIP LOCKED"}).
+			Where("enabled = TRUE").Where(ready, now, now).
+			Order("run_at ASC NULLS FIRST, factory_id").First(&factory).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		var source FactoryConfigurationSource
-		activeFactories := tx.Model(&Factory{}).Select("id")
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("enabled = TRUE AND factory_id IN (?)", activeFactories).
-			Where("((claim_id IS NULL AND queued = TRUE AND run_at <= ?) OR (claim_id IS NOT NULL AND claim_expires_at <= ?))", now, now).
-			Order("run_at ASC NULLS FIRST, factory_id").First(&source).Error
+		// Recheck readiness after acquiring the workspace lock.
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("factory_id = ? AND enabled = TRUE", factory.ID).
+			Where(ready, now, now).First(&source).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
