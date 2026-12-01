@@ -1439,6 +1439,8 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 			run, err := models.FindCanvasRunInTransaction(db, canvas.ID, uuid.MustParse(started.GetRunId()))
 			require.NoError(t, err)
 			assert.Equal(t, canvas.ID, run.WorkflowID)
+			require.NotNil(t, run.FactoryContext)
+			assert.Equal(t, r.User.String(), run.FactoryContext.Data().InitiatorID)
 			if tc.mixed {
 				return
 			}
