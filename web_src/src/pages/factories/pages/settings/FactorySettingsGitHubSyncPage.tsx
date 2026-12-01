@@ -181,7 +181,11 @@ function GitHubSyncOverview({
         ) : undefined
       }
     >
-      {repository ? <GitHubSyncSummary source={props.source}>{children}</GitHubSyncSummary> : null}
+      {repository ? (
+        <GitHubSyncSummary source={props.source} saving={props.saving}>
+          {children}
+        </GitHubSyncSummary>
+      ) : null}
       {!repository && configuring ? (
         <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-3">{children}</div>
       ) : null}
@@ -228,7 +232,11 @@ function GitHubSyncSourceEditor({
   );
 }
 
-function GitHubSyncSummary({ source, children }: Pick<GitHubSyncSettingsProps, "source"> & { children: ReactNode }) {
+function GitHubSyncSummary({
+  source,
+  saving,
+  children,
+}: Pick<GitHubSyncSettingsProps, "source" | "saving"> & { children: ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const syncSource = source?.source;
   const failed = Boolean(factoryConfigurationFailure(source));
@@ -247,6 +255,7 @@ function GitHubSyncSummary({ source, children }: Pick<GitHubSyncSettingsProps, "
         type="button"
         variant="ghost"
         className="h-auto w-full min-w-0 justify-start gap-3 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40"
+        disabled={saving}
         aria-expanded={expanded}
         aria-controls={panelId}
         aria-label={`Manage sync for ${syncSource?.repository}`}

@@ -235,27 +235,40 @@ describe("GitHub sync settings", () => {
     });
   }
 
-  it("retains an inline draft after a failed save and resets it after a successful save", async () => {
+  it("prevents closing during a save, keeps a failed draft, and resets after success", async () => {
     const input = props();
     const onConfigure = vi.fn(async (_selection: GitHubSyncSelection) => {});
-    onConfigure.mockRejectedValueOnce(new Error("Could not save source."));
+    let failSave = () => {};
+    onConfigure.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          failSave = () => reject(new Error("Could not save source."));
+        }),
+    );
     function SettingsWithSavedSource() {
       const [saved, setSaved] = useState(source);
+      const [saving, setSaving] = useState(false);
       return (
         <GitHubSyncSettings
           {...input}
           source={saved}
+          saving={saving}
           onConfigure={async (selection) => {
-            await onConfigure(selection);
-            setSaved((current) => ({
-              ...current,
-              source: {
-                ...current.source,
-                repositoryId: String(selection.repositoryId),
-                branch: selection.branch,
-                manifestPath: selection.manifestPath,
-              },
-            }));
+            setSaving(true);
+            try {
+              await onConfigure(selection);
+              setSaved((current) => ({
+                ...current,
+                source: {
+                  ...current.source,
+                  repositoryId: String(selection.repositoryId),
+                  branch: selection.branch,
+                  manifestPath: selection.manifestPath,
+                },
+              }));
+            } finally {
+              setSaving(false);
+            }
           }}
         />
       );
@@ -270,6 +283,10 @@ describe("GitHub sync settings", () => {
     openSyncSettings();
     fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "updated.yaml" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
+    const row = screen.getByRole("button", { name: "Manage sync for acme/config" });
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => failSave());
     expect(screen.getByText("Could not save source.")).toBeVisible();
     expect(screen.getByLabelText("Factory YAML path")).toHaveValue("updated.yaml");
     expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
@@ -281,6 +298,8 @@ describe("GitHub sync settings", () => {
       within(screen.getByTestId("factory-settings-github-sync-source")).queryByRole("alert"),
     ).not.toBeInTheDocument();
     expect(onConfigure).toHaveBeenCalledTimes(2);
+    fireEvent.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "false");
   });
 
   it("links diagnostics to the attempted file and preserves the successful source when editing", () => {
