@@ -47,7 +47,10 @@ const meta = {
     organizationId: "org",
     factoryId: "workspace",
     source,
-    repositories: [{ repositoryId: "404", fullName: "acme/workspace-config", defaultBranch: "main" }],
+    repositories: [
+      { repositoryId: "404", fullName: "acme/workspace-config", defaultBranch: "main" },
+      { repositoryId: "405", fullName: "acme/another-workspace", defaultBranch: "main" },
+    ],
     canUpdate: true,
     onRefreshStatus: fn(),
     onRefreshRepositories: fn(),
@@ -71,6 +74,9 @@ const meta = {
             source: {
               ...current?.source,
               repositoryId: String(selection.repositoryId),
+              repository: args.repositories.find(
+                (repository) => repository.repositoryId === String(selection.repositoryId),
+              )?.fullName,
               branch: selection.branch,
               manifestPath: selection.manifestPath,
             },
@@ -149,3 +155,10 @@ export const FailedBeforeFirstSuccess: Story = {
 };
 export const PermissionRestricted: Story = { args: { canUpdate: false } };
 export const StatusUnavailable: Story = { args: { statusError: "Could not load sync status. Try again." } };
+export const RepositoryUnavailable: Story = {
+  args: {
+    repositories: [],
+    repositoriesUnavailable: true,
+    repositoriesError: "Could not refresh repositories. Try again.",
+  },
+};

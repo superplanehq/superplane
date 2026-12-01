@@ -5,6 +5,7 @@ import { repositoryBranchChoices } from "@/lib/repositoryBranchChoices";
 import { getApiErrorMessage } from "@/lib/errors";
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -69,10 +70,13 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
       ...current,
       repositoryId: choice?.repositoryId ?? "",
       repository,
-      branch: choice?.defaultBranch ?? "",
+      branch:
+        repository.toLowerCase() === current.repository.toLowerCase() || choice?.repositoryId === current.repositoryId
+          ? current.branch
+          : (choice?.defaultBranch ?? ""),
     }));
   };
-  return { draft, setDraft, selected, selectRepository, hasNewerSource: dirty && sourceChanged };
+  return { draft, setDraft, selected, selectRepository, dirty, hasNewerSource: dirty && sourceChanged };
 }
 
 function sourceDraftIsValid(model: ReturnType<typeof useGitHubSyncSourceDraft>, disabled: boolean): boolean {
@@ -80,15 +84,28 @@ function sourceDraftIsValid(model: ReturnType<typeof useGitHubSyncSourceDraft>, 
   return Boolean(model.draft.branch.trim() && model.draft.manifestPath.trim());
 }
 
+function repositoryRecoveryIsNeeded(settings: SourceFormProps, selectedRepositoryUnavailable: boolean): boolean {
+  return Boolean(
+    settings.repositoriesLoading ||
+      settings.repositoriesUnavailable ||
+      settings.repositoriesError ||
+      selectedRepositoryUnavailable,
+  );
+}
+
 export function GitHubSyncSourceForm(props: SourceFormProps) {
   const model = useGitHubSyncSourceDraft(props);
   const { draft, setDraft, selected } = model;
-  const canSave = sourceDraftIsValid(model, props.disabled);
+  const [pickingRepository, setPickingRepository] = useState(!draft.repository);
+  const selectedRepositoryUnavailable = Boolean(draft.repository && !selected && !props.repositoriesLoading);
+  const repositoriesNeedAttention = repositoryRecoveryIsNeeded(props, selectedRepositoryUnavailable);
+  const canSave =
+    !pickingRepository && sourceDraftIsValid(model, props.disabled) && (!props.source?.enabled || model.dirty);
 
   return (
-    <div data-testid="factory-settings-github-sync-source">
+    <div className="min-w-0" data-testid="factory-settings-github-sync-source">
       <form
-        className="space-y-5"
+        className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           if (!canSave) return;
@@ -99,39 +116,109 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
           });
         }}
       >
-        <p className="text-[12px] text-muted-foreground">Choose a GitHub repository with write access.</p>
         {model.hasNewerSource ? (
           <p role="alert" className="text-[12px] text-destructive">
             This source changed. Your draft is kept. Copy your changes, then reopen source editing before saving.
           </p>
         ) : null}
-        <GitHubRepositoryAvailability {...props} />
-        <GitHubSyncRepositoryFields settings={props} model={model} />
+        <div className="flex items-center justify-between gap-3">
+          <p className="min-w-0 truncate text-[13px] font-medium">{draft.repository}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={props.disabled}
+            onClick={() => setPickingRepository(true)}
+          >
+            Change repository
+          </Button>
+        </div>
+        <GitHubSyncBranchField settings={props} model={model} />
         <GitHubSyncManifestPathField
           value={draft.manifestPath}
           disabled={props.disabled}
           onChange={(manifestPath) => setDraft((current) => ({ ...current, manifestPath }))}
         />
+        {repositoriesNeedAttention && !pickingRepository ? (
+          <GitHubRepositoryAvailability {...props} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
+        ) : null}
         <p className="text-[12px] text-muted-foreground">
           Enabling sync applies this file immediately. You can still edit the workspace. A later successful sync can
           overwrite manual changes covered by YAML. Failed syncs preserve the current configuration.
         </p>
-        <div className="flex gap-2">
-          <LoadingButton type="submit" loading={props.saving} disabled={!canSave}>
-            {props.source?.enabled ? "Save source" : "Enable sync"}
-          </LoadingButton>
+        <div className="flex justify-end gap-2">
           {props.onCancel ? (
             <Button type="button" variant="outline" disabled={props.saving} onClick={props.onCancel}>
               Cancel
             </Button>
           ) : null}
+          <LoadingButton type="submit" loading={props.saving} disabled={!canSave}>
+            {props.source?.enabled ? "Save source" : "Enable sync"}
+          </LoadingButton>
         </div>
       </form>
+      <GitHubSyncRepositoryDialog
+        settings={props}
+        model={model}
+        open={pickingRepository}
+        onOpenChange={setPickingRepository}
+        selectedRepositoryUnavailable={selectedRepositoryUnavailable}
+      />
     </div>
   );
 }
 
-function GitHubSyncRepositoryFields({
+function GitHubSyncRepositoryDialog({
+  settings,
+  model,
+  open,
+  onOpenChange,
+  selectedRepositoryUnavailable,
+}: {
+  settings: SourceFormProps;
+  model: ReturnType<typeof useGitHubSyncSourceDraft>;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  selectedRepositoryUnavailable: boolean;
+}) {
+  const { draft, selected } = model;
+  const repositoryNames = settings.repositories.flatMap((candidate) =>
+    candidate.fullName ? [candidate.fullName] : [],
+  );
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (settings.saving) return;
+        onOpenChange(nextOpen);
+        if (!nextOpen && !draft.repository) settings.onCancel?.();
+      }}
+    >
+      <DialogContent className="max-h-[85vh] w-[calc(100%-2rem)] min-w-0 overflow-y-auto p-8 sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{draft.repository ? "Change repository" : "Choose repository"}</DialogTitle>
+          <DialogDescription>Choose a GitHub repository with write access.</DialogDescription>
+        </DialogHeader>
+        <div className="flex min-w-0 flex-col gap-6">
+          <RepositoryPicker
+            host="github"
+            repos={repositoryNames}
+            selectedRepo={selected?.fullName ?? draft.repository}
+            listClassName="max-h-96 min-h-72"
+            disabled={settings.disabled}
+            onSelect={(repository) => {
+              model.selectRepository(repository);
+              onOpenChange(false);
+            }}
+          />
+          <GitHubRepositoryAvailability {...settings} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function GitHubSyncBranchField({
   settings,
   model,
 }: {
@@ -139,9 +226,6 @@ function GitHubSyncRepositoryFields({
   model: ReturnType<typeof useGitHubSyncSourceDraft>;
 }) {
   const { draft, setDraft, selected } = model;
-  const repositoryNames = settings.repositories.flatMap((candidate) =>
-    candidate.fullName ? [candidate.fullName] : [],
-  );
   const branches = useQuery({
     queryKey: ["factory-configuration-branches", settings.organizationId, settings.factoryId, selected?.repositoryId],
     queryFn: async () => {
@@ -158,32 +242,23 @@ function GitHubSyncRepositoryFields({
     retry: false,
   });
   return (
-    <>
-      <RepositoryPicker
-        host="github"
-        repos={repositoryNames}
-        selectedRepo={selected?.fullName ?? draft.repository}
-        disabled={settings.disabled}
-        onSelect={model.selectRepository}
+    <div className="min-w-0 space-y-2">
+      <Label htmlFor="github-sync-branch">Branch</Label>
+      <BranchPicker
+        id="github-sync-branch"
+        branch={draft.branch}
+        choices={repositoryBranchChoices(branches.data ?? [], draft.branch)}
+        loading={branches.isLoading}
+        disabled={settings.disabled || !selected}
+        allowCustomBranch
+        onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
       />
-      <div className="min-w-0 space-y-2">
-        <Label htmlFor="github-sync-branch">Branch</Label>
-        <BranchPicker
-          id="github-sync-branch"
-          branch={draft.branch}
-          choices={repositoryBranchChoices(branches.data ?? [], draft.branch)}
-          loading={branches.isLoading}
-          disabled={settings.disabled || !selected}
-          allowCustomBranch
-          onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
-        />
-        {branches.isError ? (
-          <p role="alert" className="text-[12px] text-destructive">
-            {getApiErrorMessage(branches.error, "Could not load branches. Enter a branch name or try again.")}
-          </p>
-        ) : null}
-      </div>
-    </>
+      {branches.isError ? (
+        <p role="alert" className="text-[12px] text-destructive">
+          {getApiErrorMessage(branches.error, "Could not load branches. Enter a branch name or try again.")}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -197,14 +272,19 @@ function GitHubRepositoryAvailability(
     | "connectionsHref"
     | "canUpdate"
     | "onRefreshRepositories"
-  >,
+  > & { selectedRepositoryUnavailable: boolean },
 ) {
   return (
     <>
       {props.repositoriesLoading ? <p role="status">Loading repositories...</p> : null}
       <div className="space-y-2 text-[12px]">
-        {props.repositoriesUnavailable ? (
-          <p>GitHub repositories are unavailable. Check your connection or refresh the list.</p>
+        {props.repositoriesUnavailable || props.selectedRepositoryUnavailable ? (
+          <p>
+            {props.selectedRepositoryUnavailable
+              ? "The selected repository is unavailable."
+              : "GitHub repositories are unavailable."}{" "}
+            Check your connection or refresh the list.
+          </p>
         ) : null}
         {props.repositoriesError ? (
           <p role="alert" className="text-destructive">
