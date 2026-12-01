@@ -2,11 +2,7 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import {
-  FEATURE_MODEL_STATUS,
-  FEATURE_SUPERPLANE_MCP_SERVER,
-  WORKSPACE_WEBHOOK_FEATURES,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -43,6 +39,7 @@ import {
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -55,6 +52,11 @@ import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
+  <Route
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
   ...(
     [
       ["organization/fleets", "catalog"],
@@ -165,9 +167,7 @@ export const factorySettingsSectionRoutes = [
     path="workspace/webhooks"
     element={
       <RequirePermission resource="factories" action="read">
-        <RequireExperimentalFeature anyOf={WORKSPACE_WEBHOOK_FEATURES}>
-          <FactorySettingsWebhooksPage />
-        </RequireExperimentalFeature>
+        <FactorySettingsWebhooksPage />
       </RequirePermission>
     }
   />,

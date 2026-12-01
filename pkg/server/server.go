@@ -173,6 +173,11 @@ func startWorkers(
 		panic(err)
 	}
 
+	if os.Getenv("START_FACTORY_CONFIGURATION_SYNC_WORKER") == "yes" {
+		deps := factoryactions.IntakeDependencies{Registry: registry, Encryptor: encryptor, AuthService: authService, WebhookBaseURL: getWebhookBaseURL(baseURL)}
+		go workers.NewFactoryConfigurationSyncWorker(deps).Start(context.Background())
+	}
+
 	if os.Getenv("START_VCS_PROVIDER_CATALOG_WORKER") == "yes" {
 		go startGitHubAppCatalogWorker(context.Background())
 	}

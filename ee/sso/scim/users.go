@@ -235,7 +235,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, conn *model
 	}
 	if deactivated {
 		h.publishMembershipRemoval(r, conn, removal)
-		logDeactivation(r, conn, removal.keptOwner)
+		logDeactivation(r, conn, removal)
 	}
 	logging.AddRequestLogFields(r.Context(), map[string]any{
 		"action": "scim_user_create", "object": "sso_identity", "outcome": "success",
@@ -407,14 +407,15 @@ func (h *Handler) deactivate(r *http.Request, conn *models.SSOConnection, identi
 		return err
 	}
 	h.publishMembershipRemoval(r, conn, removal)
-	logDeactivation(r, conn, removal.keptOwner)
+	logDeactivation(r, conn, removal)
 	return nil
 }
 
 type membershipRemoval struct {
-	keptOwner bool
-	removed   bool
-	alerts    billing.CapacityAlerts
+	keptOwner          bool
+	keptManagedService bool
+	removed            bool
+	alerts             billing.CapacityAlerts
 }
 
 func (h *Handler) removeMemberships(tx *gorm.DB, conn *models.SSOConnection, identity *models.SSOIdentity, account *models.Account) (membershipRemoval, error) {
@@ -445,6 +446,10 @@ func (h *Handler) removeMemberships(tx *gorm.DB, conn *models.SSOConnection, ide
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			continue
 		}
+		if errors.Is(err, organizations.ErrManagedServiceMember) {
+			result.keptManagedService = true
+			continue
+		}
 		if errors.Is(err, models.ErrLastOrganizationOwner) {
 			result.keptOwner = true
 			return result, nil
@@ -465,14 +470,17 @@ func (h *Handler) publishMembershipRemoval(r *http.Request, conn *models.SSOConn
 	removal.alerts.Emit()
 }
 
-func logDeactivation(r *http.Request, conn *models.SSOConnection, keptOwner bool) {
+func logDeactivation(r *http.Request, conn *models.SSOConnection, removal membershipRemoval) {
 	fields := map[string]any{
 		"action": "scim_user_deactivate", "object": "sso_identity", "outcome": "success",
 		"sso_connection_id": conn.ID.String(), "organization_id": conn.OrganizationID.String(),
 	}
-	if keptOwner {
+	if removal.keptOwner {
 		fields["scim_last_owner_kept"] = true
 		log.WithField("organization_id", conn.OrganizationID.String()).Warn("SCIM deactivation kept the last organization owner")
+	}
+	if removal.keptManagedService {
+		fields["scim_managed_service_user_kept"] = true
 	}
 	logging.AddRequestLogFields(r.Context(), fields)
 }

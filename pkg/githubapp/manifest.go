@@ -77,10 +77,10 @@ func PublicManifestJSON(baseURL, webhooksBaseURL string) (string, error) {
 		},
 		// membership, organization, team, and team_add refresh cached push access.
 		// repository and create keep the catalog default branch current.
-		// create covers a new branch. push would deliver every commit.
+		// push queues Git-managed workspace configuration sync.
 		// An app created before these events were listed must subscribe to
 		// them in GitHub. The manifest applies to a new app only.
-		"default_events": []string{"member", "membership", "organization", "team", "team_add", "repository", "create"},
+		"default_events": []string{"member", "membership", "organization", "team", "team_add", "repository", "create", "push"},
 		"setup_url":      baseURL + setupPath,
 		"redirect_url":   baseURL + createdPath,
 		"hook_attributes": map[string]any{

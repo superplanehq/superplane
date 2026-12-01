@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"gorm.io/gorm"
 )
 
 const (
@@ -47,6 +48,19 @@ type HostedAppBinding struct {
 }
 
 func ResolveHostedAppBinding(ctx core.IntegrationContext) (*HostedAppBinding, error) {
+	return resolveHostedAppBinding(ctx, models.ListVCSProviderBindingRepositories)
+}
+
+// ResolveHostedAppTaskBinding excludes source-only repositories from runner
+// credentials while retaining task and context repository access.
+func ResolveHostedAppTaskBinding(ctx core.IntegrationContext) (*HostedAppBinding, error) {
+	return resolveHostedAppBinding(ctx, models.ListVCSProviderBindingTaskRepositories)
+}
+
+func resolveHostedAppBinding(
+	ctx core.IntegrationContext,
+	listRepositories func(*gorm.DB, uuid.UUID) ([]models.VCSProviderRepository, error),
+) (*HostedAppBinding, error) {
 	binding, err := models.FindVCSProviderIntegrationBinding(database.Conn(), ctx.ID())
 	if err != nil {
 		return nil, fmt.Errorf("failed to find global GitHub App binding: %w", err)
@@ -61,7 +75,7 @@ func ResolveHostedAppBinding(ctx core.IntegrationContext) (*HostedAppBinding, er
 	if installation.SuspendedAt != nil {
 		return nil, fmt.Errorf("global GitHub App installation is suspended")
 	}
-	repositories, err := models.ListVCSProviderBindingRepositories(database.Conn(), ctx.ID())
+	repositories, err := listRepositories(database.Conn(), ctx.ID())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list repositories granted to the GitHub App binding: %w", err)
 	}

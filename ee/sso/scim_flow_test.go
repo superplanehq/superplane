@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/licensing"
+	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -115,6 +117,35 @@ func TestSCIMUsers(t *testing.T) {
 		require.True(t, identity.Active)
 		_, err = models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "ada@example.com")
 		require.NoError(t, err)
+	})
+
+	t.Run("keeps a workspace service user", func(t *testing.T) {
+		body := `{"userName":"service@example.com","active":true,"emails":[{"value":"service@example.com","primary":true}]}`
+		createdUser := f.scim(http.MethodPost, conn, secret, "/Users", body)
+		require.Equal(t, http.StatusCreated, createdUser.Code, createdUser.Body.String())
+		serviceID := jsonString(t, createdUser.Body.String(), "id")
+		member, err := models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "service@example.com")
+		require.NoError(t, err)
+		require.NoError(t, database.Conn().Model(member).Update("type", models.UserTypeManagedService).Error)
+
+		fields := log.Fields{}
+		request := httptest.NewRequest(http.MethodPatch, "/scim/v2/"+conn.ID.String()+"/Users/"+serviceID, strings.NewReader(`{"Operations":[{"op":"replace","path":"active","value":false}]}`))
+		request.Header.Set("Authorization", "Bearer "+secret)
+		request.Header.Set("Content-Type", "application/scim+json")
+		request = request.WithContext(logging.WithRequestLogFields(request.Context(), fields))
+		response := httptest.NewRecorder()
+		f.service.SCIMHandler().ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Equal(t, true, fields["scim_managed_service_user_kept"])
+
+		kept, err := models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "service@example.com")
+		require.NoError(t, err)
+		require.True(t, kept.IsManagedService())
+		identityID, err := uuid.Parse(serviceID)
+		require.NoError(t, err)
+		identity, err := models.FindSSOIdentityByID(database.Conn(), conn.ID, identityID)
+		require.NoError(t, err)
+		require.False(t, identity.Active)
 	})
 
 	t.Run("keeps the last owner", func(t *testing.T) {

@@ -17,6 +17,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// ErrManagedServiceMember is returned when removal targets a workspace service user.
+var ErrManagedServiceMember = errors.New("workspace service users cannot be removed as organization members")
+
 func RemoveUser(ctx context.Context, authService authorization.Authorization, orgID, userID string) (*pb.RemoveUserResponse, error) {
 	orgUUID, err := uuid.Parse(orgID)
 	if err != nil {
@@ -63,6 +66,10 @@ func RemoveUserInTransaction(tx *gorm.DB, authService authorization.Authorizatio
 	user, err := models.FindActiveUserByIDInTransaction(tx, orgUUID.String(), userID)
 	if err != nil {
 		return nil, err
+	}
+
+	if user.IsManagedService() {
+		return nil, grpcerrors.FailedPrecondition(ErrManagedServiceMember, "Workspace service users cannot be removed as organization members.")
 	}
 
 	if user.IsOwner {
