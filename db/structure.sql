@@ -3857,6 +3857,13 @@ CREATE INDEX factory_codex_connections_revocation_pending_idx ON public.factory_
 
 
 --
+-- Name: factory_codex_leases_factory_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_codex_leases_factory_idx ON public.factory_codex_leases USING btree (factory_id) WHERE (factory_id IS NOT NULL);
+
+
+--
 -- Name: factory_codex_leases_login_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4179,6 +4186,13 @@ CREATE INDEX idx_factory_planning_session_messages_session ON public.factory_pla
 
 
 --
+-- Name: idx_factory_planning_session_work_orders_work_order; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_factory_planning_session_work_orders_work_order ON public.factory_planning_session_work_orders USING btree (work_order_id);
+
+
+--
 -- Name: idx_factory_planning_sessions_analysis_work_order; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4190,6 +4204,13 @@ CREATE UNIQUE INDEX idx_factory_planning_sessions_analysis_work_order ON public.
 --
 
 CREATE UNIQUE INDEX idx_factory_planning_sessions_canvas_run ON public.factory_planning_sessions USING btree (canvas_run_id) WHERE (canvas_run_id IS NOT NULL);
+
+
+--
+-- Name: idx_factory_planning_sessions_factory; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_factory_planning_sessions_factory ON public.factory_planning_sessions USING btree (factory_id);
 
 
 --
@@ -4393,6 +4414,13 @@ CREATE UNIQUE INDEX idx_factory_work_order_checks_order_repository_key_unique ON
 --
 
 CREATE INDEX idx_factory_work_order_comment_mentions_user_id ON public.factory_work_order_comment_mentions USING btree (user_id);
+
+
+--
+-- Name: idx_factory_work_order_comments_factory; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_factory_work_order_comments_factory ON public.factory_work_order_comments USING btree (factory_id);
 
 
 --
@@ -6938,7 +6966,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261130174750	f
+20261201004951	f
 \.
 
 
