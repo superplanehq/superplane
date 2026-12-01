@@ -22,7 +22,7 @@ import { eligibleColumnAutomations } from "../../../lib/customAutomationEligibil
 import type { SplitRunSource } from "../splitRunSource";
 import { ConsoleSummaryPanel } from "./ConsoleSummaryPanel";
 import { timingsForConsoleColumns, type ColumnTiming } from "./columnTiming";
-import { ConsoleAutomationCard } from "./consoleAutomationCard";
+import { ConsoleAutomationRunCard } from "./ConsoleAutomationRunCard";
 import { ColumnTimingMeta } from "./consoleColumnTiming";
 import { IntakeTimelineEvent } from "./consoleIntake";
 import {
@@ -378,7 +378,7 @@ function ColumnTimelineItem({
           ) : null
         ) : (
           column.automations.map((automation) => (
-            <ConsoleAutomationCard
+            <ConsoleAutomationRunCard
               key={automation.id}
               automation={automation}
               phase={fixture.phases.find((entry) => entry.id === automation.latest.id)}
