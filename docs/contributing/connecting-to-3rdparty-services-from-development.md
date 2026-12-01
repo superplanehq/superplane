@@ -158,11 +158,10 @@ installation row.
    repositories in SuperPlane.
 
    Subscribe the app to the **Member**, **Membership**, **Organization**,
-   **Team**, **Team add**, **Repository**, **Create**, and **Push** events.
+   **Team**, **Team add**, **Repository**, and **Create** events.
    SuperPlane uses the membership events to refresh cached push access.
    SuperPlane uses the repository and create events to keep the default
-   branch current. Push events queue workspace configuration sync.
-   Do not subscribe to installation or
+   branch current. Do not subscribe to installation or
    installation_repositories events.
 
    An app that you created before these events existed can receive only
@@ -190,12 +189,6 @@ callback URL:
 SuperPlane requests exactly the `user:email` scope. It stores the GitHub user
 ID and login, but it does not use the OAuth token for repositories,
 collaborators, or automation.
-
-Workspace GitHub sync needs this linked identity to verify current source write
-access. Self-hosted installations must configure these OAuth values and use
-**Connect GitHub** in workspace repository setup before selecting a sync source.
-The sync worker reads through the GitHub App installation and does not need
-`GITHUB_CLIENT_ID` or `GITHUB_CLIENT_SECRET`.
 
 ### Bitbucket OAuth consumer
 
