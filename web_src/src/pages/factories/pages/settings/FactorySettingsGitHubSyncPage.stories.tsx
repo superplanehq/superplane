@@ -149,3 +149,10 @@ export const FailedBeforeFirstSuccess: Story = {
 };
 export const PermissionRestricted: Story = { args: { canUpdate: false } };
 export const StatusUnavailable: Story = { args: { statusError: "Could not load sync status. Try again." } };
+export const RepositoryUnavailable: Story = {
+  args: {
+    repositories: [],
+    repositoriesUnavailable: true,
+    repositoriesError: "Could not refresh repositories. Try again.",
+  },
+};

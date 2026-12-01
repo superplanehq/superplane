@@ -85,6 +85,7 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
   const { draft, setDraft, selected } = model;
   const [pickingRepository, setPickingRepository] = useState(false);
   const showRepositoryPicker = pickingRepository || !draft.repository;
+  const selectedRepositoryUnavailable = Boolean(draft.repository && !selected && !props.repositoriesLoading);
   const canSave = !showRepositoryPicker && sourceDraftIsValid(model, props.disabled);
   const repositoryNames = props.repositories.flatMap((candidate) => (candidate.fullName ? [candidate.fullName] : []));
 
@@ -121,7 +122,6 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
                 setPickingRepository(false);
               }}
             />
-            <GitHubRepositoryAvailability {...props} />
           </div>
         ) : (
           <>
@@ -152,6 +152,7 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
             </p>
           </>
         )}
+        <GitHubRepositoryAvailability {...props} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
         <div className="flex justify-end gap-2">
           {showRepositoryPicker && draft.repository ? (
             <Button type="button" variant="outline" disabled={props.saving} onClick={() => setPickingRepository(false)}>
@@ -228,14 +229,19 @@ function GitHubRepositoryAvailability(
     | "connectionsHref"
     | "canUpdate"
     | "onRefreshRepositories"
-  >,
+  > & { selectedRepositoryUnavailable: boolean },
 ) {
   return (
     <>
       {props.repositoriesLoading ? <p role="status">Loading repositories...</p> : null}
       <div className="space-y-2 text-[12px]">
-        {props.repositoriesUnavailable ? (
-          <p>GitHub repositories are unavailable. Check your connection or refresh the list.</p>
+        {props.repositoriesUnavailable || props.selectedRepositoryUnavailable ? (
+          <p>
+            {props.selectedRepositoryUnavailable
+              ? "The selected repository is unavailable."
+              : "GitHub repositories are unavailable."}{" "}
+            Check your connection or refresh the list.
+          </p>
         ) : null}
         {props.repositoriesError ? (
           <p role="alert" className="text-destructive">

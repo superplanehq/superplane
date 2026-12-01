@@ -94,6 +94,27 @@ describe("GitHub sync settings", () => {
     expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
   });
 
+  for (const loadFailed of [false, true]) {
+    it(`shows repository recovery while editing when ${loadFailed ? "loading fails" : "the saved repository is missing"}`, () => {
+      const input = {
+        ...props(),
+        repositories: loadFailed ? [] : props().repositories.slice(1),
+        repositoriesUnavailable: loadFailed,
+        repositoriesError: loadFailed ? "Could not refresh repositories. Try again." : undefined,
+      };
+      renderSettings(input);
+      fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByRole("combobox", { name: "Branch" })).toBeDisabled();
+      expect(dialog.getByRole("button", { name: "Save source" })).toBeDisabled();
+      expect(dialog.getByText(/repositor(y is|ies are) unavailable/)).toBeVisible();
+      if (input.repositoriesError) expect(dialog.getByText(input.repositoriesError)).toBeVisible();
+      expect(dialog.getByRole("link", { name: "Manage connections" })).toHaveAttribute("href", input.connectionsHref);
+      fireEvent.click(dialog.getByRole("button", { name: "Refresh repositories" }));
+      expect(input.onRefreshRepositories).toHaveBeenCalledTimes(1);
+    });
+  }
+
   it("keeps recovery available when GitHub is unavailable and retains the last success until disable completes", async () => {
     const input = { ...props(), repositories: [], repositoriesUnavailable: true };
     let finishDisable = () => {};
