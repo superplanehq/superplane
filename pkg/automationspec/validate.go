@@ -30,39 +30,15 @@ func (d *Document) validateSemantics() error {
 		d.TimeoutSeconds = seconds
 		d.Agent.Timeout = FormatDuration(seconds)
 	}
-	taskEvents, hasSchedule, hasWebhook, hasManual := false, false, false, false
-	for _, trigger := range d.Triggers {
-		switch trigger.Uses {
-		case TaskEntersStage, TaskLeavesStage, PullRequestUpdated:
-			taskEvents = true
-		case Scheduled:
-			hasSchedule = true
-		case Webhook:
-			hasWebhook = true
-		case Manual:
-			hasManual = true
-		}
-	}
-	if taskEvents && hasSchedule {
-		return d.Diagnostic("triggers", "Task events cannot share an automation with schedule triggers.")
-	}
-	if d.RunContext == "task" && (hasSchedule || hasWebhook) {
-		return d.Diagnostic("run_context", "Schedule and webhook triggers require workspace context.")
-	}
-	if d.RunContext == "workspace" && taskEvents {
-		return d.Diagnostic("run_context", "Task event triggers require task context.")
-	}
-	if d.RunContext != "" {
-		onTask := d.RunContext == "task"
-		d.RunsOnTask = &onTask
-	} else if hasSchedule || (hasWebhook && !taskEvents && !hasManual) {
-		onTask := false
-		d.RunsOnTask = &onTask
-	}
 	ids := make(map[string]bool)
 	webhooks := make(map[string]bool)
 	for index, trigger := range d.Triggers {
 		triggerPath := itemPath("triggers", index)
+		for contextIndex, context := range trigger.RunContext {
+			if trigger.Uses != Manual && context != trigger.defaultRunContext() {
+				return d.Diagnostic(itemPath(triggerPath+".run_context", contextIndex), "This trigger requires "+trigger.defaultRunContext()+" context.")
+			}
+		}
 		if trigger.ID != "" {
 			if ids[trigger.ID] {
 				return d.Diagnostic(triggerPath+".id", "Give each trigger a unique ID.")
@@ -86,10 +62,10 @@ func (d *Document) validateSemantics() error {
 		}
 		if trigger.Config != nil {
 			cron := strings.TrimSpace(trigger.Config.Cron)
-			if trigger.Config.Timezone == "" {
-				trigger.Config.Timezone = "0"
-			}
 			offset := trigger.Config.Timezone
+			if offset == "" {
+				offset = "0"
+			}
 			hours, err := strconv.ParseFloat(offset, 64)
 			if err != nil || math.IsNaN(hours) || math.IsInf(hours, 0) || hours < -12 || hours > 14 {
 				return d.Diagnostic(triggerPath+".config.timezone", "Use a UTC offset from -12 through 14, such as \"5.5\".")
@@ -106,7 +82,7 @@ func (d *Document) validateSemantics() error {
 
 func (d *Document) rejectReplacedFields() error {
 	replacements := map[string]string{
-		"timeout_seconds": "timeout", "execution_timeout_seconds": "timeout", "runs_on_task": "run_context",
+		"timeout_seconds": "timeout", "execution_timeout_seconds": "timeout", "runs_on_task": "triggers[].run_context",
 		"skip_setup_commands": "agent.skip_setup_commands", "skip_repository_checkout": "agent.skip_repository_checkout",
 	}
 	for index := 0; index < len(d.root.Content)-1; index += 2 {
