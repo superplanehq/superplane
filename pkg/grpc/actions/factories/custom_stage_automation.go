@@ -105,9 +105,11 @@ func validateCustomStageTriggers(settings *customAutomationSettings) error {
 // their own nodes.
 func applyCustomStageTriggerMetadata(template map[string]any, settings *customAutomationSettings) {
 	kinds := make([]any, 0, len(settings.Triggers))
+	indexes := make([]any, 0, len(settings.Triggers))
 	for _, trigger := range settings.Triggers {
 		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
 			kinds = append(kinds, customAutomationStartModeName(trigger.Mode))
+			indexes = append(indexes, trigger.Index)
 		}
 	}
 	mode := settings.StartMode
@@ -119,6 +121,7 @@ func applyCustomStageTriggerMetadata(template map[string]any, settings *customAu
 	}
 	template["startMode"] = customAutomationStartModeName(mode)
 	template["triggerKinds"] = kinds
+	template["triggerIndexes"] = indexes
 	if settings.RunsOnTask != nil {
 		template["runsOnTask"] = *settings.RunsOnTask
 	}
