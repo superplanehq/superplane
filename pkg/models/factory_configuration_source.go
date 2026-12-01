@@ -123,6 +123,21 @@ func (s *FactoryConfigurationSource) LatestAttempt(tx *gorm.DB) (*FactoryConfigu
 	return &attempt, err
 }
 
+// DiagnosticAttempt finds the immutable context for diagnostics retained across
+// source changes and retries. Interrupted attempts can have different diagnostics.
+func (s *FactoryConfigurationSource) DiagnosticAttempt(tx *gorm.DB) (*FactoryConfigurationSyncAttempt, error) {
+	var attempt FactoryConfigurationSyncAttempt
+	err := tx.Where("organization_id = ? AND factory_id = ? AND outcome = ? AND diagnostics = ?::jsonb", s.OrganizationID, s.FactoryID, FactoryConfigurationSyncStatusFailed, string(s.Diagnostics)).
+		Order("started_at DESC").First(&attempt).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &attempt, nil
+}
+
 // SaveConfiguration is called after source selection and public-ID setup.
 // The workspace lock also fences a worker that already loaded the old source.
 func (s *FactoryConfigurationSource) SaveConfiguration(tx *gorm.DB, now time.Time) error {
