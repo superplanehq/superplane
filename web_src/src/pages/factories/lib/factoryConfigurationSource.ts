@@ -23,6 +23,18 @@ export function factoryConfigurationFailure(source?: FactoryConfigurationSourceS
   return undefined;
 }
 
+export function factoryConfigurationWebhookError(source?: FactoryConfigurationSourceState): string | undefined {
+  if (!source?.enabled || source.webhookStatus === "ready") return undefined;
+  if (source.webhookError) return source.webhookError;
+  if (source.webhookStatus === "failed") return "SuperPlane could not set up automatic sync.";
+  return undefined;
+}
+
+export function factoryConfigurationWebhookStatus(source?: FactoryConfigurationSourceState): string {
+  if (!source?.enabled) return "disabled";
+  return source.webhookStatus || "missing";
+}
+
 export function factoryConfigurationSourceFileUrl(
   source?: FactoriesFactoryConfigurationSourceSnapshot,
   commit?: string,
