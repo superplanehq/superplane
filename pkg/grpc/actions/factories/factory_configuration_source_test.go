@@ -1,10 +1,6 @@
 package factories
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,10 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
-	"github.com/superplanehq/superplane/pkg/githubapp"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -31,12 +25,6 @@ func configurationSourceRequest(t *testing.T, f configurationFixture) *pb.Config
 	t.Helper()
 	saveInstallationGitHubApp(t)
 	db := database.DB(t.Context())
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	require.NoError(t, githubapp.Save(t.Context(), db, f.r.Encryptor, config.GitHubHostedAppConfig{
-		ID: 12345, Slug: "superplane-test", WebhookSecret: "test-webhook-secret",
-		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-	}))
 	previous := http.DefaultTransport
 	http.DefaultTransport = &configurationSourceGitHubTransport{writeAccess: true}
 	t.Cleanup(func() { http.DefaultTransport = previous })
