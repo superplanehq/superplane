@@ -285,6 +285,7 @@ func mustTaskLinkedAgentRun(t *testing.T, r *support.ResourceRegistry) (core.Exe
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, event)
 	require.NoError(t, err)
 	execution := createExecutionForCanvasRun(t, run, event.ID, "agent")
+	require.NoError(t, execution.StartInTransaction(db))
 	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID,
 		WorkOrderID: order.ID, LineID: line.ID, LineDispatchID: dispatch.ID,

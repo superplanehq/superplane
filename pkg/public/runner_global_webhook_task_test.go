@@ -48,6 +48,7 @@ func customAutomationRunnerToken(t *testing.T, order *models.FactoryWorkOrder, c
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, event)
 	require.NoError(t, err)
 	execution := createExecutionForCanvasRun(t, run, event.ID, "agent")
+	require.NoError(t, execution.StartInTransaction(db))
 	token := runnerTokenFrom(runner.AttachRunnerEnv(core.ExecutionContext{
 		ID: execution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(),
 		OrganizationID: order.OrganizationID.String(), NodeID: "agent", BaseURL: "http://app.test",

@@ -15,12 +15,12 @@ func ValidateRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 }
 
 // validateRunnerTokenScope permits startup before NodeExecutor commits the
-// started state. Requests still require a committed, started merge execution.
+// started state. Task and merge requests require a committed, started execution.
 func validateRunnerTokenScope(db *gorm.DB, scope *RunnerScope) error {
 	return validateRunnerScope(db, scope, []string{models.CanvasNodeExecutionStatePending, models.CanvasNodeExecutionStateStarted})
 }
 
-func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates []string) error {
+func validateRunnerScope(db *gorm.DB, scope *RunnerScope, executionStates []string) error {
 	execution, err := validateRunnerExecution(db, scope)
 	if err != nil {
 		return err
@@ -37,7 +37,7 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates [
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
 			return fmt.Errorf("runner canvas does not match")
 		}
-		if !slices.Contains(mergeExecutionStates, execution.State) {
+		if !slices.Contains(executionStates, execution.State) {
 			return fmt.Errorf("merge confidence execution is inactive")
 		}
 		return nil
@@ -47,6 +47,13 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates [
 		}
 		return nil
 	case RunnerFlowTask:
+		if !slices.Contains(executionStates, execution.State) {
+			return fmt.Errorf("task execution is inactive")
+		}
+		run, err := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
+		if err != nil || run.State != models.CanvasRunStateStarted {
+			return fmt.Errorf("task run is inactive")
+		}
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
 			return fmt.Errorf("runner canvas does not match")
 		}
