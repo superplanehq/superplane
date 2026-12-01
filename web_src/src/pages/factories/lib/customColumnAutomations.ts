@@ -16,7 +16,7 @@ export type ColumnAutomationApp = {
   customAutomationMode?: CustomAutomationMode;
   customAutomationIcon?: string;
   customAutomationCronExpression?: string;
-  customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string }>;
+  customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>;
   customAutomationRunsOnTask?: boolean;
 };
 

@@ -9,6 +9,7 @@ import {
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
+  type CustomAutomationRunContext,
 } from "./customAutomation";
 
 type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
@@ -23,10 +24,11 @@ type AutomationAgent = {
   skip_setup_commands?: boolean;
   skip_repository_checkout?: boolean;
 };
-type AutomationTrigger =
+type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
   | { id?: string; uses: "manual" | "task_enters_stage" | "task_leaves_stage" | "pull_request_updated" }
   | { id?: string; uses: "schedule"; config: { cron: string; timezone?: string } }
-  | { id?: string; uses: "webhook"; config: { webhook_id: string } };
+  | { id?: string; uses: "webhook"; config: { webhook_id: string } }
+);
 type AutomationStep = {
   name: string;
   bash?: string;
@@ -40,7 +42,6 @@ export type AutomationDefinition = {
   name: string;
   icon?: string;
   timeout?: string;
-  run_context?: "task" | "workspace";
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -84,7 +85,6 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "name",
     "icon",
     "timeout",
-    "run_context",
     "agent",
     "triggers",
     "steps",
@@ -102,19 +102,6 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     parseTrigger(trigger, `triggers[${index}]`, stage),
   );
   validateTriggerIdentities(triggers);
-  const runContext = document.run_context;
-  if (runContext !== undefined && runContext !== "task" && runContext !== "workspace") {
-    problem("run_context", "Use task or workspace.");
-  }
-  const taskEvents = triggers.some(
-    ({ uses }) => uses === "task_enters_stage" || uses === "task_leaves_stage" || uses === "pull_request_updated",
-  );
-  const workspaceEvents = triggers.some(({ uses }) => uses === "schedule" || uses === "webhook");
-  if (taskEvents && triggers.some(({ uses }) => uses === "schedule"))
-    problem("triggers", "Task events cannot share an automation with schedule triggers.");
-  if (runContext === "task" && workspaceEvents)
-    problem("run_context", "Schedule and webhook triggers require workspace context.");
-  if (runContext === "workspace" && taskEvents) problem("run_context", "Task event triggers require task context.");
   const agent = document.agent === undefined ? undefined : parseAgent(document.agent);
   if (
     timeout !== undefined &&
@@ -131,7 +118,6 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     name,
     icon,
     timeout,
-    run_context: runContext,
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -174,27 +160,52 @@ export function automationTimeout(seconds: number): string {
 }
 
 function parseTrigger(value: unknown, path: string, stage: CustomAutomationColumn): AutomationTrigger {
-  const trigger = mapping(value, path, ["id", "uses", "config"]);
+  const trigger = mapping(value, path, ["id", "uses", "config", "run_context"]);
   const id = optionalText(trigger.id, `${path}.id`);
+  const run_context = parseTriggerContexts(trigger.run_context, trigger.uses, `${path}.run_context`, stage);
   switch (trigger.uses) {
     case "schedule":
-      return parseScheduleTrigger(trigger.config, id, path);
+      if (stage.startsWith("custom-")) problem(`${path}.uses`, "Schedule triggers are not supported in custom stages.");
+      return { ...parseScheduleTrigger(trigger.config, id, path), run_context };
     case "webhook":
-      return parseWebhookTrigger(trigger.config, id, path);
+      return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
     case "pull_request_updated":
       if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
     case "task_enters_stage":
       if (stage === "verify") problem(`${path}.uses`, "Use pull_request_updated in Verify.");
       break;
-    case "manual":
     case "task_leaves_stage":
+      if (stage.startsWith("custom-")) problem(`${path}.uses`, "This trigger is not supported in custom stages.");
+      break;
+    case "manual":
       break;
     default:
       problem(`${path}.uses`, "Choose a supported trigger.");
   }
   if (trigger.config !== undefined) problem(`${path}.config`, "Only schedule and webhook accept a configuration.");
-  return { id, uses: trigger.uses };
+  return { id, uses: trigger.uses, run_context };
+}
+
+function parseTriggerContexts(
+  value: unknown,
+  uses: unknown,
+  path: string,
+  stage: CustomAutomationColumn,
+): CustomAutomationRunContext[] | undefined {
+  if (value === undefined) return undefined;
+  const supported =
+    uses === "manual" ? ["task", "workspace"] : uses === "schedule" || uses === "webhook" ? ["workspace"] : ["task"];
+  const contexts = nonemptyList(value, path).map((context, index) => {
+    if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
+    if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
+    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
+      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    }
+    return context;
+  });
+  if (new Set(contexts).size !== contexts.length) problem(path, "Use each run context once.");
+  return contexts;
 }
 
 function parseScheduleTrigger(value: unknown, id: string | undefined, path: string): AutomationTrigger {
@@ -327,7 +338,7 @@ function mapping(value: unknown, path: string, fields: string[]): Record<string,
         utc_offset: "timezone",
         timeout_seconds: "timeout",
         execution_timeout_seconds: "timeout",
-        runs_on_task: "run_context",
+        runs_on_task: "triggers[].run_context",
         instructions: "additional_instructions",
       };
       const replacement =
@@ -401,26 +412,16 @@ export function automationDefinitionCanvas(
   return {
     name: definition.name,
     icon: definition.icon ?? DEFAULT_CUSTOM_AUTOMATION_ICON,
-    runsOnTask: automationDefinitionRunContext(definition),
     triggers: definition.triggers.map(canvasTrigger),
     draft,
   };
-}
-
-function automationDefinitionRunContext(definition: AutomationDefinition): boolean | undefined {
-  if (definition.run_context !== undefined) return definition.run_context === "task";
-  const withoutTask = ({ uses }: AutomationTrigger) => uses === "schedule" || uses === "webhook";
-  if (!definition.triggers.some(withoutTask)) return true;
-  if (definition.triggers.some(({ uses }) => uses === "schedule") || definition.triggers.every(withoutTask))
-    return false;
-  // A webhook can share the automation with task-bound triggers.
-  return undefined;
 }
 
 function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomationTrigger {
   return {
     id: trigger.id === undefined ? `implicit:${index}` : `public:${trigger.id}`,
     publicId: trigger.id,
+    runContext: trigger.run_context,
     mode:
       trigger.uses === "schedule"
         ? "scheduled"
@@ -442,19 +443,28 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
 export function automationDefinitionTriggers(
   triggers: CustomAutomationTrigger[],
   stage: CustomAutomationColumn,
+  original: ReadonlyMap<string, AutomationTrigger> = new Map(),
 ): AutomationTrigger[] {
-  return triggers.map(({ publicId, mode, schedule, webhookId }) => {
-    if (mode === "webhook") return { id: publicId, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
+  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext }) => {
+    const fields = { id: publicId, run_context: runContext };
+    const previous = original.get(id);
+    if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
     if (mode === "scheduled") {
       return {
-        id: publicId,
+        ...fields,
         uses: "schedule",
-        config: { cron: schedule.cronExpression, timezone: String(schedule.utcOffset) },
+        config: {
+          cron: schedule.cronExpression,
+          timezone:
+            previous?.uses === "schedule" && Number(previous.config.timezone ?? "0") === schedule.utcOffset
+              ? previous.config.timezone
+              : String(schedule.utcOffset),
+        },
       };
     }
-    if (mode === "manual") return { id: publicId, uses: "manual" };
-    if (mode === "leave") return { id: publicId, uses: "task_leaves_stage" };
-    return { id: publicId, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
+    if (mode === "manual") return { ...fields, uses: "manual" };
+    if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
+    return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
   });
 }
 

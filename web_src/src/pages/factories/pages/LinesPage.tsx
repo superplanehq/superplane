@@ -1241,12 +1241,18 @@ function LineDetail({
         customAutomationTriggers: (() => {
           const triggers = customAutomationDetails.find(({ automationId }) => automationId === app.id)?.automation
             .settings?.triggers;
-          if (!triggers || triggers.length < 2) {
+          if (!triggers || triggers.length === 0) {
             return undefined;
           }
           return triggers.flatMap((trigger) =>
             trigger.startMode
-              ? [{ mode: customAutomationMode(trigger.startMode), cronExpression: trigger.schedule?.cronExpression }]
+              ? [
+                  {
+                    mode: customAutomationMode(trigger.startMode),
+                    cronExpression: trigger.schedule?.cronExpression,
+                    runContext: trigger.runContext,
+                  },
+                ]
               : [],
           );
         })(),

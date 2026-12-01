@@ -1575,6 +1575,8 @@ message FactoryCustomAutomation {
     Schedule schedule = 2;
     // ID of a workspace webhook. Set only for START_MODE_WEBHOOK.
     string webhook_id = 3;
+    // Resolved launch contexts: task, workspace, or both entries.
+    repeated string run_context = 4;
   }
 
   message Settings {

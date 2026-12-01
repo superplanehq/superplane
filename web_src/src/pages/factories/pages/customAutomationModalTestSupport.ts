@@ -1,5 +1,10 @@
 import { vi } from "bun:test";
 import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
+import {
+  automationDefinitionYaml,
+  parseAutomationForCanvas,
+  type AutomationDefinition,
+} from "../lib/customAutomationDefinition";
 
 export const hooks = vi.hoisted(() => ({
   describe: vi.fn(),
@@ -71,4 +76,38 @@ export const savedAutomation = {
   name: "Preview",
   yaml: savedYaml,
   revision: 1,
+};
+
+export function resetModalHooks() {
+  Object.values(hooks).forEach((hook) => hook.mockReset());
+  hooks.describe.mockReturnValue({ data: automation });
+  hooks.runs.mockImplementation((canvasId: string) => ({
+    data: {
+      pages: [
+        {
+          runs:
+            canvasId === "custom-1" ? [run] : [{ ...run, id: "other-run", task: { title: "Other automation task" } }],
+        },
+      ],
+    },
+  }));
+  hooks.run.mockReturnValue({ data: { run } });
+}
+
+const manualDefinition: AutomationDefinition = {
+  ...parseAutomationForCanvas(savedYaml, "backlog"),
+  triggers: [{ id: "launch", run_context: ["task"], uses: "manual" }],
+};
+const refreshedDefinition: AutomationDefinition = {
+  ...manualDefinition,
+  name: "From GitHub",
+  triggers: [
+    { id: "daily", uses: "schedule", config: { cron: "30 11 * * *" } },
+    { id: "launch", uses: "manual", run_context: ["workspace"] },
+  ],
+};
+export const sourceSync = {
+  initial: { ...savedAutomation, yaml: automationDefinitionYaml(manualDefinition) },
+  updated: { ...savedAutomation, revision: 2, yaml: automationDefinitionYaml(refreshedDefinition) },
+  next: refreshedDefinition,
 };
