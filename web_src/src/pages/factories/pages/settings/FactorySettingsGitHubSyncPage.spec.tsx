@@ -23,6 +23,7 @@ vi.mock("@/api-client", () => ({
 const source: FactoriesFactoryConfigurationSource = {
   enabled: true,
   status: "failed",
+  webhookStatus: "ready",
   source: {
     repository: "acme/config",
     repositoryId: "42",
@@ -209,6 +210,39 @@ describe("GitHub sync settings", () => {
     expect(screen.queryByRole("button", { name: "Sync now" })).not.toBeInTheDocument();
     openSource();
     expect(screen.getByRole("button", { name: "Enable sync" })).toBeInTheDocument();
+  });
+
+  it("keeps automatic sync failures visible after manual success and during setup retry", () => {
+    const input = {
+      ...props(),
+      source: {
+        ...source,
+        status: "successful",
+        diagnostics: [],
+        webhookStatus: "failed",
+        webhookError: "Hook permission denied.",
+      },
+    };
+    const view = renderSettings(input);
+    openStatus();
+    expect(screen.getByRole("alert")).toHaveTextContent("Hook permission denied.");
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeEnabled();
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <GitHubSyncSettings {...input} source={{ ...input.source, webhookStatus: "pending" }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Hook permission denied.");
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <GitHubSyncSettings {...input} source={{ ...input.source, webhookStatus: "ready", webhookError: "" }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("selects a first source, accepts an unlisted branch, and submits an arbitrary YAML filename", async () => {

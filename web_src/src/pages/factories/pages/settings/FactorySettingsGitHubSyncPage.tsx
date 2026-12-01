@@ -22,7 +22,7 @@ import { IntegrationChoiceIcon } from "../onboarding/onboardingSteps";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { GitHubSyncSourceForm } from "./GitHubSyncSourceForm";
-import { GitHubSyncStatus } from "./GitHubSyncStatus";
+import { GitHubAutomaticSyncStatus, GitHubSyncStatus } from "./GitHubSyncStatus";
 import { AGENT_RESOURCES_COPY } from "./agentResourceCopy";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 export type { GitHubSyncSelection } from "./githubSyncSettingsTypes";
@@ -259,9 +259,7 @@ function GitHubSyncDisclosure({
         >
           {icon}
           <span className="shrink-0 text-[13px] font-medium">{title}</span>
-          <span className="min-w-0 flex-1 whitespace-normal text-right text-[12px] text-muted-foreground">
-            {summary}
-          </span>
+          <div className="min-w-0 flex-1 whitespace-normal text-right text-[12px] text-muted-foreground">{summary}</div>
           <ChevronDown
             className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
             aria-hidden
@@ -294,10 +292,13 @@ function GitHubSyncStatusSummary({ settings }: { settings: GitHubSyncSettingsPro
     );
   if (loading) return <span role="status">Loading...</span>;
   return (
-    <span role="status" className={failed ? "text-destructive" : undefined}>
-      {labels[status] ?? "Pending"}
-      {failed && status !== "failed" ? " · Previous sync failed" : null}
-    </span>
+    <div className="space-y-1">
+      <span role="status" className={failed ? "text-destructive" : undefined}>
+        {labels[status] ?? "Pending"}
+        {failed && status !== "failed" ? " · Previous sync failed" : null}
+      </span>
+      <GitHubAutomaticSyncStatus source={source} compact />
+    </div>
   );
 }
 
