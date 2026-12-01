@@ -25,6 +25,7 @@ type Definition struct {
 	Name           string    `yaml:"name" json:"name"`
 	Icon           string    `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Timeout        string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Fleet          string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
 	RunContext     string    `yaml:"run_context,omitempty" json:"run_context,omitempty"`
 	Agent          *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
 	Triggers       []Trigger `yaml:"triggers" json:"triggers"`
