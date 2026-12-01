@@ -1,3 +1,4 @@
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -1043,8 +1044,12 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.onboarding?.codexSubscription || nextStepsRestore || hostedCreditHeaderKicker ? (
+          factory?.configurationSource?.enabled ||
+          factory?.onboarding?.codexSubscription ||
+          nextStepsRestore ||
+          hostedCreditHeaderKicker ? (
             <>
+              <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1734,6 +1739,7 @@ function PhaseBoard({
     lineId: string | undefined;
     stages: LineBoardStage[];
     moves: Record<string, AutomationMove>;
+    baseline: string;
   } | null>(null);
   const [addStageOpen, setAddStageOpen] = useState(false);
   const [saveStagesOpen, setSaveStagesOpen] = useState(false);
@@ -1823,6 +1829,12 @@ function PhaseBoard({
   );
   const phaseByStep = useMemo(() => new Map(columns.map((column) => [column.stepIndex, column])), [columns]);
   const editingStages = canManageStages && stageEditing;
+  const savedStagesVersion = JSON.stringify(stagesForSave(orderedStages));
+  const currentStageDraft = stageDraft?.lineId === lineId ? stageDraft : null;
+  const hasNewerStages = Boolean(
+    editingStages && currentStageDraft && currentStageDraft.baseline !== savedStagesVersion,
+  );
+  const stageConflictMessage = "These stages changed. Your draft is kept. Reopen stage editing before saving.";
   const draftStages = editingStages
     ? stageDraft?.lineId === lineId
       ? (stageDraft?.stages ?? orderedStages)
@@ -1842,6 +1854,7 @@ function PhaseBoard({
     setStageDraft({
       lineId,
       stages,
+      baseline: currentStageDraft?.baseline ?? savedStagesVersion,
       moves: Object.fromEntries(
         Object.entries(moves).filter(([, move]) => stages.some((stage) => stage.key === move.destinationKey)),
       ),
@@ -1875,6 +1888,10 @@ function PhaseBoard({
   };
   const saveStages = async () => {
     if (!lineId || !draftStages || stageSaveInFlight.current || updateLine.isPending) return;
+    if (hasNewerStages) {
+      setStageSaveError(stageConflictMessage);
+      return;
+    }
     stageSaveInFlight.current = true;
     setSavingStages(true);
     setStageSaveError("");
@@ -2020,7 +2037,12 @@ function PhaseBoard({
     const next = { ...moves };
     if (source === stage.key) delete next[card.id];
     else next[card.id] = move;
-    setStageDraft({ lineId, stages: draftStages, moves: next });
+    setStageDraft({
+      lineId,
+      stages: draftStages,
+      moves: next,
+      baseline: currentStageDraft?.baseline ?? savedStagesVersion,
+    });
   };
   const moveCardWithKeyboard = (card: ColumnAutomation, direction: number) => {
     const stages = visibleStages.filter((stage) => supportsCard(stage, card));
@@ -2276,6 +2298,11 @@ function PhaseBoard({
               setSaveStagesOpen(true);
             }}
           />
+          {hasNewerStages && !saveStagesOpen ? (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {stageConflictMessage}
+            </p>
+          ) : null}
           <AddLineStageDialog
             stages={draftStages}
             open={addStageOpen}
@@ -2289,7 +2316,7 @@ function PhaseBoard({
             moves={pendingMoves}
             changes={saveStagesOpen ? stageChanges : null}
             saving={savingStages}
-            error={stageSaveError}
+            error={hasNewerStages ? stageConflictMessage : stageSaveError}
             onCancel={() => setSaveStagesOpen(false)}
             onConfirm={() => void saveStages()}
           />
