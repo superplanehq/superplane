@@ -181,3 +181,24 @@ it("saves the line trigger on a task after the webhook is removed from a custom 
     expect.objectContaining({ startMode: "START_MODE_WEBHOOK" }),
   );
 });
+
+it("previews Runs on a task above the trigger list without saving the switch", async () => {
+  current = automation;
+  const user = userEvent.setup();
+  saveAutomation.mockClear();
+  saveAutomation.mockResolvedValueOnce({});
+  render(<Editor columnKey="backlog" />);
+  expect(screen.getByRole("tab", { name: "on a task" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /Schedule/ })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("tab", { name: "with no task" }));
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  expect(screen.getByRole("menuitem", { name: /Schedule/ })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /When a task enters Backlog/ })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
+  expect(saveAutomation.mock.calls.at(-1)![0].settings.runsOnTask).toBe(false);
+});

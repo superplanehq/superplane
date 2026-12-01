@@ -2,12 +2,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
+import userEvent from "@testing-library/user-event";
 
 import type { FactoriesWorkOrderSummary } from "@/api-client";
 
 import { FactoriesLayoutContext, type FactoriesLayoutContextValue } from "../layout/factoriesLayoutContext";
 import type { WorkOrderCardContext } from "../workOrders/WorkOrderCard";
 import { LineBoardOrderCard } from "./LineBoardOrderCard";
+import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
+import { BOARD_IMPLEMENT_NOTIFY_ORDER } from "../__fixtures__/lineMetricsBoardOrders";
+import type { ManualCustomAutomation } from "../lib/customAutomation";
 
 const layout: FactoriesLayoutContextValue = {
   organizationId: "org-1",
@@ -43,7 +47,13 @@ const draft: FactoriesWorkOrderSummary = {
 
 function renderCard(
   order: FactoriesWorkOrderSummary = draft,
-  options: { isAnalyzing?: boolean; creditLabel?: string; showMergeConfidence?: boolean } = {},
+  options: {
+    isAnalyzing?: boolean;
+    creditLabel?: string;
+    showMergeConfidence?: boolean;
+    automations?: ManualCustomAutomation[];
+    canUpdate?: boolean;
+  } = {},
 ) {
   const onOpenWorkOrder = vi.fn();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -51,20 +61,24 @@ function renderCard(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <FactoriesLayoutContext.Provider value={layout}>
-          <LineBoardOrderCard
-            order={currentOrder}
-            workOrderCardContext={cardContext}
-            onOpenWorkOrder={onOpenWorkOrder}
-            isAnalyzing={options.isAnalyzing}
-            creditLabel={options.creditLabel}
-            showMergeConfidence={options.showMergeConfidence}
-          />
+          <LineBoardAutomationContext.Provider
+            value={{ automations: options.automations ?? [], canUpdate: options.canUpdate ?? false }}
+          >
+            <LineBoardOrderCard
+              order={currentOrder}
+              workOrderCardContext={cardContext}
+              onOpenWorkOrder={onOpenWorkOrder}
+              isAnalyzing={options.isAnalyzing}
+              creditLabel={options.creditLabel}
+              showMergeConfidence={options.showMergeConfidence}
+            />
+          </LineBoardAutomationContext.Provider>
         </FactoriesLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(card(order));
-  return { rerenderOrder: (nextOrder: FactoriesWorkOrderSummary) => view.rerender(card(nextOrder)) };
+  return { onOpenWorkOrder, rerenderOrder: (nextOrder: FactoriesWorkOrderSummary) => view.rerender(card(nextOrder)) };
 }
 
 function planningSessionRequests(fetchMock: ReturnType<typeof vi.spyOn>): string[] {
@@ -82,6 +96,70 @@ describe("LineBoardOrderCard", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([false, true])(
+    "offers individually selectable required work only with update permission: %s",
+    async (canUpdate) => {
+      const dispatch = BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches![0];
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ runId: "manual-run" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      const order = {
+        ...BOARD_IMPLEMENT_NOTIFY_ORDER,
+        id: "board-manual-task",
+        lineDispatches: [
+          {
+            ...dispatch,
+            currentStageKey: "custom-qa",
+            steps: [
+              { appId: "qa", stageKey: "custom-qa", manualStart: true },
+              { appId: "docs", stageKey: "custom-qa", manualStart: true },
+              { appId: "async", stageKey: "custom-qa" },
+            ],
+            stepExecutions: [
+              {
+                ...dispatch.stepExecutions![0],
+                stepIndex: 2,
+                stageKey: "custom-qa",
+                state: "STATE_STARTED" as const,
+                run: { id: "async-run", appId: "async" },
+              },
+            ],
+          },
+        ],
+      };
+      const { onOpenWorkOrder } = renderCard(order, {
+        canUpdate,
+        automations: [
+          { id: "qa", name: "Review task", columnKey: "custom-qa" },
+          { id: "docs", name: "Update Docs", columnKey: "custom-qa" },
+        ],
+      });
+      if (!canUpdate) {
+        expect(screen.queryByRole("button", { name: "Run automation" })).toBeNull();
+        return;
+      }
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Run automation" }));
+      await user.click(screen.getByRole("menuitem", { name: "Update Docs" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Update Docs started.");
+      const startRequest = fetchMock.mock.calls.find(([request]) =>
+        (request instanceof Request ? request.url : String(request)).includes("/custom-automations/docs:run"),
+      );
+      expect(startRequest).toBeDefined();
+      const request = startRequest![0];
+      expect(
+        request instanceof Request ? await request.clone().json() : JSON.parse(String(startRequest![1]?.body)),
+      ).toEqual({ workOrderId: "board-manual-task" });
+      expect(onOpenWorkOrder).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: `Open ${order.title}` }));
+      expect(onOpenWorkOrder).toHaveBeenCalledWith(order.id, order);
+    },
+  );
 
   it("does not load a planning session for a draft on the board", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
