@@ -2,6 +2,7 @@ package workers
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -89,6 +90,7 @@ func (w *WebhookCleanupWorker) LockAndProcessWebhook(logger *log.Entry, webhook 
 		)
 	}()
 
+	var syncWebhook *models.Webhook
 	err := database.Conn().Transaction(func(tx *gorm.DB) error {
 		r, err := models.LockDeletedWebhook(tx, webhook.ID)
 		if err != nil {
@@ -99,8 +101,19 @@ func (w *WebhookCleanupWorker) LockAndProcessWebhook(logger *log.Entry, webhook 
 		}
 
 		logger.Info("Processing webhook")
+		if r.IsConfigurationSync() && r.AppInstallationID != nil {
+			// Reuse the provisioning lease: cleanup has the same one-minute API timeout.
+			if err := r.MarkProvisioning(tx.Unscoped()); err != nil {
+				return err
+			}
+			syncWebhook, err = models.LockUnscopedWebhook(tx, r.ID)
+			return err
+		}
 		return w.processWebhook(tx, logger, r)
 	})
+	if err == nil && syncWebhook != nil {
+		err = w.cleanupConfigurationSyncWebhook(logger, syncWebhook)
+	}
 	if err != nil {
 		logger.Errorf("Error processing webhook: %v", err)
 		outcome = executorOutcomeFailed
@@ -158,4 +171,49 @@ func (w *WebhookCleanupWorker) processAppInstallationWebhook(tx *gorm.DB, logger
 	}
 
 	return webhook.HardDelete(tx)
+}
+
+// cleanupConfigurationSyncWebhook runs provider calls after the claim transaction commits.
+func (w *WebhookCleanupWorker) cleanupConfigurationSyncWebhook(logger *log.Entry, webhook *models.Webhook) error {
+	db := database.DB(context.Background())
+	cleanupErr := w.runConfigurationSyncCleanup(db, logger, webhook)
+	finalizeErr := db.Transaction(func(tx *gorm.DB) error {
+		current, err := models.LockUnscopedWebhook(tx, webhook.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// An expired attempt cannot finish or release a replacement worker's claim.
+		if current.State != models.WebhookStateProvisioning || current.UpdatedAt == nil ||
+			!current.UpdatedAt.Equal(*webhook.UpdatedAt) {
+			return nil
+		}
+		if cleanupErr != nil {
+			return current.Ready(tx.Unscoped())
+		}
+		return current.HardDelete(tx)
+	})
+	return errors.Join(cleanupErr, finalizeErr)
+}
+
+func (w *WebhookCleanupWorker) runConfigurationSyncCleanup(db *gorm.DB, logger *log.Entry, webhook *models.Webhook) error {
+	instance, err := models.FindMaybeDeletedIntegrationInTransaction(db, *webhook.AppInstallationID)
+	if err != nil {
+		return err
+	}
+	if _, err := w.registry.GetIntegration(instance.AppName); err != nil {
+		return nil
+	}
+	handler, err := w.registry.GetWebhookHandler(instance.AppName)
+	if err != nil {
+		return err
+	}
+	return handler.Cleanup(core.WebhookHandlerContext{
+		HTTP:        w.registry.HTTPContext(),
+		Integration: contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil),
+		Webhook:     contexts.NewWebhookContext(db, webhook, w.encryptor, w.baseURL),
+		Logger:      logging.WithIntegration(logger, *instance),
+	})
 }

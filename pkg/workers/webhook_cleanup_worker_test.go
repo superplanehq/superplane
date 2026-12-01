@@ -2,6 +2,7 @@ package workers
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -56,6 +57,70 @@ func TestConfigurationSyncWebhookCleanupRetainsFailuresForRetry(t *testing.T) {
 	require.NoError(t, worker.LockAndProcessWebhook(logger, models.Webhook{ID: id}))
 	assertWebhookHardDeleted(t, id)
 	require.Equal(t, 2, calls)
+}
+
+func TestConfigurationSyncWebhookCleanupRecoversExpiredClaimWithoutHoldingLock(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	logger := logrus.NewEntry(logrus.New())
+	calls := 0
+	var worker *WebhookCleanupWorker
+	var id uuid.UUID
+	worker, id = setupWebhookCleanupWorker(t, r, func(ctx core.WebhookHandlerContext) error {
+		calls++
+		// A provider call must leave the row available to other transactions.
+		err := database.Conn().Transaction(func(tx *gorm.DB) error {
+			return tx.Exec("SELECT id FROM webhooks WHERE id = ? FOR UPDATE NOWAIT", id).Error
+		})
+		require.NoError(t, err)
+		if err != nil {
+			return err
+		}
+		require.NoError(t, worker.LockAndProcessWebhook(logger, models.Webhook{ID: id}))
+		return nil
+	})
+	require.NoError(t, database.Conn().Unscoped().Model(&models.Webhook{}).Where("id = ?", id).
+		Updates(map[string]any{
+			"configuration": datatypes.NewJSONType[any](models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync}),
+			"state":         models.WebhookStateProvisioning,
+			"updated_at":    time.Now().Add(-3 * time.Minute),
+		}).Error)
+
+	require.NoError(t, worker.LockAndProcessWebhook(logger, models.Webhook{ID: id}))
+	assertWebhookHardDeleted(t, id)
+	require.Equal(t, 1, calls)
+}
+
+func TestConfigurationSyncWebhookCleanupPreservesReplacementClaim(t *testing.T) {
+	for _, cleanupErr := range []error{nil, errors.New("provider unavailable")} {
+		t.Run(fmt.Sprint(cleanupErr), func(t *testing.T) {
+			r := support.Setup(t)
+			t.Cleanup(r.Close)
+			var id uuid.UUID
+			var replacement models.Webhook
+			worker, webhookID := setupWebhookCleanupWorker(t, r, func(ctx core.WebhookHandlerContext) error {
+				// Simulate another worker reclaiming the lease after this attempt stalls.
+				err := database.Conn().Transaction(func(tx *gorm.DB) error {
+					if err := tx.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
+						return err
+					}
+					return tx.Unscoped().Model(&models.Webhook{}).Where("id = ?", id).
+						Update("updated_at", time.Now().Add(time.Minute)).Error
+				})
+				require.NoError(t, err)
+				require.NoError(t, database.Conn().Unscoped().First(&replacement, id).Error)
+				return cleanupErr
+			})
+			id = webhookID
+			require.NoError(t, database.Conn().Unscoped().Model(&models.Webhook{}).Where("id = ?", id).
+				Update("configuration", datatypes.NewJSONType[any](models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync})).Error)
+			err := worker.LockAndProcessWebhook(logrus.NewEntry(logrus.New()), models.Webhook{ID: id})
+			require.ErrorIs(t, err, cleanupErr)
+			var stored models.Webhook
+			require.NoError(t, database.Conn().Unscoped().First(&stored, id).Error)
+			require.Equal(t, replacement, stored)
+		})
+	}
 }
 
 func Test__WebhookCleanupWorker_DeletesUnregisteredWebhookWithoutProviderCleanup(t *testing.T) {
