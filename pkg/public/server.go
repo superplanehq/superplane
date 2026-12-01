@@ -738,7 +738,7 @@ func (s *Server) RegisterWebSocketRoutes() {
 	)
 	s.Router.Handle(
 		"/ws/integrations/webhook-setup",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleWebhookSetupWebSocket)),
 	)
 }
