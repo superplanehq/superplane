@@ -2,6 +2,8 @@ import type { FactoriesFactoryConfigurationDiagnostic, FactoriesFactoryConfigura
 import {
   factoryConfigurationSourceFileUrl,
   factoryConfigurationFailure,
+  factoryConfigurationWebhookError,
+  factoryConfigurationWebhookStatus,
   type FactoryConfigurationSourceState,
 } from "../../lib/factoryConfigurationSource";
 
@@ -20,8 +22,9 @@ export function GitHubSyncStatus({ source }: SyncStatusProps) {
   return (
     <div className="space-y-3">
       <p role="status" className="font-medium">
-        {labels[status] ?? status}
+        Last YAML sync: {labels[status] ?? status}
       </p>
+      <GitHubAutomaticSyncStatus source={source} />
       <SyncSourceLinks source={source} />
       {failure ? (
         <div role="alert" className="space-y-2">
@@ -40,6 +43,35 @@ export function GitHubSyncStatus({ source }: SyncStatusProps) {
           <SyncOutcomeNotes source={source} status={status} />
         </div>
       </details>
+    </div>
+  );
+}
+
+export function GitHubAutomaticSyncStatus({ source, compact = false }: SyncStatusProps & { compact?: boolean }) {
+  const status = factoryConfigurationWebhookStatus(source);
+  const error = factoryConfigurationWebhookError(source);
+  const labels: Record<string, string> = {
+    disabled: "Disabled",
+    missing: "Not configured",
+    pending: "Setup pending",
+    provisioning: "Setup in progress",
+    ready: "Ready",
+    failed: "Setup failed",
+  };
+  return (
+    <div className="space-y-1">
+      <p role="status" className={error ? "text-destructive" : "text-muted-foreground"}>
+        Automatic sync: {labels[status] ?? labels.missing}
+      </p>
+      {!compact && error ? (
+        <div role="alert" className="space-y-1 text-destructive">
+          <p>{error}</p>
+          <p>Select Sync now to retry setup. Manual YAML sync remains available.</p>
+        </div>
+      ) : null}
+      {!compact && status === "missing" ? (
+        <p className="text-muted-foreground">Automatic sync is not configured. Select Sync now to set it up.</p>
+      ) : null}
     </div>
   );
 }
@@ -192,8 +224,8 @@ function SyncOutcomeNotes({ source, status }: SyncStatusProps & { status: string
       {noConfigurationChanges ? <p>No configuration changes were needed.</p> : null}
       {status === "successful" ? (
         <p className="text-muted-foreground">
-          The last checked commit succeeded. New pushes or Sync now trigger another check. Missed pushes require Sync
-          now.
+          The last checked commit succeeded. Select Sync now to check the source again. New pushes trigger a check when
+          automatic sync is ready.
         </p>
       ) : null}
       {source?.enabled ? (

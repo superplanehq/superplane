@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -62,6 +63,11 @@ func (w *WebhookProvisioner) Start(ctx context.Context) {
 			return
 		case <-ticker.C:
 			tickStart := time.Now()
+			// A replacement process can start before an interrupted claim expires.
+			if _, err := models.ResetStuckProvisioningWebhooks(database.DB(ctx).
+				Where("configuration->>'type' = ?", models.WebhookTypeFactoryConfigurationSync), slices.Collect(maps.Keys(w.registry.Integrations))); err != nil {
+				w.logger.WithError(err).Error("Error recovering stale sync webhook provisioning")
+			}
 
 			webhooks, err := models.ListPendingWebhooks(database.DB(ctx), slices.Collect(maps.Keys(w.registry.Integrations)))
 			if err != nil {
@@ -288,6 +294,9 @@ func (w *WebhookProvisioner) runIntegrationSetup(logger *log.Entry, webhook *mod
 		Webhook:     contexts.NewWebhookContext(db, webhook, w.encryptor, w.baseURL),
 		Logger:      logging.ForIntegration(*instance),
 	})
+	if webhook.IsConfigurationSync() {
+		return metadata, instance, err
+	}
 
 	// Persist on failure too: Setup can change remote state and mirror it onto
 	// the integration before it fails, so dropping those writes leaves the
@@ -305,6 +314,9 @@ func (w *WebhookProvisioner) runIntegrationSetup(logger *log.Entry, webhook *mod
 }
 
 func publishWebhookSetupChanged(logger *log.Entry, instance *models.Integration) {
+	if instance == nil {
+		return
+	}
 	if err := messages.PublishWebhookSetupChanged(instance.OrganizationID); err != nil {
 		logger.WithError(err).Warn("Could not publish webhook setup update")
 	}
@@ -312,6 +324,18 @@ func publishWebhookSetupChanged(logger *log.Entry, instance *models.Integration)
 
 func (w *WebhookProvisioner) markReady(webhook *models.Webhook, metadata any) error {
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
+		if webhook.IsConfigurationSync() {
+			// Source changes lock the workspace before its hook. Keep the same order.
+			if err := models.EnqueueFactoryConfigurationSyncForWebhook(tx, webhook); err != nil {
+				return err
+			}
+			var current models.Webhook
+			if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, webhook.ID).Error; err != nil {
+				return err
+			}
+			// A retired claim still owns its returned remote ID until cleanup runs.
+			return current.ReadyWithMetadata(tx.Unscoped(), metadata)
+		}
 		if metadata != nil {
 			return webhook.ReadyWithMetadata(tx, metadata)
 		}
@@ -323,6 +347,12 @@ func (w *WebhookProvisioner) markReady(webhook *models.Webhook, metadata any) er
 // the retry count or marking the webhook as failed.
 func (w *WebhookProvisioner) handleProvisioningError(logger *log.Entry, webhook *models.Webhook, originalErr error) error {
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
+		if webhook.IsConfigurationSync() {
+			tx = tx.Unscoped()
+			if err := webhook.Fail(tx, originalErr.Error()); err != nil {
+				return err
+			}
+		}
 		if webhook.HasExceededRetries() {
 			logger.Infof("Webhook has exceeded max retries (%d), marking as failed", webhook.MaxRetries)
 			reason := ""

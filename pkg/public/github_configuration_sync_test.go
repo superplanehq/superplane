@@ -11,41 +11,71 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	r := support.Setup(t)
-	setGitHubAppEnvironment(t)
 	db := database.DB(t.Context())
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "github", "sync", map[string]any{})
+	require.NoError(t, err)
+	hookID := uuid.New()
+	secret := []byte("repository-sync-secret")
+	encrypted, err := r.Encryptor.Encrypt(t.Context(), secret, []byte(hookID.String()))
+	require.NoError(t, err)
+	hook := &models.Webhook{ID: hookID, State: models.WebhookStateReady, Secret: encrypted, OrganizationID: &r.Organization.ID, AppInstallationID: &integration.ID, Configuration: datatypes.NewJSONType[any](map[string]any{"type": "factory_configuration_sync", "installationID": 101, "repositoryID": 201, "repository": "acme/config"})}
+	require.NoError(t, db.Create(hook).Error)
 	var sources []*models.FactoryConfigurationSource
 	for _, name := range []string{"First workspace", "Second workspace"} {
 		factory, err := models.CreateFactory(db, r.Organization.ID, name, "", "")
 		require.NoError(t, err)
 		line, err := factory.CreateLine(db, "Delivery", nil)
 		require.NoError(t, err)
-		source := &models.FactoryConfigurationSource{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, InstallationID: 101, RepositoryID: 201, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
+		source := &models.FactoryConfigurationSource{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, IntegrationID: integration.ID, InstallationID: 101, RepositoryID: 201, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
 		require.NoError(t, source.SaveConfiguration(db, time.Now()))
 		require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": "successful"}).Error)
 		sources = append(sources, source)
 	}
+	var unrelated []*models.FactoryConfigurationSource
+	for _, otherOrganization := range []bool{false, true} {
+		organizationID := r.Organization.ID
+		integrationID := uuid.New()
+		if otherOrganization {
+			organization, err := models.CreateOrganizationInTransaction(db, "Other organization", "")
+			require.NoError(t, err)
+			organizationID = organization.ID
+			integrationID = integration.ID
+		}
+		factory, err := models.CreateFactory(db, organizationID, "Unrelated workspace", "", "")
+		require.NoError(t, err)
+		line, err := factory.CreateLine(db, "Delivery", nil)
+		require.NoError(t, err)
+		source := &models.FactoryConfigurationSource{OrganizationID: organizationID, FactoryID: factory.ID, LineID: line.ID, IntegrationID: integrationID, InstallationID: 101, RepositoryID: 201, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
+		require.NoError(t, source.SaveConfiguration(db, time.Now()))
+		require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": "successful"}).Error)
+		unrelated = append(unrelated, source)
+	}
 
 	deliver := func(payload, signature string) int {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/github/app/webhook", strings.NewReader(payload))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/"+hookID.String(), strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-GitHub-Event", "push")
 		if signature == "valid" {
-			mac := hmac.New(sha256.New, []byte("test-webhook-secret"))
+			mac := hmac.New(sha256.New, secret)
 			_, _ = mac.Write([]byte(payload))
 			signature = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 		}
 		req.Header.Set("X-Hub-Signature-256", signature)
 		response := httptest.NewRecorder()
-		(&Server{}).HandleGitHubAppWebhook(response, req)
+		req = mux.SetURLVars(req, map[string]string{"webhookID": hookID.String()})
+		(&Server{encryptor: r.Encryptor}).HandleWebhook(response, req)
 		return response.Code
 	}
 	matching := `{"installation":{"id":101},"repository":{"id":201},"ref":"refs/heads/main","commits":[]}`
@@ -57,7 +87,16 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	} {
 		require.Equal(t, http.StatusOK, deliver(payload, "valid"))
 	}
-	require.Equal(t, http.StatusBadRequest, deliver(matching, "sha256=invalid"))
+	require.Equal(t, http.StatusForbidden, deliver(matching, "sha256=invalid"))
+	ping := httptest.NewRequest(http.MethodPost, "/webhooks/"+hookID.String(), strings.NewReader(`{}`))
+	ping = mux.SetURLVars(ping, map[string]string{"webhookID": hookID.String()})
+	ping.Header.Set("X-GitHub-Event", "ping")
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(`{}`))
+	ping.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	pingResponse := httptest.NewRecorder()
+	(&Server{encryptor: r.Encryptor}).HandleWebhook(pingResponse, ping)
+	require.Equal(t, http.StatusOK, pingResponse.Code)
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
 		require.NoError(t, err)
@@ -82,6 +121,11 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		require.NotNil(t, current.RunAt)
 		require.Equal(t, models.FactoryConfigurationSyncTriggerPush, current.Trigger)
 	}
+	for _, source := range unrelated {
+		current, err := models.FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+		require.NoError(t, err)
+		require.Nil(t, current.RunAt, "a repository hook cannot enqueue another integration or organization")
+	}
 	// A fresh worker session sees one durable job per workspace after duplicate deliveries.
 	workerDB := db.Session(&gorm.Session{NewDB: true})
 	for range sources {
@@ -92,4 +136,28 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	claim, err := models.ClaimFactoryConfigurationSync(workerDB, time.Now(), time.Minute)
 	require.NoError(t, err)
 	require.Nil(t, claim)
+	// A signed app-level Push no longer queues configuration sync.
+	setGitHubAppEnvironment(t)
+	req := httptest.NewRequest(http.MethodPost, "/github/app/webhook", strings.NewReader(matching))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GitHub-Event", "push")
+	mac = hmac.New(sha256.New, []byte("test-webhook-secret"))
+	_, _ = mac.Write([]byte(matching))
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response := httptest.NewRecorder()
+	(&Server{}).HandleGitHubAppWebhook(response, req)
+	require.Equal(t, http.StatusOK, response.Code)
+	for _, source := range sources {
+		current, err := models.FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+		require.NoError(t, err)
+		require.Nil(t, current.RunAt)
+	}
+	// A removed connection cannot receive work through a retained hook.
+	require.NoError(t, db.Model(integration).Update("deleted_at", time.Now()).Error)
+	require.Equal(t, http.StatusOK, deliver(matching, "valid"))
+	for _, source := range sources {
+		current, err := models.FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+		require.NoError(t, err)
+		require.Nil(t, current.RunAt)
+	}
 }
