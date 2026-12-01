@@ -3,7 +3,7 @@ import { useIntegration } from "@/hooks/useIntegrations";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate } from "react-router";
 
-import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { useFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryHomePath, firstFactoryLineId } from "../lib/factoryPagePaths";
 import { RiskScoreSetupDialog } from "./RiskScoreSetupDialog";
 import { RISK_SCORE_SETUP_COPY } from "./riskScoreSetupCopy";
@@ -19,8 +19,8 @@ export function RiskScoreSetupPage() {
   const boardHref = factoryHomePath(organizationId, routeSegment);
   const line = factory?.lines?.find((entry) => entry.id === lineId);
   const returnHref = boardHref;
-  const githubIntegrationId = factory?.onboarding?.vcsIntegrationId?.trim() ?? "";
-  const githubIntegration = useIntegration(organizationId, githubIntegrationId);
+  const setupValues = riskScoreSetupValues(factory);
+  const githubIntegration = useIntegration(organizationId, setupValues.githubIntegrationId);
   const githubInstallationName = githubIntegration.data?.metadata?.name?.trim() ?? "";
 
   if (!canAct("factories", "update") || !lineId || (factory && !line)) {
@@ -32,14 +32,29 @@ export function RiskScoreSetupPage() {
       <RiskScoreSetupDialog
         organizationId={organizationId}
         factoryId={factoryId}
-        githubIntegrationId={githubIntegrationId}
+        githubIntegrationId={setupValues.githubIntegrationId}
         githubInstallationName={githubInstallationName}
-        appRepository={factory?.onboarding?.appRepository?.trim() ?? ""}
-        backlogRepository={factory?.onboarding?.backlogRepository?.trim() ?? ""}
-        defaultBranch={factory?.onboarding?.defaultBranch?.trim() ?? ""}
+        appRepository={setupValues.appRepository}
+        backlogRepository={setupValues.backlogRepository}
+        defaultBranch={setupValues.defaultBranch}
         onClose={() => navigate(returnHref)}
         onCreated={() => navigate(returnHref)}
       />
     </div>
   );
+}
+
+function riskScoreSetupValues(factory: ResolvedFactoriesLayout["factory"]): {
+  githubIntegrationId: string;
+  appRepository: string;
+  backlogRepository: string;
+  defaultBranch: string;
+} {
+  const onboarding = factory?.onboarding;
+  return {
+    githubIntegrationId: onboarding?.vcsIntegrationId?.trim() ?? "",
+    appRepository: onboarding?.appRepository?.trim() ?? "",
+    backlogRepository: onboarding?.backlogRepository?.trim() ?? "",
+    defaultBranch: onboarding?.defaultBranch?.trim() ?? "",
+  };
 }

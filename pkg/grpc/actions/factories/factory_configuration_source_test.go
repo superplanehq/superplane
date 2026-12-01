@@ -78,6 +78,25 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	require.Equal(t, before, configurationRevisionCount(t, f.canvas))
 }
 
+func TestSwitchFactoryModelSourceReturnsConfigurationSourceSummary(t *testing.T) {
+	f := newConfigurationFixture(t)
+	req := configurationSourceRequest(t, f)
+	deps := testIntakeDependencies(f.r)
+	_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	described, err := DescribeFactory(f.ctx, deps, f.r.Organization.ID.String(), f.factory.ID.String())
+	require.NoError(t, err)
+
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureOrganizationBYOK))
+	stubProviderModels(f.r.Registry, "claude", []string{"claude-sonnet-4-6"})
+	switched, err := SwitchFactoryModelSource(f.ctx, f.r.Registry, f.r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
+		Id: f.factory.ID.String(), Source: modelSourceAnthropic, ApiKey: "sk-test",
+	})
+	require.NoError(t, err)
+	require.True(t, proto.Equal(described.Factory.ConfigurationSource, switched.Factory.ConfigurationSource),
+		"switching models must return the saved GitHub sync summary")
+}
+
 func TestFactoryConfigurationSourceRequiresVerifiedWriteAccessOnSelfHost(t *testing.T) {
 	f := newConfigurationFixture(t)
 	req := configurationSourceRequest(t, f)
