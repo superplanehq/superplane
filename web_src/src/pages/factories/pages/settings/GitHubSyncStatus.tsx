@@ -8,77 +8,26 @@ import {
 type SyncStatusProps = { source?: FactoryConfigurationSourceState };
 
 export function GitHubSyncStatus({ source }: SyncStatusProps) {
-  const labels: Record<string, string> = {
-    disabled: "Disabled",
-    pending: "Pending",
-    syncing: "Syncing",
-    successful: "Successful",
-    failed: "Failed",
-  };
   const status = source?.enabled ? (source.status ?? "pending") : "disabled";
   const failure = factoryConfigurationFailure(source);
   return (
     <div className="space-y-3">
-      <p role="status" className="font-medium">
-        {labels[status] ?? status}
-      </p>
-      <SyncSourceLinks source={source} />
       {failure ? (
         <div role="alert" className="space-y-2">
           <p className="text-destructive">
             The last sync failed. The workspace keeps its current configuration, including manual changes.
           </p>
-          <p>Fix the errors below, then select Sync now. To use a different file, select Edit source.</p>
+          <p>
+            Fix the errors below, then select Sync now. To use a different file, open Configuration source and change
+            the Factory YAML path. Then select Save source.
+          </p>
         </div>
       ) : null}
       <SyncDiagnostics source={failure ?? source} />
-      <details>
-        <summary className="cursor-pointer text-muted-foreground">Sync details</summary>
-        <div className="mt-3 space-y-3">
-          <SuccessfulSyncCheck source={source} />
-          <LatestAttemptedCommit source={source} />
-          <SyncOutcomeNotes source={source} status={status} />
-        </div>
-      </details>
+      <SuccessfulSyncCheck source={source} />
+      <LatestAttemptedCommit source={source} />
+      <SyncOutcomeNotes source={source} status={status} />
     </div>
-  );
-}
-
-function SyncSourceLinks({ source }: SyncStatusProps) {
-  const snapshot = source?.source;
-  if (!snapshot?.repository) return null;
-  const repositoryUrl = `https://github.com/${snapshot.repository}`;
-  return (
-    <dl className="grid gap-2 sm:grid-cols-[auto_1fr]">
-      <dt className="text-muted-foreground">Repository</dt>
-      <dd>
-        <a href={repositoryUrl} target="_blank" rel="noreferrer" className="underline">
-          {snapshot.repository}
-        </a>
-      </dd>
-      <dt className="text-muted-foreground">Watched branch</dt>
-      <dd>
-        <a
-          href={`${repositoryUrl}/tree/${encodeURIComponent(snapshot.branch ?? "")}`}
-          target="_blank"
-          rel="noreferrer"
-          className="underline"
-        >
-          {snapshot.branch}
-        </a>
-      </dd>
-      <dt className="text-muted-foreground">Factory YAML</dt>
-      <dd>
-        <a
-          href={factoryConfigurationSourceFileUrl(snapshot)}
-          target="_blank"
-          rel="noreferrer"
-          className="break-all underline"
-        >
-          {snapshot.manifestPath}
-        </a>
-      </dd>
-    </dl>
   );
 }
 
@@ -187,21 +136,5 @@ function SyncDiagnostic({
 function SyncOutcomeNotes({ source, status }: SyncStatusProps & { status: string }) {
   const noConfigurationChanges =
     status === "successful" && source?.latestAttempt?.outcome === "successful" && !source.latestAttempt.changes?.length;
-  return (
-    <>
-      {noConfigurationChanges ? <p>No configuration changes were needed.</p> : null}
-      {status === "successful" ? (
-        <p className="text-muted-foreground">
-          The last checked commit succeeded. New pushes or Sync now trigger another check. Missed pushes require Sync
-          now.
-        </p>
-      ) : null}
-      {source?.enabled ? (
-        <p className="text-muted-foreground">
-          Configuration can apply before external provisioning finishes. Check automation provisioning errors if setup
-          remains incomplete.
-        </p>
-      ) : null}
-    </>
-  );
+  return noConfigurationChanges ? <p>No configuration changes were needed.</p> : null;
 }
