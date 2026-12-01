@@ -79,7 +79,7 @@ stages:
               - risk
               - performance
               - security
-              - drift
+              - correctness
               - reversibility
             publish_pr_check: true
       - id: review-request
