@@ -17,6 +17,8 @@ const apiKeyNameUniqueConstraint = "unique_api_key_in_organization"
 
 var ErrAPIKeyNameAlreadyExists = errors.New("API key name already exists")
 
+var ErrManagedServiceCredentials = errors.New("managed service users cannot hold credentials")
+
 type User struct {
 	ID              uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
 	OrganizationID  uuid.UUID
@@ -42,6 +44,10 @@ func (u *User) IsAPIKey() bool {
 
 func (u *User) IsHuman() bool {
 	return u.Type == UserTypeHuman
+}
+
+func (u *User) IsManagedService() bool {
+	return u.Type == UserTypeManagedService
 }
 
 func (u *User) IsExpiredAPIKey() bool {
@@ -115,6 +121,9 @@ func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 }
 
 func (u *User) UpdateTokenHash(tokenHash string) error {
+	if u.IsManagedService() {
+		return ErrManagedServiceCredentials
+	}
 	u.UpdatedAt = time.Now()
 	u.TokenHash = tokenHash
 	return database.Conn().Save(u).Error
@@ -187,6 +196,20 @@ func CreateAPIKey(tx *gorm.DB, orgID uuid.UUID, name string, description *string
 	}
 
 	return user, nil
+}
+
+// The source row owns this actor. It has no account, credentials, or roles.
+func CreateFactoryConfigurationServiceActor(tx *gorm.DB, organizationID, factoryID uuid.UUID) (*User, error) {
+	actor := &User{
+		ID:             uuid.New(),
+		OrganizationID: organizationID,
+		Name:           "Workspace configuration sync " + factoryID.String(),
+		Type:           UserTypeManagedService,
+	}
+	if err := tx.Create(actor).Error; err != nil {
+		return nil, err
+	}
+	return actor, nil
 }
 
 func FindAPIKeysByOrganization(db *gorm.DB, orgID string) ([]User, error) {
@@ -445,10 +468,14 @@ func FindActiveUserByTokenHash(tokenHash string) (*User, error) {
 }
 
 func FindActiveUserByTokenHashInTransaction(tx *gorm.DB, tokenHash string) (*User, error) {
+	if tokenHash == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var user User
 
 	err := tx.
 		Where("token_hash = ?", tokenHash).
+		Where("type <> ?", UserTypeManagedService).
 		First(&user).
 		Error
 
@@ -504,6 +531,7 @@ func CountActiveUsersByOrganizationIDs(orgIDs []string) (map[string]int64, error
 		Table("users").
 		Select("organization_id, COUNT(*) AS count").
 		Where("deleted_at IS NULL").
+		Where("type <> ?", UserTypeManagedService).
 		Where("organization_id IN ?", orgIDs).
 		Group("organization_id").
 		Scan(&rows).
