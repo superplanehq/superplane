@@ -1,4 +1,5 @@
 import type { FactoriesFactoryStageRun } from "@/api-client";
+import { FEATURE_FACTORY_STAGE_RUNS } from "@/lib/experimentalFeatures";
 import { http, HttpResponse } from "msw";
 
 function manualLifecycleRun(scene: number, now: number): FactoriesFactoryStageRun {
@@ -116,6 +117,14 @@ export function lifecycleRuns(scene: number): FactoriesFactoryStageRun[] {
 export function lifecycleHandlers(scene: number) {
   const runs = lifecycleRuns(scene);
   return [
+    http.get("*/account/experimental-features", () =>
+      HttpResponse.json({ features: [{ id: FEATURE_FACTORY_STAGE_RUNS, label: "Stage runs", released: false }] }),
+    ),
+    http.get("*/api/v1/organizations/:organizationId", () =>
+      HttpResponse.json({
+        organization: { metadata: { id: "org" }, spec: { enabledExperimentalFeatures: [FEATURE_FACTORY_STAGE_RUNS] } },
+      }),
+    ),
     http.get("*/api/v1/me", () => HttpResponse.json({ user: { id: "me", name: "Pedro" } })),
     http.post("*/api/v1/factories/:factoryId/custom-automations/:automationRun", () => {
       const queued = lifecycleRuns(2)[0];
