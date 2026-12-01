@@ -388,6 +388,10 @@ func customAutomationSettingsForSave(
 	if err != nil {
 		return nil, err
 	}
+	if err := validateCustomAutomationFleet(tx, factory.OrganizationID, settings.FleetID); err != nil {
+		return nil, err
+	}
+
 	agent := settings.Agent
 	if strings.TrimSpace(input.GetAgent().GetModel()) == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
 		return settings, nil
@@ -400,6 +404,17 @@ func customAutomationSettingsForSave(
 		return nil, invalidArgument("Select a model available for this agent in the factory.")
 	}
 	return settings, nil
+}
+
+func validateCustomAutomationFleet(tx *gorm.DB, organizationID uuid.UUID, fleetID string) error {
+	if fleetID == "" {
+		return nil
+	}
+	_, err := models.FindEnabledRunnerFleetForOrganization(tx, organizationID, fleetID)
+	if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
+		return invalidArgument("Select an enabled fleet available to this organization.")
+	}
+	return err
 }
 
 func parseCustomAutomationSettings(

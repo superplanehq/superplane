@@ -37,6 +37,7 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds")
 			factory := seedHandOffFactory(t, r, db)
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, provider)
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSProvider: &provider, VCSIntegrationID: &integrationID}))
@@ -157,6 +158,7 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := ""
 			if test.withVCS {
@@ -318,6 +320,7 @@ func TestCustomAutomationExplicitIntegrationPreservesProvider(t *testing.T) {
 				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
 			}
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -1030,6 +1033,7 @@ func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {
 		t.Run("model="+model, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			subscription := true
@@ -1253,6 +1257,7 @@ func TestCustomAutomationKeepsAUserStepNamedWriteTaskResult(t *testing.T) {
 		t.Run(column, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))

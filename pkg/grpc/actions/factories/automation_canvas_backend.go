@@ -152,14 +152,11 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, err
 		}
 	}
-	if source.Fleet != "" {
-		_, err := models.FindEnabledRunnerFleetForOrganization(tx, placement.OrganizationID, source.Fleet)
-		if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
-			return nil, nil, source.Diagnostic("fleet", "Select an enabled fleet available to this organization.")
+	if err := validateCustomAutomationFleet(tx, placement.OrganizationID, source.Fleet); err != nil {
+		if grpcerrors.Code(err) == codes.InvalidArgument {
+			return nil, nil, source.Diagnostic("fleet", grpcerrors.StatusMessage(err))
 		}
-		if err != nil {
-			return nil, nil, err
-		}
+		return nil, nil, err
 	}
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err

@@ -93,6 +93,7 @@ func TestFactoryWebhookLifecycle(t *testing.T) {
 func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "team-builds")
 	factory := seedHandOffFactory(t, r, db)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
