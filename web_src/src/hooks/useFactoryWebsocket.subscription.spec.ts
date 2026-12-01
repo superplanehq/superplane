@@ -164,3 +164,23 @@ describe("useFactoryWebsocket workspace model policy", () => {
     },
   );
 });
+
+describe("useFactoryWebsocket stage run updates", () => {
+  it.each(["factory-1", "other-factory"])("refreshes stage runs for updates from %s", async (factoryId) => {
+    const queryClient = new QueryClient();
+    const { unmount } = renderHook(() => useFactoryWebsocket("org-1", "factory-1"), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    });
+    const stageKey = ["factory-stage-runs", "org-1", "factory-1", "summary"];
+    const otherKey = ["factory-stage-runs", "org-1", "other-factory", "summary"];
+    queryClient.setQueryData(stageKey, { stages: [] });
+    queryClient.setQueryData(otherKey, { stages: [] });
+
+    await emit({ event: "factory_stage_run_updated", payload: { factoryId, runId: "run-1" } });
+
+    expect(queryClient.getQueryState(stageKey)?.isInvalidated).toBe(factoryId === "factory-1");
+    expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    unmount();
+  });
+});
