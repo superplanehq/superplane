@@ -112,7 +112,7 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 		return
 	}
 	if len(diagnostics) == 0 {
-		diagnostics = []*pb.FactoryConfigurationDiagnostic{configurationSyncDiagnostic(err, claim.Source.ManifestPath)}
+		diagnostics = []*pb.FactoryConfigurationDiagnostic{configurationSyncDiagnostic(err, claim.Source.ManifestPath, claim.Attempt.ID.String())}
 	}
 	encoded, encodeErr := json.Marshal(diagnostics)
 	if encodeErr != nil {
@@ -128,6 +128,9 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 	defer stop()
 	if failErr := claim.Fail(database.DB(recordContext), commit, datatypes.JSON(encoded), retryAt, time.Now()); failErr != nil && !errors.Is(failErr, models.ErrFactoryConfigurationClaimExpired) {
 		logger.WithError(failErr).Error("failed to record workspace configuration failure")
+	}
+	if code, _, ok := grpcerrors.HandlerStatus(err); ok && code == codes.Internal {
+		logger = logger.WithField("cause", errors.Unwrap(err))
 	}
 	logger.WithError(err).WithField("retry_at", retryAt).Warn("workspace configuration sync failed")
 }
@@ -196,8 +199,8 @@ func (w *FactoryConfigurationSyncWorker) apply(ctx context.Context, claim *model
 	return nil, factories.ErrFactoryConfigurationStalePlan
 }
 
-func configurationSyncDiagnostic(err error, manifestPath string) *pb.FactoryConfigurationDiagnostic {
-	diagnostic := &pb.FactoryConfigurationDiagnostic{Path: manifestPath, Field: "$", Message: "Could not sync workspace configuration. Try again."}
+func configurationSyncDiagnostic(err error, manifestPath, attemptID string) *pb.FactoryConfigurationDiagnostic {
+	diagnostic := &pb.FactoryConfigurationDiagnostic{Path: manifestPath, Field: "$"}
 	var loadError *workspaceconfig.LoadError
 	if errors.As(err, &loadError) {
 		diagnostic.Path = loadError.Path
@@ -210,13 +213,16 @@ func configurationSyncDiagnostic(err error, manifestPath string) *pb.FactoryConf
 		diagnostic.Message = "The GitHub source is unavailable. Check its connection and repository access."
 		return diagnostic
 	}
-	if _, message, ok := grpcerrors.HandlerStatus(err); ok {
+	if code, message, ok := grpcerrors.HandlerStatus(err); ok && code != codes.Internal && code != codes.Unknown {
 		diagnostic.Message = message
 		return diagnostic
 	}
 	if status := githubcommon.StatusCode(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 		diagnostic.Message = "GitHub could not load the configured source. Check the repository, branch, path, and App access."
+		return diagnostic
 	}
+	diagnostic.Message = fmt.Sprintf("SuperPlane could not sync the workspace configuration. Select Sync now to try again. "+
+		"If the error continues, give support sync attempt ID %s.", attemptID)
 	return diagnostic
 }
 

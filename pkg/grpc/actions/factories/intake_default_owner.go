@@ -63,7 +63,12 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	if !subscription || ownerID == currentOwner {
 		return nil
 	}
-	connected, err := models.SubscriptionOwnerEligible(tx, factory.OrganizationID, factory.ID, id)
+	var connected bool
+	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.readOnly {
+		connected, err = models.HasReadyCodexConnection(tx, factory.OrganizationID, id)
+	} else {
+		connected, err = models.SubscriptionOwnerEligible(tx, factory.OrganizationID, factory.ID, id)
+	}
 	if err != nil {
 		return err
 	}

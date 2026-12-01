@@ -266,8 +266,8 @@ func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependen
 			settings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 		}
 	}
-	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID); err != nil {
-		return nil, configurationPreparationError("with.intake.default_owner_id", err.Error())
+	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+		return nil, err
 	}
 	nodes, edges, err := copyFactoryConfigurationBuiltIn(current.version, current.defaults, current.templateID, automation.With)
 	if err != nil {
@@ -558,8 +558,10 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 				intakeSettings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 			}
 		}
-		if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID); prepared != nil && err != nil {
-			return nil, configurationPreparationError("with.intake.default_owner_id", err.Error())
+		if prepared != nil {
+			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+				return nil, err
+			}
 		}
 		resolved := configurationIntakeBinding(binding, integration, source)
 		if source == models.FactoryIntakeSourceLinearIssues {
@@ -595,7 +597,7 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 	if templateID == prFeedbackDiscussionTemplateID || templateID == prFeedbackChecksTemplateID {
 		return buildConfigurationPRFeedback(tx, factory, name, templateID, binding, integration, agent, settings, prepared)
 	}
-	document, err := buildConfigurationFactoryTemplate(tx, factory, name, templateID, binding, integration, agent, settings)
+	document, err := buildConfigurationFactoryTemplate(tx, factory, name, templateID, binding, integration, agent, settings, prepared != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -666,7 +668,7 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	return document, nil
 }
 
-func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, name, templateID string, binding factoryConfigurationBinding, integration *models.Integration, agent *intakeAgent, settings map[string]any) (*yaml.Canvas, error) {
+func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, name, templateID string, binding factoryConfigurationBinding, integration *models.Integration, agent *intakeAgent, settings map[string]any, validateOwner bool) (*yaml.Canvas, error) {
 	config := factory.OnboardingConfigValue()
 	input := factoryTemplateInput{appID: factoryCanvasIDPlaceholder, appName: name, installParams: map[string]string{"appRepository": binding.ResourceID, "backlogRepository": config.BacklogRepository, "defaultBranch": config.DefaultBranch, "githubHost": githubHostForVCSIntegration(tx, factory.OrganizationID, integration.ID.String()), "mergeConfidenceAppId": "__FACTORY_MERGE_CONFIDENCE__"}, integrations: map[string]factoryTemplateIntegration{integration.AppName: {id: integration.ID.String(), name: integration.InstallationName}}, agent: factoryTemplateAgentFromIntake(agent)}
 	if templateID == "issue-intake" {
@@ -682,10 +684,10 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
-	if templateID == scheduledIntakeTemplateID {
+	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]
-		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner); err != nil {
-			return nil, configurationPreparationError("with.template.default_owner_id", err.Error())
+		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner, "with.template.default_owner_id"); err != nil {
+			return nil, err
 		}
 	}
 	result, err := materializeFactoryTemplate(templateID, factoryVCSProviderOrDefault(factory), input)
@@ -1003,10 +1005,13 @@ func configurationPublicSectionsEqual(current, requested map[string]any) bool {
 	return true
 }
 
-func validateConfigurationIntakeOwner(tx *gorm.DB, factory *models.Factory, source, owner string) error {
+func validateConfigurationIntakeOwner(tx *gorm.DB, factory *models.Factory, source, owner, field string) error {
 	_, err := factoryAutomationPolicy(tx, factory, "configuration-intake-owner", []any{source, owner, factory.OnboardingConfigValue().CodexSubscription}, func() (bool, error) {
 		err := validateIntakeDefaultOwner(tx, factory, source, "", &pb.FactoryIntake_Settings{DefaultOwnerId: &owner})
 		return err == nil, err
 	})
+	if errors.Is(err, errInvalidArgument) {
+		return configurationPreparationError(field, joinedErrorMessage(err, err.Error()))
+	}
 	return err
 }
