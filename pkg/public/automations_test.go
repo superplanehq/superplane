@@ -155,11 +155,11 @@ func TestAutomationAPIPublishesInTheSelectedStage(t *testing.T) {
 apiVersion: v2
 kind: Automation
 name: Print a marker
-run_context: task
 agent:
   harness: superplane
 triggers:
   - uses: manual
+    run_context: [task]
 steps:
   - name: Marker
     bash: echo first
