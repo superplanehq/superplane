@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -82,6 +83,49 @@ func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 	require.NotEqual(t, installed.ID, intakes[0].CanvasID)
 	require.Equal(t, owner.ManifestID, configurationMapping(t, intakes[0].Canvas).ManifestID)
 	require.Equal(t, exported.Files[0].Content, f.export(t).Files[0].Content)
+}
+
+func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	db := database.DB(t.Context())
+	owner := f.r.User.String()
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: proto.Bool(true), CodexDefaultOwnerID: &owner,
+	}))
+	connection, err := models.CreateCodexConnection(db, f.r.Organization.ID, f.r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+	}).Error)
+	bundle := f.export(t)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "issues", Name: "Issues from YAML", Uses: "@superplane/intake/github-issues"},
+			{ID: "scheduled", Name: "Scheduled intake", Uses: "@superplane/scheduled-intake"},
+		}
+	})
+
+	before := configurationResourceCounts(t)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.BaseStateToken)
+	require.Equal(t, before, configurationResourceCounts(t))
+	result, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	plan = f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+	before = configurationResourceCounts(t)
+
+	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReconnectRequired).Error)
+	rejected := f.plan(t, bundle)
+	require.Len(t, rejected.Diagnostics, 1)
+	require.Equal(t, "stages[0].automations[0].with.intake.default_owner_id", rejected.Diagnostics[0].Field)
+	require.Empty(t, rejected.BaseStateToken)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.ErrorContains(t, err, "Select a default task owner with Codex connected")
+	require.Equal(t, before, configurationResourceCounts(t))
 }
 
 func TestFactoryConfigurationInstallationRollsBackAfterPartialProgress(t *testing.T) {
