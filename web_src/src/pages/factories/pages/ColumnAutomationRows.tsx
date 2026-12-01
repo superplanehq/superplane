@@ -160,8 +160,7 @@ function ColumnAutomationRow({
   );
   const details = <AutomationRowDetails automation={automation} testId={testId} />;
   const showRun = Boolean(run && automation.canRunNow);
-  const runningId = board.runningAutomationId ?? runningAutomationId;
-  const starting = Boolean(runningId && runningId === automation.canvasId);
+  const starting = isRunStarting(board, automation, runningAutomationId);
 
   return (
     <div
@@ -236,6 +235,17 @@ function isRunPending(
   runPending: boolean,
 ) {
   return board.isRunPending?.(automation.canvasId ?? "") ?? board.runPending ?? runPending;
+}
+
+/** Boards can start several automations at once, so each row reads its own pending state. */
+function isRunStarting(
+  board: ContextType<typeof AutomationRowContext>,
+  automation: ColumnAutomation,
+  runningAutomationId?: string,
+) {
+  if (automation.canvasId && board.isRunPending) return board.isRunPending(automation.canvasId);
+  const runningId = board.runningAutomationId ?? runningAutomationId;
+  return Boolean(runningId && runningId === automation.canvasId);
 }
 
 function RunIcon({ starting, stageRuns }: { starting: boolean; stageRuns: boolean }) {
