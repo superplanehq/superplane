@@ -163,6 +163,7 @@ export function BacklogColumn({
         }
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey: "backlog",
           disclosure,
           title,
           automations,

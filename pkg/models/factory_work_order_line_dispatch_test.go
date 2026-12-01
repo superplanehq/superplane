@@ -114,6 +114,16 @@ func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) 
 	assert.Equal(t, firstEntry, results[0].Run.NodeID)
 	assert.Equal(t, secondEntry, results[1].Run.NodeID)
 	assert.Equal(t, []int{0, 1}, []int{results[0].Execution.StepIndex, results[1].Execution.StepIndex})
+
+	var phase *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var startErr error
+		phase, startErr = dispatch.StartStep(tx, order, 2)
+		return startErr
+	}))
+	require.NotNil(t, phase.Run.FactoryContext)
+	assert.Equal(t, customStage.Key, phase.Run.FactoryContext.Data().StageKey)
+	assert.Equal(t, customStage.Name, phase.Run.FactoryContext.Data().StageName)
 }
 
 func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testing.T) {

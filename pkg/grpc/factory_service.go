@@ -549,3 +549,13 @@ func (s *FactoryService) ImportFactoryPullRequest(ctx context.Context, req *pb.I
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ImportFactoryPullRequest(ctx, s.intakeDeps, organizationID, req)
 }
+
+func (s *FactoryService) ListFactoryStageRunSummaries(ctx context.Context, req *pb.ListFactoryStageRunSummariesRequest) (*pb.ListFactoryStageRunSummariesResponse, error) {
+	return actions.ListFactoryStageRunSummaries(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+}
+func (s *FactoryService) ListFactoryStageRuns(ctx context.Context, req *pb.ListFactoryStageRunsRequest) (*pb.ListFactoryStageRunsResponse, error) {
+	return actions.ListFactoryStageRuns(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+}
+func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.DescribeFactoryStageRunRequest) (*pb.DescribeFactoryStageRunResponse, error) {
+	return actions.DescribeFactoryStageRun(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+}
