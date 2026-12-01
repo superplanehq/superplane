@@ -154,7 +154,6 @@
     "trailingComma": "all"
   },
   "overrides": {
-    "cross-spawn": "7.1.0",
     "@joshwooding/vite-plugin-react-docgen-typescript": {
       "glob": "14.0.2"
     },
@@ -177,7 +176,8 @@
     },
     "eslint-plugin-react": {
       "eslint": "$eslint"
-    }
+    },
+    "cross-spawn": "^7.1.0"
   },
   "msw": {
     "workerDirectory": [
