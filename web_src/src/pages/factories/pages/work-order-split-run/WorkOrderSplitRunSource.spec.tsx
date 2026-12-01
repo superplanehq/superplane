@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -109,27 +109,34 @@ describe("WorkOrderSplitRunSource", () => {
   });
 
   it("names an automation source with its name and the SuperPlane mark", () => {
-    renderInFactory(AUTOMATION_SOURCE);
+    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
 
     expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "SuperPlane" })).toBeInTheDocument();
   });
 
-  for (const compact of [false, true]) {
-    it(`links the task to the run that created it (compact: ${compact})`, () => {
-      renderInFactory(AUTOMATION_SOURCE, compact);
+  it("links the task to the run that created it", () => {
+    renderInFactory(AUTOMATION_SOURCE);
 
-      const link = screen.getByRole("link", { name: "View run" });
-      expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
-    });
+    const row = screen.getByTestId("split-run-source-run-row");
+    expect(row).toHaveTextContent("Source run");
+    const link = within(row).getByRole("link", { name: "View run" });
+    expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
+  });
 
-    it(`shows no run link when the task has no source run (compact: ${compact})`, () => {
-      renderInFactory({ ...AUTOMATION_SOURCE, run: undefined }, compact);
+  it("leaves the run link out of the compact source header", () => {
+    renderInFactory(AUTOMATION_SOURCE, true);
 
-      expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
-    });
-  }
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
+
+  it("shows no run link when the task has no source run", () => {
+    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
+
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
 
   it("keeps the run history link on phones", () => {
     const desktopWidth = window.innerWidth;

@@ -7,8 +7,8 @@ export function StageRunStatus({ status = "unknown", badge = false }: { status?:
   return (
     <span
       className={cn(
-        "whitespace-nowrap text-xs font-medium",
-        badge && "rounded-full px-2 py-0.5",
+        "whitespace-nowrap font-medium",
+        badge && "rounded-full px-2 py-0.5 text-xs",
         ["running", "queued"].includes(status) && "text-blue-700 dark:text-blue-300",
         status === "completed" && "text-emerald-700 dark:text-emerald-300",
         status === "failed" && "text-red-700 dark:text-red-300",

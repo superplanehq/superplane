@@ -22,7 +22,7 @@ import {
   isMonochromeSourceLogo,
 } from "../splitRunSource";
 import { WorkOrderSplitRunDescription } from "../WorkOrderSplitRunDescription";
-import { WorkOrderSplitRunSource } from "../WorkOrderSplitRunSource";
+import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "../WorkOrderSplitRunSource";
 import type { ColumnTiming } from "./columnTiming";
 import { ColumnTimingMeta } from "./consoleColumnTiming";
 
@@ -155,6 +155,11 @@ function IntakeTaskDescription({
             factoryId={factoryId}
             orderId={orderId}
           />
+        </FramePanel>
+      ) : null}
+      {source?.run ? (
+        <FramePanel>
+          <WorkOrderSourceRun source={source} />
         </FramePanel>
       ) : null}
     </Frame>

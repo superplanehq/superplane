@@ -1,16 +1,16 @@
 import { useFactoryStageRun } from "@/hooks/useFactoryStageRuns";
 import { useMe } from "@/hooks/useMe";
 import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
-import { stageRunActor, stageRunTime } from "../../lib/stageRunPresentation";
+import { stageRunTime } from "../../lib/stageRunPresentation";
 import type { SplitRunRunRef } from "./splitRunSource";
 
 export function WorkOrderSourceRunDetails({ run }: { run: SplitRunRunRef }) {
   const layout = useOptionalFactoriesLayout();
   if (!layout) return null;
-  return <SourceRunMetadata organizationId={layout.organizationId} factoryId={layout.factoryId} runId={run.runId} />;
+  return <SourceRunStart organizationId={layout.organizationId} factoryId={layout.factoryId} runId={run.runId} />;
 }
 
-function SourceRunMetadata({
+function SourceRunStart({
   organizationId,
   factoryId,
   runId,
@@ -23,9 +23,7 @@ function SourceRunMetadata({
   const me = useMe(false, organizationId);
   const run = query.data;
   if (!run) return null;
-  return (
-    <p className="text-xs text-muted-foreground">
-      Source run · {stageRunActor(run, me.data?.id)} · {stageRunTime(run.run?.createdAt)}
-    </p>
-  );
+  const actor = run.initiatorId && run.initiatorId === me.data?.id ? "you" : run.initiatorName;
+  const time = stageRunTime(run.run?.createdAt);
+  return <> · {actor ? `Started by ${actor} at ${time}` : `Started at ${time}`}</>;
 }

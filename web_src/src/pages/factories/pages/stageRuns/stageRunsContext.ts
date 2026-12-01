@@ -18,6 +18,8 @@ export interface StageRunsContextValue {
   openHistory: (stage: string, active?: boolean) => void;
   openRun: (id: string) => void;
   openTask: (task: FactoriesFactoryStageRunTask) => void;
+  /** Automation name by task id, for tasks that a run on this board just created. */
+  newTasks: Record<string, string>;
 }
 
 export const StageRunsContext = createContext<StageRunsContextValue | null>(null);

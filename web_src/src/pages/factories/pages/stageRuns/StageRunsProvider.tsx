@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import type { FactoriesWorkOrder, FactoriesFactoryStageRunTask } from "@/api-client";
+import type { FactoriesFactoryStageRun, FactoriesWorkOrder, FactoriesFactoryStageRunTask } from "@/api-client";
 import { useMe } from "@/hooks/useMe";
 import { useFactoryStageRunSummaries } from "@/hooks/useFactoryStageRuns";
 import { useStageRunNotifications } from "@/hooks/useStageRunNotifications";
@@ -62,7 +62,14 @@ export function StageRunsProvider({
   }, []);
 
   const onStart = useCallback((stage: string) => setActiveOpen((current) => ({ ...current, [stage]: true })), []);
-  useStageRunNotifications(organizationId, factoryId, { openRun, openTask, onStart });
+  const [finishedRunTasks, setFinishedRunTasks] = useState<Record<string, string>>({});
+  const onFinish = useCallback(
+    (run: FactoriesFactoryStageRun) => setFinishedRunTasks((current) => ({ ...current, ...tasksCreatedBy(run) })),
+    [],
+  );
+  useStageRunNotifications(organizationId, factoryId, { openRun, openTask, onStart, onFinish });
+  const activeRuns = summaries.data?.stages?.flatMap((stage) => stage.runs ?? []) ?? [];
+  const newTasks = Object.assign({}, ...activeRuns.map(tasksCreatedBy), finishedRunTasks);
 
   return (
     <StageRunsContext.Provider
@@ -83,10 +90,17 @@ export function StageRunsProvider({
         openHistory,
         openRun,
         openTask,
+        newTasks,
       }}
     >
       {children}
       <StageRunDialogs />
     </StageRunsContext.Provider>
+  );
+}
+
+function tasksCreatedBy(run: FactoriesFactoryStageRun): Record<string, string> {
+  return Object.fromEntries(
+    (run.createdTasks ?? []).flatMap((task) => (task.id ? [[task.id, run.automationName || "Automation"]] : [])),
   );
 }

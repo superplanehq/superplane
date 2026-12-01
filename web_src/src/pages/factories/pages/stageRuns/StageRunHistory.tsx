@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useFactoryStageRunHistory } from "@/hooks/useFactoryStageRuns";
+import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { useStageRuns } from "./stageRunsContext";
 import { StageRunStatus } from "./StageRunPresentation";
 import { AutomationSparkle } from "./StageRunSymbols";
@@ -45,10 +46,7 @@ export function StageRunHistory({ stageKey }: { stageKey: string }) {
   const stageName = stageRunStageName(board.stages, stageKey);
   return (
     <>
-      <p className="flex items-center gap-2 text-sm text-muted-foreground">
-        <AutomationSparkle className="size-3.5" aria-hidden />
-        {stageName}
-      </p>
+      <StageHistoryBreadcrumb stageName={stageName} />
       <h2 className="mt-[15px] mb-[14px] text-[26px] font-semibold leading-[35px] tracking-[-0.035em]">Run history</h2>
       <StageHistoryFilters
         automationId={automationId}
@@ -107,6 +105,16 @@ function StageHistoryFooter({ count }: { count: number }) {
   );
 }
 
+function StageHistoryBreadcrumb({ stageName }: { stageName: string }) {
+  const factoryName = useOptionalFactoriesLayout()?.factory?.name;
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+      <AutomationSparkle className="size-3.5" aria-hidden />
+      {factoryName ? `${factoryName} / ${stageName}` : stageName}
+    </p>
+  );
+}
+
 function StageHistoryRow({ run }: { run: FactoriesFactoryStageRun }) {
   const board = useStageRuns()!;
   const tasks = run.createdTasks ?? [];
@@ -144,7 +152,7 @@ function StageHistoryRow({ run }: { run: FactoriesFactoryStageRun }) {
         {tasks.length ? (
           <Button
             variant="link"
-            className="h-auto p-0 text-sm font-normal"
+            className="h-auto p-0 text-sm font-normal text-[var(--stage-run-blue)]"
             onClick={() => (tasks.length === 1 ? board.openTask(tasks[0]) : run.run?.id && board.openRun(run.run.id))}
           >
             {tasks.length === 1 ? "Open created task ↗" : `View ${tasks.length} tasks ↗`}

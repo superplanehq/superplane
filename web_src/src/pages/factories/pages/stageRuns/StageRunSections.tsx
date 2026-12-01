@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, ChevronRight, Columns3, History } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Columns3, History, Square } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import type { FactoriesFactoryStageRun, FactoriesFactoryStageRunSummary } from "@/api-client";
 import type { ColumnAutomationDisclosureState } from "@/hooks/useColumnAutomationCollapsePreference";
@@ -142,10 +142,13 @@ function StageActiveRunRow({ run }: { run: FactoriesFactoryStageRun }) {
         <Button
           variant="link"
           size="xs"
-          className="ml-5 h-auto max-w-[calc(100%-1.25rem)] justify-start truncate px-0 py-1 text-xs text-emerald-700 dark:text-emerald-300"
+          className="ml-5 h-auto max-w-[calc(100%-1.25rem)] justify-start gap-1.5 px-0 py-1 text-xs text-emerald-700 dark:text-emerald-300"
           onClick={() => (tasks.length === 1 ? board.openTask(tasks[0]) : openRun())}
         >
-          {tasks.length === 1 ? `Open task · ${tasks[0].title}` : `View ${tasks.length} tasks`}
+          <Square className="size-2.5 shrink-0" aria-hidden />
+          <span className="truncate">
+            {tasks.length === 1 ? `Open task · ${tasks[0].title}` : `View ${tasks.length} tasks`}
+          </span>
         </Button>
       )}
     </div>

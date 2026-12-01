@@ -27,6 +27,7 @@ import { CardOwnerMark, type WorkOrderRowCallbacks } from "./WorkOrderRowActions
 import { WorkOrderSourceIcon } from "./WorkOrderSourceIcon";
 import { WorkOrderStatusIcon } from "./WorkOrderStatusIcon";
 import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
+import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 
@@ -186,12 +187,14 @@ export function WorkOrderCard({
     showPullRequestMerge,
     mergeConfidenceChecks,
   );
+  const createdByRun = useStageRuns()?.newTasks[entry.id];
   return (
     <article
       className={cn(
         "work-order-card group relative w-full rounded-md border border-border bg-card p-2.5 shadow-sm",
         interactive && "transition hover:border-foreground/20 hover:shadow",
         interactive && WORK_ORDER_CARD_HOVER_SURFACE_CLASS,
+        createdByRun && "stage-run-new-task",
         className,
       )}
       data-testid={`work-order-card-${entry.id}`}
@@ -233,6 +236,7 @@ export function WorkOrderCard({
           entryId={entry.id}
           source={source}
           updatedAt={updatedAt}
+          createdByRun={createdByRun}
           clarityScore={clarityScore}
           confidenceScore={confidenceScore}
           showClarity={showClarity}
@@ -423,6 +427,7 @@ function WorkOrderCardMetaRow({
   entryId,
   source,
   updatedAt,
+  createdByRun,
   clarityScore,
   confidenceScore,
   showClarity = true,
@@ -434,6 +439,7 @@ function WorkOrderCardMetaRow({
   entryId: string;
   source: ReturnType<typeof workOrderCardSource>;
   updatedAt: Date | null;
+  createdByRun?: string;
   clarityScore?: number;
   confidenceScore?: number;
   showClarity?: boolean;
@@ -442,7 +448,8 @@ function WorkOrderCardMetaRow({
   reviewMetrics?: { key: string; name: string; score: number }[];
   isAnalyzing: boolean;
 }) {
-  const updatedLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const relativeLabel = updatedAt ? formatRelative(updatedAt) : "—";
+  const updatedLabel = createdByRun ? `${createdByRun} · ${relativeLabel}` : relativeLabel;
   const hasScore = (showClarity && clarityScore != null) || (showConfidenceScore && confidenceScore != null);
   const showActions = hasScore || isAnalyzing;
   const showTrailing = showActions || mergeConfidence != null;

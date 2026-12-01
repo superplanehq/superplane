@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { FactoriesFactoryStageRun, FactoriesFactoryStageRunTask } from "@/api-client";
 import { toast } from "sonner";
+import { StageRunToast, type StageRunToastTone } from "@/pages/factories/pages/stageRuns/StageRunToast";
 import { factoryStageRunsKey, stageRunQuery } from "./useFactoryStageRuns";
 import {
   readTrackedStageRuns,
@@ -15,6 +16,7 @@ interface RunNotificationActions {
   openRun: (id: string) => void;
   openTask: (task: FactoriesFactoryStageRunTask) => void;
   onStart: (stage: string) => void;
+  onFinish?: (run: FactoriesFactoryStageRun) => void;
 }
 
 export function useStageRunNotifications(organizationId: string, factoryId: string, actions: RunNotificationActions) {
@@ -25,7 +27,7 @@ export function useStageRunNotifications(organizationId: string, factoryId: stri
   const observed = useQueries({
     queries: tracked.map(({ runId }) => ({ ...stageRunQuery(organizationId, factoryId, runId), retry: false })),
   });
-  const { openRun, openTask, onStart } = actions;
+  const { openRun, openTask, onStart, onFinish } = actions;
 
   useEffect(() => {
     const onRunStarted = (event: Event) => {
@@ -48,12 +50,13 @@ export function useStageRunNotifications(organizationId: string, factoryId: stri
       announced.current.add(id);
       completed.add(id);
       notifyStageRun(run, id, openTask, openRun);
+      onFinish?.(run);
     }
     if (!completed.size) return;
     const remaining = tracked.filter((item) => !completed.has(item.runId));
     writeTrackedStageRuns(key, remaining);
     setTracked(remaining);
-  }, [observed, openTask, openRun, tracked, key]);
+  }, [observed, openTask, openRun, onFinish, tracked, key]);
 }
 
 function notifyStageRun(
@@ -63,16 +66,31 @@ function notifyStageRun(
   openRun: RunNotificationActions["openRun"],
 ) {
   const tasks = run.createdTasks ?? [];
-  const failure = run.status === "failed";
-  const cancelled = run.status === "cancelled";
-  const verb = failure ? "failed" : cancelled ? "cancelled" : "finished";
-  let description = run.outcomeSummary;
-  if (tasks.length) description = tasks.length === 1 ? "Created a task." : `Created ${tasks.length} tasks.`;
-  if (failure) description = run.run?.errors?.[0];
+  const tone: StageRunToastTone =
+    run.status === "failed" ? "failure" : run.status === "cancelled" ? "cancelled" : "success";
+  const verb = { success: "finished", failure: "failed", cancelled: "cancelled" }[tone];
   const action =
     tasks.length === 1
       ? { label: "Open task", onClick: () => openTask(tasks[0]) }
       : { label: tasks.length > 1 ? "View tasks" : "View run", onClick: () => openRun(id) };
-  const notify = failure ? toast.error : cancelled ? toast.info : toast.success;
-  notify(`${run.automationName || "Automation"} ${verb}`, { id: `stage-run-${id}`, description, action });
+  toast.custom(
+    (toastId) => (
+      <StageRunToast
+        tone={tone}
+        title={`${run.automationName || "Automation"} ${verb}`}
+        description={stageRunToastDescription(run, tone)}
+        action={action}
+        onDismiss={() => toast.dismiss(toastId)}
+      />
+    ),
+    { id: `stage-run-${id}`, position: "bottom-right", duration: 8000 },
+  );
+}
+
+function stageRunToastDescription(run: FactoriesFactoryStageRun, tone: StageRunToastTone) {
+  if (tone === "failure") return run.run?.errors?.[0] || run.outcomeSummary;
+  const count = run.createdTasks?.length ?? 0;
+  if (!count) return run.outcomeSummary;
+  const created = count === 1 ? "Created a task" : `Created ${count} tasks`;
+  return run.stageName ? `${created} in ${run.stageName}` : created;
 }

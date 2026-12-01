@@ -5,8 +5,10 @@
   --stage-run-icon: #708178;
   --stage-run-border: #d4ddd6;
   --stage-run-hover: #e4eff7;
-  --stage-run-blue: #2764a5;
-  --stage-run-active: #edf4fa;
+  --stage-run-blue: #173f6c;
+  --stage-run-active-header: rgb(39 100 165 / 8%);
+  --stage-run-active-rows: rgb(39 100 165 / 4%);
+  --stage-run-active-divider: rgb(23 37 28 / 9%);
   --stage-run-surface: #ffffff;
   --stage-run-lane: #f6f8f6;
   --stage-run-title: #eef2ef;
@@ -20,7 +22,10 @@
   --stage-run-border: #39443d;
   --stage-run-hover: #27353b;
   --stage-run-blue: #a9ceff;
-  --stage-run-active: #1e2a30;
+  /* Tints over the lane, so each column keeps its own color. */
+  --stage-run-active-header: rgb(43 110 100 / 12%);
+  --stage-run-active-rows: rgb(43 110 100 / 6%);
+  --stage-run-active-divider: rgb(255 255 255 / 8%);
   --stage-run-surface: #1d2520;
   --stage-run-lane: #202622;
   --stage-run-title: #242a26;
@@ -124,6 +129,16 @@
   background: #1b211d;
 }
 
+.stage-runs-board .work-order-card.stage-run-new-task {
+  border-color: #9cc7a8;
+  background: #eef6f0;
+}
+
+.dark .stage-runs-board .work-order-card.stage-run-new-task {
+  border-color: #4e7258;
+  background: #25352a;
+}
+
 .stage-runs-board .stage-section-heading {
   height: 32px;
   min-height: 32px;
@@ -147,19 +162,25 @@
 }
 
 .stage-runs-board .stage-active-runs {
-  border-color: var(--stage-run-border);
-  background: var(--stage-run-active);
+  border-color: var(--stage-run-active-divider);
+  background: var(--stage-run-active-rows);
 }
 
 .stage-runs-board .stage-active-runs > button {
+  background: var(--stage-run-active-header);
   color: var(--stage-run-blue);
   font-size: 13px;
   font-weight: 550;
 }
 
+.stage-runs-board .stage-active-runs > button:hover {
+  background: var(--stage-run-active-header);
+}
+
 .stage-runs-board .stage-active-row,
-.stage-runs-board .stage-active-view-all {
-  border-color: var(--stage-run-border);
+.stage-runs-board .stage-active-view-all,
+.stage-runs-board .stage-active-runs + .stage-section-heading {
+  border-color: var(--stage-run-active-divider);
 }
 
 .stage-runs-board .stage-active-row-title {

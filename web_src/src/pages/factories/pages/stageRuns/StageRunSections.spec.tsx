@@ -21,6 +21,7 @@ function context(): StageRunsContextValue {
     openHistory: mock(),
     openRun: mock(),
     openTask: mock(),
+    newTasks: {},
   };
 }
 

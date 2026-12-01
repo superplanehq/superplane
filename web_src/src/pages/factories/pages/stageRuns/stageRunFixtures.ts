@@ -56,13 +56,22 @@ function manualLifecycleRun(scene: number, now: number): FactoriesFactoryStageRu
   return manual;
 }
 
+function stepsStartedAt(run: FactoriesFactoryStageRun, createdAt: string) {
+  return run.run?.executions?.map((step) => ({ ...step, createdAt }));
+}
+
 export function lifecycleRuns(scene: number): FactoriesFactoryStageRun[] {
   const now = Date.now();
   const manual = manualLifecycleRun(scene, now);
   const finished = manual.run?.state === "STATE_FINISHED";
   const scheduled: FactoriesFactoryStageRun = {
     ...manual,
-    run: { ...manual.run, id: "scheduled", createdAt: new Date(now - 64000).toISOString() },
+    run: {
+      ...manual.run,
+      id: "scheduled",
+      createdAt: new Date(now - 64000).toISOString(),
+      executions: stepsStartedAt(manual, new Date(now - 60000).toISOString()),
+    },
     trigger: "Scheduled",
     initiatorId: "",
     initiatorName: "",
