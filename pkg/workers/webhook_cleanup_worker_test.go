@@ -36,6 +36,28 @@ func Test__WebhookCleanupWorker_DeletesWebhookWhenProviderCleanupFails(t *testin
 	assert.Equal(t, 1, cleanupCalls)
 }
 
+func TestConfigurationSyncWebhookCleanupRetainsFailuresForRetry(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	calls := 0
+	worker, id := setupWebhookCleanupWorker(t, r, func(ctx core.WebhookHandlerContext) error {
+		calls++
+		if calls == 1 {
+			return errors.New("GitHub permission denied")
+		}
+		return nil
+	})
+	require.NoError(t, database.Conn().Unscoped().Model(&models.Webhook{}).Where("id = ?", id).
+		Update("configuration", datatypes.NewJSONType[any](models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync})).Error)
+	logger := logrus.NewEntry(logrus.New())
+	require.Error(t, worker.LockAndProcessWebhook(logger, models.Webhook{ID: id}))
+	var retained models.Webhook
+	require.NoError(t, database.Conn().Unscoped().First(&retained, id).Error)
+	require.NoError(t, worker.LockAndProcessWebhook(logger, models.Webhook{ID: id}))
+	assertWebhookHardDeleted(t, id)
+	require.Equal(t, 2, calls)
+}
+
 func Test__WebhookCleanupWorker_DeletesUnregisteredWebhookWithoutProviderCleanup(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()

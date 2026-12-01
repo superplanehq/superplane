@@ -11,6 +11,7 @@ import { GitHubSyncSettings } from "./FactorySettingsGitHubSyncPage";
 const source: FactoriesFactoryConfigurationSource = {
   enabled: true,
   status: "successful",
+  webhookStatus: "ready",
   source: {
     repository: "acme/workspace-config",
     repositoryId: "404",
@@ -68,6 +69,7 @@ const meta = {
             ...current,
             enabled: true,
             status: "pending",
+            webhookStatus: "pending",
             source: {
               ...current?.source,
               repositoryId: String(selection.repositoryId),
@@ -78,11 +80,15 @@ const meta = {
         }}
         onSync={async () => {
           await args.onSync();
-          setCurrent({ ...current, status: "pending" });
+          setCurrent({
+            ...current,
+            status: "pending",
+            webhookStatus: current?.webhookStatus === "ready" ? "ready" : "pending",
+          });
         }}
         onDisable={async () => {
           await args.onDisable();
-          setCurrent({ ...current, enabled: false, status: "disabled" });
+          setCurrent({ ...current, enabled: false, status: "disabled", webhookStatus: "disabled" });
         }}
       />
     );
@@ -149,3 +155,13 @@ export const FailedBeforeFirstSuccess: Story = {
 };
 export const PermissionRestricted: Story = { args: { canUpdate: false } };
 export const StatusUnavailable: Story = { args: { statusError: "Could not load sync status. Try again." } };
+
+export const AutomaticSyncMissing: Story = {
+  args: { source: { ...source, webhookStatus: "missing" } },
+};
+export const AutomaticSyncFailedAfterManualSuccess: Story = {
+  args: { source: { ...source, webhookStatus: "failed", webhookError: "GitHub denied repository webhook setup." } },
+};
+export const AutomaticSyncRetry: Story = {
+  args: { source: { ...source, webhookStatus: "pending", webhookError: "GitHub denied repository webhook setup." } },
+};

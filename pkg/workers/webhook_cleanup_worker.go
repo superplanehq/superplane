@@ -142,6 +142,9 @@ func (w *WebhookCleanupWorker) processAppInstallationWebhook(tx *gorm.DB, logger
 	})
 
 	if err != nil {
+		if webhook.IsConfigurationSync() {
+			return err
+		}
 		logger.Errorf("Best-effort cleanup failed for webhook: %v", err)
 	}
 

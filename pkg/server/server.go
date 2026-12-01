@@ -265,7 +265,7 @@ func startWorkers(
 	if os.Getenv("START_WEBHOOK_CLEANUP_WORKER") == "yes" {
 		log.Println("Starting Webhook Cleanup Worker")
 
-		w := workers.NewWebhookCleanupWorker(encryptor, registry, baseURL)
+		w := workers.NewWebhookCleanupWorker(encryptor, registry, getWebhookBaseURL(baseURL))
 		go w.Start(context.Background())
 	}
 

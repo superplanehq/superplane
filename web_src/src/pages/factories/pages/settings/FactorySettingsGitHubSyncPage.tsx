@@ -21,7 +21,7 @@ import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { GitHubSyncSourceForm } from "./GitHubSyncSourceForm";
-import { GitHubSyncStatus } from "./GitHubSyncStatus";
+import { GitHubAutomaticSyncStatus, GitHubSyncStatus } from "./GitHubSyncStatus";
 import { AGENT_RESOURCES_COPY } from "./agentResourceCopy";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 export type { GitHubSyncSelection } from "./githubSyncSettingsTypes";
@@ -269,10 +269,13 @@ function GitHubSyncSummary({ source }: Pick<GitHubSyncSettingsProps, "source">) 
       <p className="min-w-0 break-all text-muted-foreground">
         {source?.source?.repository} · {source?.source?.branch}
       </p>
-      <p role="status" className={failed ? "text-destructive" : "text-muted-foreground"}>
-        {labels[source?.status ?? "pending"] ?? "Pending"}
-        {failed && source?.status !== "failed" ? " · Previous sync failed" : null}
-      </p>
+      <div className="space-y-1">
+        <p role="status" className={failed ? "text-destructive" : "text-muted-foreground"}>
+          {labels[source?.status ?? "pending"] ?? "Pending"}
+          {failed && source?.status !== "failed" ? " · Previous sync failed" : null}
+        </p>
+        <GitHubAutomaticSyncStatus source={source} compact />
+      </div>
     </div>
   );
 }

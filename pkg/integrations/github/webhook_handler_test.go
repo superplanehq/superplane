@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -13,9 +15,88 @@ import (
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
 )
+
+func TestGitHubConfigurationSyncWebhookRecovery(t *testing.T) {
+	configureSyncWebhookApp(t)
+	callback := "https://app.example/api/v1/webhooks/sync-id"
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			listed := `[{"id":12,"config":{"url":"` + callback + `-other"}}]`
+			method := http.MethodPost
+			path := "/repos/acme/config/hooks"
+			if existing {
+				listed = `[{"id":12,"config":{"url":"` + callback + `-other"}},{"id":456,"events":["issues"],"config":{"url":"` + callback + `"}}]`
+				method = http.MethodPatch
+				path += "/456"
+			}
+			httpCtx := &contexts.HTTPContext{Responses: []*http.Response{
+				mocks.GitHubResponse(http.StatusCreated, `{"token":"restricted-token","expires_at":"2099-01-01T00:00:00Z"}`),
+				mocks.GitHubResponse(http.StatusOK, `{"id":99,"full_name":"acme/config"}`),
+				mocks.GitHubResponse(http.StatusOK, listed),
+				mocks.GitHubResponse(http.StatusOK, `{"id":456,"name":"web"}`),
+			}}
+			metadata, err := (&GitHubWebhookHandler{}).Setup(core.WebhookHandlerContext{
+				HTTP: httpCtx, Integration: &contexts.IntegrationContext{},
+				Webhook: &contexts.WebhookContext{URL: callback, Secret: []byte("sync-secret"), Configuration: syncWebhookConfiguration()},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, &Webhook{ID: 456, WebhookName: "web"}, metadata)
+			require.Len(t, httpCtx.Requests, 4)
+			assert.Equal(t, "/app/installations/42/access_tokens", httpCtx.Requests[0].URL.Path)
+			var token map[string]any
+			require.NoError(t, json.NewDecoder(httpCtx.Requests[0].Body).Decode(&token))
+			assert.Equal(t, []any{float64(99)}, token["repository_ids"])
+			assert.Equal(t, map[string]any{"metadata": "read", "repository_hooks": "write"}, token["permissions"])
+			assert.Equal(t, method, httpCtx.Requests[3].Method)
+			assert.Equal(t, path, httpCtx.Requests[3].URL.Path)
+			var hook map[string]any
+			require.NoError(t, json.NewDecoder(httpCtx.Requests[3].Body).Decode(&hook))
+			assert.Equal(t, []any{"push"}, hook["events"])
+			assert.Equal(t, true, hook["active"])
+			assert.Equal(t, "sync-secret", hook["config"].(map[string]any)["secret"])
+		})
+	}
+}
+
+func TestGitHubConfigurationSyncWebhookCleanupWithoutGrant(t *testing.T) {
+	configureSyncWebhookApp(t)
+	for _, status := range []int{http.StatusNoContent, http.StatusNotFound, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			httpCtx := &contexts.HTTPContext{Responses: []*http.Response{
+				mocks.GitHubResponse(http.StatusCreated, `{"token":"restricted-token","expires_at":"2099-01-01T00:00:00Z"}`),
+				mocks.GitHubResponse(http.StatusOK, `{"id":99,"full_name":"acme/renamed"}`),
+				mocks.GitHubResponse(status, `{"message":"response"}`),
+			}}
+			err := (&GitHubWebhookHandler{}).Cleanup(core.WebhookHandlerContext{
+				HTTP: httpCtx, Integration: &contexts.IntegrationContext{},
+				Webhook: &contexts.WebhookContext{URL: "https://app.example/api/v1/webhooks/sync-id", Configuration: syncWebhookConfiguration(), Metadata: Webhook{ID: 456}},
+			})
+			if status == http.StatusForbidden {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Len(t, httpCtx.Requests, 3)
+			assert.Equal(t, "/repos/acme/renamed/hooks/456", httpCtx.Requests[2].URL.Path)
+		})
+	}
+}
+
+func syncWebhookConfiguration() map[string]any {
+	return map[string]any{"type": models.WebhookTypeFactoryConfigurationSync, "installationID": int64(42), "repositoryID": int64(99), "repository": "acme/config"}
+}
+
+func configureSyncWebhookApp(t *testing.T) {
+	t.Helper()
+	t.Setenv(config.EnvGitHubAppID, "12345")
+	t.Setenv(config.EnvGitHubAppSlug, "superplane")
+	t.Setenv(config.EnvGitHubAppPrivateKey, string(githubPrivateKeyPEM(t)))
+	t.Setenv(config.EnvGitHubAppWebhookSecret, "app-secret")
+}
 
 func Test__GitHubWebhookHandler__Setup(t *testing.T) {
 	t.Run("registers a repository hook", func(t *testing.T) {
@@ -149,6 +230,18 @@ func Test__GitHubWebhookHandler__CompareConfig(t *testing.T) {
 		expectEqual bool
 		expectError bool
 	}{
+		{
+			name:        "sync hook cannot be adopted by automation",
+			configA:     syncWebhookConfiguration(),
+			configB:     common.WebhookConfiguration{EventType: "push", Repository: "acme/config"},
+			expectEqual: false,
+		},
+		{
+			name:        "sync identity ignores repository rename",
+			configA:     syncWebhookConfiguration(),
+			configB:     map[string]any{"type": models.WebhookTypeFactoryConfigurationSync, "installationID": int64(42), "repositoryID": int64(99), "repository": "acme/renamed"},
+			expectEqual: true,
+		},
 		{
 			name: "identical configurations",
 			configA: common.WebhookConfiguration{
