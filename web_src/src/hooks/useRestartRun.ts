@@ -32,8 +32,9 @@ export function useRestartRun({
       return response.data?.eventId;
     },
     onSuccess: async (eventId) => {
-      await refreshRunQueries();
+      // Keep the accepted event even if the refresh fails or the attempt is not linked yet.
       if (eventId) await onRerunCreated?.(eventId);
+      await refreshRunQueries();
       showSuccessToast("Run restarted");
     },
     onError: (error) => {

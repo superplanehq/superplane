@@ -52,6 +52,7 @@ describe("AutomationsConsoleVariant run footer", () => {
     expect(fixture.phases.find((phase) => phase.runId === "failed")?.stepIndex).toBeUndefined();
     const originalFetch = globalThis.fetch.bind(globalThis);
     const requests: Request[] = [];
+    const attemptEvents = new Map<string, string>();
     let finishRestart: (response: Response) => void = () => {};
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -59,6 +60,18 @@ describe("AutomationsConsoleVariant run footer", () => {
         const path = new URL(request.url).pathname;
         if (path === "/api/v1/canvases/checks-app/runs/failed") {
           return Response.json({ run: { ...failed.run, rootEvent: { id: "root-event", nodeId: "root-trigger" } } });
+        }
+        const runId = path.split("/").at(-1) ?? "";
+        if (attemptEvents.has(runId)) {
+          return Response.json({
+            run: {
+              id: runId,
+              canvasId: "checks-app",
+              state: "STATE_FINISHED",
+              result: "RESULT_FAILED",
+              rootEvent: { id: attemptEvents.get(runId), nodeId: "root-trigger" },
+            },
+          });
         }
         if (path.endsWith("/reemit")) {
           requests.push(request);
@@ -98,11 +111,30 @@ describe("AutomationsConsoleVariant run footer", () => {
       fireEvent.click(retry);
       await waitFor(() => expect(requests).toHaveLength(2));
       finishRestart(Response.json({ eventId: "new-event" }));
-      await waitFor(() => expect(retry).toBeEnabled());
+      await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
+      expect(retry).toBeDisabled();
+      fireEvent.click(retry);
+      expect(requests).toHaveLength(2);
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["canvases"] });
       expect(invalidate).toHaveBeenCalledWith({
         queryKey: factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"),
       });
+      const newAttempt = (id: string) =>
+        feedbackActivity(id, 0, {
+          run: { id, canvasId: "checks-app", state: "STATE_FINISHED", result: "RESULT_FAILED" },
+        });
+      attemptEvents.set("unrelated-run", "other-event");
+      view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("unrelated-run")]));
+      await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+      attemptEvents.set("new-run", "new-event");
+      view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("new-run"), newAttempt("unrelated-run")]));
+      const nextRetry = await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(nextRetry).toBeEnabled());
+      fireEvent.click(nextRetry);
+      await waitFor(() => expect(requests).toHaveLength(3));
+      finishRestart(Response.json({ message: "Restart failed" }, { status: 500 }));
+      await waitFor(() => expect(nextRetry).toBeEnabled());
       view.rerenderConsole(
         feedbackFooterFixture([
           failed,
@@ -110,7 +142,9 @@ describe("AutomationsConsoleVariant run footer", () => {
         ]),
       );
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Toggle Fix failing checks", expanded: false })).toBeInTheDocument();
+      expect(
+        screen.getAllByRole("button", { name: "Toggle Fix failing checks", expanded: false }).length,
+      ).toBeGreaterThan(0);
     } finally {
       fetchSpy.mockRestore();
       errorToast.mockRestore();

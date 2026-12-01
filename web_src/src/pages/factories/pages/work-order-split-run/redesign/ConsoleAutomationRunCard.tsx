@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
 import type { CanvasesCanvasRun } from "@/api-client";
 import { useDescribeRun } from "@/hooks/useCanvasData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
@@ -10,14 +11,18 @@ type CardProps = Parameters<typeof ConsoleAutomationCard>[0];
 export function ConsoleAutomationRunCard(props: CardProps) {
   const { phase, organizationId, factoryId, orderId } = props;
   const queryClient = useQueryClient();
+  const [pendingEventId, setPendingEventId] = useState<string>();
+  const clearPendingEvent = useCallback(() => setPendingEventId(undefined), []);
+  const canvasId = phase?.appId ?? "";
   const eligible = canRestartAutomation(props);
-  const described = useDescribeRun(phase?.appId ?? "", phase?.runId ?? null, eligible);
+  const described = useDescribeRun(canvasId, phase?.runId ?? null, eligible);
   const run = described.data?.run;
   const restartable = eligible && !described.isError && hasFailedRootEvent(run);
   const restart = useRestartRun({
-    canvasId: run?.canvasId ?? phase?.appId ?? "",
+    canvasId,
     run,
     organizationId,
+    onRerunCreated: setPendingEventId,
     refreshRunQueries: async () => {
       await queryClient.invalidateQueries({ queryKey: ["canvases"] });
       if (!organizationId || !factoryId || !orderId) return;
@@ -26,19 +31,53 @@ export function ConsoleAutomationRunCard(props: CardProps) {
       });
     },
   });
+  const actionBusy = props.actionBusy || restart.isPending || Boolean(pendingEventId);
   return (
-    <ConsoleAutomationCard
-      {...props}
-      actionBusy={props.actionBusy || restart.isPending}
-      onRestartRun={
-        restartable
-          ? () => {
-              if (!props.actionBusy) restart.restart();
-            }
-          : undefined
-      }
-    />
+    <>
+      {pendingEventId &&
+        props.phases
+          .filter((entry) => entry.appId === canvasId && entry.runId && entry.pullRequestActivity)
+          .map((entry) => (
+            <RestartAttemptProbe
+              key={entry.runId}
+              canvasId={entry.appId ?? ""}
+              runId={entry.runId ?? null}
+              eventId={pendingEventId}
+              onLinked={clearPendingEvent}
+            />
+          ))}
+      <ConsoleAutomationCard
+        {...props}
+        actionBusy={actionBusy}
+        onRestartRun={
+          restartable
+            ? () => {
+                if (!actionBusy) restart.restart();
+              }
+            : undefined
+        }
+      />
+    </>
   );
+}
+
+function RestartAttemptProbe({
+  canvasId,
+  runId,
+  eventId,
+  onLinked,
+}: {
+  canvasId: string;
+  runId: string | null;
+  eventId: string;
+  onLinked: () => void;
+}) {
+  const described = useDescribeRun(canvasId, runId);
+  const linked = described.data?.run?.rootEvent?.id === eventId;
+  useEffect(() => {
+    if (linked) onLinked();
+  }, [linked, onLinked]);
+  return null;
 }
 
 function canRestartAutomation({ canStopRun, organizationId, phase, automation }: CardProps): boolean {
