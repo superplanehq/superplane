@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -47,6 +48,7 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, enabled.Source.Enabled)
 	require.Equal(t, "pending", enabled.Source.Status)
+	require.Equal(t, models.WebhookStatePending, enabled.Source.WebhookStatus)
 	require.Equal(t, f.line.ID.String(), enabled.Source.Source.LineId)
 	require.Equal(t, ".superplane/main.yml", enabled.Source.Source.ManifestPath)
 	require.NotEqual(t, taskConnection, enabled.Source.Source.IntegrationId)
@@ -55,9 +57,11 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	described, err := DescribeFactory(f.ctx, deps, f.r.Organization.ID.String(), f.factory.ID.String())
 	require.NoError(t, err)
 	require.True(t, described.Factory.ConfigurationSource.Enabled)
+	require.Equal(t, models.WebhookStatePending, described.Factory.ConfigurationSource.WebhookStatus)
 	listed, err := ListFactories(f.ctx, f.r.Organization.ID.String())
 	require.NoError(t, err)
 	require.True(t, listed.Factories[0].ConfigurationSource.Enabled)
+	require.Equal(t, models.WebhookStatePending, listed.Factories[0].ConfigurationSource.WebhookStatus)
 
 	// Broken GitHub access must not prevent an editor from retrying or disabling.
 	require.NoError(t, models.DeleteVCSProviderInstallation(db, models.ProviderGitHub, 303))
@@ -73,8 +77,130 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, disabled.Source.Enabled)
 	require.Equal(t, "disabled", disabled.Source.Status)
+	require.Equal(t, "disabled", disabled.Source.WebhookStatus)
 	require.Greater(t, disabled.Source.Generation, enabled.Source.Generation)
 	require.Equal(t, before, configurationRevisionCount(t, f.canvas))
+}
+
+func TestFactoryConfigurationSyncNowCreatesAndRetriesOneWebhook(t *testing.T) {
+	f := newConfigurationFixture(t)
+	req := configurationSourceRequest(t, f)
+	db := database.DB(t.Context())
+	deps := testIntakeDependencies(f.r)
+	_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	source, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	hook, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	// This pending hook has not contacted GitHub. Removing it models an existing source.
+	require.NoError(t, hook.HardDelete(db))
+	missing, err := DescribeFactoryConfigurationSource(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	require.Equal(t, "missing", missing.Source.WebhookStatus)
+	for range 2 {
+		response, err := SyncFactoryConfigurationNow(f.ctx, deps, f.r.Organization.ID.String(), &pb.SyncFactoryConfigurationNowRequest{FactoryId: req.FactoryId})
+		require.NoError(t, err)
+		require.Equal(t, models.WebhookStatePending, response.Source.WebhookStatus)
+	}
+	hook, err = models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	require.NoError(t, hook.Fail(db, "GitHub denied webhook access"))
+	// A successful YAML result must not replace the independent setup failure.
+	claim, err := models.ClaimFactoryConfigurationSync(db, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.NoError(t, claim.Complete(db, "manual-commit", datatypes.JSON(`[]`), datatypes.JSON(`[]`), time.Now()))
+	failed, err := DescribeFactoryConfigurationSource(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	require.Equal(t, models.FactoryConfigurationSyncStatusSuccessful, failed.Source.Status)
+	require.Equal(t, models.WebhookStateFailed, failed.Source.WebhookStatus)
+	for range 2 {
+		retried, err := SyncFactoryConfigurationNow(f.ctx, deps, f.r.Organization.ID.String(), &pb.SyncFactoryConfigurationNowRequest{FactoryId: req.FactoryId})
+		require.NoError(t, err)
+		require.Equal(t, models.WebhookStatePending, retried.Source.WebhookStatus)
+		require.Equal(t, "GitHub denied webhook access", retried.Source.WebhookError)
+		require.Equal(t, models.FactoryConfigurationSyncStatusPending, retried.Source.Status)
+	}
+	var hooks []models.Webhook
+	require.NoError(t, db.Where("app_installation_id = ?", source.IntegrationID).Find(&hooks).Error)
+	require.Len(t, hooks, 1)
+	require.Equal(t, hook.ID, hooks[0].ID)
+}
+
+func TestFactoryConfigurationSyncSharesHooksUntilLastWorkspaceRetires(t *testing.T) {
+	f := newConfigurationFixture(t)
+	req := configurationSourceRequest(t, f)
+	db := database.DB(t.Context())
+	deps := testIntakeDependencies(f.r)
+	_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	source, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	hook, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	other, err := models.CreateFactory(db, f.r.Organization.ID, "Shared configuration", "", "SHARE")
+	require.NoError(t, err)
+	line, err := other.CreateLine(db, "Delivery", nil)
+	require.NoError(t, err)
+	shared := *source
+	shared.FactoryID, shared.LineID, shared.ServiceActorID = other.ID, line.ID, uuid.Nil
+	shared.Branch = "release"
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := shared.SaveConfiguration(tx, time.Now()); err != nil {
+			return err
+		}
+		_, err := models.EnsureFactoryConfigurationSyncWebhook(t.Context(), tx, deps.Encryptor, &shared)
+		return err
+	}))
+	sharedHook, err := models.FindFactoryConfigurationSyncWebhook(db, &shared)
+	require.NoError(t, err)
+	require.Equal(t, hook.ID, sharedHook.ID)
+	_, err = DisableFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), &pb.DisableFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	_, err = models.FindFactoryConfigurationSyncWebhook(db, &shared)
+	require.NoError(t, err, "another branch still owns this hook")
+	_, err = DeleteFactory(f.ctx, f.r.Organization.ID.String(), other.ID.String())
+	require.NoError(t, err)
+	_, err = models.FindFactoryConfigurationSyncWebhook(db, &shared)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var retired models.Webhook
+	require.NoError(t, db.Unscoped().First(&retired, hook.ID).Error)
+	require.True(t, retired.DeletedAt.Valid)
+}
+
+func TestFactoryConfigurationSourceChangeRetiresOnlyOldRepositoryHook(t *testing.T) {
+	f := newConfigurationFixture(t)
+	req := configurationSourceRequest(t, f)
+	db := database.DB(t.Context())
+	deps := testIntakeDependencies(f.r)
+	_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	source, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	first, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	req.Branch = "release"
+	_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	branchHook, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, branchHook.ID)
+	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "config/workspaces"}, {RepositoryID: 405, FullName: "config/other"}}))
+	req.RepositoryId = 405
+	_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	_, err = models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	source, err = models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	current, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, current.ID)
+	config, err := current.ConfigurationSyncConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 405, config.RepositoryID)
+	require.Equal(t, "config/other", config.Repository)
 }
 
 func TestSwitchFactoryModelSourceReturnsConfigurationSourceSummary(t *testing.T) {
@@ -291,7 +417,9 @@ func (t *configurationSourceGitHubTransport) RoundTrip(request *http.Request) (*
 		body = fmt.Sprintf(`{"token":"source-metadata-token","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	case "/repositories/404":
 		body = `{"id":404,"full_name":"config/workspaces"}`
-	case "/repos/config/workspaces/collaborators":
+	case "/repositories/405":
+		body = `{"id":405,"full_name":"config/other"}`
+	case "/repos/config/workspaces/collaborators", "/repos/config/other/collaborators":
 		if t.onCollaborators != nil {
 			if err := t.onCollaborators(request); err != nil {
 				return nil, err

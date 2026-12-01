@@ -331,9 +331,15 @@ func (a configurationSyncAPI) push(commit string, modified []string) {
 	a.t.Helper()
 	payload, err := json.Marshal(map[string]any{"installation": map[string]int64{"id": 303}, "repository": map[string]int64{"id": 404}, "ref": "refs/heads/main", "after": commit, "commits": []map[string]any{{"modified": modified}}})
 	require.NoError(a.t, err)
-	mac := hmac.New(sha256.New, []byte("sync-webhook-secret"))
+	var source models.FactoryConfigurationSource
+	require.NoError(a.t, database.DB(a.t.Context()).Where("organization_id = ? AND enabled = TRUE", a.organization).First(&source).Error)
+	hook, err := models.FindFactoryConfigurationSyncWebhook(database.DB(a.t.Context()), &source)
+	require.NoError(a.t, err)
+	secret, err := a.server.encryptor.Decrypt(a.t.Context(), hook.Secret, []byte(hook.ID.String()))
+	require.NoError(a.t, err)
+	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write(payload)
-	response := execRequest(a.server, requestParams{method: http.MethodPost, path: "/github/app/webhook", body: payload, contentType: "application/json", headers: map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}})
+	response := execRequest(a.server, requestParams{method: http.MethodPost, path: "/webhooks/" + hook.ID.String(), body: payload, contentType: "application/json", headers: map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}})
 	require.Equal(a.t, http.StatusOK, response.Code, response.Body.String())
 }
 

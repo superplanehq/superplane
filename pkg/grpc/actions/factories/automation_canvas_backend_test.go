@@ -162,7 +162,6 @@ func TestCanvasAutomationReadTranslatesStoredSourceByArtifactIdentity(t *testing
 	require.NoError(t, err)
 	require.NotEqual(t, canvas.ID, stored.ID)
 	stored.Source = strings.Replace(stored.Source, "uses: manual", "use: manual", 1)
-	stored.Source = strings.Replace(stored.Source, "run_context: task", "runs_on_task: true", 1)
 	require.NoError(t, stored.Save(db))
 
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: testIntakeDependencies(f.r)}}
@@ -196,7 +195,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
 	ctx := onboardingContext(r)
-	source := "apiVersion: v2\nkind: Automation\nname: QA check\nrun_context: task\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
+	source := "apiVersion: v2\nkind: Automation\nname: QA check\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
 	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: stageKey}
 	invalid := placement
 	invalid.Stage = "custom-" + uuid.NewString()
@@ -219,7 +218,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.ErrorContains(t, err, "custom stage in this factory")
 	_, err = service.Validate(ctx, placement, strings.Replace(source, "task_enters_stage", "pull_request_updated", 1))
 	require.ErrorContains(t, err, "requires Verify")
-	scheduledSource := "apiVersion: v2\nkind: Automation\nname: Scheduled QA\nrun_context: workspace\ntriggers:\n  - uses: schedule\n    config:\n      cron: '0 9 * * *'\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
+	scheduledSource := "apiVersion: v2\nkind: Automation\nname: Scheduled QA\ntriggers:\n  - uses: schedule\n    config:\n      cron: '0 9 * * *'\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
 	for _, unsupported := range []string{
 		scheduledSource,
 		strings.Replace(source, "task_enters_stage", "task_leaves_stage", 1),
@@ -267,7 +266,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 			if id == legacyCanvas.ID {
 				bashSource = strings.Replace(bashSource, "name: QA check", "name: Existing QA", 1)
 			}
-			withSettings := strings.Replace(bashSource, "run_context: task", "run_context: task\nagent:\n  additional_instructions: Keep task details.\n  thinking_level: low\n  skip_setup_commands: true\n  skip_repository_checkout: true", 1)
+			withSettings := strings.Replace(bashSource, "triggers:", "agent:\n  additional_instructions: Keep task details.\n  thinking_level: low\n  skip_setup_commands: true\n  skip_repository_checkout: true\ntriggers:", 1)
 			withSettings = strings.Replace(withSettings, "bash: make lint", "bash: make lint\n    secrets: [retired-secret, kept-secret]", 1)
 			_, err := service.Update(ctx, r.Organization.ID, id, r.User, withSettings, nil)
 			require.NoError(t, err)
@@ -456,6 +455,65 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, queueItems[queuedDispatch.ID].ID.String(), queuedResponse.QueueItemId)
 }
 
+func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	repository := "superplanehq/superplane"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AppRepository: &repository}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	upsertHostedOnboardingProvider(t, db)
+	ctx, deps := onboardingContext(r), onboardingDeps(r)
+	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), Name: "E2E Pruner", ColumnKey: models.CanvasColumnKeyBacklog,
+		Settings: &pb.FactoryCustomAutomation_Settings{
+			Agent: &pb.FactoryAppTemplateAgent{Component: models.SuperPlaneRunnerComponent},
+			Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
+				{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}},
+				{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL},
+			},
+			Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the e2e tests."}},
+		},
+	})
+	require.NoError(t, err)
+	id := uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId())
+	before, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	opened, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	document, err := automationspec.Parse(opened.YAML)
+	require.NoError(t, err)
+	require.Equal(t, []string{"workspace"}, document.Triggers[0].ResolvedRunContext())
+	require.Equal(t, []string{"task"}, document.Triggers[1].ResolvedRunContext())
+	require.Len(t, document.Triggers, 2)
+	current, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Equal(t, before.ID, current.ID, "opening must not publish a canvas")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(opened.YAML, "Inspect the e2e tests.", "Review the e2e tests.", 1), nil)
+	require.NoError(t, err)
+	reopened, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	require.Contains(t, reopened.YAML, "Review the e2e tests.")
+	current, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Len(t, current.Nodes, 3)
+	runnerNode := selectCustomAutomationAgent(current.Nodes)
+	require.NotNil(t, runnerNode)
+	require.NotNil(t, runnerNode.Concurrency)
+	require.Equal(t, 1, *runnerNode.Concurrency.Max)
+	environment := environmentVars(t, runnerNode.Configuration["environment"])
+	require.Equal(t, `{{ root().data.workOrder?.repository ?? "superplanehq/superplane" }}`, environment["REPO"])
+	require.Equal(t, `{{ root().data.workOrder?.repository_url ?? "https://github.com/superplanehq/superplane.git" }}`, environment["REPO_URL"])
+	require.Equal(t, `{{ root().data.workOrder?.default_branch ?? "main" }}`, environment["BASE"])
+	for _, edge := range current.Edges {
+		require.Equal(t, runnerNode.ID, edge.TargetID)
+	}
+	require.Nil(t, customAutomationNode(current.Nodes, customAutomationColumnStartID), "schedule Run now must not add a workspace manual trigger")
+}
+
 func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -467,6 +525,9 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 	}{
 		{"manual", pb.FactoryCustomAutomation_START_MODE_MANUAL, automationspec.Manual, false, models.CanvasColumnKeyBacklog, nil},
 		{"leave", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyBacklog, nil},
+		{"enter and schedule", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.TaskEntersStage, true, models.CanvasColumnKeyBacklog, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
+		{"leave and schedule", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyBacklog, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
+		{"verify PR and schedule", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
 		{"verify PR and leave", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE}}},
 		{"verify leave and PR", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC}}},
 	} {
@@ -511,13 +572,16 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			doc, err := automationspec.Parse(source)
 			require.NoError(t, err)
 			require.Equal(t, "sonnet", doc.Agent.Model)
-			require.NotNil(t, doc.RunsOnTask)
-			require.Equal(t, tc.runsOnTask, *doc.RunsOnTask)
+			context := "workspace"
+			if tc.runsOnTask {
+				context = "task"
+			}
+			require.Equal(t, []string{context}, doc.Triggers[0].ResolvedRunContext())
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
 			require.Equal(t, strings.TrimSpace(prompt), created.GetCustomAutomation().GetSettings().Steps[0].Prompt)
 			wantPrompt := prompt
-			if tc.stage == models.CanvasColumnKeyBacklog && !tc.runsOnTask {
+			if tc.stage == models.CanvasColumnKeyBacklog && (!tc.runsOnTask || len(tc.extraTriggers) > 0) {
 				wantPrompt = strings.TrimSpace(prompt)
 			}
 			require.Equal(t, wantPrompt, doc.Steps[0].Prompt)
@@ -564,7 +628,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, "Inspect latest task", reopened.Name)
 			require.Equal(t, strings.TrimSpace(newPrompt), updated.GetCustomAutomation().GetSettings().Steps[0].Prompt)
 			wantPrompt = newPrompt
-			if tc.stage == models.CanvasColumnKeyBacklog && !tc.runsOnTask {
+			if tc.stage == models.CanvasColumnKeyBacklog && (!tc.runsOnTask || len(tc.extraTriggers) > 0) {
 				wantPrompt = strings.TrimSpace(newPrompt)
 			}
 			require.Equal(t, wantPrompt, doc.Steps[0].Prompt)
@@ -575,7 +639,6 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
 				require.NoError(t, err)
 				stored.Source = strings.ReplaceAll(stored.Source, "uses:", "use:")
-				stored.Source = strings.Replace(stored.Source, "run_context: task", "runs_on_task: true", 1)
 				require.NoError(t, stored.Save(db))
 				line, err := factory.CreateLine(db, "Move test", nil)
 				require.NoError(t, err)

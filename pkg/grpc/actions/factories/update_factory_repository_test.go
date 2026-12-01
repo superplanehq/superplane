@@ -523,8 +523,7 @@ func TestReconcileFactoryRepositoryPreservesIndependentCanvasEdit(t *testing.T) 
 	const source = `apiVersion: v2
 kind: Automation
 name: Inspect repository
-run_context: workspace
-triggers: [{uses: manual}]
+triggers: [{uses: schedule, config: {cron: "0 9 * * *"}}]
 steps: [{name: Inspect, bash: pwd}]
 `
 	created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyDone}, r.User, source)
