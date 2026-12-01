@@ -165,19 +165,17 @@ export function SplitRunPopupTabs({
             analysis={analysis}
             sourceOnly={sourceOnly}
             automationRuns={
-              consoleFixture.phases.some((phase) => phase.id.startsWith("backlog-custom-")) ? (
-                <BacklogCustomRunCards
-                  fixture={consoleFixture}
-                  organizationId={organizationId}
-                  factoryId={factoryId}
-                  factoryKey={factoryKey}
-                  orderId={orderId}
-                  orderNumber={orderNumber}
-                  canUpdate={canUpdate}
-                  footerActions={footerActions}
-                  manualCustomAutomations={manualCustomAutomations}
-                />
-              ) : undefined
+              <BacklogCustomRunCards
+                fixture={consoleFixture}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                orderId={orderId}
+                orderNumber={orderNumber}
+                canUpdate={canUpdate}
+                footerActions={footerActions}
+                manualCustomAutomations={manualCustomAutomations}
+              />
             }
           />
         </div>

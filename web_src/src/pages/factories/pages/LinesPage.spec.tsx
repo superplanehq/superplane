@@ -828,6 +828,25 @@ describe("LinesPage board", () => {
   });
 });
 
+const customStageFactory = (name = "QA"): FactoriesFactory => ({
+  ...REFUND_FACTORY,
+  lines: (REFUND_FACTORY.lines ?? []).map((line) =>
+    line.id === REFUND_LINE_PLAN_ID
+      ? {
+          ...line,
+          columnColors: { "custom-qa": "blue" },
+          stages: [
+            { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+            { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
+            { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
+            { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+            { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+          ],
+        }
+      : line,
+  ),
+});
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
@@ -896,24 +915,6 @@ describe("LinesPage board stages", () => {
     expect(screen.getByTestId("lines-custom-stage-custom-docs")).not.toHaveTextContent("Docs stage passed");
   });
 
-  const customStageFactory = (name = "QA"): FactoriesFactory => ({
-    ...REFUND_FACTORY,
-    lines: (REFUND_FACTORY.lines ?? []).map((line) =>
-      line.id === REFUND_LINE_PLAN_ID
-        ? {
-            ...line,
-            columnColors: { "custom-qa": "blue" },
-            stages: [
-              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
-              { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
-              { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
-              { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
-              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
-            ],
-          }
-        : line,
-    ),
-  });
   const renameCustomStage = (name: string, titleId = "lines-column-title-custom-qa") => {
     fireEvent.click(screen.getByTestId(titleId));
     const input = screen.getByTestId(`${titleId}-input`);
@@ -937,6 +938,11 @@ describe("LinesPage board stages", () => {
       request: new Request("http://localhost/automation"),
       response: new Response(),
     });
+    const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+      data: { runId: "manual-qa-run" },
+      request: new Request("http://localhost/automation/run"),
+      response: new Response(),
+    });
     const order: FactoriesWorkOrder = {
       id: "wo-manual-qa",
       number: "123",
@@ -957,13 +963,25 @@ describe("LinesPage board stages", () => {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: order });
       renderLinesBoard(undefined, vi.fn(), customStageFactory());
-      expect(await screen.findByRole("button", { name: "Run automation" })).toBeEnabled();
+      await waitFor(() => expect(describeAutomation).toHaveBeenCalled());
+      expect(screen.queryByRole("button", { name: "Run automation" })).not.toBeInTheDocument();
 
       await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
       const popup = await screen.findByTestId("work-order-split-run");
-      expect(await within(popup).findByRole("button", { name: "Run" })).toBeEnabled();
+      const run = await within(popup).findByRole("button", { name: "Run" });
+      expect(run).toBeEnabled();
+      await userEvent.setup().click(run);
+      await waitFor(() =>
+        expect(runAutomation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: { factoryId: PRIMARY_FACTORY_ID, automationId: automation.id },
+            body: { workOrderId: order.id },
+          }),
+        ),
+      );
     } finally {
       describeAutomation.mockRestore();
+      runAutomation.mockRestore();
     }
   });
   it.each([false, true])(
