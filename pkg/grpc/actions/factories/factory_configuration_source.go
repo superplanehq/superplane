@@ -49,9 +49,47 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "Select a relative YAML manifest path inside the repository.")
 	}
+	db := database.DB(ctx)
+	factory, err := configurationSourceFactory(db, organizationID, req.GetFactoryId())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	if err := requireFactoryAsCode(db, factory.OrganizationID); err != nil {
+		return nil, err
+	}
+	if _, err := requireFactoryConfigurationEditor(ctx, db, deps, factory); err != nil {
+		return nil, err
+	}
+	observed, err := models.FindFactoryConfigurationSource(db, factory.OrganizationID, factory.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	app, err := githubapp.Resolve(ctx, db, deps.Encryptor)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	if !app.Enabled() {
+		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub App is not configured.")
+	}
+	// Sync always requires the user's verified write access, including self-hosted apps.
+	providerUserID, err := factoryVCSProviderUserID(ctx, db, organizationID, models.ProviderGitHub)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	repository, err := models.FindVCSProviderRepository(db, models.ProviderGitHub, req.GetRepositoryId())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, grpcerrors.PermissionDenied(err, "Repository write access is required.")
+	}
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	repositoryName, err := verifyConfigurationSourceWriteAccess(ctx, app, repository, providerUserID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
 	var result *pb.FactoryConfigurationSource
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		factory, err := configurationSourceFactory(tx, organizationID, req.GetFactoryId())
+		factory, err := configurationSourceFactory(tx, organizationID, factory.ID.String())
 		if err != nil {
 			return err
 		}
@@ -65,28 +103,19 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		if err != nil {
 			return err
 		}
-		app, err := githubapp.Resolve(ctx, tx, deps.Encryptor)
+		currentApp, err := githubapp.Resolve(ctx, tx, deps.Encryptor)
 		if err != nil {
 			return err
 		}
-		if !app.Enabled() {
-			return grpcerrors.FailedPrecondition(nil, "The GitHub App is not configured.")
+		if !currentApp.Enabled() || currentApp.ID != app.ID {
+			return grpcerrors.FailedPrecondition(nil, "The GitHub App changed. Try again.")
 		}
-		// Sync always requires the user's verified write access, including self-hosted apps.
-		providerUserID, err := factoryVCSProviderUserID(ctx, tx, organizationID, models.ProviderGitHub)
+		currentProviderUserID, err := factoryVCSProviderUserID(ctx, tx, organizationID, models.ProviderGitHub)
 		if err != nil {
 			return err
 		}
-		repository, err := models.FindVCSProviderRepository(tx, models.ProviderGitHub, req.GetRepositoryId())
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return grpcerrors.PermissionDenied(err, "Repository write access is required.")
-		}
-		if err != nil {
-			return err
-		}
-		repositoryName, err := verifyConfigurationSourceWriteAccess(ctx, app, repository, providerUserID)
-		if err != nil {
-			return err
+		if currentProviderUserID != providerUserID {
+			return grpcerrors.PermissionDenied(nil, "The linked GitHub account changed. Try again.")
 		}
 		installation, err := models.FindVCSProviderInstallation(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.InstallationID)
 		if err != nil {
@@ -96,8 +125,12 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 			return grpcerrors.FailedPrecondition(nil, "The GitHub installation is suspended.")
 		}
 		// Keep installation and repository membership stable until the source is saved.
-		if _, err := models.FindVCSProviderRepository(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.RepositoryID); err != nil {
+		currentRepository, err := models.FindVCSProviderRepository(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.RepositoryID)
+		if err != nil {
 			return err
+		}
+		if currentRepository.InstallationID != repository.InstallationID {
+			return grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Try again.")
 		}
 		integration, err := models.FindOrCreateVCSProviderBinding(tx, factory.OrganizationID, models.ProviderGitHub, repository.InstallationID, installation.AccountLogin)
 		if err != nil {
@@ -115,6 +148,10 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 			return err
 		} else {
 			previousIntegration = source.IntegrationID
+		}
+		// Do not overwrite source controls or a worker claim that changed during GitHub verification.
+		if source.Generation != observed.Generation || !equalConfigurationSourceID(source.ClaimID, observed.ClaimID) || !equalConfigurationSourceID(source.LatestAttemptID, observed.LatestAttemptID) {
+			return grpcerrors.FailedPrecondition(nil, "The configuration source or sync attempt changed. Try again.")
 		}
 		source.LineID = target.line.ID
 		source.IntegrationID = integration.ID
@@ -137,6 +174,13 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
 	}
 	return &pb.ConfigureFactoryConfigurationSourceResponse{Source: result}, nil
+}
+
+func equalConfigurationSourceID(left, right *uuid.UUID) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 func DisableFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.DisableFactoryConfigurationSourceRequest) (*pb.DisableFactoryConfigurationSourceResponse, error) {
