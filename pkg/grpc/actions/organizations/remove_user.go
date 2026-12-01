@@ -35,6 +35,10 @@ func RemoveUser(ctx context.Context, authService authorization.Authorization, or
 			return err
 		}
 
+		if user.IsManagedService() {
+			return grpcerrors.FailedPrecondition(nil, "Workspace service users cannot be removed as organization members.")
+		}
+
 		if user.IsOwner {
 			if err := models.RefuseIfLastOrganizationOwner(tx, orgUUID, user.ID); err != nil {
 				return err

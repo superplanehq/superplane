@@ -80,7 +80,7 @@ func configurationCatalogBundle(t *testing.T, f configurationFixture, automation
 		stage = "backlog"
 	}
 	for i := range manifest.Stages {
-		if manifest.Stages[i].Key != stage {
+		if manifest.Stages[i].ID != stage {
 			continue
 		}
 		manifest.Stages[i].Automations = append(manifest.Stages[i].Automations, automation)
@@ -188,7 +188,6 @@ func TestFactoryConfigurationInstallsSupportedCatalogEntries(t *testing.T) {
 
 func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	f := newConfigurationFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureFactoryWebhookIntake))
 	deps := testIntakeDependencies(f.r)
 	webhook, err := CreateFactoryWebhook(f.ctx, deps, f.r.Organization.ID.String(), &pb.CreateFactoryWebhookRequest{
 		FactoryId: f.factory.ID.String(), Name: "Tracker", Authentication: pb.FactoryWebhook_AUTHENTICATION_BEARER,

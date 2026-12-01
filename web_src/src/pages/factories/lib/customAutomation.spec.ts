@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { buildColumnAutomations, columnAutomationOpenPath } from "./columnAutomations";
 import {
   customAutomationDraft,
+  customAutomationAllowsManualStart,
   customAutomationTriggersForRun,
   newCustomAutomationTrigger,
   customAutomationModeCopy,
@@ -16,6 +17,16 @@ import {
 import { customAutomationIdFromSearch } from "./customAutomationPaths";
 
 describe("custom automation settings", () => {
+  it.each([
+    { modes: ["START_MODE_MANUAL"], runsOnTask: true, eligible: true },
+    { modes: ["START_MODE_AUTOMATIC", "START_MODE_MANUAL"], runsOnTask: true, eligible: true },
+    { modes: ["START_MODE_AUTOMATIC"], runsOnTask: true, eligible: false },
+    { modes: ["START_MODE_MANUAL"], runsOnTask: false, eligible: false },
+  ] as const)("admits task actions from trigger settings: %j", ({ modes, runsOnTask, eligible }) => {
+    expect(customAutomationAllowsManualStart({ runsOnTask, triggers: modes.map((startMode) => ({ startMode })) })).toBe(
+      eligible,
+    );
+  });
   it("preserves a saved schedule offset and ordered steps across trigger changes", () => {
     const automation = {
       settings: {

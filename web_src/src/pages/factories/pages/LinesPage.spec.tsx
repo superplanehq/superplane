@@ -19,7 +19,6 @@ import {
   FEATURE_FACTORY_AS_CODE,
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
-  FEATURE_FACTORY_WEBHOOK_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -921,6 +920,52 @@ describe("LinesPage board stages", () => {
     fireEvent.change(input, { target: { value: name } });
     fireEvent.keyDown(input, { key: "Enter" });
   };
+  it("keeps saved manual custom-stage work runnable after the automation becomes automatic", async () => {
+    const automation = {
+      id: "app-qa",
+      name: "Check QA",
+      columnKey: "custom-qa",
+      templateId: "custom-verification",
+    };
+    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+      data: {
+        customAutomation: {
+          automation,
+          settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+        },
+      },
+      request: new Request("http://localhost/automation"),
+      response: new Response(),
+    });
+    const order: FactoriesWorkOrder = {
+      id: "wo-manual-qa",
+      number: "123",
+      title: "Review QA",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          id: "dispatch-manual-qa",
+          line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
+          state: "STATE_ACTIVE",
+          currentStageKey: "custom-qa",
+          steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
+        },
+      ],
+    };
+    try {
+      useFactoryAutomations.mockReturnValue({ data: [automation] });
+      useFactoryWorkOrders.mockReturnValue({ data: [order] });
+      useWorkOrder.mockReturnValue({ data: order });
+      renderLinesBoard(undefined, vi.fn(), customStageFactory());
+      expect(await screen.findByRole("button", { name: "Run automation" })).toBeEnabled();
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
+      const popup = await screen.findByTestId("work-order-split-run");
+      expect(await within(popup).findByRole("button", { name: "Run" })).toBeEnabled();
+    } finally {
+      describeAutomation.mockRestore();
+    }
+  });
   it.each([false, true])(
     "opens custom-stage automation configuration from a saved board row (YAML: %s)",
     async (yamlEnabled) => {
@@ -932,7 +977,7 @@ describe("LinesPage board stages", () => {
               stage: "custom-qa",
               name: "Check QA",
               revision: 1,
-              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - use: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
+              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
             }),
           )
         : undefined;
@@ -1885,7 +1930,12 @@ describe("LinesPage board extras", () => {
       useFactoryAutomations.mockReturnValue({
         data: [{ id, name, columnKey, templateId }],
       });
+      let completeDeletion = () => {};
+      const deletion = new Promise<void>((resolve) => {
+        completeDeletion = resolve;
+      });
       deleteFactoryAutomationMutateAsync.mockImplementationOnce(async () => {
+        await deletion;
         useFactoryAutomations.mockReturnValue({ data: [] });
       });
       const user = userEvent.setup();
@@ -1893,31 +1943,36 @@ describe("LinesPage board extras", () => {
 
       await user.click(screen.getByTestId(row));
       const popup = screen.getByTestId(templateId ? "merge-confidence-config" : "column-automation-view");
-      const deleteLabel = templateId ? "Delete" : "Delete automation";
-      expect(within(popup).getByRole("button", { name: deleteLabel })).toBeVisible();
+      const deleteTestId = templateId ? "merge-confidence-config-delete" : "column-automation-view-delete";
+      expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
       if (templateId === "pr-closure") {
         expect(within(popup).queryByRole("tab")).not.toBeInTheDocument();
         expect(await within(popup).findByText("No runs yet")).toBeInTheDocument();
       }
       if (templateId === "risk-score") {
         await user.click(within(popup).getByRole("tab", { name: "Runs" }));
-        expect(within(popup).getByRole("button", { name: deleteLabel })).toBeVisible();
+        expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
       }
-      await user.click(within(popup).getByRole("button", { name: deleteLabel }));
+      await user.click(within(popup).getByTestId(deleteTestId));
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
-      await user.click(screen.getByRole("button", { name: "Keep automation" }));
+      const cancellation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(cancellation).getByRole("button", { name: "Keep automation" }));
       expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
-      await user.click(within(popup).getByRole("button", { name: deleteLabel }));
+      expect(popup).toBeInTheDocument();
+      await user.click(within(popup).getByTestId(deleteTestId));
       const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
       await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
+      expect(popup).toBeInTheDocument();
+      completeDeletion();
 
       await waitFor(() => {
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith(id);
         expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledTimes(1);
-        expect(popup).not.toBeInTheDocument();
+        // Poll a boolean to avoid formatting the Happy DOM tree before unmount.
+        expect(popup.isConnected).toBe(false);
       });
       if (id === "app-pr-closure") {
-        await user.click(screen.getByTestId("lines-done-menu"));
+        await user.click(await screen.findByTestId("lines-done-menu"));
         await user.click(screen.getByTestId("lines-done-menu-add-automation"));
         expect(screen.getByTestId("add-column-automation-template-pr-closure")).toBeEnabled();
       }
@@ -1988,19 +2043,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("line-intake-source-intake-triage")).toHaveTextContent("Listening to Triage issues");
   });
 
-  it("hides webhook intake when the organization feature is off", async () => {
-    const user = userEvent.setup();
-    renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-backlog-menu"));
-    await user.click(screen.getByTestId("lines-backlog-menu-add-intake"));
-
-    expect(screen.getByTestId("add-intake-template-github-issues")).toBeInTheDocument();
-    expect(screen.queryByTestId("add-intake-template-webhook")).not.toBeInTheDocument();
-  });
-
-  it("opens webhook intake setup in a modal on the board", async () => {
-    enabledExperimentalFeatures.add(FEATURE_FACTORY_WEBHOOK_INTAKE);
+  it("opens webhook intake setup without optional features in a modal on the board", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
     const location = screen.getByTestId("lines-test-location").textContent;

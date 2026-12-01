@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -8,8 +8,10 @@ import { savePendingSignupAnalyticsPreference } from "@/lib/signupAnalytics";
 import { Login } from "./Login";
 import { getSignupUnavailableReason, isSignupDisabledErrorBody } from "./signupUnavailableReason";
 
+const accountState = vi.hoisted(() => ({ account: null as { id: string } | null, loading: false }));
+
 vi.mock("@/contexts/useAccount", () => ({
-  useAccount: () => ({ account: null, loading: false }),
+  useAccount: () => accountState,
 }));
 
 vi.mock("@/hooks/useReportPageReady", () => ({
@@ -43,6 +45,32 @@ type SignupWaitlistWindow = Window & {
   SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_PORTAL_ID?: string;
   SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_FORM_ID?: string;
 };
+
+describe("Login authenticated return", () => {
+  let previousURL: string;
+
+  beforeEach(() => {
+    previousURL = window.location.href;
+    accountState.account = { id: "account-1" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => mockAuthConfig()),
+    );
+  });
+
+  afterEach(() => {
+    accountState.account = null;
+    window.location.href = previousURL;
+  });
+
+  it("returns to the requested workspace path", async () => {
+    renderLogin("/login?redirect=%2Facme%2Fworkspaces%3Ftab%3Darchived");
+
+    await waitFor(() => {
+      expect(window.location.pathname + window.location.search).toBe("/acme/workspaces?tab=archived");
+    });
+  });
+});
 
 describe("getSignupUnavailableReason", () => {
   it("does not use waitlist state when signup is available", () => {
