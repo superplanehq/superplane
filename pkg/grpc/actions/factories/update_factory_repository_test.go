@@ -543,7 +543,7 @@ steps: [{name: Inspect, bash: pwd}]
 		}))
 	}
 	moveRepository("acme/second")
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.NoError(t, err)
 
 	edit, err := models.CreateCommitVersionWithSpecInTransaction(db, created.ID, r.User, "Edit timeout", nil, nil)
@@ -554,7 +554,7 @@ steps: [{name: Inspect, bash: pwd}]
 	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "acme/third", checkoutEnvironmentValue(t, *selectCustomAutomationAgent(live.Nodes), "REPO"))
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.ErrorContains(t, err, "automation changed")
 }
 
