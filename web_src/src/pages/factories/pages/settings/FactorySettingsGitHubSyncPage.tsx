@@ -15,6 +15,7 @@ import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_AS_CODE } from "@/lib/experimentalFeatures";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useState } from "react";
+import { factoryConfigurationFailure } from "../../lib/factoryConfigurationSource";
 
 import { factoryAgentPath, factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
@@ -55,16 +56,7 @@ function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configuration
       loading={status.isPending && (configurationAvailable || Boolean(savedSource?.enabled))}
       statusError={status.isError ? getApiErrorMessage(status.error, "Could not load sync status.") : undefined}
       onRefreshStatus={() => void status.refetch()}
-      repositories={catalog.data?.repositories ?? []}
-      repositoriesLoading={catalog.isPending}
-      repositoriesUnavailable={catalog.isError || !catalog.data?.repositories?.length}
-      repositoriesError={
-        catalog.refresh.isError
-          ? getApiErrorMessage(catalog.refresh.error, "Could not refresh repositories. Try again.")
-          : undefined
-      }
-      refreshingRepositories={catalog.refresh.isPending || catalog.data?.synchronizing}
-      onRefreshRepositories={() => void catalog.refresh.mutate(undefined)}
+      {...repositoryCatalogProps(catalog)}
       configurationAvailable={configurationAvailable}
       canUpdate={!permissionsLoading && canAct("factories", "update")}
       saving={configure.isPending}
@@ -87,6 +79,19 @@ function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configuration
       )}
     />
   );
+}
+
+function repositoryCatalogProps(catalog: ReturnType<typeof useGitHubOnboarding>) {
+  return {
+    repositories: catalog.data?.repositories ?? [],
+    repositoriesLoading: catalog.isPending,
+    repositoriesUnavailable: catalog.isError || !catalog.data?.repositories?.length,
+    repositoriesError: catalog.refresh.isError
+      ? getApiErrorMessage(catalog.refresh.error, "Could not refresh repositories. Try again.")
+      : undefined,
+    refreshingRepositories: catalog.refresh.isPending || catalog.data?.synchronizing,
+    onRefreshRepositories: () => void catalog.refresh.mutate(undefined),
+  };
 }
 
 type RunSyncAction = (action: () => Promise<unknown>) => Promise<void>;
@@ -112,45 +117,14 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   const showForm = !enabled || editing;
   return (
     <>
-      <FactorySettingsCard
-        id="github-sync"
-        title="GitHub sync"
-        titleClassName="text-sm font-semibold"
-        description="Sync workspace configuration from a GitHub YAML file."
-        icon={<GitBranch className="size-4" strokeWidth={1.75} aria-hidden />}
-        iconClassName="border-border bg-muted/60 text-foreground"
-        className="shadow-sm"
-        data-testid="agent-github-sync"
-        action={
-          <PermissionTooltip allowed={enabled || props.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
-            <Button
-              type="button"
-              size="sm"
-              disabled={props.loading || (!enabled && (!props.canUpdate || props.configurationAvailable === false))}
-              onClick={() => {
-                setEditing(false);
-                setActionError("");
-                setOpen(true);
-              }}
-            >
-              {enabled ? "Manage sync" : "Configure sync"}
-            </Button>
-          </PermissionTooltip>
-        }
-      >
-        {props.source?.source?.repository ? <GitHubSyncSummary source={props.source} /> : null}
-        {!enabled && !props.loading && !props.source?.source?.repository ? (
-          <p role="status" className="text-[12px] text-muted-foreground">
-            Sync is disabled.
-          </p>
-        ) : null}
-        {props.loading ? (
-          <p role="status" className="text-[13px] text-muted-foreground">
-            Loading sync status...
-          </p>
-        ) : null}
-        {props.statusError ? <SyncStatusError settings={props} /> : null}
-      </FactorySettingsCard>
+      <GitHubSyncOverview
+        settings={props}
+        onOpen={() => {
+          setEditing(false);
+          setActionError("");
+          setOpen(true);
+        }}
+      />
       <Dialog
         open={open}
         onOpenChange={(nextOpen) => {
@@ -200,6 +174,52 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   );
 }
 
+function canConfigureSync(settings: GitHubSyncSettingsProps) {
+  return settings.canUpdate && settings.configurationAvailable !== false;
+}
+
+function GitHubSyncOverview({ settings: props, onOpen }: { settings: GitHubSyncSettingsProps; onOpen: () => void }) {
+  const enabled = Boolean(props.source?.enabled);
+  const repository = props.source?.source?.repository;
+  return (
+    <FactorySettingsCard
+      id="github-sync"
+      title="GitHub sync"
+      titleClassName="text-sm font-semibold"
+      description="Sync workspace configuration from a GitHub YAML file."
+      icon={<GitBranch className="size-4" strokeWidth={1.75} aria-hidden />}
+      iconClassName="border-border bg-muted/60 text-foreground"
+      className="shadow-sm"
+      data-testid="agent-github-sync"
+      action={
+        <PermissionTooltip allowed={enabled || props.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={props.loading || (!enabled && !canConfigureSync(props))}
+            onClick={onOpen}
+          >
+            {enabled ? "Manage sync" : "Configure sync"}
+          </Button>
+        </PermissionTooltip>
+      }
+    >
+      {repository ? <GitHubSyncSummary source={props.source} /> : null}
+      {!enabled && !props.loading && !repository ? (
+        <p role="status" className="text-[12px] text-muted-foreground">
+          Sync is disabled.
+        </p>
+      ) : null}
+      {props.loading ? (
+        <p role="status" className="text-[13px] text-muted-foreground">
+          Loading sync status...
+        </p>
+      ) : null}
+      {props.statusError ? <SyncStatusError settings={props} /> : null}
+    </FactorySettingsCard>
+  );
+}
+
 function GitHubSyncSourceEditor({
   settings,
   actionError,
@@ -238,9 +258,7 @@ function GitHubSyncSourceEditor({
 }
 
 function GitHubSyncSummary({ source }: Pick<GitHubSyncSettingsProps, "source">) {
-  const failed =
-    source?.enabled &&
-    (source.status === "failed" || Boolean(source.unresolvedFailure) || Boolean(source.diagnostics?.length));
+  const failed = Boolean(factoryConfigurationFailure(source));
   const labels: Record<string, string> = {
     disabled: "Disabled",
     pending: "Pending",

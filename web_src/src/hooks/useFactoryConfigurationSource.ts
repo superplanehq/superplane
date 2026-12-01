@@ -22,6 +22,21 @@ function storeSource(
     factoryQueryKeys.configurationSource(organizationId, factoryId),
   );
   if (current && Number(current.generation ?? 0) > Number(source.generation ?? 0)) return current;
+  const confirmed = preserveSyncFailure(source, current);
+  client.setQueryData(factoryQueryKeys.configurationSource(organizationId, factoryId), confirmed);
+  client.setQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId), (factory) =>
+    factory ? { ...factory, configurationSource: confirmed } : factory,
+  );
+  client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
+    factories?.map((factory) => (factory.id === factoryId ? { ...factory, configurationSource: confirmed } : factory)),
+  );
+  return confirmed;
+}
+
+function preserveSyncFailure(
+  source: FactoriesFactoryConfigurationSource,
+  current?: FactoryConfigurationSourceState,
+): FactoryConfigurationSourceState {
   const failure =
     source.status === "failed" || source.latestAttempt?.outcome === "failed" || source.diagnostics?.length
       ? source
@@ -31,18 +46,10 @@ function storeSource(
     source.status === "successful" ||
     (source.successfulAt && source.successfulAt !== failure?.successfulAt);
   // Keep a failed attempt visible while a retry is queued or running.
-  const confirmed: FactoryConfigurationSourceState = {
+  return {
     ...source,
     ...(!failureResolved && failure ? { unresolvedFailure: failure } : {}),
   };
-  client.setQueryData(factoryQueryKeys.configurationSource(organizationId, factoryId), confirmed);
-  client.setQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId), (factory) =>
-    factory ? { ...factory, configurationSource: confirmed } : factory,
-  );
-  client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
-    factories?.map((factory) => (factory.id === factoryId ? { ...factory, configurationSource: confirmed } : factory)),
-  );
-  return confirmed;
 }
 
 function refreshAppliedConfiguration(client: QueryClient, organizationId: string, factoryId: string) {

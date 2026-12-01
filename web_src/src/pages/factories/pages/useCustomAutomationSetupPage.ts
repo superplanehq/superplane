@@ -99,24 +99,9 @@ export function useCustomAutomationSetupPage(args: {
       return false;
     }
     const activeTriggers = customAutomationTriggersForRun(triggers, runContext);
-    if (activeTriggers.length === 0) {
-      setSaveError("Add at least one trigger.");
-      return false;
-    }
-    const invalidSchedule = activeTriggers.some(
-      (trigger) =>
-        trigger.mode === "scheduled" &&
-        (!trigger.schedule.cronExpression.trim() ||
-          !Number.isFinite(trigger.schedule.utcOffset) ||
-          trigger.schedule.utcOffset < -12 ||
-          trigger.schedule.utcOffset > 14),
-    );
-    if (invalidSchedule) {
-      setSaveError("Enter a cron expression and choose a timezone.");
-      return false;
-    }
-    if (activeTriggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
-      setSaveError("Select a webhook for each webhook trigger.");
+    const triggerError = validateTriggers(activeTriggers);
+    if (triggerError) {
+      setSaveError(triggerError);
       return false;
     }
     if (validationError) {
@@ -210,4 +195,25 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
     (step) => !step.name.trim() || (step.type === "prompt" ? !step.prompt?.trim() : !step.command?.trim()),
   );
   return invalid ? "Add a name and content to each automation step." : "";
+}
+
+function validateTriggers(activeTriggers: CustomAutomationTrigger[]): string {
+  if (activeTriggers.length === 0) {
+    return "Add at least one trigger.";
+  }
+  const invalidSchedule = activeTriggers.some(
+    (trigger) =>
+      trigger.mode === "scheduled" &&
+      (!trigger.schedule.cronExpression.trim() ||
+        !Number.isFinite(trigger.schedule.utcOffset) ||
+        trigger.schedule.utcOffset < -12 ||
+        trigger.schedule.utcOffset > 14),
+  );
+  if (invalidSchedule) {
+    return "Enter a cron expression and choose a timezone.";
+  }
+  if (activeTriggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
+    return "Select a webhook for each webhook trigger.";
+  }
+  return "";
 }

@@ -5,58 +5,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Link, MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { useState, type ReactNode } from "react";
-import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
 import type { CustomAutomationColumn } from "../lib/customAutomation";
 import { useCommandPaletteShortcuts } from "@/components/GlobalCommandPalette/hooks";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
 
-const hooks = vi.hoisted(() => ({
-  describe: vi.fn(),
-  create: vi.fn(),
-  update: vi.fn(),
-  delete: vi.fn(),
-  runs: vi.fn(),
-  run: vi.fn(),
-  runtime: vi.fn(),
-}));
-vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
-  factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
-  useFactoryCustomAutomation: (...args: unknown[]) => hooks.describe(...args) ?? {},
-  useCreateFactoryCustomAutomation: () => ({ mutateAsync: hooks.create }),
-  useUpdateFactoryCustomAutomation: () => ({ mutateAsync: hooks.update }),
-}));
-vi.mock("@/hooks/useFactoryData", () => ({
-  factoryAppsKey: (...parts: string[]) => ["factory-apps", ...parts],
-  useDeleteFactoryAutomation: () => ({ mutateAsync: hooks.delete }),
-}));
-vi.mock("@/hooks/useCanvasData", () => ({
-  useInfiniteCanvasRuns: (...args: unknown[]) => hooks.runs(...args),
-  useDescribeRun: (...args: unknown[]) => hooks.run(...args),
-  useEventExecutions: () => ({ data: { executions: [] } }),
-  useCanvasVersion: () => ({ data: { spec: { nodes: [] } } }),
-}));
-vi.mock("@/hooks/useCanvasWebsocket", () => ({ useCanvasRuntimeWebsocket: hooks.runtime }));
-vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
-// Agent model controls have separate coverage; retain the real setup form and step selection.
-vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
-vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
-
-const automation: FactoriesFactoryCustomAutomation = {
-  automation: { id: "custom-1", name: "Deploy preview" },
-  settings: {
-    startMode: "START_MODE_MANUAL",
-    steps: [{ name: "Deploy", type: "TYPE_PROMPT", prompt: "Deploy the preview." }],
-  },
-};
-const run: CanvasesCanvasRun = {
-  id: "run-1",
-  canvasId: "custom-1",
-  state: "STATE_FINISHED",
-  result: "RESULT_PASSED",
-  task: { id: "task-1", key: "SP-123", title: "Preview settings" },
-};
+import { hooks, automation, run, savedYaml, savedAutomation } from "./customAutomationModalTestSupport";
 
 const createApp = vi.fn(async () => {});
 
@@ -289,32 +244,6 @@ describe("custom automation configuration run history", () => {
 });
 
 describe("custom automation YAML draft", () => {
-  const savedYaml = `# Saved from HTTP
-apiVersion: v2
-kind: Automation
-name: Preview
-agent:
-  harness: codex
-  model: gpt-5
-  credentials: {source: integration, name: code-review}
-  skip_setup_commands: true
-  skip_repository_checkout: true
-triggers:
-  - uses: task_enters_stage
-steps:
-  - name: Print marker
-    bash: echo original
-  - {name: Review, working_directory: repo, prompt: Review the preview.}
-`;
-  const savedAutomation = {
-    id: "custom-1",
-    factory_id: "factory",
-    stage: "backlog",
-    name: "Preview",
-    yaml: savedYaml,
-    revision: 1,
-  };
-
   beforeEach(() => hooks.runs.mockReturnValue({ data: { pages: [] } }));
   afterEach(() => vi.restoreAllMocks());
 
@@ -540,7 +469,7 @@ steps:
     current = { ...savedAutomation, revision: 2, yaml: savedYaml.replace("echo original", "echo synced") };
     await act(async () => client.invalidateQueries());
     expect(screen.getByLabelText("Automation YAML")).toHaveValue(draft);
-    expect(screen.getByRole("alert")).toBeVisible();
+    expect(await screen.findByRole("alert")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(fetch).toHaveBeenLastCalledWith(
