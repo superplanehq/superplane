@@ -5,6 +5,7 @@ import {
   WORK_ORDER_ATTENTION_CHIP_CLASSNAME,
   WORK_ORDER_ATTENTION_ICON,
   WORK_ORDER_ATTENTION_LABEL,
+  WORK_ORDER_CHIP_CLASSNAME,
   type WorkOrderAttentionReason,
 } from "../lib/workOrderAttention";
 
@@ -22,25 +23,19 @@ export function WorkOrderAttentionChip({
 }) {
   const Icon = WORK_ORDER_ATTENTION_ICON[reason];
   const text = label?.trim() || WORK_ORDER_ATTENTION_LABEL[reason];
+  const inProgress = reason === "feedback" || reason === "checks";
   return (
     <span
-      className={cn(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-        WORK_ORDER_ATTENTION_CHIP_CLASSNAME[reason],
-        className,
-      )}
+      className={cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_ATTENTION_CHIP_CLASSNAME[reason], className)}
       title={plainChipLabel(text)}
     >
-      <Icon
-        className={cn("size-3 shrink-0", (reason === "feedback" || reason === "checks") && "animate-spin")}
-        aria-hidden
-      />
+      {inProgress ? <Icon className="size-3 shrink-0 animate-spin" aria-hidden /> : null}
       <MarkdownContent
         content={text}
         variant="workspace"
         openLinksInNewTab
         linkClassName={CHIP_MARKDOWN_LINK}
-        className="min-w-0 truncate text-[10px] leading-none text-current [&_p]:m-0 [&_p]:inline"
+        className="min-w-0 truncate text-xs leading-5 text-current [&_p]:m-0 [&_p]:inline"
       />
     </span>
   );

@@ -44,7 +44,7 @@ import { hasPendingPlanningQuestions } from "./planningReviewState";
 import { WorkOrderIntentSurvey } from "./WorkOrderIntentSurvey";
 import { ChatMessageTimestamp } from "./ChatMessageTimestamp";
 import { WorkOrderIntentTranscript } from "./WorkOrderIntentTranscript";
-import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
+import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 
 export type { IntentAnalysisChat };
 
@@ -473,6 +473,11 @@ function RequestMessage({
           </div>
         ) : null}
         {body}
+        {source?.run ? (
+          <div className="mt-3 border-t pt-2.5">
+            <WorkOrderSourceRun source={source} />
+          </div>
+        ) : null}
       </div>
     </div>
   );
