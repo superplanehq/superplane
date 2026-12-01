@@ -256,6 +256,71 @@ function unknownTouch(): object {
   return Object.defineProperty({}, Symbol.toStringTag, { value: "Touch" });
 }
 
+describe("captureConsole Locator renderer warnings", () => {
+  it("drops known compatibility warnings and their breadcrumbs while keeping unrelated reports", async () => {
+    const captured: Sentry.ErrorEvent[] = [];
+    const client = Sentry.init({
+      dsn: "https://public@o0.ingest.sentry.io/0",
+      autoSessionTracking: false,
+      sendClientReports: false,
+      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeSend(event) {
+        captured.push(event);
+        return null;
+      },
+      beforeBreadcrumb(breadcrumb) {
+        if (breadcrumb.category === "console" && isIgnoredConsoleMessage(breadcrumb.message)) {
+          return null;
+        }
+
+        return breadcrumb;
+      },
+      integrations: [Sentry.captureConsoleIntegration({ levels: ["warn", "error"] })],
+    });
+
+    expect(client).toBeDefined();
+
+    try {
+      Sentry.getCurrentScope().clearBreadcrumbs();
+      const rendererWarning =
+        "Unsupported React renderer, only bundle type 1 (development) is supported but 0 (production) is found";
+      console.warn(`[locatorjs]: ${rendererWarning}`);
+      console.warn(`[locatorjs]: loading: ${rendererWarning}`);
+      console.warn("[locator-js] React instance (react-dom v19.2.8) is not supported");
+      console.warn("[locator-js] React instance (react-dom v18.3.1) is not supported");
+
+      const keptWarnings = [
+        "Application warning",
+        "[locatorjs]: Could not open editor",
+        rendererWarning,
+        `[locatorjs]: ${rendererWarning} with additional context`,
+        "Application: [locator-js] React instance (react-dom v19.2.8) is not supported",
+      ];
+      for (const warning of keptWarnings) {
+        console.warn(warning);
+      }
+      console.error("Application error");
+
+      await Sentry.flush(2000);
+
+      expect(captured.map((event) => [event.level, event.message])).toEqual([
+        ...keptWarnings.map((message) => ["warning", message]),
+        ["error", "Application error"],
+      ]);
+      const consoleBreadcrumbs = captured
+        .at(-1)
+        ?.breadcrumbs?.filter((breadcrumb) => breadcrumb.category === "console");
+      expect(consoleBreadcrumbs?.map((breadcrumb) => breadcrumb.message)).toEqual([
+        ...keptWarnings,
+        "Application error",
+      ]);
+    } finally {
+      await client?.close(0);
+      Sentry.getCurrentScope().clearBreadcrumbs();
+    }
+  });
+});
+
 describe("captureConsole editor clipboard denials", () => {
   it("drops the denial Sentry builds from a logged editor error", async () => {
     const kept: string[][] = [];
