@@ -61,12 +61,11 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 
 	// Broken GitHub access must not prevent an editor from retrying or disabling.
 	require.NoError(t, models.DeleteVCSProviderInstallation(db, models.ProviderGitHub, 303))
-	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactoryAsCode))
 	inspected, err := DescribeFactoryConfigurationSource(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
 	require.NoError(t, err)
 	require.True(t, inspected.Source.Enabled)
 	_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
-	require.Error(t, err, "source changes remain gated")
+	require.Error(t, err, "source changes still require GitHub access")
 	retried, err := SyncFactoryConfigurationNow(f.ctx, deps, f.r.Organization.ID.String(), &pb.SyncFactoryConfigurationNowRequest{FactoryId: req.FactoryId})
 	require.NoError(t, err)
 	require.Equal(t, "pending", retried.Source.Status)
@@ -151,7 +150,7 @@ func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testi
 				case "revoke account":
 					return db.Model(&models.AccountLinkedAccount{}).Where("account_id = ? AND provider = ?", f.r.Account.ID, models.ProviderGitHub).Update("provider_id", "99").Error
 				case "disable feature":
-					return models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactoryAsCode)
+					return models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactories)
 				case "suspend installation":
 					return db.Model(&models.VCSProviderInstallation{}).Where("installation_id = ?", 303).Update("suspended_at", time.Now()).Error
 				case "move repository":

@@ -52,7 +52,7 @@ describe("workspace agent preview fields", () => {
     expect(await screen.findByTestId("agent-setup-steps-editor", {}, { timeout: 8000 })).toBeInTheDocument();
   }, 10000);
 
-  it("shows setup and context cards without the workspace agent experiment", async () => {
+  it("shows Agent settings and sync setup without separate enrollment", async () => {
     render(
       <FactoriesHarness
         pathSuffix={agentPath}
@@ -67,6 +67,9 @@ describe("workspace agent preview fields", () => {
     expect(await screen.findByTestId("factory-settings-agent", {}, { timeout: 8000 })).toBeInTheDocument();
     expect(await screen.findByTestId("agent-setup-steps")).toBeInTheDocument();
     expect(await screen.findByTestId("agent-cross-repo")).toBeInTheDocument();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Configure sync" }));
+    expect(await screen.findByRole("dialog", { name: "Sync with GitHub" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Factory YAML path")).toBeEnabled();
   }, 10000);
 
   it("shows load errors when the resource request fails", async () => {

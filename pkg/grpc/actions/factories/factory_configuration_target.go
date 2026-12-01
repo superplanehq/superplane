@@ -72,19 +72,19 @@ type factoryConfigurationAutomationTarget struct {
 	explicitBinding *factoryConfigurationBinding
 }
 
-func requireFactoryAsCode(tx *gorm.DB, orgID uuid.UUID) error {
-	enabled, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories, features.FeatureFactoryAsCode)
+func requireFactoryConfigurationAccess(tx *gorm.DB, orgID uuid.UUID) error {
+	enabled, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories)
 	if err != nil {
 		return err
 	}
 	if !enabled {
-		return grpcerrors.FailedPrecondition(nil, "Factory-as-Code is not enabled for this organization.")
+		return grpcerrors.FailedPrecondition(nil, "Factories is not enabled for this organization.")
 	}
 	return nil
 }
 
 func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
-	if err := requireFactoryAsCode(tx, orgID); err != nil {
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 		return nil, err
 	}
 	factory, err := findFactory(tx, orgID, factoryRef)
@@ -117,7 +117,7 @@ func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 }
 
 func prepareFactoryConfigurationExport(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
-	if err := requireFactoryAsCode(tx, orgID); err != nil {
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 		return nil, err
 	}
 	factory, err := findFactory(tx, orgID, factoryRef)
@@ -181,7 +181,7 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	if _, err := factory.ListContextRepos(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
 		return nil, err
 	}
-	if err := requireFactoryAsCode(tx, orgID); err != nil {
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 		return nil, err
 	}
 	return inspectFactoryConfigurationTarget(tx, factory, line, canvases, lines)

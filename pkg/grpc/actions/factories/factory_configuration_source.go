@@ -54,7 +54,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
 	}
-	if err := requireFactoryAsCode(db, factory.OrganizationID); err != nil {
+	if err := requireFactoryConfigurationAccess(db, factory.OrganizationID); err != nil {
 		return nil, err
 	}
 	if _, err := requireFactoryConfigurationEditor(ctx, db, deps, factory); err != nil {
@@ -93,7 +93,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		if err != nil {
 			return err
 		}
-		if err := requireFactoryAsCode(tx, factory.OrganizationID); err != nil {
+		if err := requireFactoryConfigurationAccess(tx, factory.OrganizationID); err != nil {
 			return err
 		}
 		if err := factory.LockForUpdate(tx); err != nil {

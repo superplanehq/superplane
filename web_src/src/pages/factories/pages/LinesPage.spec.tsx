@@ -16,7 +16,6 @@ import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
-  FEATURE_FACTORY_AS_CODE,
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
@@ -984,22 +983,18 @@ describe("LinesPage board stages", () => {
       runAutomation.mockRestore();
     }
   });
-  it.each([false, true])(
-    "opens custom-stage automation configuration from a saved board row (YAML: %s)",
-    async (yamlEnabled) => {
-      const fetch = yamlEnabled
-        ? vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-            Response.json({
-              id: "app-qa",
-              factory_id: PRIMARY_FACTORY_ID,
-              stage: "custom-qa",
-              name: "Check QA",
-              revision: 1,
-              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
-            }),
-          )
-        : undefined;
-      if (yamlEnabled) enabledExperimentalFeatures.add(FEATURE_FACTORY_AS_CODE);
+  it("opens custom-stage YAML editing without separate enrollment", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        id: "app-qa",
+        factory_id: PRIMARY_FACTORY_ID,
+        stage: "custom-qa",
+        name: "Check QA",
+        revision: 1,
+        yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
+      }),
+    );
+    try {
       useFactoryAutomations.mockReturnValue({ data: [{ id: "app-qa", name: "Check QA", columnKey: "custom-qa" }] });
       renderLinesBoard(undefined, vi.fn(), customStageFactory());
       await userEvent
@@ -1009,16 +1004,15 @@ describe("LinesPage board stages", () => {
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("customAutomation=app-qa");
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=custom-qa");
       expect(updateCanvasVersionMutateAsync).not.toHaveBeenCalled();
-      if (yamlEnabled) {
-        await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
-        expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
-        await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
-        expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
-        expect(fetch?.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-        fetch?.mockRestore();
-      }
-    },
-  );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
+      expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
+      expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   const editStages = async () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("lines-board-view-menu"));
