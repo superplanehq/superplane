@@ -1,0 +1,106 @@
+apiVersion: v2
+kind: Factory
+name: codex
+repositories:
+  binding:
+    integration_name: github-superplanehq (1)
+  primary:
+    repository: superplanehq/superplane
+    ref: main
+stages:
+  - id: backlog
+    name: Backlog
+    auto_advance: true
+    automations:
+      - id: backlog
+        name: Backlog
+        uses: '@superplane/task-analysis'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: high
+      - id: github-issues
+        name: GitHub issues
+        uses: '@superplane/intake/github-issues'
+        binding:
+          integration_name: github-superplanehq (1)
+        with:
+          intake:
+            labels:
+              - sp-codex
+            superplane_label_added: true
+  - id: implement
+    name: Implement
+    run: implement
+    auto_advance: true
+    automations:
+      - id: implement
+        name: Implement
+        uses: '@superplane/implement'
+        with:
+          agent:
+            additional_instructions: NEVER CREATE DRAFT PRS
+            model: gpt-6.1-sol
+            thinking_level: xhigh
+            timeout: 4h
+  - id: verify
+    name: Verify
+    auto_advance: false
+    automations:
+      - id: address-pr-feedback
+        name: Address PR feedback
+        uses: '@superplane/pr-discussion'
+        with:
+          pr_feedback:
+            allowed_bots:
+              - greptile-apps
+      - id: fix-pull-request-checks
+        name: Fix pull request checks
+        uses: '@superplane/pr-checks'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: medium
+          pr_feedback:
+            check_names:
+              - 'ci/semaphoreci/pr: CI'
+            runner_integration_ids:
+              - 3e8fbd20-d522-4ce9-a57a-c7f88f4cc41f
+              - 3688ceb6-1613-495e-b9b6-427bc8eac8f3
+      - id: merge-confidence
+        name: Merge confidence
+        uses: '@superplane/merge-confidence'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: xhigh
+          template:
+            enabled_checks:
+              - risk
+              - performance
+              - security
+              - drift
+              - reversibility
+            publish_pr_check: true
+      - id: review-request
+        name: Review request
+        uses: '@superplane/review-request'
+        with:
+          agent:
+            model: gpt-6.1-sol
+          template:
+            fallback_reviewer: lucaspin
+            merge_confidence:
+              automation: merge-confidence
+              stage: verify
+            publish_pr_check: true
+            publish_review_findings: true
+            review_findings_body: false
+            review_findings_comment: true
+  - id: done
+    name: Done
+    auto_advance: true
+    automations:
+      - id: pr-closure
+        name: PR Closure
+        uses: '@superplane/pr-closure'
