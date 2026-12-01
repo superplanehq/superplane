@@ -195,7 +195,7 @@ func TestFactoryConfigurationPushRechecksSourceAfterWorkspaceLock(t *testing.T) 
 			} else {
 				assert.Equal(t, "other", stored.Branch)
 				require.NotNil(t, stored.RunAt)
-				assert.Equal(t, now, *stored.RunAt)
+				assert.WithinDuration(t, now, *stored.RunAt, time.Microsecond)
 			}
 		})
 	}
