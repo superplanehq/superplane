@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, spyOn, mock } from "bun:test";
 import * as toast from "@/lib/toast";
@@ -45,8 +45,15 @@ function feedbackActivity(
 
 describe("AutomationsConsoleVariant run footer", () => {
   it("restarts a failed pull request run without agent steps and recovers from a request error", async () => {
+    const now = Date.now();
     const failed = feedbackActivity("failed", 1, {
-      run: { id: "failed", canvasId: "checks-app", state: "STATE_FINISHED", result: "RESULT_FAILED" },
+      run: {
+        id: "failed",
+        canvasId: "checks-app",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        createdAt: new Date(now - 120_000).toISOString(),
+      },
     });
     const fixture = feedbackFooterFixture([failed]);
     expect(fixture.phases.find((phase) => phase.runId === "failed")?.stepIndex).toBeUndefined();
@@ -94,10 +101,11 @@ describe("AutomationsConsoleVariant run footer", () => {
       });
       const invalidate = spyOn(view.client, "invalidateQueries");
       fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
-      const retry = await screen.findByRole("button", { name: "Retry" });
-      fireEvent.click(retry);
-      await waitFor(() => expect(retry).toBeDisabled());
-      fireEvent.click(retry);
+      const retry = () => screen.getByRole("button", { name: "Retry" });
+      await screen.findByRole("button", { name: "Retry" });
+      fireEvent.click(retry());
+      await waitFor(() => expect(retry()).toBeDisabled());
+      fireEvent.click(retry());
       await waitFor(() => expect(requests).toHaveLength(1));
       expect(new URL(requests[0].url).pathname).toBe(
         "/api/v1/canvases/checks-app/triggers/root-trigger/events/root-event/reemit",
@@ -105,15 +113,15 @@ describe("AutomationsConsoleVariant run footer", () => {
       expect(requests[0].method).toBe("POST");
       expect(requests[0].headers.get("x-organization-id")).toBe("org-1");
       expect(onRerunStep).not.toHaveBeenCalled();
-      finishRestart(Response.json({ message: "Restart failed" }, { status: 500 }));
+      await act(async () => finishRestart(Response.json({ message: "Restart failed" }, { status: 500 })));
       await waitFor(() => expect(errorToast).toHaveBeenCalled());
-      await waitFor(() => expect(retry).toBeEnabled());
-      fireEvent.click(retry);
+      await waitFor(() => expect(retry()).toBeEnabled());
+      fireEvent.click(retry());
       await waitFor(() => expect(requests).toHaveLength(2));
-      finishRestart(Response.json({ eventId: "new-event" }));
+      await act(async () => finishRestart(Response.json({ eventId: "new-event" })));
       await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
-      expect(retry).toBeDisabled();
-      fireEvent.click(retry);
+      await waitFor(() => expect(retry()).toBeDisabled());
+      fireEvent.click(retry());
       expect(requests).toHaveLength(2);
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["canvases"] });
       expect(invalidate).toHaveBeenCalledWith({
@@ -121,20 +129,25 @@ describe("AutomationsConsoleVariant run footer", () => {
       });
       const newAttempt = (id: string) =>
         feedbackActivity(id, 0, {
-          run: { id, canvasId: "checks-app", state: "STATE_FINISHED", result: "RESULT_FAILED" },
+          run: {
+            id,
+            canvasId: "checks-app",
+            state: "STATE_FINISHED",
+            result: "RESULT_FAILED",
+            createdAt: new Date(id === "new-run" ? now : now - 60_000).toISOString(),
+          },
         });
       attemptEvents.set("unrelated-run", "other-event");
       view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("unrelated-run")]));
       await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
-      expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+      expect(retry()).toBeDisabled();
       attemptEvents.set("new-run", "new-event");
       view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("new-run"), newAttempt("unrelated-run")]));
-      const nextRetry = await screen.findByRole("button", { name: "Retry" });
-      await waitFor(() => expect(nextRetry).toBeEnabled());
-      fireEvent.click(nextRetry);
+      await waitFor(() => expect(retry()).toBeEnabled());
+      fireEvent.click(retry());
       await waitFor(() => expect(requests).toHaveLength(3));
-      finishRestart(Response.json({ message: "Restart failed" }, { status: 500 }));
-      await waitFor(() => expect(nextRetry).toBeEnabled());
+      await act(async () => finishRestart(Response.json({ message: "Restart failed" }, { status: 500 })));
+      await waitFor(() => expect(retry()).toBeEnabled());
       view.rerenderConsole(
         feedbackFooterFixture([
           failed,
