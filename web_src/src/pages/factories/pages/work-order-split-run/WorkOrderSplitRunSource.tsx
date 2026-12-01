@@ -9,6 +9,9 @@ import { cn } from "@/lib/utils";
 import { OrgUserReference } from "../../OrgUserReference";
 import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCustomAutomationRunPath } from "../../lib/customAutomationPaths";
+import { factoryHomePath } from "../../lib/factoryPagePaths";
+import { useMobileFactoryShell } from "../../mobile/useMobileFactoryShell";
+import { WorkOrderSourceRunDetails } from "./WorkOrderSourceRunDetails";
 import { isMonochromeSourceLogo, type SplitRunRunRef, type SplitRunSource } from "./splitRunSource";
 
 export function WorkOrderSplitRunSource({ source, compact = false }: { source: SplitRunSource; compact?: boolean }) {
@@ -38,6 +41,7 @@ export function WorkOrderSplitRunSource({ source, compact = false }: { source: S
       ) : (
         <ManualSource source={source} />
       )}
+      {source.run && <WorkOrderSourceRunDetails run={source.run} />}
     </div>
   );
 }
@@ -162,10 +166,14 @@ function useSourceRunHref(run?: SplitRunRunRef): string | undefined {
   const layout = useOptionalFactoriesLayout();
   const [searchParams] = useSearchParams();
   const lineId = sourceRunLineId(searchParams.get("lineId"), layout?.factory?.lines);
+  const mobile = useMobileFactoryShell();
   if (!run || !organizationId || !factoryKey || !lineId) {
     return undefined;
   }
-  return factoryCustomAutomationRunPath(organizationId, factoryKey, run.appId, run.runId);
+  // The phone board cannot open stage run summaries yet.
+  if (mobile) return factoryCustomAutomationRunPath(organizationId, factoryKey, run.appId, run.runId);
+  const params = new URLSearchParams({ stageRun: run.runId, lineId });
+  return `${factoryHomePath(organizationId, factoryKey)}?${params.toString()}`;
 }
 
 function CompactNamedSource({ source }: { source: NamedSplitRunSource }) {
