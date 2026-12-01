@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 import { BranchPicker } from "./BranchPicker";
+import { RepositoryAccessFooter } from "./WorkspaceRepositoriesSection";
 
 type SourceFormProps = Pick<
   GitHubSyncSettingsProps,
@@ -211,7 +212,14 @@ function GitHubSyncRepositoryDialog({
               onOpenChange(false);
             }}
           />
-          <GitHubRepositoryAvailability {...settings} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
+          <RepositoryAccessFooter
+            organizationId={settings.organizationId}
+            bitbucket={false}
+            disabled={settings.disabled}
+          />
+          {repositoryRecoveryIsNeeded(settings, selectedRepositoryUnavailable) ? (
+            <GitHubRepositoryAvailability {...settings} selectedRepositoryUnavailable={selectedRepositoryUnavailable} />
+          ) : null}
         </div>
       </DialogContent>
     </Dialog>

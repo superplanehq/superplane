@@ -37,6 +37,7 @@ const meta = {
   parameters: {
     msw: {
       handlers: [
+        http.get("*/api/v1/me/vcs/:provider/onboarding", () => HttpResponse.json({})),
         http.get("*/api/v1/factories/:factoryId/configuration/source/branches", () =>
           HttpResponse.json({ branches: ["main", "release"] }),
         ),
