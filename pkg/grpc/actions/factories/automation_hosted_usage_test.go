@@ -15,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/superplane"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
@@ -29,7 +28,6 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	upsertHostedOnboardingProvider(t, db)
 	const model = "anthropic/claude-sonnet-4-6"

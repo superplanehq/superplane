@@ -62,7 +62,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	}
 	// Configuration requests check feature access before loading their read inputs.
 	if factoryAutomationReads(tx, factory) == nil {
-		feature := features.FeatureFactoryAsCode
+		feature := features.FeatureFactories
 		enabled, err := models.OrganizationHasExperimentalFeatures(tx, factory.OrganizationID, feature)
 		if err != nil {
 			return nil, err

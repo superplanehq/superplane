@@ -365,8 +365,8 @@ func requireFeatures(tx *gorm.DB, organizationID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureFactoryAsCode) {
-		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Enable Factory as code for this organization.")
+	if !organization.HasExperimentalFeature(features.FeatureFactories) {
+		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Factories is not enabled for this organization.")
 	}
 	return nil
 }

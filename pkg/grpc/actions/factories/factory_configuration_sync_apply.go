@@ -23,7 +23,7 @@ func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies,
 		if err != nil {
 			return err
 		}
-		if err := requireFactoryAsCode(tx, source.OrganizationID); err != nil {
+		if err := requireFactoryConfigurationAccess(tx, source.OrganizationID); err != nil {
 			return err
 		}
 		if err := source.ValidateAccess(tx); err != nil {

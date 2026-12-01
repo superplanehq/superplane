@@ -21,7 +21,6 @@ export type GitHubSyncSettingsProps = {
   refreshingRepositories?: boolean;
   onRefreshRepositories: () => void;
   canUpdate: boolean;
-  configurationAvailable?: boolean;
   saving?: boolean;
   syncing?: boolean;
   disabling?: boolean;
