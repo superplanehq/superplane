@@ -35,7 +35,7 @@ func TestFileContentUploadCredentialScopes(t *testing.T) {
 	t.Cleanup(func() { blob.SetCurrent(nil) })
 	signer := jwt.NewSigner("test")
 	server, err := NewServer(r.Encryptor, r.Registry, signer, support.NewOIDCProvider(), "",
-		"http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false)
+		"http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -229,7 +229,7 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -323,7 +323,7 @@ func TestWorkspaceFileContentUploadUsesWorkOrderCreatePermission(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -370,7 +370,7 @@ func TestFileContentUploadRejectsOversizedContentLength(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -417,7 +417,7 @@ func TestFileContentUploadAcceptsExactMaxContentLength(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
