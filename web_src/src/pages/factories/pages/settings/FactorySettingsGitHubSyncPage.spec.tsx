@@ -5,12 +5,15 @@ import { MemoryRouter } from "react-router";
 
 import type { FactoriesFactoryConfigurationSource } from "@/api-client";
 import { GitHubSyncSettings } from "./FactorySettingsGitHubSyncPage";
+import type { GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 
-vi.mock("@/hooks/useIntegrations", () => ({
-  useIntegrationResources: (_organizationId: string, integrationId: string) => ({
-    data: integrationId ? [{ name: "main" }, { name: "release" }] : [],
-    isLoading: false,
-  }),
+const { listBranches } = vi.hoisted(() => ({
+  listBranches: vi.fn(async ({ query }: { query?: { repositoryId?: string } }) => ({
+    data: { branches: query?.repositoryId === "77" ? ["main", "release"] : ["main"] },
+  })),
+}));
+vi.mock("@/api-client", () => ({
+  factoriesListFactoryConfigurationSourceBranches: listBranches,
 }));
 
 const source: FactoriesFactoryConfigurationSource = {
@@ -37,6 +40,7 @@ const source: FactoriesFactoryConfigurationSource = {
 function props() {
   return {
     organizationId: "org",
+    factoryId: "workspace",
     source,
     repositories: [
       { fullName: "acme/config", repositoryId: "42", installationId: "12", defaultBranch: "main" },
@@ -53,7 +57,7 @@ function props() {
   };
 }
 
-function renderSettings(input = props()) {
+function renderSettings(input: GitHubSyncSettingsProps = props()) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -116,6 +120,26 @@ describe("GitHub sync settings", () => {
       manifestPath: "teams/delivery.yaml",
     });
   });
+
+  for (const enabled of [false, true]) {
+    it(`lists branches for a different repository with sync ${enabled ? "enabled" : "unconfigured"}`, async () => {
+      const input = { ...props(), source: enabled ? source : undefined };
+      renderSettings(input);
+      openSyncSettings(enabled);
+      if (enabled) fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+      fireEvent.click(screen.getByRole("option", { name: "acme/another" }));
+      fireEvent.click(screen.getByRole("combobox", { name: "Branch" }));
+      fireEvent.click(await screen.findByRole("option", { name: "release" }));
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: enabled ? "Save source" : "Enable sync" })),
+      );
+      expect(input.onConfigure).toHaveBeenCalledWith({
+        repositoryId: 77,
+        branch: "release",
+        manifestPath: enabled ? ".superplane/team.yaml" : ".superplane/main.yml",
+      });
+    });
+  }
 
   it("links diagnostics to the attempted file and preserves the successful source when editing", () => {
     renderSettings();

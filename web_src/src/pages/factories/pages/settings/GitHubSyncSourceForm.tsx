@@ -1,4 +1,8 @@
-import type { FactoriesFactoryConfigurationSourceSnapshot, MeVcsProviderRepository } from "@/api-client";
+import { factoriesListFactoryConfigurationSourceBranches } from "@/api-client";
+import { useQuery } from "@tanstack/react-query";
+import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
+import { repositoryBranchChoices } from "@/lib/repositoryBranchChoices";
+import { getApiErrorMessage } from "@/lib/errors";
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,12 +12,13 @@ import { useEffect, useState } from "react";
 
 import { RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
-import { RepositoryBranchField } from "./WorkspaceRepositoryFields";
+import { BranchPicker } from "./BranchPicker";
 
 type SourceFormProps = Pick<
   GitHubSyncSettingsProps,
   | "source"
   | "organizationId"
+  | "factoryId"
   | "repositories"
   | "repositoriesLoading"
   | "repositoriesUnavailable"
@@ -28,16 +33,6 @@ type SourceFormProps = Pick<
   onCancel?: () => void;
   onSave: (selection: GitHubSyncSelection) => Promise<void>;
 };
-
-function sourceConnectionId(
-  source: FactoriesFactoryConfigurationSourceSnapshot | undefined,
-  repository: MeVcsProviderRepository | undefined,
-): string {
-  if (!source || !repository?.installationId) return "";
-  if (repository.installationId !== source.installationId) return "";
-  if (repository.repositoryId !== source.repositoryId) return "";
-  return source.integrationId ?? "";
-}
 
 function useGitHubSyncSourceDraft(props: SourceFormProps) {
   const savedRepository = props.source?.source?.repository ?? "";
@@ -135,7 +130,21 @@ function GitHubSyncRepositoryFields({
   const repositoryNames = settings.repositories.flatMap((candidate) =>
     candidate.fullName ? [candidate.fullName] : [],
   );
-  const integrationId = sourceConnectionId(settings.source?.source, selected);
+  const branches = useQuery({
+    queryKey: ["factory-configuration-branches", settings.organizationId, settings.factoryId, selected?.repositoryId],
+    queryFn: async () => {
+      const response = await factoriesListFactoryConfigurationSourceBranches(
+        withOrganizationHeader({
+          organizationId: settings.organizationId,
+          path: { factoryId: settings.factoryId },
+          query: { repositoryId: selected?.repositoryId },
+        }),
+      );
+      return response.data?.branches ?? [];
+    },
+    enabled: !settings.disabled && Boolean(selected?.repositoryId),
+    retry: false,
+  });
   return (
     <>
       <RepositoryPicker
@@ -145,17 +154,23 @@ function GitHubSyncRepositoryFields({
         disabled={settings.disabled}
         onSelect={model.selectRepository}
       />
-      <RepositoryBranchField
-        id="github-sync-branch"
-        label="Branch"
-        organizationId={settings.organizationId}
-        integrationId={integrationId}
-        repository={selected?.fullName ?? draft.repository}
-        branch={draft.branch}
-        defaultBranch={selected?.defaultBranch ?? ""}
-        disabled={settings.disabled || !selected}
-        onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
-      />
+      <div className="min-w-0 space-y-2">
+        <Label htmlFor="github-sync-branch">Branch</Label>
+        <BranchPicker
+          id="github-sync-branch"
+          branch={draft.branch}
+          choices={repositoryBranchChoices(branches.data ?? [], draft.branch)}
+          loading={branches.isLoading}
+          disabled={settings.disabled || !selected}
+          allowCustomBranch
+          onChange={(branch) => setDraft((current) => ({ ...current, branch }))}
+        />
+        {branches.isError ? (
+          <p role="alert" className="text-[12px] text-destructive">
+            {getApiErrorMessage(branches.error, "Could not load branches. Enter a branch name or try again.")}
+          </p>
+        ) : null}
+      </div>
     </>
   );
 }

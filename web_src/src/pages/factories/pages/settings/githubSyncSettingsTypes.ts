@@ -9,6 +9,7 @@ export type GitHubSyncSelection = {
 
 export type GitHubSyncSettingsProps = {
   organizationId: string;
+  factoryId: string;
   source?: FactoryConfigurationSourceState;
   loading?: boolean;
   statusError?: string;

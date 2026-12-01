@@ -52,6 +52,7 @@ function WorkspaceGitHubSyncSettings({ configurationAvailable }: { configuration
   return (
     <GitHubSyncSettings
       organizationId={organizationId}
+      factoryId={factoryId}
       source={status.data ?? savedSource}
       loading={status.isPending && (configurationAvailable || Boolean(savedSource?.enabled))}
       statusError={status.isError ? getApiErrorMessage(status.error, "Could not load sync status.") : undefined}

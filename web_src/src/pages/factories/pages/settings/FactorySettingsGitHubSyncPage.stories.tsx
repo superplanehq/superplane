@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
+import { http, HttpResponse } from "msw";
 import { fn } from "storybook/test";
 
 import type { FactoriesFactoryConfigurationSource } from "@/api-client";
@@ -33,8 +34,18 @@ const meta = {
       </QueryClientProvider>
     ),
   ],
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/v1/factories/:factoryId/configuration/source/branches", () =>
+          HttpResponse.json({ branches: ["main", "release"] }),
+        ),
+      ],
+    },
+  },
   args: {
     organizationId: "org",
+    factoryId: "workspace",
     source,
     repositories: [{ repositoryId: "404", fullName: "acme/workspace-config", defaultBranch: "main" }],
     canUpdate: true,
