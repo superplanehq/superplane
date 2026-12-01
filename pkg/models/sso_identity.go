@@ -161,7 +161,12 @@ func ListSSOIdentities(tx *gorm.DB, connectionID uuid.UUID, filterAttr, filterVa
 	case "userName":
 		// Identities created by just-in-time sign-in have no SCIM userName yet.
 		// The email is the userName Okta looks up before it creates the user.
-		query = query.Where("lower(COALESCE(NULLIF(scim_user_name, ''), email)) = lower(?)", filterValue)
+		// Each branch matches one index. One expression over both columns cannot.
+		query = query.Where(
+			"(scim_user_name IS NOT NULL AND scim_user_name <> '' AND lower(scim_user_name) = lower(?)) OR "+
+				"((scim_user_name IS NULL OR scim_user_name = '') AND lower(email) = lower(?))",
+			filterValue, filterValue,
+		)
 	case "externalId":
 		query = query.Where("external_id = ?", filterValue)
 	}
