@@ -168,13 +168,12 @@ func TestFactoryConfigurationResolvesNamedIntakeConnection(t *testing.T) {
 	f := newConfigurationFixture(t)
 	bundle := f.export(t)
 	name := integrationName(t, f.r.Organization.ID, f.factory.OnboardingConfigValue().VCSIntegrationID)
-	bundle.Files[0].Content = strings.Replace(bundle.Files[0].Content, "name: Backlog\n    automations: []", `name: Backlog
-    automations:
-      - id: issues
-        name: Named connection intake
-        uses: "@superplane/intake/github-issues"
-        binding:
-          integration_name: "`+name+`"`, 1)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{{
+			ID: "issues", Name: "Named connection intake", Uses: "@superplane/intake/github-issues",
+			Binding: &factoryConfigurationBinding{IntegrationName: name},
+		}}
+	})
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
