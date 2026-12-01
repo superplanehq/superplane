@@ -2495,53 +2495,67 @@ describe("LinesPage stage editing", () => {
     await waitFor(() => expect(screen.queryByTestId("line-stage-edit-toolbar")).not.toBeInTheDocument());
   });
 
-  it("keeps a stage draft and blocks confirmation after the saved stages change", async () => {
-    const user = userEvent.setup();
-    const view = renderLinesBoard();
-    await enterStageEditing(user);
-    await user.type(screen.getByTestId("lines-stage-reorder-phase-0"), "{ArrowRight}");
-    const draftOrder = stageShellOrder();
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
+  it.each(["keyboard", "drag"])(
+    "keeps a %s draft and blocks confirmation after the saved stages change",
+    async (interaction) => {
+      const user = userEvent.setup();
+      const view = renderLinesBoard();
+      await enterStageEditing(user);
+      if (interaction === "keyboard")
+        await user.type(screen.getByTestId("lines-stage-reorder-phase-0"), "{ArrowRight}");
+      const handle = screen.getByTestId("lines-stage-reorder-phase-0");
+      if (interaction === "drag") {
+        // Start the first drag before the saved stages refresh.
+        fireEvent.dragStart(handle, { dataTransfer: { effectAllowed: "none", setData: vi.fn() } });
+        fireEvent.dragEnter(screen.getByTestId("lines-stage-shell-phase-1"));
+      }
+      const draftOrder = stageShellOrder();
+      if (interaction === "keyboard") await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    const updatedFactory: FactoriesFactory = {
-      ...REFUND_FACTORY,
-      lines: REFUND_FACTORY.lines?.map((line) =>
-        line.id === REFUND_LINE_PLAN_ID
-          ? {
-              ...line,
-              stages: [
-                { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG", autoAdvance: true },
-                {
-                  id: "phase-0",
-                  key: "phase-0",
-                  name: "Synced implementation",
-                  kind: "STAGE_KIND_PHASE",
-                  stepIndex: 0,
-                  autoAdvance: true,
-                },
-                {
-                  id: "phase-1",
-                  key: "phase-1",
-                  name: "Verify changes",
-                  kind: "STAGE_KIND_PHASE",
-                  stepIndex: 1,
-                  autoAdvance: true,
-                },
-                { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
-                { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE", autoAdvance: true },
-              ] satisfies FactoryLineStage[],
-            }
-          : line,
-      ),
-    };
-    view.rerender(<LinesBoardSpecHarness factory={updatedFactory} />);
-    const confirmation = within(screen.getByTestId("save-line-stages-dialog"));
-    await user.click(confirmation.getByRole("button", { name: "Save changes" }));
+      const updatedFactory: FactoriesFactory = {
+        ...REFUND_FACTORY,
+        lines: REFUND_FACTORY.lines?.map((line) =>
+          line.id === REFUND_LINE_PLAN_ID
+            ? {
+                ...line,
+                stages: [
+                  { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG", autoAdvance: true },
+                  {
+                    id: "phase-0",
+                    key: "phase-0",
+                    name: "Synced implementation",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 0,
+                    autoAdvance: true,
+                  },
+                  {
+                    id: "phase-1",
+                    key: "phase-1",
+                    name: "Verify changes",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 1,
+                    autoAdvance: true,
+                  },
+                  { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+                  { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE", autoAdvance: true },
+                ] satisfies FactoryLineStage[],
+              }
+            : line,
+        ),
+      };
+      view.rerender(<LinesBoardSpecHarness factory={updatedFactory} />);
+      if (interaction === "drag") {
+        fireEvent.dragEnd(handle);
+        await user.click(screen.getByRole("button", { name: "Save changes" }));
+      }
+      const confirmation = within(screen.getByTestId("save-line-stages-dialog"));
+      await user.click(confirmation.getByRole("button", { name: "Save changes" }));
 
-    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
-    expect(confirmation.getByRole("alert")).toBeVisible();
-    expect(stageShellOrder()).toEqual(draftOrder);
-  });
+      expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+      expect(confirmation.getByRole("alert")).toBeVisible();
+      expect(stageShellOrder()).toEqual(draftOrder);
+    },
+  );
 
   it("restores the saved order when changes are discarded", async () => {
     const user = userEvent.setup();

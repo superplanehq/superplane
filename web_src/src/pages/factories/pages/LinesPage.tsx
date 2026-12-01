@@ -1732,6 +1732,7 @@ function PhaseBoard({
   const [parallelismByStep, setParallelismByStep] = useState<Record<number, number>>({});
   const [stagePreview, setStagePreview] = useState<LineBoardStage[] | null>(null);
   const stagePreviewRef = useRef<LineBoardStage[] | null>(null);
+  const stagePreviewBaselineRef = useRef<string | undefined>(undefined);
   const [draggingStageId, setDraggingStageId] = useState<string | null>(null);
   const [draggingCard, setDraggingCard] = useState<ColumnAutomation | null>(null);
   const dragTargetId = useRef<string | null>(null);
@@ -1850,11 +1851,11 @@ function PhaseBoard({
   const stagesChanged = pendingMoves.length > 0 || (stageChanges ? hasLineStageChanges(stageChanges) : false);
   const stageSaveBusy = savingStages || updateLine.isPending;
   const canRenameCustomStages = canManageStages && !stageSaveBusy;
-  const setDraftStages = (stages: LineBoardStage[]) =>
+  const setDraftStages = (stages: LineBoardStage[], baseline = currentStageDraft?.baseline ?? savedStagesVersion) =>
     setStageDraft({
       lineId,
       stages,
-      baseline: currentStageDraft?.baseline ?? savedStagesVersion,
+      baseline,
       moves: Object.fromEntries(
         Object.entries(moves).filter(([, move]) => stages.some((stage) => stage.key === move.destinationKey)),
       ),
@@ -1979,17 +1980,20 @@ function PhaseBoard({
     event.dataTransfer.setData("text/plain", stage.id);
     dragTargetId.current = null;
     stagePreviewRef.current = baseStages;
+    stagePreviewBaselineRef.current = currentStageDraft?.baseline ?? savedStagesVersion;
     setStagePreview(baseStages);
     setDraggingStageId(stage.id);
   };
   const finishStageDrag = () => {
     const next = stagePreviewRef.current;
+    const baseline = stagePreviewBaselineRef.current;
     stagePreviewRef.current = null;
+    stagePreviewBaselineRef.current = undefined;
     dragTargetId.current = null;
     setStagePreview(null);
     setDraggingStageId(null);
     if (next && next !== baseStages) {
-      setDraftStages(next);
+      setDraftStages(next, baseline);
     }
   };
   const moveStageWithKeyboard = (event: KeyboardEvent<HTMLButtonElement>, stage: LineBoardStage) => {

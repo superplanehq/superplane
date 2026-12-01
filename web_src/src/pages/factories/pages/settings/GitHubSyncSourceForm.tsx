@@ -39,20 +39,27 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
   const savedRepositoryId = props.source?.source?.repositoryId ?? "";
   const savedBranch = props.source?.source?.branch ?? "";
   const savedPath = props.source?.source?.manifestPath || ".superplane/main.yml";
-  const [draft, setDraft] = useState({
+  const saved = {
     repositoryId: savedRepositoryId,
     repository: savedRepository,
     branch: savedBranch,
     manifestPath: savedPath,
-  });
+  };
+  const savedVersion = JSON.stringify(saved);
+  const [baseline, setBaseline] = useState(savedVersion);
+  const [draft, setDraft] = useState(saved);
+  const dirty = JSON.stringify(draft) !== baseline;
+  const sourceChanged = savedVersion !== baseline;
   useEffect(() => {
+    if (dirty || !sourceChanged) return;
     setDraft({
       repositoryId: savedRepositoryId,
       repository: savedRepository,
       branch: savedBranch,
       manifestPath: savedPath,
     });
-  }, [savedRepositoryId, savedRepository, savedBranch, savedPath]);
+    setBaseline(savedVersion);
+  }, [dirty, sourceChanged, savedVersion, savedRepositoryId, savedRepository, savedBranch, savedPath]);
   const selected = props.repositories.find((candidate) =>
     draft.repositoryId ? candidate.repositoryId === draft.repositoryId : candidate.fullName === draft.repository,
   );
@@ -65,11 +72,11 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
       branch: choice?.defaultBranch ?? "",
     }));
   };
-  return { draft, setDraft, selected, selectRepository };
+  return { draft, setDraft, selected, selectRepository, hasNewerSource: dirty && sourceChanged };
 }
 
 function sourceDraftIsValid(model: ReturnType<typeof useGitHubSyncSourceDraft>, disabled: boolean): boolean {
-  if (disabled || !model.selected?.repositoryId) return false;
+  if (disabled || model.hasNewerSource || !model.selected?.repositoryId) return false;
   return Boolean(model.draft.branch.trim() && model.draft.manifestPath.trim());
 }
 
@@ -93,6 +100,11 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
         }}
       >
         <p className="text-[12px] text-muted-foreground">Choose a GitHub repository with write access.</p>
+        {model.hasNewerSource ? (
+          <p role="alert" className="text-[12px] text-destructive">
+            This source changed. Your draft is kept. Copy your changes, then reopen source editing before saving.
+          </p>
+        ) : null}
         <GitHubRepositoryAvailability {...props} />
         <GitHubSyncRepositoryFields settings={props} model={model} />
         <GitHubSyncManifestPathField

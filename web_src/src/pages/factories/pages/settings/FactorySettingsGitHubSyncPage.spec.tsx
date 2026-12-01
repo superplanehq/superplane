@@ -141,6 +141,45 @@ describe("GitHub sync settings", () => {
     });
   }
 
+  for (const dirty of [false, true]) {
+    it(`handles a saved source refresh with a ${dirty ? "dirty" : "clean"} form`, async () => {
+      const input = props();
+      const view = renderSettings(input);
+      openSyncSettings();
+      fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+      if (dirty) fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: "draft.yaml" } });
+      view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <GitHubSyncSettings
+              {...input}
+              source={{
+                ...source,
+                source: {
+                  ...source.source,
+                  repository: "acme/another",
+                  repositoryId: "77",
+                  branch: "main",
+                  manifestPath: "synced.yaml",
+                },
+              }}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(screen.getByLabelText("Factory YAML path")).toHaveValue(dirty ? "draft.yaml" : "synced.yaml");
+      if (dirty) {
+        expect(within(screen.getByTestId("factory-settings-github-sync-source")).getByRole("alert")).toBeVisible();
+        expect(screen.getByRole("button", { name: "Save source" })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(screen.getByRole("button", { name: "Edit source" }));
+        expect(screen.getByLabelText("Factory YAML path")).toHaveValue("synced.yaml");
+      }
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
+      expect(input.onConfigure).toHaveBeenCalledWith({ repositoryId: 77, branch: "main", manifestPath: "synced.yaml" });
+    });
+  }
+
   it("links diagnostics to the attempted file and preserves the successful source when editing", () => {
     renderSettings();
     openSyncSettings();
