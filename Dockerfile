@@ -33,7 +33,10 @@ ENV PATH="${GOBIN}:${PATH}"
 ENV GOPROXY="https://proxy.golang.org|direct"
 ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 
-RUN apt-get update && \
+# Use the Azure mirror because the default Ubuntu mirrors time out on CI agents.
+RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
+  -e 's|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list && \
+  apt-get update && \
   apt-get install -y --no-install-recommends bash ca-certificates git make unzip && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
