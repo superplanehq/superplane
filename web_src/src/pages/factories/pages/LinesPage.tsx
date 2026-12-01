@@ -127,7 +127,6 @@ import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
 import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 import { LineBoardColumnCardList, LineBoardOrderCard, LineBoardWorkOrderCard } from "./LineBoardOrderCard";
-import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
 import {
   buildLinePhaseBoard,
   collectLineBacklogOrders,
@@ -1342,108 +1341,104 @@ function LineDetail({
   };
 
   return (
-    <LineBoardAutomationContext.Provider
-      value={{ automations: manualCustomAutomations, canUpdate: workOrderCardContext.canAssign }}
-    >
-      <div className="flex min-h-0 flex-1 flex-col" data-testid="lines-detail">
-        {steps.length === 0 && !line.stages?.length && backlogOrders.length === 0 && doneOrders.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">No phases yet. Edit this line to add app-driven phases.</p>
-        ) : (
-          <PhaseBoard
-            key={line.id}
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            line={line}
-            workOrders={workOrders}
-            backlogOrders={backlogOrders}
-            verifyOrders={verifyOrders}
-            doneOrders={doneOrders}
-            cardsPending={cardsPending}
-            columnPaging={columnPaging}
-            columns={board}
-            canCreateWorkOrder={canCreateWorkOrder}
-            canRename={canUpdate}
-            canManageStages={canManageStages}
-            stageEditing={stageEditing}
-            onExitStageEditing={onExitStageEditing}
-            onStagesSaved={(created) => {
-              if (created && isColumnKey(created.key)) {
-                addAutomation.openPicker(created.key, created.name);
-              }
-            }}
-            onCreateWorkOrder={onCreateWorkOrder}
-            intakePanel={intakePanel}
-            onAddIntake={onAddIntake}
-            verifyListeners={verifyListeners}
-            onAddPRFeedback={onAddPRFeedback}
-            workOrderCardContext={workOrderCardContext}
-            onOpenWorkOrder={onOpenWorkOrder}
-            analyzingOrderIds={backlogAnalysis.analyzingOrderIds}
-            creditFailureLabels={creditFailureLabels}
-            showColumnAutomations={showColumnAutomations}
-            showAutomationRows={showAutomationRows}
-            colorView={colorView}
-            automationsFor={automationsFor}
-            workspaceAutomationKeys={workspaceAutomationKeys}
-            onAutomationRowAction={handleRowAction}
-            onAddVerifyAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("verify") : undefined}
-            onAddImplementAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("phase-0") : undefined}
-            onAddDoneAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("done") : undefined}
-            onAddStageAutomation={
-              showColumnAutomations && canUpdate
-                ? (key, title) => {
-                    if (isColumnKey(key)) {
-                      addAutomation.openPicker(key, title);
-                    }
-                  }
-                : undefined
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="lines-detail">
+      {steps.length === 0 && !line.stages?.length && backlogOrders.length === 0 && doneOrders.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">No phases yet. Edit this line to add app-driven phases.</p>
+      ) : (
+        <PhaseBoard
+          key={line.id}
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={factoryKey}
+          line={line}
+          workOrders={workOrders}
+          backlogOrders={backlogOrders}
+          verifyOrders={verifyOrders}
+          doneOrders={doneOrders}
+          cardsPending={cardsPending}
+          columnPaging={columnPaging}
+          columns={board}
+          canCreateWorkOrder={canCreateWorkOrder}
+          canRename={canUpdate}
+          canManageStages={canManageStages}
+          stageEditing={stageEditing}
+          onExitStageEditing={onExitStageEditing}
+          onStagesSaved={(created) => {
+            if (created && isColumnKey(created.key)) {
+              addAutomation.openPicker(created.key, created.name);
             }
-          />
-        )}
-        <AddColumnAutomationPicker
-          open={addAutomation.pickerOpen}
-          title={addAutomation.pickerTitle}
-          onClose={addAutomation.closePicker}
-          onSelect={(entry) => {
-            void addAutomation.onSelect(entry);
           }}
-          catalog={addAutomation.catalog}
-          takenIds={addAutomation.takenIds}
-          unavailableReasons={addAutomation.unavailableReasons}
+          onCreateWorkOrder={onCreateWorkOrder}
+          intakePanel={intakePanel}
+          onAddIntake={onAddIntake}
+          verifyListeners={verifyListeners}
+          onAddPRFeedback={onAddPRFeedback}
+          workOrderCardContext={workOrderCardContext}
+          onOpenWorkOrder={onOpenWorkOrder}
+          analyzingOrderIds={backlogAnalysis.analyzingOrderIds}
+          creditFailureLabels={creditFailureLabels}
+          showColumnAutomations={showColumnAutomations}
+          showAutomationRows={showAutomationRows}
+          colorView={colorView}
+          automationsFor={automationsFor}
+          workspaceAutomationKeys={workspaceAutomationKeys}
+          onAutomationRowAction={handleRowAction}
+          onAddVerifyAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("verify") : undefined}
+          onAddImplementAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("phase-0") : undefined}
+          onAddDoneAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("done") : undefined}
+          onAddStageAutomation={
+            showColumnAutomations && canUpdate
+              ? (key, title) => {
+                  if (isColumnKey(key)) {
+                    addAutomation.openPicker(key, title);
+                  }
+                }
+              : undefined
+          }
         />
-        <CreateFactoryAppDialog
-          open={addAutomation.naming}
-          isSaving={addAutomation.isPending}
-          showDescription={false}
-          onClose={addAutomation.closePicker}
-          onCreate={async ({ name }) => {
-            await addAutomation.createNamed(name);
-          }}
+      )}
+      <AddColumnAutomationPicker
+        open={addAutomation.pickerOpen}
+        title={addAutomation.pickerTitle}
+        onClose={addAutomation.closePicker}
+        onSelect={(entry) => {
+          void addAutomation.onSelect(entry);
+        }}
+        catalog={addAutomation.catalog}
+        takenIds={addAutomation.takenIds}
+        unavailableReasons={addAutomation.unavailableReasons}
+      />
+      <CreateFactoryAppDialog
+        open={addAutomation.naming}
+        isSaving={addAutomation.isPending}
+        showDescription={false}
+        onClose={addAutomation.closePicker}
+        onCreate={async ({ name }) => {
+          await addAutomation.createNamed(name);
+        }}
+      />
+      {peekOrderId && peekOrder ? (
+        <LineBoardSplitRunPopup
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={factoryKey}
+          lineId={line.id}
+          lineName={line.name}
+          lineStages={line.stages}
+          peekOrderId={peekOrderId}
+          peekOrder={peekOrder}
+          canDispatch={workOrderCardContext.canDispatch}
+          canUpdate={workOrderCardContext.canAssign}
+          isDispatching={workOrderCardContext.dispatchingOrderIds.has(peekOrderId)}
+          onDispatch={workOrderCardContext.onDispatch}
+          analysisRuns={backlogAnalysis.runsByWorkOrder.get(peekOrderId) ?? []}
+          isAnalyzing={backlogAnalysis.analyzingOrderIds.has(peekOrderId)}
+          factoryApps={apps}
+          manualCustomAutomations={manualCustomAutomations}
+          onClose={onClosePeek}
         />
-        {peekOrderId && peekOrder ? (
-          <LineBoardSplitRunPopup
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            lineId={line.id}
-            lineName={line.name}
-            lineStages={line.stages}
-            peekOrderId={peekOrderId}
-            peekOrder={peekOrder}
-            canDispatch={workOrderCardContext.canDispatch}
-            canUpdate={workOrderCardContext.canAssign}
-            isDispatching={workOrderCardContext.dispatchingOrderIds.has(peekOrderId)}
-            onDispatch={workOrderCardContext.onDispatch}
-            analysisRuns={backlogAnalysis.runsByWorkOrder.get(peekOrderId) ?? []}
-            isAnalyzing={backlogAnalysis.analyzingOrderIds.has(peekOrderId)}
-            factoryApps={apps}
-            manualCustomAutomations={manualCustomAutomations}
-            onClose={onClosePeek}
-          />
-        ) : null}
-      </div>
-    </LineBoardAutomationContext.Provider>
+      ) : null}
+    </div>
   );
 }
 
