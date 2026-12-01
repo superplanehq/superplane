@@ -150,4 +150,21 @@ describe("Login SSO prompt", () => {
     await user.type(screen.getByPlaceholderText("you@example.com"), "ada@b.example");
     expect(screen.queryByText("Your organization uses SSO.")).not.toBeInTheDocument();
   });
+
+  it("shows an unverified email message from the login URL", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => mockAuthConfig()),
+    );
+    render(
+      <MemoryRouter initialEntries={["/login?auth_error=sso_email_unverified"]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText(
+        "Your identity provider did not confirm your email address. Ask your administrator to check the SSO setup.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

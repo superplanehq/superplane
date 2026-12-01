@@ -512,34 +512,42 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     skippedSsoEmail.current = normalizedLoginEmail(email);
   };
 
-  const requestMagicCode = async (signup: boolean) => {
-    if (!ssoBypassed(magicCodeEmail)) {
-      const version = ssoDiscoveryVersion.current;
-      const decision = await resolveEmailFirstSso({
-        email: magicCodeEmail,
-        signup,
-        ssoEnabled: authConfig.ssoEnabled,
-      });
-      if (version !== ssoDiscoveryVersion.current) {
-        setSubmitLoading(false);
-        return;
-      }
-      if (decision.kind === "prompt") {
-        setSsoPrompt({
-          startUrl: decision.startUrl,
-          required: decision.required,
-          email: magicCodeEmail,
-          resume: () => {
-            rememberSsoBypass(magicCodeEmail);
-            void requestMagicCode(signup).catch(() => {
-              setFormError("Network error occurred");
-              setSubmitLoading(false);
-            });
-          },
+  const ssoPromptBeforeMagicCode = async (signup: boolean) => {
+    if (ssoBypassed(magicCodeEmail)) {
+      return false;
+    }
+    const version = ssoDiscoveryVersion.current;
+    const decision = await resolveEmailFirstSso({
+      email: magicCodeEmail,
+      signup,
+      ssoEnabled: authConfig.ssoEnabled,
+    });
+    if (version !== ssoDiscoveryVersion.current) {
+      setSubmitLoading(false);
+      return true;
+    }
+    if (decision.kind !== "prompt") {
+      return false;
+    }
+    setSsoPrompt({
+      startUrl: decision.startUrl,
+      required: decision.required,
+      email: magicCodeEmail,
+      resume: () => {
+        rememberSsoBypass(magicCodeEmail);
+        void requestMagicCode(signup).catch(() => {
+          setFormError("Network error occurred");
+          setSubmitLoading(false);
         });
-        setSubmitLoading(false);
-        return;
-      }
+      },
+    });
+    setSubmitLoading(false);
+    return true;
+  };
+
+  const requestMagicCode = async (signup: boolean) => {
+    if (await ssoPromptBeforeMagicCode(signup)) {
+      return;
     }
 
     const response = await fetch("/auth/magic-code/request", {

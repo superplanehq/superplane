@@ -286,29 +286,40 @@ function CreateConnection({ draft }: { draft: SsoDraft }) {
   );
 }
 
+function providerUrlValues(connection?: SsoConnection | null) {
+  return {
+    redirectUri: connection?.redirectUri ?? "",
+    initiateLoginUri: connection?.initiateLoginUri ?? "",
+    postLogoutRedirectUri: connection?.postLogoutRedirectUri ?? "",
+    backChannelLogoutUri: connection?.backChannelLogoutUri ?? "",
+    globalTokenRevocationUri: connection?.globalTokenRevocationUri ?? "",
+  };
+}
+
 function ProviderUrls({ connection, preset }: { connection?: SsoConnection | null; preset: string }) {
   const okta = preset === "PRESET_OKTA";
+  const urls = providerUrlValues(connection);
   return (
     <div className="space-y-6">
       <CopyField
         label="Redirect URI"
-        value={connection?.redirectUri ?? ""}
+        value={urls.redirectUri}
         helper={okta ? "In Okta: Sign-in redirect URIs." : undefined}
       />
       <CopyField
         label="Initiate login URI"
-        value={connection?.initiateLoginUri ?? ""}
+        value={urls.initiateLoginUri}
         helper={okta ? "In Okta: Initiate login URI." : undefined}
       />
       <CopyField
         label="Post-logout redirect URI"
-        value={connection?.postLogoutRedirectUri ?? ""}
+        value={urls.postLogoutRedirectUri}
         helper={okta ? "In Okta: Sign-out redirect URIs." : undefined}
       />
-      {okta ? null : <CopyField label="Back-channel logout URI" value={connection?.backChannelLogoutUri ?? ""} />}
+      {okta ? null : <CopyField label="Back-channel logout URI" value={urls.backChannelLogoutUri} />}
       <CopyField
         label="Global token revocation URL"
-        value={connection?.globalTokenRevocationUri ?? ""}
+        value={urls.globalTokenRevocationUri}
         helper={
           okta
             ? "In Okta: Logout, API based logout setup, Endpoint URL. Select Signed JWT and Issuer and Subject Identifier."
