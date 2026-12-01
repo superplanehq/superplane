@@ -347,6 +347,13 @@ func (settings *customAutomationSettings) runsWithoutTask() bool {
 	return settings != nil && settings.RunsOnTask != nil && !*settings.RunsOnTask
 }
 
+func (settings *customAutomationSettings) manualTriggerSupportsTask(trigger customAutomationTrigger) bool {
+	if len(trigger.RunContext) > 0 {
+		return slices.Contains(trigger.RunContext, "task")
+	}
+	return !settings.runsWithoutTask()
+}
+
 func (settings *customAutomationSettings) hasWebhookTrigger() bool {
 	return settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_WEBHOOK)
 }
@@ -926,7 +933,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 			if slices.Contains(trigger.RunContext, "workspace") || (len(trigger.RunContext) == 0 && settings.runsWithoutTask()) {
 				columnManual = append(columnManual, trigger)
 			}
-			if len(trigger.RunContext) > 0 && !slices.Contains(trigger.RunContext, "task") || (len(trigger.RunContext) == 0 && settings.runsWithoutTask()) {
+			if !settings.manualTriggerSupportsTask(trigger) {
 				continue
 			}
 			taskKinds = append(taskKinds, "manual")

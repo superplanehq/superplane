@@ -14,7 +14,7 @@ import {
   Trash2,
   Webhook,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import {
   AUTOMATION_ICONS,
@@ -285,6 +285,7 @@ function ManualTriggerContexts({
   columnKey: CustomAutomationColumn;
   onChange: (contexts: CustomAutomationRunContext[]) => void;
 }) {
+  const id = useId();
   const contexts = customAutomationTriggerContexts(trigger);
   const supportsBoard = columnKey === "backlog" || columnKey === "verify";
   const choices: Array<{ context: CustomAutomationRunContext; label: string }> = [
@@ -294,8 +295,9 @@ function ManualTriggerContexts({
   return (
     <div className="flex flex-wrap gap-4 border-t border-border px-4 py-3">
       {choices.map(({ context, label }) => (
-        <Label key={context} className="flex items-center gap-2 text-sm font-normal">
+        <Label key={context} htmlFor={`${id}-${context}`} className="flex items-center gap-2 text-sm font-normal">
           <Checkbox
+            id={`${id}-${context}`}
             checked={contexts.includes(context)}
             disabled={contexts.length === 1 && contexts.includes(context)}
             onChange={(event) =>
