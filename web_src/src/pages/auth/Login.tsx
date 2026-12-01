@@ -363,10 +363,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, []);
 
   useEffect(() => {
-    if (!accountLoading && account) {
+    if (!accountLoading && account && !authError) {
       window.location.href = safeRedirect || "/";
     }
-  }, [account, accountLoading, safeRedirect]);
+  }, [account, accountLoading, authError, safeRedirect]);
 
   useEffect(() => {
     setIsSignupMode(mode === "signup");
@@ -876,6 +876,17 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {showAuthMethods && visibleFormError && (
         <div className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300">
           {visibleFormError}
+        </div>
+      )}
+
+      {showAuthMethods && account && authError && (
+        <div className="mb-4 flex flex-col gap-2">
+          <Button variant="outline" className="w-full" asChild>
+            <a href={logoutHref}>Sign out</a>
+          </Button>
+          <Button className="w-full" asChild>
+            <a href="/">Try again</a>
+          </Button>
         </div>
       )}
 

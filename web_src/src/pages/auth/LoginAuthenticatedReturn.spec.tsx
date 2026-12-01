@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -57,5 +57,18 @@ describe("Login authenticated return", () => {
     await waitFor(() => {
       expect(window.location.pathname + window.location.search).toBe("/acme/workspaces?tab=archived");
     });
+  });
+
+  it("stays on the login page when SSO failed for a signed-in account", async () => {
+    render(
+      <MemoryRouter initialEntries={["/login?auth_error=sso_failed"]}>
+        <Login />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Single Sign-On failed. Try again.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
+    expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
+    expect(window.location.href).toBe(previousURL);
   });
 });
