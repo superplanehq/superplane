@@ -130,6 +130,56 @@ func TestFactoryConfigurationSyncConcurrentWorkersClaimOnce(t *testing.T) {
 	assert.EqualValues(t, 1, attempts)
 }
 
+func TestFactoryConfigurationSyncSkipsWorkspaceBeingEnqueued(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	busy := configurationSourceFixture(t)
+	available := configurationSourceFixture(t)
+	db := database.DB(t.Context())
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, available.SaveConfiguration(db, now))
+
+	enqueue := db.Begin()
+	require.NoError(t, enqueue.Error)
+	defer enqueue.Rollback()
+	factory := &Factory{ID: busy.FactoryID, OrganizationID: busy.OrganizationID}
+	require.NoError(t, factory.LockForUpdate(enqueue))
+
+	worker := db.Begin()
+	require.NoError(t, worker.Error)
+	defer worker.Rollback()
+	require.NoError(t, worker.Exec("SET LOCAL lock_timeout = '1s'").Error)
+	type result struct {
+		claim *FactoryConfigurationSyncClaim
+		err   error
+	}
+	claimed := make(chan result, 1)
+	go func() {
+		claim, err := ClaimFactoryConfigurationSync(worker, now, time.Minute)
+		claimed <- result{claim: claim, err: err}
+	}()
+	outcome := <-claimed
+	require.NoError(t, outcome.err)
+	require.NotNil(t, outcome.claim)
+	assert.Equal(t, available.FactoryID, outcome.claim.Source.FactoryID)
+	require.NoError(t, worker.Commit().Error)
+
+	require.NoError(t, busy.Enqueue(enqueue, FactoryConfigurationSyncTriggerPush, nil, now))
+	require.NoError(t, enqueue.Commit().Error)
+	next, err := ClaimFactoryConfigurationSync(db, now, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	assert.Equal(t, busy.FactoryID, next.Source.FactoryID)
+	assert.Equal(t, FactoryConfigurationSyncTriggerPush, next.Attempt.Trigger)
+}
+
+func TestFactoryConfigurationServiceActorDoesNotIncreaseMemberCount(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	source := configurationSourceFixture(t)
+	counts, err := CountActiveUsersByOrganizationIDs([]string{source.OrganizationID.String()})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, counts[source.OrganizationID.String()])
+}
+
 func TestFactoryConfigurationSourceRetainsSuccessfulSourceOnChange(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	source := configurationSourceFixture(t)
