@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,13 @@ import (
 	"gorm.io/gorm"
 )
 
-const FactoryRunInitiatorKey = "factory_run_initiator"
+type factoryRunInitiatorKey struct{}
+
+// WithFactoryRunInitiator records the user who starts runs in ctx. Use a
+// context value: nested hook creates start new statements without gorm settings.
+func WithFactoryRunInitiator(ctx context.Context, user User) context.Context {
+	return context.WithValue(ctx, factoryRunInitiatorKey{}, user)
+}
 
 var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 
@@ -114,8 +121,7 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 			}
 		}
 	}
-	if initiator, ok := tx.Get(FactoryRunInitiatorKey); ok {
-		user := initiator.(User)
+	if user, ok := tx.Statement.Context.Value(factoryRunInitiatorKey{}).(User); ok {
 		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
 	}
 	var lines []FactoryLine

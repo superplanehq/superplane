@@ -38,8 +38,7 @@ func RunFactoryCustomAutomation(
 			return nil, factoryErrorToStatus(err, "failed to record run initiator")
 		}
 		if len(users) == 1 {
-			// Session keeps the setting while giving each later query a fresh statement.
-			db = db.Set(models.FactoryRunInitiatorKey, users[0]).Session(&gorm.Session{})
+			db = db.WithContext(models.WithFactoryRunInitiator(db.Statement.Context, users[0]))
 		}
 	}
 
