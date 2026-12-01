@@ -304,7 +304,7 @@ func configurationField(field, child string) string {
 func configurationSourceDiagnostic(filePath string, err error) *pb.FactoryConfigurationDiagnostic {
 	var diagnostic *automationspec.Diagnostic
 	if errors.As(err, &diagnostic) {
-		return &pb.FactoryConfigurationDiagnostic{Path: filePath, Field: diagnostic.Path, Message: fmt.Sprintf("%s (line %d, column %d)", diagnostic.Message, diagnostic.Line, diagnostic.Column)}
+		return &pb.FactoryConfigurationDiagnostic{Path: filePath, Field: diagnostic.Path, Message: fmt.Sprintf("%s (line %d, column %d)", diagnostic.Message, diagnostic.Line, diagnostic.Column), Line: int32(diagnostic.Line), Column: int32(diagnostic.Column)}
 	}
 	return &pb.FactoryConfigurationDiagnostic{Path: filePath, Field: "$", Message: err.Error()}
 }
@@ -593,5 +593,7 @@ func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagn
 		}
 		node = next
 	}
+	diagnostic.Line = int32(node.Line)
+	diagnostic.Column = int32(node.Column)
 	diagnostic.Message += fmt.Sprintf(" (line %d, column %d)", node.Line, node.Column)
 }
