@@ -23,6 +23,7 @@ import {
 } from "../splitRunSource";
 import { WorkOrderSplitRunDescription } from "../WorkOrderSplitRunDescription";
 import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "../WorkOrderSplitRunSource";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import type { ColumnTiming } from "./columnTiming";
 import { ColumnTimingMeta } from "./consoleColumnTiming";
 
@@ -121,6 +122,7 @@ function IntakeTaskDescription({
   factoryId?: string;
   orderId?: string;
 }) {
+  const stageRunDesign = useStageRunDesign(organizationId);
   const hasBody = Boolean(description?.trim()) || canEdit;
   if (!hasBody && !source) {
     return null;
@@ -157,7 +159,7 @@ function IntakeTaskDescription({
           />
         </FramePanel>
       ) : null}
-      {source?.run ? (
+      {source?.run && stageRunDesign ? (
         <FramePanel>
           <WorkOrderSourceRun source={source} />
         </FramePanel>

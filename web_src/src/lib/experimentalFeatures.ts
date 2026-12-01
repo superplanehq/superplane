@@ -38,5 +38,8 @@ export const FEATURE_FACTORY_SCHEDULED_INTAKE = "factory_scheduled_intake";
 /** Organization experimental feature: Actions timeline on a step card. Off until the organization enables it. */
 export const FEATURE_FACTORY_STEP_ACTIONS = "factory_step_actions";
 
+/** Organization experimental feature: active runs, run history, run toasts, and restyled task cards on the board. */
+export const FEATURE_FACTORY_STAGE_RUNS = "factory_stage_runs";
+
 /** Organization experimental feature: request reviewers after Merge confidence completes. */
 export const FEATURE_FACTORY_REVIEW_REQUEST = "factory_review_request";

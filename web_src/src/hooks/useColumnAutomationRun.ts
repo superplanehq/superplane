@@ -1,16 +1,17 @@
 import { useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { useRunFactoryCustomAutomation } from "./useFactoryCustomAutomationData";
+import { useStageRunDesign } from "./useStageRunDesign";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
+import { factoryCustomAutomationRunPath } from "@/pages/factories/lib/customAutomationPaths";
 import type { ColumnAutomation } from "@/pages/factories/lib/columnAutomations";
+import { customAutomationColumn } from "@/pages/factories/lib/customAutomation";
 import { trackStageRunStart } from "@/pages/factories/lib/stageRunTracking";
 
-export function useColumnAutomationRun(
-  organizationId: string,
-  factoryId: string,
-  _factoryKey: string,
-  lineId?: string,
-) {
+export function useColumnAutomationRun(organizationId: string, factoryId: string, factoryKey: string, lineId?: string) {
+  const navigate = useNavigate();
+  const stageRuns = useStageRunDesign(organizationId);
   const runAutomation = useRunFactoryCustomAutomation(organizationId, factoryId);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const running = useRef(new Set<string>());
@@ -21,11 +22,21 @@ export function useColumnAutomationRun(
     setPendingIds(new Set(running.current));
     try {
       const started = await runAutomation.mutateAsync({ automationId: id, workOrderId: "" });
-      if (started.runId)
-        trackStageRunStart(organizationId, factoryId, {
-          runId: started.runId,
-          stageKey: automation.displayColumnKey || automation.columnKey || "backlog",
-        });
+      if (!started.runId) return;
+      const stageKey = automation.displayColumnKey || automation.columnKey || "backlog";
+      if (stageRuns) {
+        trackStageRunStart(organizationId, factoryId, { runId: started.runId, stageKey });
+        return;
+      }
+      navigate(
+        factoryCustomAutomationRunPath(
+          organizationId,
+          factoryKey,
+          id,
+          started.runId,
+          customAutomationColumn(automation.columnKey ?? "backlog"),
+        ),
+      );
     } catch (error) {
       showErrorToast(getApiErrorMessage(error, "SuperPlane could not start the automation."));
     } finally {

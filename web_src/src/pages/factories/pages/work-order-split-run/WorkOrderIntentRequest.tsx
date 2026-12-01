@@ -45,6 +45,7 @@ import { WorkOrderIntentSurvey } from "./WorkOrderIntentSurvey";
 import { ChatMessageTimestamp } from "./ChatMessageTimestamp";
 import { WorkOrderIntentTranscript } from "./WorkOrderIntentTranscript";
 import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 
 export type { IntentAnalysisChat };
 
@@ -437,6 +438,7 @@ function RequestMessage({
   source?: SplitRunSource;
   asChat?: boolean;
 }) {
+  const stageRunDesign = useStageRunDesign();
   const body = description.trim() ? (
     <WorkOrderDescription
       description={description}
@@ -473,7 +475,7 @@ function RequestMessage({
           </div>
         ) : null}
         {body}
-        {source?.run ? (
+        {source?.run && stageRunDesign ? (
           <div className="mt-3 border-t pt-2.5">
             <WorkOrderSourceRun source={source} />
           </div>

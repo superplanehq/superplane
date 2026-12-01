@@ -10,9 +10,12 @@ import type { CustomAutomationMode } from "@/pages/factories/lib/customAutomatio
 const mutateAsync = vi.fn();
 const showErrorToast = vi.fn();
 const settings = vi.fn();
+const stageRunDesign = { current: true };
 vi.mock("./useFactoryCustomAutomationData", () => ({ useRunFactoryCustomAutomation: () => ({ mutateAsync }) }));
+vi.mock("./useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
 vi.mock("@/lib/toast", () => ({ showErrorToast }));
 beforeEach(() => {
+  stageRunDesign.current = true;
   mutateAsync.mockReset();
   showErrorToast.mockReset();
   settings.mockReset();
@@ -72,6 +75,20 @@ describe("column manual run", () => {
     const params = new URLSearchParams(screen.getByTestId("location").textContent!);
     expect(params.toString()).toBe("");
     expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("run-1");
+  });
+
+  it("opens the run page when stage runs are off", async () => {
+    stageRunDesign.current = false;
+    mutateAsync.mockResolvedValueOnce({ runId: "run-1" });
+    render(
+      <MemoryRouter>
+        <Board />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
+    await waitFor(() =>
+      expect(new URLSearchParams(screen.getByTestId("location").textContent!).get("automationRun")).toBe("run-1"),
+    );
   });
 
   it("reports failure and permits retry", async () => {

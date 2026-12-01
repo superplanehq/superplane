@@ -34,6 +34,7 @@ interface CardOwnerMarkProps {
   canAssign: boolean;
   isAssigneesSaving: boolean;
   onAssigneesSave: (orderId: string, assigneeIds: string[]) => Promise<void>;
+  stageRunDesign?: boolean;
 }
 
 /**
@@ -46,6 +47,7 @@ export function CardOwnerMark({
   canAssign,
   isAssigneesSaving,
   onAssigneesSave,
+  stageRunDesign = false,
 }: CardOwnerMarkProps) {
   const { resolveUser } = useOrgUserLookup(organizationId);
   const owner = entry.order.assignees?.[0] as
@@ -77,7 +79,7 @@ export function CardOwnerMark({
   const shown = {
     ...display,
     avatarUrl: display.avatarUrl || owner.avatarUrl,
-    initials: display.initials?.slice(0, 1),
+    initials: stageRunDesign ? display.initials?.slice(0, 1) : display.initials,
   };
 
   const mark = (
@@ -91,8 +93,9 @@ export function CardOwnerMark({
         size="xs"
         showName={false}
         className={cn(
-          "rounded-full leading-none [&_[data-slot=avatar]]:text-[#eff4f0] [&_[data-slot=avatar]]:outline-none",
-          ownerAvatarTone(owner.id),
+          "rounded-full leading-none",
+          stageRunDesign && "[&_[data-slot=avatar]]:text-[#eff4f0] [&_[data-slot=avatar]]:outline-none",
+          stageRunDesign && ownerAvatarTone(owner.id),
         )}
       />
     </span>

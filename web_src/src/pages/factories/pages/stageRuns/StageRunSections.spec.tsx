@@ -3,7 +3,11 @@ import { describe, expect, it, mock } from "bun:test";
 import { columnAutomationRowsSubheader } from "../columnAutomationRowsSubheader";
 import { StageRunSections } from "./StageRunSections";
 import { StageRunResults } from "./StageRunSummary";
+import { StageRunsProvider } from "./StageRunsProvider";
 import { StageRunsContext, type StageRunsContextValue } from "./stageRunsContext";
+
+const stageRunDesign = { current: false };
+mock.module("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
 
 function context(): StageRunsContextValue {
   return {
@@ -119,5 +123,24 @@ describe("stage execution navigation", () => {
     const toggle = screen.getByRole("button", { name: "Collapse automations for Backlog" });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(toggle).toBeDisabled();
+  });
+
+  it("keeps the previous board when the stage runs flag is off", () => {
+    stageRunDesign.current = false;
+    render(
+      <StageRunsProvider
+        organizationId="org"
+        factoryId="factory"
+        factoryKey="workspace"
+        stages={[]}
+        onOpenWorkOrder={mock()}
+      >
+        <StageRunSections title="Backlog" stageKey="backlog" count={1}>
+          <p>Automation rows</p>
+        </StageRunSections>
+      </StageRunsProvider>,
+    );
+    expect(screen.getByText("Automation rows")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Backlog run history" })).not.toBeInTheDocument();
   });
 });

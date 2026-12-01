@@ -2150,7 +2150,6 @@ function PhaseBoard({
           count={0}
           emptyDescription="New stage. It is created when you save."
           subheader={columnAutomationRowsSubheader({
-            stageKey: stage.key,
             title: stage.name,
             automations: rowsFor(stage.key),
             rowCount: automationRowCount(rowsFor(stage.key)),
