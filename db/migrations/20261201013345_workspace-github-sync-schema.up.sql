@@ -13,23 +13,16 @@ CREATE TABLE factory_configuration_sources (
     enabled boolean NOT NULL DEFAULT false,
     status text NOT NULL DEFAULT 'disabled',
     latest_attempt_id uuid,
-    last_attempt_at timestamptz,
-    attempted_commit text NOT NULL DEFAULT '',
-    successful_commit text NOT NULL DEFAULT '',
-    successful_at timestamptz,
-    diagnostics jsonb NOT NULL DEFAULT '[]',
-    queued boolean NOT NULL DEFAULT false,
     run_at timestamptz,
     trigger text NOT NULL DEFAULT 'configure',
     initiating_user_id uuid,
-    queue_version bigint NOT NULL DEFAULT 0,
-    claimed_at timestamptz,
     claim_expires_at timestamptz,
-    claim_id uuid,
-    claimed_queue_version bigint NOT NULL DEFAULT 0,
     retry_count integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    configured_by_user_id uuid,
+    last_successful_attempt_id uuid,
+    diagnostic_attempt_id uuid,
     CONSTRAINT factory_configuration_sources_status CHECK (status IN ('disabled', 'pending', 'syncing', 'successful', 'failed')),
     CONSTRAINT factory_configuration_sources_trigger CHECK (trigger IN ('configure', 'push', 'manual', 'retry'))
 );
@@ -55,7 +48,3 @@ CREATE TABLE factory_configuration_sync_attempts (
 );
 
 CREATE INDEX factory_configuration_sync_attempts_workspace ON factory_configuration_sync_attempts (factory_id, started_at DESC);
-ALTER TABLE factory_configuration_sources
-    ADD COLUMN successful_source_snapshot jsonb NOT NULL DEFAULT '{}';
-ALTER TABLE factory_configuration_sources
-    ADD COLUMN configured_by_user_id uuid;

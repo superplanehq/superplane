@@ -30,7 +30,7 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		require.NoError(t, err)
 		source := &models.FactoryConfigurationSource{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, InstallationID: 101, RepositoryID: 201, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
 		require.NoError(t, source.SaveConfiguration(db, time.Now()))
-		require.NoError(t, db.Model(source).Updates(map[string]any{"queued": false, "status": "successful"}).Error)
+		require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": "successful"}).Error)
 		sources = append(sources, source)
 	}
 
@@ -61,7 +61,7 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
 		require.NoError(t, err)
-		require.False(t, current.Queued)
+		require.Nil(t, current.RunAt)
 	}
 
 	// A database failure must produce a retryable HTTP failure, never an acknowledgement.
@@ -79,7 +79,7 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
 		require.NoError(t, err)
-		require.True(t, current.Queued)
+		require.NotNil(t, current.RunAt)
 		require.Equal(t, models.FactoryConfigurationSyncTriggerPush, current.Trigger)
 	}
 	// A fresh worker session sees one durable job per workspace after duplicate deliveries.

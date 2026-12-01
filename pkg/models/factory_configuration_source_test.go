@@ -30,20 +30,20 @@ func TestFactoryConfigurationSyncRetainsQueuedPushAcrossCompletion(t *testing.T)
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
 	assert.Equal(t, FactoryConfigurationSyncStatusPending, stored.Status)
-	assert.True(t, stored.Queued)
-	assert.Equal(t, "first", stored.SuccessfulCommit)
+	assert.NotNil(t, stored.RunAt)
+	assert.Equal(t, "first", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
 
 	next, err := ClaimFactoryConfigurationSync(db, now.Add(3*time.Second), time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, next)
 	assert.Equal(t, FactoryConfigurationSyncTriggerPush, next.Attempt.Trigger)
-	assert.NotEqual(t, claim.ClaimID, next.ClaimID)
+	assert.NotEqual(t, claim.Attempt.ID, next.Attempt.ID)
 	require.NoError(t, next.Complete(db, "latest", datatypes.JSON(`[]`), datatypes.JSON(`[]`), now.Add(4*time.Second)))
 	stored, err = FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
 	assert.Equal(t, FactoryConfigurationSyncStatusSuccessful, stored.Status)
-	assert.False(t, stored.Queued)
-	assert.Equal(t, "latest", stored.SuccessfulCommit)
+	assert.Nil(t, stored.RunAt)
+	assert.Equal(t, "latest", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
 }
 
 func TestFactoryConfigurationSyncReclaimsExpiredLeaseAndFencesOldWorker(t *testing.T) {
@@ -57,7 +57,7 @@ func TestFactoryConfigurationSyncReclaimsExpiredLeaseAndFencesOldWorker(t *testi
 	second, err := ClaimFactoryConfigurationSync(db, now.Add(2*time.Minute), time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, second)
-	assert.NotEqual(t, first.ClaimID, second.ClaimID)
+	assert.NotEqual(t, first.Attempt.ID, second.Attempt.ID)
 	assert.ErrorIs(t, first.Complete(db, "old", datatypes.JSON(`[]`), datatypes.JSON(`[]`), now.Add(2*time.Minute)), ErrFactoryConfigurationClaimExpired)
 	require.NoError(t, second.Complete(db, "current", datatypes.JSON(`[]`), datatypes.JSON(`[]`), now.Add(2*time.Minute+time.Second)))
 
@@ -68,7 +68,7 @@ func TestFactoryConfigurationSyncReclaimsExpiredLeaseAndFencesOldWorker(t *testi
 	assert.JSONEq(t, `[]`, string(previous.Changes))
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
-	assert.Equal(t, "current", stored.SuccessfulCommit)
+	assert.Equal(t, "current", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
 }
 
 func TestFactoryConfigurationSyncCoalescingKeepsQueuePosition(t *testing.T) {
@@ -140,8 +140,7 @@ func TestFactoryConfigurationPushBatchesMatchingWorkspaces(t *testing.T) {
 			assert.Equal(t, previous, *stored)
 			continue
 		}
-		assert.Equal(t, previous.QueueVersion+1, stored.QueueVersion)
-		assert.True(t, stored.Queued)
+		assert.NotNil(t, stored.RunAt)
 		assert.Equal(t, previous.RunAt, stored.RunAt, "pushes preserve the oldest pending work")
 		assert.Equal(t, FactoryConfigurationSyncTriggerPush, stored.Trigger)
 		assert.Nil(t, stored.InitiatingUserID)
@@ -192,10 +191,11 @@ func TestFactoryConfigurationPushRechecksSourceAfterWorkspaceLock(t *testing.T) 
 			require.NoError(t, err)
 			assert.NotEqual(t, FactoryConfigurationSyncTriggerPush, stored.Trigger)
 			if disable {
-				assert.False(t, stored.Queued)
+				assert.Nil(t, stored.RunAt)
 			} else {
 				assert.Equal(t, "other", stored.Branch)
-				assert.Equal(t, source.QueueVersion+1, stored.QueueVersion)
+				require.NotNil(t, stored.RunAt)
+				assert.Equal(t, now, *stored.RunAt)
 			}
 		})
 	}
@@ -313,8 +313,8 @@ func TestFactoryConfigurationSourceRetainsSuccessfulSourceOnChange(t *testing.T)
 	require.NoError(t, source.SaveConfiguration(db, now.Add(2*time.Second)))
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
-	assert.Equal(t, "previous-source-commit", stored.SuccessfulCommit)
-	assert.JSONEq(t, string(claim.Attempt.SourceSnapshot), string(stored.SuccessfulSourceSnapshot))
+	assert.Equal(t, "previous-source-commit", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
+	assert.JSONEq(t, string(claim.Attempt.SourceSnapshot), string(configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).SourceSnapshot))
 	assert.Equal(t, "acme/another-config", stored.Repository)
 }
 
@@ -389,8 +389,8 @@ func TestFactoryConfigurationSyncFailureAcceptsPushAheadOfRetry(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, stored.Enabled)
 			assert.Equal(t, FactoryConfigurationSyncStatusFailed, stored.Status)
-			assert.Equal(t, transient, stored.Queued)
-			assert.JSONEq(t, string(diagnostic), string(stored.Diagnostics))
+			assert.Equal(t, transient, stored.RunAt != nil)
+			assert.JSONEq(t, string(diagnostic), string(configurationSourceAttempt(t, stored, stored.DiagnosticAttemptID).Diagnostics))
 			next, err := ClaimFactoryConfigurationSync(db, now.Add(2*time.Second), time.Minute)
 			require.NoError(t, err)
 			assert.Nil(t, next)
@@ -401,11 +401,11 @@ func TestFactoryConfigurationSyncFailureAcceptsPushAheadOfRetry(t *testing.T) {
 			assert.Equal(t, FactoryConfigurationSyncTriggerPush, next.Attempt.Trigger)
 			stored, err = FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 			require.NoError(t, err)
-			assert.JSONEq(t, string(diagnostic), string(stored.Diagnostics))
+			assert.JSONEq(t, string(diagnostic), string(configurationSourceAttempt(t, stored, stored.DiagnosticAttemptID).Diagnostics))
 			require.NoError(t, next.Complete(db, "fixed", nil, nil, now.Add(5*time.Second)))
 			stored, err = FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 			require.NoError(t, err)
-			assert.JSONEq(t, `[]`, string(stored.Diagnostics))
+			assert.Nil(t, stored.DiagnosticAttemptID)
 		})
 	}
 }
@@ -445,30 +445,42 @@ func TestFactoryConfigurationSyncRetryKeepsLastSuccessAndDiagnostic(t *testing.T
 	diagnostic := datatypes.JSON(`[{"path":".superplane/main.yml","message":"Cannot read configuration."}]`)
 	require.NoError(t, claim.Fail(db, "bad", diagnostic, nil, now.Add(4*time.Second)))
 
-	for _, action := range []string{"manual retry", "change source"} {
+	for i, action := range []string{"manual retry", "change source"} {
+		actionAt := now.Add(time.Duration(5+2*i) * time.Second)
 		if action == "manual retry" {
-			require.NoError(t, source.Enqueue(db, FactoryConfigurationSyncTriggerManual, nil, now.Add(5*time.Second)))
+			require.NoError(t, source.Enqueue(db, FactoryConfigurationSyncTriggerManual, nil, actionAt))
 		} else {
 			source.ManifestPath = ".superplane/fixed.yml"
-			require.NoError(t, source.SaveConfiguration(db, now.Add(5*time.Second)))
+			require.NoError(t, source.SaveConfiguration(db, actionAt))
 		}
 		stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 		require.NoError(t, err)
-		assert.Equal(t, "good", stored.SuccessfulCommit)
-		assert.JSONEq(t, string(diagnostic), string(stored.Diagnostics))
-		claim, err = ClaimFactoryConfigurationSync(db, now.Add(6*time.Second), time.Minute)
+		assert.Equal(t, "good", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
+		assert.JSONEq(t, string(diagnostic), string(configurationSourceAttempt(t, stored, stored.DiagnosticAttemptID).Diagnostics))
+		claim, err = ClaimFactoryConfigurationSync(db, actionAt.Add(time.Second), time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
 		stored, err = FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 		require.NoError(t, err)
-		assert.Equal(t, "good", stored.SuccessfulCommit)
-		assert.JSONEq(t, string(diagnostic), string(stored.Diagnostics))
+		assert.Equal(t, "good", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
+		assert.JSONEq(t, string(diagnostic), string(configurationSourceAttempt(t, stored, stored.DiagnosticAttemptID).Diagnostics))
 	}
-	require.NoError(t, claim.Complete(db, "repaired", nil, nil, now.Add(7*time.Second)))
+	// A later failure without diagnostics must clear the previous error context.
+	require.NoError(t, claim.Fail(db, "no-details", datatypes.JSON(`[ ]`), nil, now.Add(9*time.Second)))
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
-	assert.Equal(t, "repaired", stored.SuccessfulCommit)
-	assert.JSONEq(t, `[]`, string(stored.Diagnostics))
+	assert.Equal(t, FactoryConfigurationSyncStatusFailed, stored.Status)
+	assert.Equal(t, "good", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
+	assert.Nil(t, stored.DiagnosticAttemptID)
+	require.NoError(t, source.Enqueue(db, FactoryConfigurationSyncTriggerManual, nil, now.Add(10*time.Second)))
+	claim, err = ClaimFactoryConfigurationSync(db, now.Add(11*time.Second), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.NoError(t, claim.Complete(db, "repaired", nil, nil, now.Add(12*time.Second)))
+	stored, err = FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+	require.NoError(t, err)
+	assert.Equal(t, "repaired", configurationSourceAttempt(t, stored, stored.LastSuccessfulAttemptID).Commit)
+	assert.Nil(t, stored.DiagnosticAttemptID)
 }
 
 func TestFactoryConfigurationSyncSuccessRollsBackWithApplyTransaction(t *testing.T) {
@@ -489,7 +501,7 @@ func TestFactoryConfigurationSyncSuccessRollsBackWithApplyTransaction(t *testing
 	require.ErrorIs(t, err, rollback)
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
-	assert.Empty(t, stored.SuccessfulCommit)
+	assert.Nil(t, stored.LastSuccessfulAttemptID)
 	assert.Equal(t, FactoryConfigurationSyncStatusSyncing, stored.Status)
 	attempt, err := stored.LatestAttempt(db)
 	require.NoError(t, err)
@@ -601,6 +613,15 @@ func TestFactoryConfigurationServiceActorCannotReceiveCredentials(t *testing.T) 
 	require.NoError(t, source.Disable(db, time.Now()))
 	require.NoError(t, source.SaveConfiguration(db, time.Now()))
 	assert.Equal(t, before, source.ServiceActorID)
+}
+
+func configurationSourceAttempt(t *testing.T, source *FactoryConfigurationSource, attemptID *uuid.UUID) *FactoryConfigurationSyncAttempt {
+	t.Helper()
+	require.NotNil(t, attemptID)
+	attempts, err := ListFactoryConfigurationSyncAttempts(database.DB(t.Context()), source.OrganizationID, []uuid.UUID{*attemptID})
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	return &attempts[0]
 }
 
 func configurationSourceFixture(t *testing.T) *FactoryConfigurationSource {
