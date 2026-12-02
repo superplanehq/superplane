@@ -658,7 +658,13 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
 
   return useMutation({
     mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
-    mutationFn: async (input: { orderId: string; title?: string; description?: string; refinementModel?: string }) => {
+    mutationFn: async (input: {
+      orderId: string;
+      title?: string;
+      description?: string;
+      refinementModel?: string;
+      codexFastMode?: boolean;
+    }) => {
       const response = await factoriesUpdateWorkOrder(
         withOrganizationHeader({
           organizationId,
@@ -667,6 +673,7 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
             title: input.title,
             description: input.description,
             refinementModel: input.refinementModel,
+            codexFastMode: input.codexFastMode,
           },
         }),
       );

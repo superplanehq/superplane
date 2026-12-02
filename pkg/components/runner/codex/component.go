@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ const (
 	FinishedEventType = "runnerCodex.finished"
 	envOpenAIAPIKey   = "OPENAI_API_KEY"
 	envOpenAIBaseURL  = "OPENAI_BASE_URL"
+	envCodexFastMode  = "SUPERPLANE_CODEX_FAST_MODE"
 )
 
 func init() {
@@ -149,6 +151,9 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
+	environment = append(environment, runner.TaskEnvironmentVariable{
+		Name: envCodexFastMode, Value: strconv.FormatBool(spec.FastMode && spec.Credentials.Source == runner.CredentialsSourceSubscription),
+	})
 
 	dispatched, err := runner.MintDispatchForRun(ctx, spec.ExecutionTimeoutSeconds, spec.Steps)
 	if err != nil {
