@@ -56,6 +56,11 @@ func SubscriptionOwnerEligible(tx *gorm.DB, organizationID, factoryID, userID uu
 		}
 		return false, err
 	}
+	return HasReadyCodexConnection(tx, organizationID, userID)
+}
+
+// HasReadyCodexConnection checks credentials without locking the member.
+func HasReadyCodexConnection(tx *gorm.DB, organizationID, userID uuid.UUID) (bool, error) {
 	c, err := FindCodexConnection(tx, organizationID, userID)
 	if errors.Is(err, ErrCodexConnectionNotFound) {
 		return false, nil

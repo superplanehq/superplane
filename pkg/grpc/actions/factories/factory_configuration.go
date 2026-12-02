@@ -68,6 +68,7 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		if err != nil {
 			return err
 		}
+		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
 		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
 		if diagnostic == nil {
