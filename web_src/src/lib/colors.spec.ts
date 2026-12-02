@@ -10,6 +10,22 @@ describe("colors", () => {
     expect(getColorClass("black")).toBe("text-gray-900 dark:text-gray-300");
   });
 
+  it("maps zinc to gray text classes", () => {
+    expect(getColorClass("zinc")).toBe("text-gray-500 dark:text-gray-400");
+  });
+
+  it("preserves white text in both themes", () => {
+    expect(getColorClass("white")).toBe("text-white dark:text-white");
+  });
+
+  it("falls back to gray text classes when the color is omitted", () => {
+    expect(getColorClass()).toBe("text-gray-500 dark:text-gray-400");
+  });
+
+  it.each(["constructor", "toString", "__proto__"])("falls back to gray text classes for prototype key %s", (color) => {
+    expect(getColorClass(color)).toBe("text-gray-500 dark:text-gray-400");
+  });
+
   it("falls back to gray text classes for unknown colors", () => {
     expect(getColorClass("unknown")).toBe("text-gray-500 dark:text-gray-400");
   });
