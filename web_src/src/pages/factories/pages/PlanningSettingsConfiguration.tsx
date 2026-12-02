@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { ColumnAutomationFooterAction } from "./columnAutomationFooterSlot";
 import { AgentAdditionalInstructions } from "./AgentAdditionalInstructions";
 import { PlanningReviewForm } from "./PlanningReviewForm";
@@ -33,6 +34,7 @@ export function PlanningSettingsConfiguration({
   return (
     <section aria-label="Planning configuration" inert={saving || undefined} className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+        <FactoryConfigurationReadOnlyNotice />
         {!draft.enabled ? (
           <div
             role="status"

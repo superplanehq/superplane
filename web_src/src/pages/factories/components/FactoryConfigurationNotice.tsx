@@ -5,6 +5,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+
+export function FactoryConfigurationReadOnlyNotice() {
+  const readOnly = useFactoryConfigurationReadOnly();
+  if (!readOnly) return null;
+  return (
+    <p role="note" className="text-[12px] text-muted-foreground">
+      YAML manages these settings. Edit the YAML file in GitHub to change them.
+    </p>
+  );
+}
 
 export function FactoryConfigurationNotice({
   factory,
