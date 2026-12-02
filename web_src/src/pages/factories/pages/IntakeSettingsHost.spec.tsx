@@ -21,6 +21,22 @@ import "./intakeSettingsHostSentryCases";
 import { selectLinearProject } from "./linearScopeFields.testHelpers";
 
 describe("IntakeSettingsHost", () => {
+  it("keeps YAML-managed intake values and run history visible without edit actions", async () => {
+    updateIntake.mockClear();
+    deleteIntake.mockClear();
+    const user = userEvent.setup();
+    renderHost({ yamlManaged: true });
+    const reopened = screen.getByRole("checkbox", { name: "Include reopened issues" });
+    expect(reopened).toBeChecked();
+    expect(reopened).toBeDisabled();
+    expect(screen.getByTestId("intake-source-settings-automatic-intake")).toBeDisabled();
+    expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    expect(screen.getByRole("button", { name: "Open run run-intake-1" })).toBeInTheDocument();
+    expect(updateIntake).not.toHaveBeenCalled();
+    expect(deleteIntake).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetHostMocks();
   });

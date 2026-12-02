@@ -6,6 +6,8 @@ import type {
 } from "@/api-client";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useComponents } from "@/hooks/useComponentData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { useTriggers, useWidgets } from "@/hooks/useCanvasData";
 import { useAvailableIntegrations, useConnectedIntegrations, useCreateIntegration } from "@/hooks/useIntegrations";
 import { isAgentHarnessComponent } from "@/lib/agentRunnerSteps";
@@ -96,6 +98,7 @@ export function NodeConfigPanel({
   onClose?: () => void;
   onSave: (update: NodeConfigurationUpdate) => Promise<void> | void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const catalog = useNodeCatalog(node, organizationId);
   const settings = nodeSettingsProps(node, catalog.definition);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -128,6 +131,7 @@ export function NodeConfigPanel({
           ) : null}
         </header>
         <div className="flex min-h-0 flex-1 flex-col">
+          <FactoryConfigurationReadOnlyNotice />
           {body ??
             (catalog.loading ? (
               <p className="workspace-body-text px-10 py-6 text-muted-foreground">{NODE_CONFIG_COPY.loading}</p>
@@ -149,6 +153,7 @@ export function NodeConfigPanel({
                 leadingContent={settings.leadingContent}
                 trailingContent={settings.trailingContent}
                 mode="edit"
+                readOnly={configurationReadOnly}
                 nodeId={node.id}
                 nodeName={catalog.nodeName}
                 nodeLabel={catalog.definition?.label}
