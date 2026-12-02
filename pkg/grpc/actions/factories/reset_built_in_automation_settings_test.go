@@ -25,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestResetBuiltInAutomationPreservesTaskAnalysisRemoval(t *testing.T) {
