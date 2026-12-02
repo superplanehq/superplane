@@ -213,7 +213,7 @@ LABEL org.opencontainers.image.title="superplane" \
 
 # Use native client tools; Ubuntu executables depend on glibc.
 RUN apk add --no-cache bash ca-certificates curl postgresql17-client=17.12-r0 \
-  'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
+  'busybox>=1.37.0-r32' 'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
 
 # We don't need Docker health checks, since these containers
 # are intended to run in Kubernetes pods, which have probes.
