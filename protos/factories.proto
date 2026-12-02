@@ -3998,6 +3998,9 @@ message FactoryStageRun {
   string outcome_summary = 10;
   string status = 11;
   string template_id = 12;
+  // Set only for task run lists: the GitHub issue comment that the run posted.
+  string github_comment_url = 13;
+  google.protobuf.Timestamp github_comment_at = 14;
 }
 message ListFactoryStageRunSummariesRequest {
   string factory_id = 1;
@@ -4020,6 +4023,7 @@ message ListFactoryStageRunsRequest {
   string search = 6;
   uint32 limit = 7;
   string cursor = 8;
+  string work_order_id = 9;
 }
 message ListFactoryStageRunsResponse {
   repeated FactoryStageRun runs = 1;
