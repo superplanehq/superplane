@@ -155,7 +155,7 @@
   },
   "overrides": {
     "@joshwooding/vite-plugin-react-docgen-typescript": {
-      "glob": "14.0.2"
+      "glob": "14.0.6"
     },
     "js-yaml": "$js-yaml",
     "@humanfs/node": "0.16.8",
