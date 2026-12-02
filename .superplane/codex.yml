@@ -29,6 +29,15 @@ stages:
             labels:
               - sp-codex
             superplane_label_added: true
+      - id: cloudflare-security-audit
+        name: CloudFlare security audit
+        uses: automations/cloudflare-security-audit.yaml
+      - id: e2e-pruner
+        name: E2E Pruner
+        uses: automations/e2e-pruner.yaml
+      - id: eslint-autofix
+        name: ESLint AutoFix
+        uses: automations/eslint-autofix.yaml
   - id: implement
     name: Implement
     run: implement
