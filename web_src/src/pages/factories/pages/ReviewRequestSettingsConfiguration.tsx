@@ -18,7 +18,6 @@ type ConfigurationProps = ReviewRequestSettingsPopupProps & {
 };
 
 export function ReviewRequestSettingsConfiguration(props: ConfigurationProps) {
-  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { editor } = props;
   return (
     <section
@@ -27,23 +26,22 @@ export function ReviewRequestSettingsConfiguration(props: ConfigurationProps) {
       className="min-h-0 flex-1 overflow-y-auto"
     >
       <FactoryConfigurationReadOnlyNotice />
-      <fieldset
-        disabled={configurationReadOnly}
-        className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
-      >
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
         {!editor.enabled ? (
           <p role="status" className="text-sm text-muted-foreground">
             Review request is paused. New reports do not start reviewer selection.
           </p>
         ) : null}
         <ReviewRequestConfigurationFields {...props} />
-      </fieldset>
+      </div>
     </section>
   );
 }
 
 function ReviewRequestConfigurationFields(props: ConfigurationProps) {
   const { editor } = props;
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const disabled = configurationReadOnly || editor.saving;
   if (editor.unavailable || !editor.draft) {
     return (
       <div className="flex items-center gap-3">
@@ -61,6 +59,7 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
   return (
     <>
       <ReviewRequestFallbackField
+        disabled={disabled}
         value={editor.fallbackReviewer}
         reviewers={props.reviewers}
         loading={props.reviewersLoading ?? false}
@@ -80,12 +79,12 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
         showResources={false}
         showConcurrency={false}
         showSteps={false}
-        disabled={editor.saving}
+        disabled={disabled}
       />
       <ReviewFindingsField
         findings={editor.findings}
         missingDestination={editor.findingsMissingDestination}
-        disabled={editor.saving}
+        disabled={disabled}
         onChange={editor.updateFindings}
       />
       <ImplementSettingRow
@@ -97,14 +96,14 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
           id="review-request-publish-check"
           aria-describedby="review-request-publish-check-help"
           checked={editor.publishPRCheck}
-          disabled={editor.saving}
+          disabled={disabled}
           onCheckedChange={editor.updatePublishPRCheck}
         />
       </ImplementSettingRow>
       <AgentAdditionalInstructions
         draft={editor.draft}
         onChange={editor.setEdited}
-        disabled={editor.saving}
+        disabled={disabled}
         description="Guide reviewer selection, ownership preferences, and rationale. SuperPlane keeps the review requirements, eligibility checks, and fallback rules."
         placeholder="For example: Prefer the security owner for authentication changes. Explain the ownership evidence for each reviewer."
       />
@@ -174,6 +173,7 @@ function ReviewFindingsField({
 }
 
 function ReviewRequestFallbackField({
+  disabled,
   value,
   reviewers,
   loading,
@@ -181,6 +181,7 @@ function ReviewRequestFallbackField({
   onChange,
   onRetry,
 }: {
+  disabled: boolean;
   value: string;
   reviewers: string[];
   loading: boolean;
@@ -199,7 +200,11 @@ function ReviewRequestFallbackField({
         htmlFor="review-request-fallback"
         description="Request this reviewer only when selection finds no suitable candidate."
       >
-        <Select value={value || "__none__"} onValueChange={(next) => onChange(next === "__none__" ? "" : next)}>
+        <Select
+          disabled={disabled}
+          value={value || "__none__"}
+          onValueChange={(next) => onChange(next === "__none__" ? "" : next)}
+        >
           <SelectTrigger id="review-request-fallback" aria-label="Fallback reviewer" className="h-8 w-full shadow-none">
             <SelectValue />
           </SelectTrigger>

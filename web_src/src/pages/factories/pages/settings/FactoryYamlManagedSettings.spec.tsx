@@ -69,6 +69,9 @@ describe("YAML-managed factory settings", () => {
     renderPage("agent", true);
     expect(await screen.findByTestId("agent-cross-repo-add")).toBeDisabled();
     const repositories = within(screen.getByTestId("agent-cross-repo"));
+    expect(repositories.getByRole("note")).toHaveTextContent(
+      "Disable GitHub sync, change repository settings here, then export the updated configuration to GitHub before enabling sync again.",
+    );
     await user.click(await repositories.findByRole("button", { name: /acme\/app/i }));
     expect(repositories.getByRole("button", { name: "Change repository" })).toBeDisabled();
     expect(screen.getByTestId("agent-resources-add-connection")).toBeEnabled();
