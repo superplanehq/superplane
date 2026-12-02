@@ -4,7 +4,7 @@ import { showErrorToast } from "@/lib/toast";
 import { DropdownMenuCheckboxItem, DropdownMenuSeparator } from "@/ui/dropdownMenu";
 import { useFactoryTaskIdentity } from "./factoryTaskContext";
 
-export function TaskCodexFastModeMenuItem(props: { organizationId: string; factoryId: string; orderId?: string }) {
+export function TaskFastModeMenuItem(props: { organizationId: string; factoryId: string; orderId?: string }) {
   const identity = useFactoryTaskIdentity();
   const orderId = props.orderId ?? identity.orderId;
   if (!orderId) return null;
@@ -26,11 +26,11 @@ function SavedFastMode({
     <>
       <DropdownMenuSeparator />
       <DropdownMenuCheckboxItem
-        checked={order.data?.codexFastMode === true}
+        checked={order.data?.fastMode === true}
         disabled={!order.data || update.isPending}
-        onCheckedChange={(codexFastMode) =>
+        onCheckedChange={(fastMode) =>
           update.mutate(
-            { orderId, codexFastMode },
+            { orderId, fastMode },
             { onError: (error) => showErrorToast(getApiErrorMessage(error, "Could not update fast mode.")) },
           )
         }

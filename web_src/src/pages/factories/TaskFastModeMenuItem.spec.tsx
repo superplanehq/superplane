@@ -9,7 +9,7 @@ const update = vi.fn();
 let savedFastMode = false;
 let supportsFastMode = true;
 vi.mock("@/hooks/useFactoryData", () => ({
-  useWorkOrder: () => ({ data: { codexFastMode: savedFastMode } }),
+  useWorkOrder: () => ({ data: { fastMode: savedFastMode } }),
   useUpdateWorkOrder: () => ({ mutate: update, isPending: false }),
 }));
 vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
@@ -51,14 +51,14 @@ describe("Task fast mode", () => {
     const checkbox = screen.getByRole("menuitemcheckbox", { name: /Fast mode/ });
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
-    expect(update).toHaveBeenCalledWith({ orderId: "task", codexFastMode: true }, expect.anything());
+    expect(update).toHaveBeenCalledWith({ orderId: "task", fastMode: true }, expect.anything());
 
     savedFastMode = true;
     rerender(view());
     await user.click(screen.getByTestId("split-run-draft-model"));
     expect(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ })).toBeChecked();
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ }));
-    expect(update).toHaveBeenLastCalledWith({ orderId: "task", codexFastMode: false }, expect.anything());
+    expect(update).toHaveBeenLastCalledWith({ orderId: "task", fastMode: false }, expect.anything());
 
     supportsFastMode = false;
     rerender(view());

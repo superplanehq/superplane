@@ -2392,7 +2392,7 @@ message WorkOrder {
   // Runs with no task, such as webhook runs, that attached to this task
   // while it waited in a stage.
   repeated WorkOrderExecution attached_runs = 32;
-  bool codex_fast_mode = 33;
+  bool fast_mode = 33;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2682,7 +2682,7 @@ message UpdateWorkOrderRequest {
   optional string title = 3;
   optional string description = 4;
   optional string refinement_model = 5;
-  optional bool codex_fast_mode = 6;
+  optional bool fast_mode = 6;
 }
 
 message UpdateWorkOrderResponse {

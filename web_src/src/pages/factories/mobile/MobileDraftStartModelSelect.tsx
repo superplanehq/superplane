@@ -22,7 +22,7 @@ import {
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
-import { TaskCodexFastModeMenuItem } from "../TaskCodexFastModeMenuItem";
+import { TaskFastModeMenuItem } from "../TaskFastModeMenuItem";
 
 const THINKING_OPTIONS = [
   { value: THINKING_LEVEL_LOW, label: "Low" },
@@ -122,7 +122,7 @@ export function MobileDraftStartModelSelect({
           </>
         ) : null}
         {supportsFastMode && organizationId && factoryId ? (
-          <TaskCodexFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
+          <TaskFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

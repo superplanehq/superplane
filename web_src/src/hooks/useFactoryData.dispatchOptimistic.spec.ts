@@ -7,17 +7,19 @@ import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
 import { buildLinePhaseBoard, collectLineBacklogOrders } from "@/pages/factories/lib/linePhaseRuns";
 import type { WorkOrdersPage } from "@/pages/factories/lib/workOrderListPagination";
 
-const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder } = vi.hoisted(() => ({
+const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder, factoriesUpdateWorkOrder } = vi.hoisted(() => ({
   factoriesDispatchWorkOrder: vi.fn(),
   factoriesResumeHandOffWorkOrder: vi.fn(),
+  factoriesUpdateWorkOrder: vi.fn(),
 }));
 
 vi.mock("@/api-client", () => ({
   factoriesDispatchWorkOrder,
   factoriesResumeHandOffWorkOrder,
+  factoriesUpdateWorkOrder,
 }));
 
-import { factoryQueryKeys, useDispatchWorkOrder } from "./useFactoryData";
+import { factoryQueryKeys, useDispatchWorkOrder, useUpdateWorkOrder } from "./useFactoryData";
 
 const ORGANIZATION_ID = "org-1";
 const FACTORY_ID = "factory-1";
@@ -74,6 +76,67 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     vi.clearAllMocks();
     factoriesDispatchWorkOrder.mockReset();
     factoriesResumeHandOffWorkOrder.mockReset();
+  });
+
+  it.each([true, false])("waits for Fast mode %s to save after the menu unmounts", async (fastMode) => {
+    let finishSave!: () => void;
+    factoriesUpdateWorkOrder.mockReturnValue(
+      new Promise((resolve) => {
+        finishSave = () => resolve({ data: { order: { ...draftOrder(), fastMode } } });
+      }),
+    );
+    factoriesDispatchWorkOrder.mockResolvedValue({ data: { order: draftOrder() } });
+    const queryClient = seedClient([draftOrder()]);
+    const wrapper = createWrapper(queryClient);
+    const menu = renderHook(() => useUpdateWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    const start = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    act(() => menu.result.current.mutate({ orderId: "wo-1", fastMode }));
+    await waitFor(() => expect(factoriesUpdateWorkOrder).toHaveBeenCalledTimes(1));
+    menu.unmount();
+    let dispatch!: Promise<FactoriesWorkOrder>;
+    act(() => {
+      dispatch = start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" });
+    });
+    // Flush dispatch's asynchronous onMutate before checking request ordering.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(factoriesDispatchWorkOrder).not.toHaveBeenCalled();
+    await act(async () => {
+      finishSave();
+      await dispatch;
+    });
+    expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start when the pending Fast mode save fails", async () => {
+    let failSave!: () => void;
+    factoriesUpdateWorkOrder.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failSave = () => reject(new Error("save failed"));
+      }),
+    );
+    factoriesDispatchWorkOrder.mockResolvedValue({ data: { order: draftOrder() } });
+    const queryClient = seedClient([draftOrder()]);
+    const wrapper = createWrapper(queryClient);
+    const menu = renderHook(() => useUpdateWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    const start = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    act(() => menu.result.current.mutate({ orderId: "wo-1", fastMode: false }));
+    await waitFor(() => expect(factoriesUpdateWorkOrder).toHaveBeenCalledTimes(1));
+    menu.unmount();
+    let dispatch!: Promise<FactoriesWorkOrder>;
+    act(() => {
+      dispatch = start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" });
+    });
+    const outcome = dispatch.catch((error: unknown) => error);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      failSave();
+      expect(await outcome).toEqual(new Error("save failed"));
+    });
+    expect(factoriesDispatchWorkOrder).not.toHaveBeenCalled();
   });
 
   it("moves the card to the first phase column before the dispatch request resolves", async () => {

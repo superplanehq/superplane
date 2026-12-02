@@ -23,7 +23,7 @@ import {
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
-import { TaskCodexFastModeMenuItem } from "../../TaskCodexFastModeMenuItem";
+import { TaskFastModeMenuItem } from "../../TaskFastModeMenuItem";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -133,7 +133,7 @@ export function DraftStartModelSelect({
           </>
         ) : null}
         {supportsFastMode && organizationId && factoryId ? (
-          <TaskCodexFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
+          <TaskFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

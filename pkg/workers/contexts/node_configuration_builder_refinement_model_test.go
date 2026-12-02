@@ -51,7 +51,7 @@ func TestBuildRefinementModel(t *testing.T) {
 			canvas.FactoryID = &f.ID
 			order, err := f.CreateWorkOrder(db, "Refine this", "", &r.User, []uuid.UUID{r.User}, nil)
 			require.NoError(t, err)
-			require.NoError(t, order.SetCodexFastMode(db, true))
+			require.NoError(t, order.SetFastMode(db, true))
 			for _, model := range []string{tc.override, "", tc.excluded} {
 				t.Run(model, func(t *testing.T) {
 					var override *string

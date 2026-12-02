@@ -109,7 +109,7 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, db.Model(dispatch).Update("model", tc.model).Error)
-			require.NoError(t, order.SetCodexFastMode(db, tc.fastMode))
+			require.NoError(t, order.SetFastMode(db, tc.fastMode))
 			resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).
 				WithNodeID("agent").WithRootEvent(&rootEvent.ID).
 				Build(map[string]any{"model": "gpt-5-codex", "credentials": map[string]any{"source": tc.source}})
@@ -128,7 +128,7 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 	}
 
 	t.Run("fast mode follows the native default", func(t *testing.T) {
-		require.NoError(t, order.SetCodexFastMode(db, true))
+		require.NoError(t, order.SetFastMode(db, true))
 		require.NoError(t, db.Model(dispatch).Update("model", "").Error)
 		resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).WithNodeID("agent").WithRootEvent(&rootEvent.ID).Build(map[string]any{
 			"model": "", "credentials": map[string]any{"source": "subscription"},

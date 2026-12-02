@@ -75,7 +75,7 @@ type FactoryWorkOrder struct {
 	Title           string
 	Description     string
 	RefinementModel *string
-	CodexFastMode   bool
+	FastMode        bool
 	PendingHandOff  *datatypes.JSONType[PendingHandOff] `gorm:"column:pending_handoff"`
 	State           string
 	Result          string
@@ -193,11 +193,11 @@ func (o *FactoryWorkOrder) SetRefinementModel(tx *gorm.DB, model string) error {
 	return nil
 }
 
-func (o *FactoryWorkOrder) SetCodexFastMode(tx *gorm.DB, enabled bool) error {
-	if err := tx.Model(o).Omit(clause.Associations).Update("codex_fast_mode", enabled).Error; err != nil {
+func (o *FactoryWorkOrder) SetFastMode(tx *gorm.DB, enabled bool) error {
+	if err := tx.Model(o).Omit(clause.Associations).Update("fast_mode", enabled).Error; err != nil {
 		return err
 	}
-	o.CodexFastMode = enabled
+	o.FastMode = enabled
 	return nil
 }
 

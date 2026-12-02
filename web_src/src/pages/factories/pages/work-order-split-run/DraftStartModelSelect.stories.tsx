@@ -103,16 +103,16 @@ export const RefineStrip: Story = { decorators, render: () => <Preview appearanc
 export const Icon: Story = { decorators, render: () => <Preview appearance="icon" /> };
 
 function subscriptionHandlers(supportsFastMode = true) {
-  let codexFastMode = false;
-  const order = () => ({ id: "task-preview", state: "STATE_DRAFT", codexFastMode });
+  let fastMode = false;
+  const order = () => ({ id: "task-preview", state: "STATE_DRAFT", fastMode });
   return [
     http.get("*/line-runner-models", () =>
       HttpResponse.json({ models: [{ id: "gpt-5.4", name: "GPT-5.4", supportsFastMode }] }),
     ),
     http.get("*/orders/task-preview", () => HttpResponse.json({ order: order() })),
     http.patch("*/orders/task-preview", async ({ request }) => {
-      const body = (await request.json()) as { codexFastMode?: boolean };
-      codexFastMode = body.codexFastMode === true;
+      const body = (await request.json()) as { fastMode?: boolean };
+      fastMode = body.fastMode === true;
       return HttpResponse.json({ order: order() });
     }),
   ];

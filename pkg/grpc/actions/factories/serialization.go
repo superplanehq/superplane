@@ -578,7 +578,7 @@ func serializeWorkOrder(
 		AutoStartLineId:      serializeOptionalID(order.AutoStartLineID),
 		McpClient:            serializeWorkOrderMCPClient(order),
 		RefinementModel:      refinementModelValue(order),
-		CodexFastMode:        order.CodexFastMode,
+		FastMode:             order.FastMode,
 		PendingHandoff:       serializePendingHandOff(order),
 	}, nil
 }

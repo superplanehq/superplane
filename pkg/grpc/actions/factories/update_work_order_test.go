@@ -89,16 +89,16 @@ func Test__UpdateWorkOrder(t *testing.T) {
 		db := database.DB(t.Context())
 		enabled := true
 		_, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
-			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), CodexFastMode: &enabled,
+			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &enabled,
 		})
 		require.Error(t, err, "API-key and hosted workspaces cannot enable fast mode")
 		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled}))
 		for _, selected := range []bool{true, false} {
 			resp, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
-				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), CodexFastMode: &selected,
+				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &selected,
 			})
 			require.NoError(t, err)
-			assert.Equal(t, selected, resp.Order.CodexFastMode)
+			assert.Equal(t, selected, resp.Order.FastMode)
 			title := "Keep this preference"
 			_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
 				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), Title: &title,
@@ -106,7 +106,7 @@ func Test__UpdateWorkOrder(t *testing.T) {
 			require.NoError(t, err)
 			stored, err := factoryModel.FindWorkOrder(db, order.ID)
 			require.NoError(t, err)
-			assert.Equal(t, selected, stored.CodexFastMode)
+			assert.Equal(t, selected, stored.FastMode)
 		}
 	})
 
