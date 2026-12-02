@@ -110,13 +110,11 @@ const (
 
 type Credentials struct {
 	Source CredentialSource `yaml:"source" json:"source"`
-	Name   string           `yaml:"name,omitempty" json:"name,omitempty"`
 }
 
 type CredentialSource string
 
 const (
-	Integration  CredentialSource = "integration"
 	Subscription CredentialSource = "subscription"
 	Hosted       CredentialSource = "hosted"
 )
@@ -241,7 +239,7 @@ func RestoreStoredAgentSelection(generatedSource, storedSource string) (string, 
 	if mappingProperty(field.value, "model").value != nil {
 		document.Agent.Model = authored.Model
 	}
-	if mappingProperty(field.value, "credentials").value != nil {
+	if authored.Credentials != nil && authored.Credentials.Source != "integration" {
 		document.Agent.Credentials = authored.Credentials
 	}
 	return Encode(document.Definition)

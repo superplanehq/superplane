@@ -368,6 +368,40 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 	plan = f.plan(t, f.export(t))
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
+	// Each discussion flow can use a different connection in the developer canvas.
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureOrganizationBYOK))
+	const model = "claude-sonnet-4-6"
+	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, f.r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{model})
+	require.NoError(t, err)
+	connections := map[string]map[string]any{}
+	for i := range live.Nodes {
+		node := &live.Nodes[i]
+		if !isFactoryAgentHarness(node.ComponentName()) {
+			continue
+		}
+		id := createReadyOnboardingIntegration(t, f.r.Organization.ID, "claude")
+		connections[node.ID] = map[string]any{"source": "integration", "integration": map[string]any{"name": integrationName(t, f.r.Organization.ID, id)}}
+		node.Ref.Component.Name = "runnerClaudeCode"
+		node.Configuration["model"] = model
+		node.Configuration["credentials"] = connections[node.ID]
+	}
+	require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	bundle = f.export(t)
+	configurationUpdateCatalogAutomation(t, bundle, "handle-feedback", func(automation *factoryConfigurationAutomation) {
+		automation.With["pr_feedback"] = map[string]any{"mention": "@team"}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	for _, reset := range []bool{false, true} {
+		if reset {
+			require.NoError(t, resetTestOrganization(t, f.r))
+		}
+		live = resetTestLiveVersion(t, canvas)
+		for id, credentials := range connections {
+			node := findIntakeNode(live.Nodes, id)
+			require.NotNil(t, node)
+			require.Equal(t, credentials, node.Configuration["credentials"], id)
+		}
+	}
 	for i := range live.Nodes {
 		if !isFactoryAgentHarness(live.Nodes[i].ComponentName()) {
 			continue

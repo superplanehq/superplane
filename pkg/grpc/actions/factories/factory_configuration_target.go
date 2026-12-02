@@ -13,19 +13,26 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
+type configurationCustomAgentState struct {
+	Agent        *intakeAgent
+	ConnectionID uuid.UUID
+}
+
 type factoryConfigurationTarget struct {
-	removed      map[uuid.UUID]bool
-	reads        *factoryAutomationReadInputs
-	validation   *factoryConfigurationValidationInputs
-	factory      *models.Factory
-	line         *models.FactoryLine
-	stages       []*factoryConfigurationStageTarget
-	ownership    []models.FactoryConfigurationAutomation
-	repositories *factoryConfigurationRepositories
+	newCustomAgents []configurationCustomAgentState
+	removed         map[uuid.UUID]bool
+	reads           *factoryAutomationReadInputs
+	validation      *factoryConfigurationValidationInputs
+	factory         *models.Factory
+	line            *models.FactoryLine
+	stages          []*factoryConfigurationStageTarget
+	ownership       []models.FactoryConfigurationAutomation
+	repositories    *factoryConfigurationRepositories
 }
 
 type factoryConfigurationStageTarget struct {
@@ -69,7 +76,6 @@ type factoryConfigurationAutomationTarget struct {
 	sourceID        uuid.UUID
 	binding         factoryConfigurationBinding
 	exportedBinding *factoryConfigurationBinding
-	explicitBinding *factoryConfigurationBinding
 }
 
 func requireFactoryConfigurationAccess(tx *gorm.DB, orgID uuid.UUID) error {
@@ -413,37 +419,20 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				return nil, unsupportedConfigurationTarget("Export this workspace before planning or applying YAML to assign missing public IDs.")
 			}
 
-			if len(owner.Binding) > 0 {
-				binding := &factoryConfigurationBinding{}
-				encoded, err := json.Marshal(owner.Binding)
-				if err != nil {
-					return nil, err
+			// A legacy pin can apply to a workspace-scoped trigger. Provider
+			// intakes and PR feedback repositories use the settings on their live trigger.
+			if !workspaceconfig.AllowsResourceBinding(automation.uses) {
+				if id, ok := owner.Binding["integration_id"].(string); ok && id != "" {
+					automation.binding.IntegrationID = id
 				}
-				if err := json.Unmarshal(encoded, binding); err != nil {
-					return nil, err
-				}
-				automation.explicitBinding = binding
-				automation.exportedBinding = mergeConfigurationBindingIntent(automation.exportedBinding, binding)
-				if binding.IntegrationID != "" {
-					automation.binding.IntegrationID = binding.IntegrationID
-				}
-				if binding.ResourceID != "" {
-					automation.binding.ResourceID = binding.ResourceID
-				}
-				if binding.TeamID != "" {
-					automation.binding.TeamID = binding.TeamID
+				if automation.metadata.handler != nil {
+					spec := models.LiveCanvasSpec{Nodes: automation.version.Nodes, Edges: automation.version.Edges}
+					settings := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec)
+					automation.binding.ResourceID = settings.withRepositoryDefaults(factory, owner.Binding).Repository
+				} else if repo, ok := owner.Binding["resource_id"].(string); ok && repo != "" {
+					automation.binding.ResourceID = repo
 				}
 			}
-
-			if strings.HasPrefix(automation.templateID, "intake:") && automation.binding.IntegrationID != "" {
-				binding := factoryConfigurationBinding{}
-				if automation.exportedBinding != nil {
-					binding = *automation.exportedBinding
-				}
-				binding.IntegrationID = automation.binding.IntegrationID
-				automation.exportedBinding = &binding
-			}
-			automation.exportedBinding = portableConfigurationBinding(reads.integrations, automation.exportedBinding)
 			automation.id = owner.ManifestID
 		}
 	}
@@ -486,8 +475,10 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 		if selected.TeamID != "" {
 			automation.binding.TeamID = selected.TeamID
 		}
-		automation.exportedBinding = configurationBindingOverrides(automation.binding, configurationBuiltInDefaultBinding(factory, template))
-		automation.defaults, err = buildFreshFactoryConfigurationBuiltInDefaults(tx, factory, template, automation.binding)
+		if workspaceconfig.AllowsResourceBinding(alias) && (selected.ResourceID != "" || selected.TeamID != "") {
+			automation.exportedBinding = &factoryConfigurationBinding{ResourceID: selected.ResourceID, TeamID: selected.TeamID}
+		}
+		automation.defaults, err = buildFreshFactoryConfigurationBuiltInDefaults(tx, factory, automation)
 		if err != nil {
 			return nil, err
 		}
@@ -498,7 +489,7 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 		}
 		automation.settings, err = exportFactoryConfigurationBuiltIn(tx, factory, version, template)
 		if err == nil {
-			supplementFactoryConfigurationRecordSettings(tx, automation, metadata)
+			supplementFactoryConfigurationRecordSettings(automation, metadata)
 		}
 	} else {
 		automation.source, err = renderFactoryConfigurationCustom(tx, factory, canvas, version, placement, metadata.source)
@@ -570,6 +561,7 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 		}
 	}
 	state := struct {
+		Repositories *factoryConfigurationRepositories
 		Organization uuid.UUID
 		Factory      uuid.UUID
 		Line         uuid.UUID
@@ -581,7 +573,8 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 		Mappings     []models.FactoryConfigurationAutomation
 		Desired      *factoryConfigurationManifest
 		Dependencies []any
-	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, placements, exportFactoryConfigurationManifest(target), revisions, target.ownership, manifest, dependencies}
+		CustomAgents []configurationCustomAgentState
+	}{target.repositories, target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, placements, exportFactoryConfigurationManifest(target), revisions, target.ownership, manifest, dependencies, target.newCustomAgents}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return "", fmt.Errorf("encode configuration base state: %w", err)
