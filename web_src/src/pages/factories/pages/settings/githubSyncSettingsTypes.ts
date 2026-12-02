@@ -3,6 +3,8 @@ import type { FactoryConfigurationSourceState } from "../../lib/factoryConfigura
 
 export type GitHubSyncSelection = {
   repositoryId: number;
+  provider?: string;
+  repository?: string;
   branch: string;
   manifestPath: string;
 };
@@ -15,6 +17,8 @@ export type GitHubSyncSettingsProps = {
   statusError?: string;
   onRefreshStatus: () => void;
   repositories: MeVcsProviderRepository[];
+  provider?: "github" | "bitbucket";
+  onProviderChange?: (provider: "github" | "bitbucket") => void;
   repositoriesLoading?: boolean;
   repositoriesUnavailable?: boolean;
   repositoriesError?: string;
