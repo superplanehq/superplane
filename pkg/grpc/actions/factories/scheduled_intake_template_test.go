@@ -127,6 +127,15 @@ func TestScheduledIntakeCreation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, savedOwner, findIntakeNode(rotatedVersion.Nodes, "create-task").Configuration["defaultOwnerId"])
 		}
+		removedOwner := uuid.NewString()
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexDefaultOwnerID: &removedOwner}))
+		delete(request.InstallParams, "defaultOwnerId")
+		rotated, err := CreateFactoryAutomation(ctx, deps, r.Organization.ID.String(), request)
+		require.NoError(t, err, "rotation must not inherit an unavailable workspace default")
+		rotatedVersion, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(rotated.Automation.Id))
+		require.NoError(t, err)
+		require.Empty(t, findIntakeNode(rotatedVersion.Nodes, "create-task").Configuration["defaultOwnerId"])
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexDefaultOwnerID: &defaultOwnerID}))
 		mode = ""
 		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode}))
 		require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)

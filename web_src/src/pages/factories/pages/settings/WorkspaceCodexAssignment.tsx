@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import type { FactoriesCodexMemberUsage, FactoriesFactoryOnboarding } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -146,6 +147,7 @@ function AssignmentMembers({
   nameFor: (id: string) => string;
   onChange: (memberIds: string[]) => void;
 }) {
+  const labelPrefix = useId();
   const availableIds = eligibleIds.filter((id) => !memberIds.includes(id));
   const hasEligibleSelection = memberIds.some((id) => eligibleIds.includes(id));
   const move = (index: number, offset: number) => {
@@ -171,15 +173,16 @@ function AssignmentMembers({
         ))}
       </ol>
       {availableIds.map((id) => (
-        <label key={id} className="flex items-center gap-2 text-sm">
+        <Label key={id} htmlFor={`${labelPrefix}-${id}`} className="flex items-center gap-2 text-sm">
           <Checkbox
+            id={`${labelPrefix}-${id}`}
             aria-label={`Include ${nameFor(id)}`}
             checked={false}
             disabled={!editable}
             onChange={() => onChange([...memberIds, id])}
           />
           {nameFor(id)}
-        </label>
+        </Label>
       ))}
       {!hasEligibleSelection ? (
         <p className="text-sm text-muted-foreground">Select at least one connected member.</p>
@@ -208,15 +211,16 @@ function AssignmentMember({
   onRemove: () => void;
   onMove: (offset: number) => void;
 }) {
+  const checkboxId = useId();
   return (
     <li className="flex items-center gap-2">
-      <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-        <Checkbox aria-label={`Include ${name}`} checked disabled={!editable} onChange={onRemove} />
+      <Label htmlFor={checkboxId} className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+        <Checkbox id={checkboxId} aria-label={`Include ${name}`} checked disabled={!editable} onChange={onRemove} />
         <span>
           {position}. {name}
         </span>
         {!eligible ? <span className="text-xs text-muted-foreground">Unavailable; skipped</span> : null}
-      </label>
+      </Label>
       <Button
         type="button"
         variant="ghost"

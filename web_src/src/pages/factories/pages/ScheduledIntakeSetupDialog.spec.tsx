@@ -8,6 +8,7 @@ import { FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 const mocks = vi.hoisted(() => ({
   subscription: false,
   rotation: false,
+  defaultOwnerId: "",
   enabled: true,
   create: vi.fn(),
   previewError: null as Error | null,
@@ -15,7 +16,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../layout/factoriesLayoutContext", () => ({
   useOptionalFactoriesLayout: () => ({
     factory: {
-      onboarding: { codexSubscription: mocks.subscription, codexAssignmentMode: mocks.rotation ? "round_robin" : "" },
+      onboarding: {
+        codexSubscription: mocks.subscription,
+        codexAssignmentMode: mocks.rotation ? "round_robin" : "",
+        codexDefaultOwnerId: mocks.defaultOwnerId,
+      },
     },
   }),
 }));
@@ -49,6 +54,7 @@ vi.mock("@/hooks/useFactoryData", () => ({
 beforeEach(() => {
   mocks.subscription = false;
   mocks.rotation = false;
+  mocks.defaultOwnerId = "";
   mocks.enabled = true;
   mocks.previewError = null;
   mocks.create.mockReset();
@@ -75,6 +81,7 @@ describe("Scheduled intake", () => {
   it("creates a scheduled intake without an owner while workspace rotation is active", async () => {
     mocks.subscription = true;
     mocks.rotation = true;
+    mocks.defaultOwnerId = "removed-member";
     render(
       <ScheduledIntakeSetupDialog organizationId="org" factoryId="factory" onClose={vi.fn()} onCreated={vi.fn()} />,
     );

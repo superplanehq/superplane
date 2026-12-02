@@ -155,7 +155,7 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 // seedSubscriptionIntakeOwner preserves an explicit choice. An unavailable
 // saved default requires a new selection rather than another member's account.
 func seedSubscriptionIntakeOwner(factory *models.Factory, settings *pb.FactoryIntake_Settings) *pb.FactoryIntake_Settings {
-	if !factory.OnboardingConfigValue().CodexSubscription {
+	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesCodexRoundRobin() {
 		return settings
 	}
 	if settings == nil {

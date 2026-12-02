@@ -10,7 +10,9 @@ export function useIntakeOwnerDraft(organizationId: string, factoryId: string) {
   const required = subscription && !rotationEnabled;
   const scope = `${organizationId}:${factoryId}`;
   const [choice, setChoice] = useState<{ scope: string; value: string } | null>(null);
-  const value = choice?.scope === scope ? choice.value : (layout?.factory?.onboarding?.codexDefaultOwnerId ?? "");
+  const defaultOwner =
+    choice?.scope === scope ? choice.value : (layout?.factory?.onboarding?.codexDefaultOwnerId ?? "");
+  const value = rotationEnabled ? "" : defaultOwner;
   const setValue = (next: string) => setChoice({ scope, value: next });
   return {
     organizationId,
