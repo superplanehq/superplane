@@ -9,6 +9,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -31,6 +32,16 @@ func RunFactoryCustomAutomation(
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
 	db := database.DB(ctx)
+	if userID, ok := authentication.GetUserIdFromMetadata(ctx); ok {
+		users, err := models.FindUsersByIDsInOrganization(db, organizationID, []string{userID})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to record run initiator")
+		}
+		if len(users) == 1 {
+			db = db.WithContext(models.WithFactoryRunInitiator(db.Statement.Context, users[0]))
+		}
+	}
+
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")

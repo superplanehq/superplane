@@ -381,6 +381,18 @@ function applyFactoryPut(factory: FactoriesFactory, body: Record<string, unknown
 function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   return [
     {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/summary"),
+      resolve: () => ({ json: { stages: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs"),
+      resolve: () => ({ json: { runs: [], totalCount: 0, automations: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/([^/]+)"),
+      resolve: () => ({ status: 404, json: { message: "No stage context was recorded for this fixture run." } }),
+    },
+    {
       pattern: re("/api/v1/factories/([^/]+)"),
       resolve: (match, method, body) => {
         const factoryId = match[1];

@@ -26,6 +26,7 @@ import { OrgUserReference, EmptyOwnerMark } from "../../../OrgUserReference";
 import { OwnerAssignTrigger } from "../../../WorkOrderAssigneesPopover";
 import { WorkOrderArtifactInline } from "../../../WorkOrderArtifactInline";
 import { WorkOrderMergeableChip, WorkOrderPullRequestChip } from "../../../workOrders/WorkOrderPullRequestChip";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import { OwnerSpendValue } from "../../work-order-popup-redesign/popupShared";
 import { useLiveHeaderSpendOverlay } from "../liveHeaderSpendContext";
 import { ConsoleCheckRows, PullRequestConfidence } from "./consoleCheckRows";
@@ -437,6 +438,7 @@ function PanelPullRequest({
 }) {
   const href = safeExternalUrl(pullRequest.url);
   const title = pullRequest.title?.trim() || pullRequestLabel(pullRequest);
+  const stageRunDesign = useStageRunDesign();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {showRepository ? (
@@ -457,9 +459,9 @@ function PanelPullRequest({
         <span className="line-clamp-2 min-w-0 text-[13px] font-medium leading-5 text-foreground">{title}</span>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <WorkOrderPullRequestChip pullRequest={pullRequest} />
+        <WorkOrderPullRequestChip pullRequest={pullRequest} stageRunDesign={stageRunDesign} />
         {workOrderCardPullRequestShowsMergeable(pullRequest, checksForRepository(checks, pullRequest.repository)) ? (
-          <WorkOrderMergeableChip />
+          <WorkOrderMergeableChip stageRunDesign={stageRunDesign} />
         ) : null}
       </div>
       <PullRequestConfidence repository={pullRequest.repository} />
