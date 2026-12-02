@@ -42,6 +42,7 @@ export type AutomationDefinition = {
   name: string;
   icon?: string;
   timeout?: string;
+  fleet?: string;
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -85,6 +86,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "name",
     "icon",
     "timeout",
+    "fleet",
     "agent",
     "triggers",
     "steps",
@@ -118,6 +120,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     name,
     icon,
     timeout,
+    fleet: optionalText(document.fleet, "fleet"),
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -394,6 +397,7 @@ export function automationDefinitionCanvas(
     {
       settings: {
         agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
+        fleetId: definition.fleet,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),
         skipSetupCommands: definition.agent?.skip_setup_commands,
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,

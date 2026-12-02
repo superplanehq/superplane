@@ -1591,6 +1591,7 @@ message FactoryCustomAutomation {
     optional bool runs_on_task = 8;
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
+    string fleet_id = 11;
   }
 
   Factory.Automation automation = 1;

@@ -131,6 +131,9 @@ function settingsEdit(
   const after = next.components[0]?.configuration;
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
+  if (after.machineType !== before.machineType && typeof after.machineType === "string") {
+    patch.fleet = after.machineType;
+  }
   const agent = { ...definition.agent };
   let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {

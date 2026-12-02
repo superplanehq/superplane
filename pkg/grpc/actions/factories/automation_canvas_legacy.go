@@ -137,6 +137,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
 		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
+		Fleet: settings.GetFleetId(),
 	}
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
 	if err != nil {

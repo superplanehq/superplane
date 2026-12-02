@@ -285,7 +285,7 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const agent = settings?.agent;
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -301,9 +301,10 @@ export function customAutomationDraft(
           credentials: customAutomationCredentials(agent),
           ...(customProvider ? { llmProvider: "custom" } : {}),
           steps,
-          executionTimeoutSeconds: customAutomationTimeout(settings?.executionTimeoutSeconds),
-          skipSetupCommands: settings?.skipSetupCommands === true,
-          skipRepositoryCheckout: settings?.skipRepositoryCheckout === true,
+          machineType: fleetId || "e1-large-amd64",
+          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+          skipSetupCommands: skipSetupCommands === true,
+          skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
         concurrency: { max: "5", key: "" },
       },
@@ -332,6 +333,7 @@ export function customAutomationSettings(
     startMode: CUSTOM_AUTOMATION_START_MODES[mode],
     ...(mode === "scheduled" ? { schedule } : {}),
     icon,
+    fleetId: typeof configuration.machineType === "string" ? configuration.machineType : undefined,
     executionTimeoutSeconds: customAutomationTimeout(configuration.executionTimeoutSeconds),
     skipSetupCommands: configuration.skipSetupCommands === true,
     skipRepositoryCheckout: configuration.skipRepositoryCheckout === true,
