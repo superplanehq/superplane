@@ -88,6 +88,27 @@ func factoryConfigurationLogicalAgents(version *models.CanvasVersion, templateID
 	return agents, nil
 }
 
+// A discussion has one public agent configuration, but each flow can use a different connection.
+func preserveDiscussionAgentConnections(live *models.CanvasVersion, document *yaml.Canvas) {
+	spec := models.LiveCanvasSpec{Nodes: live.Nodes, Edges: live.Edges}
+	branches := prFeedbackAgentSettingsFromGraph(resolvePRFeedbackGraph(spec), spec, factoryAutomationSettingsFromVersion(live))
+	for i := range document.Spec.Nodes {
+		node := &document.Spec.Nodes[i]
+		saved := branches[node.ID]
+		if saved == nil {
+			continue
+		}
+		node.Component = saved.component
+		for _, field := range []string{"credentials", "llmProvider", "hostedProvider"} {
+			if value, exists := saved.configuration[field]; exists {
+				node.Configuration[field] = value
+			} else {
+				delete(node.Configuration, field)
+			}
+		}
+	}
+}
+
 func exportFactoryConfigurationBuiltIn(version *models.CanvasVersion, templateID string) (map[string]any, error) {
 	if _, ok := factoryConfigurationBuiltInAlias(templateID); !ok {
 		return nil, fmt.Errorf("unknown built-in automation %q", templateID)

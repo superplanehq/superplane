@@ -717,6 +717,7 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 func TestCanvasAutomationFollowsFactoryModelSource(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
@@ -756,27 +757,53 @@ steps:
 	require.Equal(t, created.Revision, reopened.Revision)
 	explicit := strings.Replace(reopened.YAML, "triggers:", "agent: {harness: codex, model: gpt-5, credentials: {source: integration, name: openai}}\ntriggers:", 1)
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, explicit, nil)
+	require.ErrorContains(t, err, "agent.credentials.source")
+	require.ErrorContains(t, err, "workspace settings")
+
+	// An earlier server accepted this exact connection and stored the authored YAML.
+	stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, created.ID.String())
 	require.NoError(t, err)
+	stored.Source = "# Keep the authored comment.\n" + explicit
+	require.NoError(t, stored.Save(db))
+	reopened, err = service.Read(ctx, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	require.Contains(t, reopened.YAML, "# Keep the authored comment.")
+	doc, err := automationspec.Parse(reopened.YAML)
+	require.NoError(t, err)
+	require.Equal(t, automationspec.Codex, doc.Agent.Harness)
+	require.Equal(t, "gpt-5", doc.Agent.Model)
+	require.Nil(t, doc.Agent.Credentials)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, reopened.YAML, nil)
+	require.NoError(t, err)
+
 	stubProviderModels(r.Registry, "claude", []string{"claude-opus-5-5"})
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "sk-test", "", "")
 	require.NoError(t, err)
 	reopened, err = service.Read(ctx, r.Organization.ID, created.ID)
 	require.NoError(t, err)
-	doc, err := automationspec.Parse(reopened.YAML)
+	doc, err = automationspec.Parse(reopened.YAML)
 	require.NoError(t, err)
 	require.Equal(t, "claude-code", string(doc.Agent.Harness))
 	require.Equal(t, "claude-opus-5-5", doc.Agent.Model)
-	connection, err := models.FindIntegrationInTransaction(db, r.Organization.ID, uuid.MustParse(agentID))
-	require.NoError(t, err)
-	require.Equal(t, connection.InstallationName, doc.Agent.Credentials.Name)
+	require.Nil(t, doc.Agent.Credentials)
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, reopened.YAML, nil)
 	require.NoError(t, err)
 
 	// Existing automations can use a connection different from the workspace default.
 	otherID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
-	other, err := models.FindIntegrationInTransaction(db, r.Organization.ID, uuid.MustParse(otherID))
+	otherName := integrationName(t, r.Organization.ID, otherID)
+	described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: created.ID.String(),
+	})
 	require.NoError(t, err)
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AgentIntegrationID: &otherID}))
+	settings := described.GetCustomAutomation().GetSettings()
+	require.NotEqual(t, otherName, settings.Agent.CredentialIntegrationName)
+	settings.Agent.CredentialIntegrationName = otherName
+	updated, err := UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: created.ID.String(), Name: created.Name, Settings: settings,
+	})
+	require.NoError(t, err)
+	require.Equal(t, otherName, updated.GetCustomAutomation().GetSettings().GetAgent().GetCredentialIntegrationName())
 	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
 	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
 	require.NoError(t, err)
@@ -785,16 +812,14 @@ steps:
 	doc, err = automationspec.Parse(exported)
 	require.NoError(t, err)
 	require.Equal(t, automationspec.ClaudeCode, doc.Agent.Harness)
-	require.Equal(t, connection.InstallationName, doc.Agent.Credentials.Name)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(reopened.YAML, connection.InstallationName, other.InstallationName, 1), nil)
-	require.ErrorContains(t, err, "configured credentials")
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, created.YAML, nil)
+	require.Nil(t, doc.Agent.Credentials)
+	editedSource := strings.Replace(exported, "Inspect the task.", "Review the task.", 1)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, editedSource, nil)
 	require.NoError(t, err)
 	live, err = models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
-	savedAgent, err := automationAgentDefinition(intakeAgentFromCanvasNodes(live.Nodes))
-	require.NoError(t, err)
-	require.Equal(t, connection.InstallationName, savedAgent.Credentials.Name)
+	require.Equal(t, map[string]any{"source": "integration", "integration": map[string]any{"name": otherName}},
+		selectCustomAutomationAgent(live.Nodes).Configuration["credentials"])
 
 	// A separate canvas publication must still protect its changes from a stale YAML save.
 	edited, err := models.CreateCommitVersionWithSpecInTransaction(db, created.ID, r.User, "Edit in canvas", nil, nil)
@@ -885,8 +910,6 @@ func TestCanvasAutomationResolvesAllowedDefaultModel(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceBYOK, datatypes.JSONSlice[string]{"gpt-5-nano"})
 	require.NoError(t, err)
-	connection, err := models.FindIntegrationInTransaction(db, r.Organization.ID, uuid.MustParse(agentID))
-	require.NoError(t, err)
 	ctx := onboardingContext(r)
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
 	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
@@ -900,7 +923,7 @@ steps:
     prompt: Inspect the task.
 `
 	for _, tc := range []struct{ name, agent string }{
-		{"named integration", "agent: {harness: codex, credentials: {source: integration, name: " + connection.InstallationName + "}}\n"},
+		{"configured harness", "agent: {harness: codex}\n"},
 		{"workspace agent", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -921,7 +944,7 @@ steps:
 		})
 	}
 
-	explicit := strings.Replace(source, "triggers:", "agent: {harness: codex, model: gpt-5-mini, credentials: {source: integration, name: "+connection.InstallationName+"}}\ntriggers:", 1)
+	explicit := strings.Replace(source, "triggers:", "agent: {harness: codex, model: gpt-5-mini}\ntriggers:", 1)
 	_, err = service.Validate(ctx, placement, explicit)
 	require.ErrorContains(t, err, "agent.model")
 

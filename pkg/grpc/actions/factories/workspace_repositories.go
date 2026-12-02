@@ -141,9 +141,12 @@ func workspaceScopeNodeIDs(spec models.LiveCanvasSpec, provider string, prFeedba
 	}
 	if prFeedback {
 		graph := resolvePRFeedbackGraph(spec)
-		nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
-		if graph.isChecks() {
-			nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+		// A repository selected in PR feedback settings stays scoped to that repository.
+		if prFeedbackSettingsFromGraph(graph, spec).Repository == "" {
+			nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
+			if graph.isChecks() {
+				nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+			}
 		}
 	}
 

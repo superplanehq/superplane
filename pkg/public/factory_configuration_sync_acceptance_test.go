@@ -176,7 +176,7 @@ func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T)
 	require.Equal(t, updated[0].YAML, api.automation(factoryIDs[0]).YAML)
 
 	validFirstManifest := manifests[paths[0]]
-	manifests[paths[0]] = "apiVersion: [\n"
+	manifests[paths[0]] = validFirstManifest + "\nrepositories: {}\n"
 	manifests[sharedPath] = strings.Replace(shared, "echo first", "echo third", 1)
 	github.publish("invalid", manifests)
 	api.push("invalid", []string{paths[0], sharedPath})
@@ -188,6 +188,8 @@ func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T)
 	require.Empty(t, failedSource.LatestAttempt.Changes)
 	require.NotEmpty(t, failedSource.Diagnostics)
 	require.Equal(t, paths[0], failedSource.Diagnostics[0].Path)
+	require.Equal(t, "repositories", failedSource.Diagnostics[0].Field)
+	require.Contains(t, failedSource.Diagnostics[0].Message, "workspace settings")
 	require.Positive(t, failedSource.Diagnostics[0].Line)
 	failedAutomation := api.automation(factoryIDs[0])
 	require.Equal(t, updated[0].Revision, failedAutomation.Revision)
