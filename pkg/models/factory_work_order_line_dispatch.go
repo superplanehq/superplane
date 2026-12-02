@@ -480,7 +480,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 			stageKey, stageName = display.Key, display.Name
 		}
 	}
-	if err := run.SetFactoryStage(tx, l.FactoryID, l.LineID, stageKey, stageName); err != nil {
+	if err := run.SetFactoryStage(tx, l.FactoryID, l.LineID, l.WorkOrderID, stageKey, stageName); err != nil {
 		return nil, err
 	}
 

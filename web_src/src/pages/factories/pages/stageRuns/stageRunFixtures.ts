@@ -118,7 +118,9 @@ export function lifecycleHandlers(scene: number) {
   const runs = lifecycleRuns(scene);
   return [
     http.get("*/account/experimental-features", () =>
-      HttpResponse.json({ features: [{ id: FEATURE_FACTORY_STAGE_RUNS, label: "Stage runs", released: false }] }),
+      HttpResponse.json({
+        features: [{ id: FEATURE_FACTORY_STAGE_RUNS, label: "Stage board redesign", released: false }],
+      }),
     ),
     http.get("*/api/v1/organizations/:organizationId", () =>
       HttpResponse.json({

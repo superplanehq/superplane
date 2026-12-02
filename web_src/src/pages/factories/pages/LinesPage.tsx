@@ -100,6 +100,7 @@ import { BacklogColumn, type BacklogIntakePanel } from "./BacklogColumn";
 import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { StageRunsProvider } from "./stageRuns/StageRunsProvider";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { cardMove, savedCardStage, supportsCard, type AutomationMove } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
@@ -2431,6 +2432,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2471,6 +2473,7 @@ function CustomStageColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: stage.key,
+        stageRuns,
         disclosure,
         title: stage.name,
         automations,
@@ -2538,6 +2541,7 @@ function VerifyColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2597,6 +2601,7 @@ function VerifyColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: "verify",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2673,6 +2678,7 @@ function DoneColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2718,6 +2724,7 @@ function DoneColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: "done",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2814,6 +2821,7 @@ function PhaseColumn({
   cardsPending: boolean;
 }) {
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(
     lineId ? factoryBoardLaneScrollKey(factoryKey, lineId, `step-${column.stepIndex}`) : undefined,
     !cardsPending,
@@ -2852,6 +2860,7 @@ function PhaseColumn({
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
           stageKey,
+          stageRuns,
           disclosure,
           title,
           automations,

@@ -81,3 +81,46 @@ func TestStageRuns_PaginatesEqualTimestampsAndCountsActiveRuns(t *testing.T) {
 	require.EqualValues(t, 5, summary.Stages[0].ActiveCount)
 	require.Len(t, summary.Stages[0].Runs, 3)
 }
+
+func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "TASK")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	require.NoError(t, db.Model(canvas).Updates(map[string]any{"factory_id": factory.ID, "column_key": "backlog"}).Error)
+	task, err := factory.CreateWorkOrder(db, "Existing task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	emit := func(data map[string]any) uuid.UUID {
+		return support.EmitCanvasEventForNodeWithData(t, canvas.ID, "trigger", "default", nil, data).RunID
+	}
+
+	manual := emit(map[string]any{"type": "manual.run"})
+	foreignTask := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": uuid.NewString()}}})
+	taskRun := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": task.ID.String()}}})
+	snakeTaskRun := emit(map[string]any{"data": map[string]any{"work_order": map[string]any{"id": task.ID.String()}}})
+	planningRun := emit(map[string]any{"type": "manual.run"})
+	require.NoError(t, db.Exec(
+		"INSERT INTO factory_planning_sessions (organization_id, factory_id, created_by_user_id, repository, state, kind, canvas_id, canvas_run_id) VALUES (?, ?, ?, '', 'running', 'task_creation', ?, ?)",
+		r.Organization.ID, factory.ID, r.User, canvas.ID, planningRun,
+	).Error)
+
+	for _, id := range []uuid.UUID{taskRun, snakeTaskRun} {
+		run, err := models.FindCanvasRunInTransaction(db, canvas.ID, id)
+		require.NoError(t, err)
+		require.Equal(t, task.ID.String(), run.FactoryContext.Data().WorkOrderID)
+	}
+	summary, err := ListFactoryStageRunSummaries(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunSummariesRequest{FactoryId: factory.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, summary.Stages, 1)
+	require.EqualValues(t, 2, summary.Stages[0].ActiveCount)
+	ids := []string{}
+	for _, run := range summary.Stages[0].Runs {
+		ids = append(ids, run.Run.Id)
+	}
+	require.ElementsMatch(t, []string{manual.String(), foreignTask.String()}, ids)
+
+	history, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), StageKey: "backlog"})
+	require.NoError(t, err)
+	require.EqualValues(t, 5, history.TotalCount)
+}

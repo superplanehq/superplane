@@ -73,8 +73,8 @@ const FeatureFactoryStepActions = "factory_step_actions"
 
 const FeatureOrganizationRunners = "organization_runners"
 
-// FeatureFactoryStageRuns shows active runs, run history, and run toasts on
-// board stages, with the restyled task cards. Run data is recorded for every
+// FeatureFactoryStageRuns shows the redesigned board: stage runs, run history,
+// run toasts, and the restyled task cards. Run data is recorded for every
 // organization.
 const FeatureFactoryStageRuns = "factory_stage_runs"
 
@@ -99,7 +99,7 @@ var registry = []Feature{
 	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
-	{ID: FeatureFactoryStageRuns, Label: "Stage runs", Description: "Show active runs, run history, and run notifications on board stages"},
+	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show the redesigned board: stage runs, run history, run notifications, and new task card styles"},
 }
 
 func All() []Feature {

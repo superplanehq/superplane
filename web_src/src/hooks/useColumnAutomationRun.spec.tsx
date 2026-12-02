@@ -21,26 +21,37 @@ beforeEach(() => {
   settings.mockReset();
 });
 
-function Board({ runsOnTask = false, modes = ["manual"] }: { runsOnTask?: boolean; modes?: CustomAutomationMode[] }) {
+function Board({
+  runsOnTask = false,
+  modes = ["manual"],
+  names = ["Inspect repository"],
+}: {
+  runsOnTask?: boolean;
+  modes?: CustomAutomationMode[];
+  names?: string[];
+}) {
   const run = useColumnAutomationRun("org", "factory", "workspace", "line");
   const location = useLocation();
-  const automation = customAutomationColumnAutomation(
-    {
-      id: "verify-manual",
-      name: "Inspect repository",
-      columnKey: "verify",
-      customAutomationRunsOnTask: runsOnTask,
-      customAutomationMode: modes[0],
-      customAutomationTriggers: modes.map((mode) => ({ mode })),
-    },
-    [],
-    () => 0,
-  )!;
+  const automations = names.map(
+    (name, index) =>
+      customAutomationColumnAutomation(
+        {
+          id: index === 0 ? "verify-manual" : `verify-manual-${index}`,
+          name,
+          columnKey: "verify",
+          customAutomationRunsOnTask: runsOnTask,
+          customAutomationMode: modes[0],
+          customAutomationTriggers: modes.map((mode) => ({ mode })),
+        },
+        [],
+        () => 0,
+      )!,
+  );
   return (
     <AutomationRowContext.Provider value={run}>
       <ColumnAutomationRows
         title="Verify"
-        automations={[automation]}
+        automations={automations}
         rowCount={1}
         testId="verify"
         onRowAction={settings}
@@ -89,6 +100,22 @@ describe("column manual run", () => {
     await waitFor(() =>
       expect(new URLSearchParams(screen.getByTestId("location").textContent!).get("automationRun")).toBe("run-1"),
     );
+  });
+
+  it.each([
+    { stageRuns: true, otherEnabled: true },
+    { stageRuns: false, otherEnabled: false },
+  ])("blocks other automations during a start only when stage runs are off", ({ stageRuns, otherEnabled }) => {
+    stageRunDesign.current = stageRuns;
+    mutateAsync.mockImplementation(() => new Promise(() => {}));
+    render(
+      <MemoryRouter>
+        <Board names={["Inspect repository", "Check links"]} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
+    expect(screen.getByRole("button", { name: "Run Inspect repository" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Run Check links" }).hasAttribute("disabled")).toBe(!otherEnabled);
   });
 
   it("reports failure and permits retry", async () => {

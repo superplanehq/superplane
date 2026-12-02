@@ -124,6 +124,7 @@ func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) 
 	require.NotNil(t, phase.Run.FactoryContext)
 	assert.Equal(t, customStage.Key, phase.Run.FactoryContext.Data().StageKey)
 	assert.Equal(t, customStage.Name, phase.Run.FactoryContext.Data().StageName)
+	assert.Equal(t, order.ID.String(), phase.Run.FactoryContext.Data().WorkOrderID)
 }
 
 func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testing.T) {

@@ -48,6 +48,6 @@ export function useColumnAutomationRun(organizationId: string, factoryId: string
     onRun,
     runPending: pendingIds.size > 0,
     runningAutomationId: pendingIds.values().next().value,
-    isRunPending: (id: string) => pendingIds.has(id),
+    isRunPending: stageRuns ? (id: string) => pendingIds.has(id) : undefined,
   };
 }

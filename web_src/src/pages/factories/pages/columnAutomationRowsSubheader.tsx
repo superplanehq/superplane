@@ -11,6 +11,7 @@ import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 export function columnAutomationRowsSubheader(args: {
   title: string;
   stageKey?: string;
+  stageRuns?: boolean;
   automations?: ColumnAutomation[];
   rowCount?: number;
   disclosure?: ColumnAutomationDisclosureState;
@@ -22,7 +23,7 @@ export function columnAutomationRowsSubheader(args: {
   testId: string;
 }): ReactNode {
   if (!args.rowCount || !args.automations) {
-    return args.stageKey ? (
+    return args.stageKey && args.stageRuns ? (
       <StageRunSections
         stageKey={args.stageKey}
         title={args.title}

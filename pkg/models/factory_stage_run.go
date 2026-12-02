@@ -34,6 +34,8 @@ type FactoryRunContext struct {
 	Trigger        string `json:"trigger"`
 	InitiatorID    string `json:"initiatorId,omitempty"`
 	InitiatorName  string `json:"initiatorName,omitempty"`
+	// WorkOrderID marks a run that started for a task. The task card shows its progress.
+	WorkOrderID string `json:"workOrderId,omitempty"`
 }
 
 type FactoryStageRunFilters struct {
@@ -146,12 +148,14 @@ func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) erro
 	if r.FactoryContext == nil {
 		return nil
 	}
+	type eventWorkOrder struct {
+		ID string `json:"id"`
+	}
 	var event struct {
 		Type string `json:"type"`
 		Data struct {
-			WorkOrder struct {
-				ID string `json:"id"`
-			} `json:"workOrder"`
+			WorkOrder      eventWorkOrder `json:"workOrder"`
+			SnakeWorkOrder eventWorkOrder `json:"work_order"`
 		} `json:"data"`
 	}
 	encoded, err := data.MarshalJSON()
@@ -171,7 +175,18 @@ func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) erro
 			context.Trigger = "Scheduled"
 		}
 	}
-	if id, err := uuid.Parse(event.Data.WorkOrder.ID); err == nil {
+	workOrderID := event.Data.WorkOrder.ID
+	if workOrderID == "" {
+		workOrderID = event.Data.SnakeWorkOrder.ID
+	}
+	if id, err := uuid.Parse(workOrderID); err == nil {
+		var orders int64
+		if err := tx.Model(&FactoryWorkOrder{}).Where("id = ? AND factory_id = ?", id, context.FactoryID).Count(&orders).Error; err != nil {
+			return err
+		}
+		if orders > 0 {
+			context.WorkOrderID = id.String()
+		}
 		var dispatch FactoryWorkOrderLineDispatch
 		err := tx.Where("work_order_id = ? AND factory_id = ?", id, context.FactoryID).Order("created_at DESC, id DESC").First(&dispatch).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -186,7 +201,7 @@ func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) erro
 }
 
 // SetFactoryStage captures the dispatch snapshot before the run has an event or execution.
-func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID uuid.UUID, lineID uuid.UUID, stageKey, stageName string) error {
+func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID, lineID, workOrderID uuid.UUID, stageKey, stageName string) error {
 	if err := r.BeforeCreate(tx); err != nil {
 		return err
 	}
@@ -195,6 +210,7 @@ func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID uuid.UUID, lineID uui
 		context = r.FactoryContext.Data()
 	}
 	context.LineID, context.StageKey, context.StageName = lineID.String(), stageKey, stageName
+	context.WorkOrderID = workOrderID.String()
 	var canvas Canvas
 	if err := tx.Select("display_column_key", "name").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
 		return err
@@ -235,8 +251,12 @@ func ListFactoryStageRuns(tx *gorm.DB, filters FactoryStageRunFilters) ([]Canvas
 	return runs, count, next, nil
 }
 
+// ListFactoryStageActiveRuns lists taskless runs. Task cards already show runs that started for a task.
 func ListFactoryStageActiveRuns(tx *gorm.DB, factoryID uuid.UUID, lineID string) ([]FactoryStageActiveRun, error) {
-	query := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID, LineID: lineID, Status: "active"}).Select("workflow_runs.*, COUNT(*) OVER (PARTITION BY factory_context->>'stageKey') AS active_count, ROW_NUMBER() OVER (PARTITION BY factory_context->>'stageKey' ORDER BY created_at, id) AS position")
+	query := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID, LineID: lineID, Status: "active"}).
+		Where("COALESCE(factory_context->>'workOrderId', '') = ''").
+		Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)").
+		Select("workflow_runs.*, COUNT(*) OVER (PARTITION BY factory_context->>'stageKey') AS active_count, ROW_NUMBER() OVER (PARTITION BY factory_context->>'stageKey' ORDER BY created_at, id) AS position")
 	var runs []FactoryStageActiveRun
 	err := tx.Table("(?) AS active", query).Where("position <= 3").Order("created_at, id").Scan(&runs).Error
 	return runs, err
