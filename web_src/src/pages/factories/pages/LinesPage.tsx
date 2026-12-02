@@ -839,7 +839,7 @@ export function LinesPage() {
           vcsProvider={vcsProvider}
           repository={appRepository}
           lineId={selectedLine.id}
-          canUpdate={canUpdate}
+          canUpdate={canAct("factories", "update")}
           handlerId={prFeedbackHandlerId}
           initialTab={isPRFeedbackSettingsTab(prFeedbackSettingsTab) ? prFeedbackSettingsTab : "general"}
           onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}

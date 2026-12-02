@@ -14,7 +14,12 @@ function renderPage(path: string, enabled: boolean | undefined, status = "succes
         ...defaultFactoriesFixture,
         factories: defaultFactoriesFixture.factories.map((factory) => ({
           ...factory,
-          onboarding: { ...factory.onboarding, appRepository: "acme/app", defaultBranch: "main" },
+          onboarding: {
+            ...factory.onboarding,
+            appRepository: "acme/app",
+            defaultBranch: "main",
+            vcsIntegrationId: "github-1",
+          },
           configurationSource:
             enabled === undefined
               ? undefined
@@ -64,20 +69,19 @@ describe("YAML-managed factory settings", () => {
     });
   }
 
-  it("locks repository settings while keeping other agent resources editable", async () => {
+  it("allows repository and connection edits while GitHub sync is enabled", async () => {
     const user = userEvent.setup();
     renderPage("agent", true);
-    expect(await screen.findByTestId("agent-cross-repo-add")).toBeDisabled();
+    expect(await screen.findByTestId("agent-cross-repo-add")).toBeEnabled();
     const repositories = within(screen.getByTestId("agent-cross-repo"));
-    expect(repositories.getByRole("note")).toHaveTextContent(
-      "Disable GitHub sync, change repository settings here, then export the updated configuration to GitHub before enabling sync again.",
-    );
     await user.click(await repositories.findByRole("button", { name: /acme\/app/i }));
-    expect(repositories.getByRole("button", { name: "Change repository" })).toBeDisabled();
+    expect(repositories.getByRole("button", { name: "Change repository" })).toBeEnabled();
+    await user.click(repositories.getByRole("button", { name: "Change repository" }));
+    expect(await screen.findByTestId("agent-primary-repository-picker")).toBeVisible();
     expect(screen.getByTestId("agent-resources-add-connection")).toBeEnabled();
   });
 
-  it("keeps sync controls available and restores editing after sync is disabled", async () => {
+  it("keeps sync controls and repository editing available when disabling sync", async () => {
     const user = userEvent.setup();
     renderPage("agent", true);
     await user.click(await screen.findByRole("button", { name: /^Sync status/ }));
