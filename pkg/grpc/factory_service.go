@@ -46,6 +46,11 @@ func (s *FactoryService) DescribeFactoryConfigurationSource(ctx context.Context,
 	return actions.DescribeFactoryConfigurationSource(ctx, organizationID, req)
 }
 
+func (s *FactoryService) ListFactoryConfigurationSourceBranches(ctx context.Context, req *pb.ListFactoryConfigurationSourceBranchesRequest) (*pb.ListFactoryConfigurationSourceBranchesResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryConfigurationSourceBranches(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) ConfigureFactoryConfigurationSource(ctx context.Context, req *pb.ConfigureFactoryConfigurationSourceRequest) (*pb.ConfigureFactoryConfigurationSourceResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ConfigureFactoryConfigurationSource(ctx, s.intakeDeps, organizationID, req)

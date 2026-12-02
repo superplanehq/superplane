@@ -128,11 +128,21 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 	r.Registry.Actions["runnerClaudeCode"] = probe
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	deps := factoryactions.IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}
+	githubIntegration, err := r.Registry.GetIntegration("github")
+	require.NoError(t, err)
+	githubIntegration = registry.UnwrapIntegration(githubIntegration)
+	secretProvider, ok := githubIntegration.(core.IntegrationSecretProvider)
+	require.True(t, ok)
+	r.Registry.Integrations["github"] = scheduledGitHubIntegration{Integration: githubIntegration, IntegrationSecretProvider: secretProvider}
 	settings := &factorypb.FactoryCustomAutomation_Settings{
 		StartMode: factorypb.FactoryCustomAutomation_START_MODE_SCHEDULED,
 		Schedule:  &factorypb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *"},
-		Agent:     &factorypb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6", CredentialSource: "integration", CredentialIntegrationName: claudeIntegration.InstallationName},
-		Steps:     []*factorypb.FactoryCustomAutomation_Step{{Name: "Test", Type: factorypb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo"}},
+		Triggers: []*factorypb.FactoryCustomAutomation_StartTrigger{
+			{StartMode: factorypb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &factorypb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *"}, RunContext: []string{"workspace"}},
+			{StartMode: factorypb.FactoryCustomAutomation_START_MODE_MANUAL, RunContext: []string{"task"}},
+		},
+		Agent: &factorypb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6", CredentialSource: "integration", CredentialIntegrationName: claudeIntegration.InstallationName},
+		Steps: []*factorypb.FactoryCustomAutomation_Step{{Name: "Test", Type: factorypb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", WorkingDirectory: "repo"}},
 	}
 	created, err := factoryactions.CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &factorypb.CreateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), Name: "Scheduled tests", Settings: settings})
 	require.NoError(t, err)
@@ -143,7 +153,7 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 		version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
 		require.NoError(t, err)
 		for _, node := range version.Nodes {
-			if node.Type != models.NodeTypeTrigger {
+			if node.ComponentName() != "schedule" {
 				continue
 			}
 			var request models.CanvasNodeRequest
@@ -158,12 +168,26 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 	}
 	executor := NewNodeRequestExecutor(r.Encryptor, r.Registry, "", r.AuthService)
 	first := requestForLiveTrigger()
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvasID)
+	require.NoError(t, err)
+	runnerID := ""
+	for _, edge := range version.Edges {
+		if edge.SourceID != first.NodeID {
+			continue
+		}
+		for _, node := range version.Nodes {
+			if node.ID == edge.TargetID && models.IsAgentRunnerComponent(node.ComponentName()) {
+				runnerID = node.ID
+			}
+		}
+	}
+	require.NotEmpty(t, runnerID, "the schedule must connect to its runner")
 	require.NoError(t, executor.RunNow(first))
 	var event models.CanvasEvent
 	require.NoError(t, db.Where("workflow_id = ?", canvasID).First(&event).Error)
 	amqpURL, _ := config.RabbitMQURL()
 	require.NoError(t, NewEventRouter(amqpURL).LockAndProcessEvent(executor.logger, event, time.Now()))
-	items, err := models.ListNodeQueueItems(db, canvasID, "verify", 10, nil)
+	items, err := models.ListNodeQueueItems(db, canvasID, runnerID, 10, nil)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, event.RunID, items[0].RunID)
@@ -173,7 +197,7 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 	var linked int64
 	require.NoError(t, db.Model(&models.FactoryPullRequestRun{}).Where("run_id = ?", event.RunID).Count(&linked).Error)
 	assert.Zero(t, linked)
-	node, err := models.FindCanvasNode(db, canvasID, "verify")
+	node, err := models.FindCanvasNode(db, canvasID, runnerID)
 	require.NoError(t, err)
 	require.NoError(t, NewNodeQueueWorker(r.Registry, amqpURL).LockAndProcessNode(executor.logger, *node, time.Now()))
 	var execution models.CanvasNodeExecution
@@ -190,7 +214,7 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 		assert.NotEqual(t, "PR_HEAD", variable["name"])
 	}
 	old := requestForLiveTrigger()
-	settings.Schedule.CronExpression = "30 0 9 * * *"
+	settings.Steps[0].Prompt = "Review the repository and summarize the findings."
 	_, err = factoryactions.UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &factorypb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "Scheduled tests", Settings: settings})
 	require.NoError(t, err)
 	current := requestForLiveTrigger()
@@ -198,9 +222,27 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 	require.NoError(t, executor.RunNow(old))
 	count, err := models.CountCanvasEvents(db, canvasID, old.NodeID)
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, count)
-	r.Registry.Integrations["github"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})}})
+	assert.EqualValues(t, 1, count, "a retired request must not deliver a second tick")
+	for tick := int64(1); tick <= 2; tick++ {
+		require.NoError(t, executor.RunNow(current))
+		count, err := models.CountCanvasEvents(db, canvasID, current.NodeID)
+		require.NoError(t, err)
+		assert.Equal(t, tick, count, "each tick creates one event after a prompt or step edit")
+		current = requestForLiveTrigger()
+	}
+	old = current
+	settings.Schedule.CronExpression = "30 0 9 * * *"
+	settings.Triggers[0].Schedule = settings.Schedule
+	_, err = factoryactions.UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &factorypb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "Scheduled tests", Settings: settings})
+	require.NoError(t, err)
+	current = requestForLiveTrigger()
+	assert.NotEqual(t, old.NodeID, current.NodeID)
+	require.NoError(t, executor.RunNow(old))
+	count, err = models.CountCanvasEvents(db, canvasID, old.NodeID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, count)
 	settings.StartMode, settings.Schedule = factorypb.FactoryCustomAutomation_START_MODE_MANUAL, nil
+	settings.Triggers = nil
 	_, err = factoryactions.UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &factorypb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "Scheduled tests", Settings: settings})
 	require.NoError(t, err)
 	require.NoError(t, executor.RunNow(current))
@@ -218,6 +260,15 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 	count, err = models.CountCanvasEvents(db, canvasID, current.NodeID)
 	require.NoError(t, err)
 	assert.Zero(t, count)
+}
+
+type scheduledGitHubIntegration struct {
+	core.Integration
+	core.IntegrationSecretProvider
+}
+
+func (scheduledGitHubIntegration) Triggers() []core.Trigger {
+	return []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})}
 }
 
 // Keep the runner schema and setup validation. Replace external task dispatch.

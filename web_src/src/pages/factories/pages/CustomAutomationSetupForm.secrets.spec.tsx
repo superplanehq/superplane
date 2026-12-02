@@ -24,6 +24,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({ useComponent: () => ({}) }));
 vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
 vi.mock("@/hooks/useByokRunnerModelDefault", () => ({ useByokRunnerModelDefault: () => undefined }));
@@ -51,7 +52,6 @@ function Editor() {
         name={model.name}
         icon={model.icon}
         triggers={model.triggers}
-        runsOnTask={model.runsOnTask}
         draft={model.draft}
         organizationId="org"
         factoryId="factory"
@@ -62,7 +62,6 @@ function Editor() {
         onNameChange={model.setName}
         onIconChange={model.setIcon}
         onTriggersChange={model.setTriggers}
-        onRunsOnTaskChange={(runsOnTask) => model.setRunsOnTask(runsOnTask ?? true)}
         onDraftChange={model.setDraft}
         onSave={() => void model.save()}
         onClose={() => {}}

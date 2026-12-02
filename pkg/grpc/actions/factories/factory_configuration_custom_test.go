@@ -24,14 +24,14 @@ func TestFactoryConfigurationCustomDispatchRoundTrip(t *testing.T) {
 		t.Run(placement, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
 			support.AssignOpenSystemTrial(t, r.Organization.ID)
 			upsertHostedOnboardingProvider(t, db)
 			ctx, deps := onboardingContext(r), onboardingDeps(r)
-			feature := features.FeatureFactoryAsCode
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
+			feature := features.FeatureFactories
 			source := `apiVersion: v2
 kind: Automation
 name: Inspect task
@@ -124,6 +124,7 @@ steps:
 func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	f := newConfigurationFixture(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	deps := testIntakeDependencies(f.r)
 	vcsID := createReadyOnboardingIntegration(t, f.r.Organization.ID, models.ProviderGitHub)
 	repository, branch := "acme/app", "main"
@@ -142,7 +143,7 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	placements := []string{"backlog", "implement", "verify", "done", "phase-1", customStage.Key}
 	canvasesByPlacement := make(map[string]*models.Canvas, len(placements))
 	for _, placement := range placements {
-		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\nrun_context: task\ntriggers:\n  - uses: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
 		if placement == customStage.Key {
 			source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 		}

@@ -24,7 +24,7 @@ func TestFactoryConfigurationSyncRetainsQueuedPushAcrossCompletion(t *testing.T)
 	claim, err := ClaimFactoryConfigurationSync(db, now, time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	require.NoError(t, EnqueueFactoryConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(time.Second)))
+	require.NoError(t, enqueueConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(time.Second)))
 	require.NoError(t, claim.Complete(db, "first", datatypes.JSON(`[]`), datatypes.JSON(`[]`), now.Add(2*time.Second)))
 
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
@@ -80,8 +80,8 @@ func TestFactoryConfigurationSyncCoalescingKeepsQueuePosition(t *testing.T) {
 	// Separate repositories let pushes target each workspace independently.
 	second.RepositoryID++
 	require.NoError(t, second.SaveConfiguration(db, now.Add(time.Second)))
-	require.NoError(t, EnqueueFactoryConfigurationPush(db, first.InstallationID, first.RepositoryID, first.Branch, now.Add(2*time.Second)))
-	require.NoError(t, EnqueueFactoryConfigurationPush(db, first.InstallationID, first.RepositoryID, first.Branch, now.Add(3*time.Second)))
+	require.NoError(t, enqueueConfigurationPush(db, first.InstallationID, first.RepositoryID, first.Branch, now.Add(2*time.Second)))
+	require.NoError(t, enqueueConfigurationPush(db, first.InstallationID, first.RepositoryID, first.Branch, now.Add(3*time.Second)))
 
 	claim, err := ClaimFactoryConfigurationSync(db, now.Add(4*time.Second), time.Minute)
 	require.NoError(t, err)
@@ -124,14 +124,14 @@ func TestFactoryConfigurationPushBatchesMatchingWorkspaces(t *testing.T) {
 	source := matching[0]
 	rollback := errors.New("rollback push")
 	err := db.Transaction(func(tx *gorm.DB) error {
-		require.NoError(t, EnqueueFactoryConfigurationPush(tx, source.InstallationID, source.RepositoryID, source.Branch, now))
+		require.NoError(t, enqueueConfigurationPush(tx, source.InstallationID, source.RepositoryID, source.Branch, now))
 		return rollback
 	})
 	require.ErrorIs(t, err, rollback)
 	var rolledBack []FactoryConfigurationSource
 	require.NoError(t, db.Order("factory_id").Find(&rolledBack).Error)
 	assert.Equal(t, before, rolledBack, "webhook rollback must roll back the entire fan-out")
-	require.NoError(t, EnqueueFactoryConfigurationPush(db.Session(&gorm.Session{Logger: queries}), source.InstallationID, source.RepositoryID, source.Branch, now))
+	require.NoError(t, enqueueConfigurationPush(db.Session(&gorm.Session{Logger: queries}), source.InstallationID, source.RepositoryID, source.Branch, now))
 	assert.LessOrEqual(t, queries.count, 4, "push query count must not grow with workspace count")
 	for _, previous := range before {
 		stored, err := FindFactoryConfigurationSource(db, previous.OrganizationID, previous.FactoryID)
@@ -169,7 +169,7 @@ func TestFactoryConfigurationPushRechecksSourceAfterWorkspaceLock(t *testing.T) 
 			done := make(chan error, 1)
 			installationID, repositoryID, branch := source.InstallationID, source.RepositoryID, source.Branch
 			go func() {
-				done <- EnqueueFactoryConfigurationPush(push, installationID, repositoryID, branch, now)
+				done <- enqueueConfigurationPush(push, installationID, repositoryID, branch, now)
 			}()
 			require.Eventually(t, func() bool {
 				var blocked bool
@@ -282,7 +282,7 @@ func TestFactoryConfigurationSyncSkipsWorkspaceBeingEnqueued(t *testing.T) {
 	assert.Equal(t, available.FactoryID, outcome.claim.Source.FactoryID)
 	require.NoError(t, worker.Commit().Error)
 
-	require.NoError(t, EnqueueFactoryConfigurationPush(enqueue, busy.InstallationID, busy.RepositoryID, busy.Branch, now))
+	require.NoError(t, enqueueConfigurationPush(enqueue, busy.InstallationID, busy.RepositoryID, busy.Branch, now))
 	require.NoError(t, enqueue.Commit().Error)
 	next, err := ClaimFactoryConfigurationSync(db, now, time.Minute)
 	require.NoError(t, err)
@@ -325,7 +325,7 @@ func TestFactoryConfigurationSourceKeepsConfigurerWhenPushCoalesces(t *testing.T
 	require.NotNil(t, source.ConfiguredByUserID)
 	configurer := *source.ConfiguredByUserID
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	require.NoError(t, EnqueueFactoryConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now))
+	require.NoError(t, enqueueConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now))
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
 	require.NotNil(t, stored.ConfiguredByUserID)
@@ -394,7 +394,7 @@ func TestFactoryConfigurationSyncFailureAcceptsPushAheadOfRetry(t *testing.T) {
 			next, err := ClaimFactoryConfigurationSync(db, now.Add(2*time.Second), time.Minute)
 			require.NoError(t, err)
 			assert.Nil(t, next)
-			require.NoError(t, EnqueueFactoryConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(3*time.Second)))
+			require.NoError(t, enqueueConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(3*time.Second)))
 			next, err = ClaimFactoryConfigurationSync(db, now.Add(4*time.Second), time.Minute)
 			require.NoError(t, err)
 			require.NotNil(t, next)
@@ -418,7 +418,7 @@ func TestFactoryConfigurationSyncFailureRetainsPushQueuedDuringAttempt(t *testin
 	claim, err := ClaimFactoryConfigurationSync(db, now, time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	require.NoError(t, EnqueueFactoryConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(time.Second)))
+	require.NoError(t, enqueueConfigurationPush(db, source.InstallationID, source.RepositoryID, source.Branch, now.Add(time.Second)))
 	retryAt := now.Add(time.Hour)
 	require.NoError(t, claim.Fail(db, "failed", datatypes.JSON(`[{"message":"Read failed."}]`), &retryAt, now.Add(2*time.Second)))
 
@@ -654,4 +654,10 @@ func configurationSourceGrantFixture(t *testing.T) *FactoryConfigurationSource {
 	require.NoError(t, source.SaveConfiguration(db, time.Now()))
 	require.NoError(t, SyncVCSProviderBindingRepositories(db, source.IntegrationID, ProviderGitHub))
 	return source
+}
+
+// Existing queue regressions exercise the shared batching and locking behavior.
+func enqueueConfigurationPush(tx *gorm.DB, installationID, repositoryID int64, branch string, now time.Time) error {
+	selection := tx.Model(&FactoryConfigurationSource{}).Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch)
+	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerPush, now)
 }

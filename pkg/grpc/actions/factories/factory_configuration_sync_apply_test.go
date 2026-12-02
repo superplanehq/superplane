@@ -111,7 +111,7 @@ func TestFactoryConfigurationSyncRechecksAuthorityBeforeApplying(t *testing.T) {
 			before := configurationRevisionCount(t, fixture.canvas)
 			db := database.DB(t.Context())
 			if action == "disable feature" {
-				require.NoError(t, models.DisableExperimentalFeature(fixture.r.Organization.ID, features.FeatureFactoryAsCode))
+				require.NoError(t, models.DisableExperimentalFeature(fixture.r.Organization.ID, features.FeatureFactories))
 			} else {
 				require.NoError(t, db.Where("integration_id = ? AND repository_id = ?", source.IntegrationID, source.RepositoryID).Delete(&models.VCSProviderIntegrationRepository{}).Error)
 			}

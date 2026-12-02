@@ -376,7 +376,8 @@ or another reviewer request.
 When a validated decision releases review, the workflow withdraws only pending
 requests owned by this automation. It preserves manual requests, team requests,
 other automations' requests, and submitted reviews. A mandatory managed comment
-explains the rationale, withdrawn reviewers, assessed commits, and run link.
+publishes a short decision summary, withdrawn reviewers, assessed commits, and
+the run link. Full assessment and reviewer evidence remain in the run.
 This comment uses its own stable key, `review-request-withdrawal`, and does not
 depend on the optional findings settings.
 
@@ -390,10 +391,11 @@ an acknowledged explanation. Failed, exhausted, skipped, superseded, and stale-h
 publication cannot release review. No comment is needed when no owned request
 was withdrawn and no withdrawal obligation remains.
 
+Template deployment alone does not update installed automations.
 After deployment, use `/admin/settings` → **Reset one automation** →
 **Review request**, or the supported organization reset. Reset installs the
-revised decision flow and mandatory comment step. It preserves Additional
-instructions, fallback reviewer, optional publication destinations and switches,
+current managed workflow, including concise withdrawal comments. It preserves
+Additional instructions, fallback reviewer, optional publication destinations and switches,
 activation generations, and GitHub connections. Explicitly cleared values stay
 cleared. Existing runs keep their saved graph. No migration, public endpoint,
 runtime dependency, or deployment configuration change is required.

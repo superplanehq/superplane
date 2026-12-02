@@ -14,10 +14,19 @@ SET factory_context = jsonb_build_object(
   'stageKey', dispatch.steps->execution.step_index->>'stage_key',
   'stageName', COALESCE(dispatch.steps->execution.step_index->>'stage_name', dispatch.steps->execution.step_index->>'stage_key'),
   'automationName', execution.step_name,
-  'trigger', 'Unknown'
+  'trigger', 'Unknown',
+  'workOrderId', execution.work_order_id::text
 )
 FROM factory_work_order_executions AS execution
 JOIN factory_work_order_line_dispatches AS dispatch ON dispatch.id = execution.line_dispatch_id
 WHERE execution.run_id = run.id AND run.parent_run_id IS NULL
   AND run.factory_context IS NULL
   AND COALESCE(dispatch.steps->execution.step_index->>'stage_key', '') <> '';
+
+-- Dispatch runs belong to a task. Active runs list only taskless runs.
+UPDATE workflow_runs AS run
+SET factory_context = run.factory_context || jsonb_build_object('workOrderId', execution.work_order_id::text)
+FROM factory_work_order_executions AS execution
+WHERE execution.run_id = run.id
+  AND run.factory_context IS NOT NULL
+  AND COALESCE(run.factory_context->>'workOrderId', '') = '';

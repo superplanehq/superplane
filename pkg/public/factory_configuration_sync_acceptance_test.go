@@ -39,9 +39,7 @@ import (
 func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T) {
 	resources := support.Setup(t)
 	db := database.DB(t.Context())
-	for _, feature := range []string{features.FeatureFactories, features.FeatureFactoryAsCode} {
-		require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, feature))
-	}
+	require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, features.FeatureFactories))
 	enableConfigurationSyncTestModel(t, resources)
 	github := newConfigurationSyncGitHub(t)
 	server, token := automationAPITestServer(t, resources)
@@ -178,7 +176,7 @@ func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T)
 	require.Equal(t, updated[0].YAML, api.automation(factoryIDs[0]).YAML)
 
 	validFirstManifest := manifests[paths[0]]
-	manifests[paths[0]] = "apiVersion: [\n"
+	manifests[paths[0]] = validFirstManifest + "\nrepositories: {}\n"
 	manifests[sharedPath] = strings.Replace(shared, "echo first", "echo third", 1)
 	github.publish("invalid", manifests)
 	api.push("invalid", []string{paths[0], sharedPath})
@@ -190,6 +188,8 @@ func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T)
 	require.Empty(t, failedSource.LatestAttempt.Changes)
 	require.NotEmpty(t, failedSource.Diagnostics)
 	require.Equal(t, paths[0], failedSource.Diagnostics[0].Path)
+	require.Equal(t, "repositories", failedSource.Diagnostics[0].Field)
+	require.Contains(t, failedSource.Diagnostics[0].Message, "workspace settings")
 	require.Positive(t, failedSource.Diagnostics[0].Line)
 	failedAutomation := api.automation(factoryIDs[0])
 	require.Equal(t, updated[0].Revision, failedAutomation.Revision)
@@ -333,9 +333,15 @@ func (a configurationSyncAPI) push(commit string, modified []string) {
 	a.t.Helper()
 	payload, err := json.Marshal(map[string]any{"installation": map[string]int64{"id": 303}, "repository": map[string]int64{"id": 404}, "ref": "refs/heads/main", "after": commit, "commits": []map[string]any{{"modified": modified}}})
 	require.NoError(a.t, err)
-	mac := hmac.New(sha256.New, []byte("sync-webhook-secret"))
+	var source models.FactoryConfigurationSource
+	require.NoError(a.t, database.DB(a.t.Context()).Where("organization_id = ? AND enabled = TRUE", a.organization).First(&source).Error)
+	hook, err := models.FindFactoryConfigurationSyncWebhook(database.DB(a.t.Context()), &source)
+	require.NoError(a.t, err)
+	secret, err := a.server.encryptor.Decrypt(a.t.Context(), hook.Secret, []byte(hook.ID.String()))
+	require.NoError(a.t, err)
+	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write(payload)
-	response := execRequest(a.server, requestParams{method: http.MethodPost, path: "/github/app/webhook", body: payload, contentType: "application/json", headers: map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}})
+	response := execRequest(a.server, requestParams{method: http.MethodPost, path: "/webhooks/" + hook.ID.String(), body: payload, contentType: "application/json", headers: map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil))}})
 	require.Equal(a.t, http.StatusOK, response.Code, response.Body.String())
 }
 

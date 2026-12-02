@@ -43,6 +43,10 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source" };
   }
 
+  rpc ListFactoryConfigurationSourceBranches(ListFactoryConfigurationSourceBranchesRequest) returns (ListFactoryConfigurationSourceBranchesResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source/branches" };
+  }
+
   rpc ConfigureFactoryConfigurationSource(ConfigureFactoryConfigurationSourceRequest) returns (ConfigureFactoryConfigurationSourceResponse) {
     option (google.api.http) = { put: "/api/v1/factories/{factory_id}/configuration/source" body: "*" };
   }
@@ -1582,6 +1586,8 @@ message FactoryCustomAutomation {
     Schedule schedule = 2;
     // ID of a workspace webhook. Set only for START_MODE_WEBHOOK.
     string webhook_id = 3;
+    // Resolved launch contexts: task, workspace, or both entries.
+    repeated string run_context = 4;
   }
 
   message Settings {
@@ -1596,6 +1602,7 @@ message FactoryCustomAutomation {
     optional bool runs_on_task = 8;
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
+    string fleet_id = 11;
   }
 
   Factory.Automation automation = 1;
@@ -4075,6 +4082,11 @@ message FactoryConfigurationSource {
   // Included by source controls. Normal workspace data carries the summary.
   FactoryConfigurationSyncAttempt latest_attempt = 12;
   FactoryConfigurationSourceSnapshot successful_source = 13;
+  // Failed attempt that owns retained diagnostics, including during retries.
+  FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
+  // disabled, missing, pending, provisioning, ready, or failed.
+  string webhook_status = 15;
+  string webhook_error = 16;
 }
 
 message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }
@@ -4096,3 +4108,10 @@ message DisableFactoryConfigurationSourceResponse { FactoryConfigurationSource s
 
 message SyncFactoryConfigurationNowRequest { string factory_id = 1; }
 message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source = 1; }
+
+message ListFactoryConfigurationSourceBranchesRequest {
+  string factory_id = 1;
+  int64 repository_id = 2;
+}
+
+message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }
