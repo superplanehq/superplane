@@ -24,7 +24,6 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 	// The authored ID can also be a stage ID because namespaces are separate.
 	identity := manifest.Stages[2].ID
 	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{ID: identity, Uses: "../automations/review.yml"})
-	manifest.Repositories = nil
 	content, err := yaml.Marshal(manifest)
 	require.NoError(t, err)
 	bundle.Files[0].Content = string(content)
