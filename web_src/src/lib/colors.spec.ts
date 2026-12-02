@@ -24,11 +24,43 @@ describe("colors", () => {
     expect(resolveNodeIconColorClass(getColorClass("black"))).toBe(getColorClass("black"));
   });
 
-  it("returns the mapped background color class", () => {
-    expect(getBackgroundColorClass("violet")).toBe("bg-violet-100");
+  it.each([
+    ["slate", "bg-slate-100"],
+    ["gray", "bg-gray-100"],
+    ["zinc", "bg-gray-100"],
+    ["neutral", "bg-neutral-100"],
+    ["stone", "bg-stone-100"],
+    ["red", "bg-red-100"],
+    ["orange", "bg-orange-100"],
+    ["amber", "bg-amber-100"],
+    ["yellow", "bg-yellow-100"],
+    ["lime", "bg-lime-100"],
+    ["green", "bg-green-100"],
+    ["emerald", "bg-emerald-100"],
+    ["teal", "bg-teal-100"],
+    ["cyan", "bg-cyan-100"],
+    ["sky", "bg-sky-100"],
+    ["blue", "bg-blue-100"],
+    ["indigo", "bg-indigo-100"],
+    ["violet", "bg-violet-100"],
+    ["purple", "bg-purple-100"],
+    ["fuchsia", "bg-fuchsia-100"],
+    ["pink", "bg-pink-100"],
+    ["rose", "bg-rose-100"],
+    ["white", "bg-white"],
+    ["black", "bg-black"],
+  ])("maps %s to %s", (color, expectedClass) => {
+    expect(getBackgroundColorClass(color)).toBe(expectedClass);
   });
 
-  it("falls back to gray background classes for unknown colors", () => {
-    expect(getBackgroundColorClass("unknown")).toBe("bg-gray-100");
+  it.each(["unknown", "", undefined, "constructor", "toString", "__proto__", "Violet", " violet "])(
+    "falls back to gray background classes for %p",
+    (color) => {
+      expect(getBackgroundColorClass(color)).toBe("bg-gray-100");
+    },
+  );
+
+  it("falls back to gray background classes when the color is omitted", () => {
+    expect(getBackgroundColorClass()).toBe("bg-gray-100");
   });
 });
