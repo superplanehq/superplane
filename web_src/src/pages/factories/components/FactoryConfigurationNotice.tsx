@@ -2,9 +2,20 @@ import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { useOptionalFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+
+function resolveGitHubSyncSettingsUrl(
+  organizationId: string | undefined,
+  workspace: FactoriesFactory | null | undefined,
+  context: ResolvedFactoriesLayout | null,
+): string {
+  return `${factoryAgentPath(
+    organizationId ?? context?.organizationId ?? "",
+    context?.routeSegment ?? factoryRouteSegment(workspace),
+  )}#github-sync`;
+}
 
 export function FactoryConfigurationNotice({
   factory,
@@ -15,10 +26,7 @@ export function FactoryConfigurationNotice({
   const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
 
-  const settingsUrl = `${factoryAgentPath(
-    organizationId ?? context?.organizationId ?? "",
-    context?.routeSegment ?? factoryRouteSegment(workspace),
-  )}#github-sync`;
+  const settingsUrl = resolveGitHubSyncSettingsUrl(organizationId, workspace, context);
 
   return (
     <Tooltip>
