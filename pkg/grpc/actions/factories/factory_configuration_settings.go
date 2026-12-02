@@ -13,7 +13,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/models"
-	"gorm.io/gorm"
 )
 
 type factoryConfigurationIntakeSettings struct {
@@ -324,13 +323,13 @@ func configurationStringList(value any) ([]string, error) {
 	return result, nil
 }
 
-func exportFactoryConfigurationPublicSettings(tx *gorm.DB, factory *models.Factory, version *models.CanvasVersion, templateID string, settings map[string]any) error {
+func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, templateID string, settings map[string]any, ownerEmail func(owner, field string) (string, error)) error {
 	if strings.HasPrefix(templateID, "intake:") {
 		source := strings.TrimPrefix(templateID, "intake:")
 		spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 		graph := resolveIntakeGraph(source, spec)
 		intake := intakeSettingsFromGraph(source, graph, spec)
-		email, err := exportConfigurationOwnerEmail(tx, factory, intake.DefaultOwnerID, "intake.default_owner_email")
+		email, err := ownerEmail(intake.DefaultOwnerID, "intake.default_owner_email")
 		if err != nil {
 			return err
 		}
@@ -362,7 +361,7 @@ func exportFactoryConfigurationPublicSettings(tx *gorm.DB, factory *models.Facto
 				section["prompt"] = scheduledIntakePromptFromSteps(node.Configuration["steps"])
 			}
 			if node.ID == "create-task" {
-				email, err := exportConfigurationOwnerEmail(tx, factory, configString(node.Configuration, "defaultOwnerId"), "template.default_owner_email")
+				email, err := ownerEmail(configString(node.Configuration, "defaultOwnerId"), "template.default_owner_email")
 				if err != nil {
 					return err
 				}

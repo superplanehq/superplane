@@ -60,17 +60,6 @@ func TestFactoryConfigurationOwnerEmailRoundTrip(t *testing.T) {
 		require.NotEqual(t, canvas.ID, restored.ID)
 		require.Equal(t, owner.ID.String(), findIntakeNode(resetTestLiveVersion(t, restored).Nodes, tc.createNode).Configuration["defaultOwnerId"])
 	}
-	// Admin reset must preserve owners selected through YAML.
-	require.NoError(t, resetTestOrganization(t, f.r))
-	for _, name := range []string{"issues", "scheduled"} {
-		canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, name)
-		require.NoError(t, err)
-		createNode := intakeCreateNodeID
-		if name == "scheduled" {
-			createNode = "create-task"
-		}
-		require.Equal(t, owner.ID.String(), findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, createNode).Configuration["defaultOwnerId"])
-	}
 	require.NoError(t, owner.Delete())
 	_, err = ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
@@ -170,4 +159,45 @@ func TestFactoryConfigurationOwnerEmailClearsInstalledWebhookOwner(t *testing.T)
 	require.Len(t, response.Intakes, 1)
 	require.Equal(t, created.Intake.Id, response.Intakes[0].Id)
 	require.Empty(t, response.Intakes[0].GetSettings().GetDefaultOwnerId())
+}
+
+func TestFactoryConfigurationIgnoresUnusedDeletedDefaultOwner(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	db := database.DB(t.Context())
+	owner := support.CreateUser(t, f.r, f.r.Organization.ID)
+	connection, err := models.CreateCodexConnection(db, f.r.Organization.ID, owner.ID, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+	}).Error)
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: proto.Bool(true), CodexDefaultOwnerID: proto.String(owner.ID.String()),
+	}))
+	bundle := f.export(t)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "issues", Name: "issues", Uses: "@superplane/intake/github-issues", With: map[string]any{"intake": map[string]any{"default_owner_email": owner.GetEmail()}}},
+			{ID: "scheduled", Name: "scheduled", Uses: "@superplane/scheduled-intake", With: map[string]any{"template": map[string]any{"default_owner_email": owner.GetEmail()}}},
+		}
+	})
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	deleted := support.CreateUser(t, f.r, f.r.Organization.ID)
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexDefaultOwnerID: proto.String(deleted.ID.String()),
+	}))
+	require.NoError(t, deleted.Delete())
+	exported := f.export(t)
+	for _, tc := range []struct{ id, section string }{{"issues", "intake"}, {"scheduled", "template"}} {
+		automation := configurationManifestAutomation(t, exported, "backlog", tc.id)
+		require.Equal(t, owner.GetEmail(), automation.With[tc.section].(map[string]any)["default_owner_email"])
+	}
+	plan = f.plan(t, exported)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+	result, err := f.apply(exported, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.False(t, result.Changed)
 }

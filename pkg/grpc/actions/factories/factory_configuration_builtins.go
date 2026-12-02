@@ -89,6 +89,24 @@ func factoryConfigurationLogicalAgents(version *models.CanvasVersion, templateID
 }
 
 func exportFactoryConfigurationBuiltIn(tx *gorm.DB, factory *models.Factory, version *models.CanvasVersion, templateID string) (map[string]any, error) {
+	return factoryConfigurationBuiltInSettings(version, templateID, func(owner, field string) (string, error) {
+		return exportConfigurationOwnerEmail(tx, factory, owner, field)
+	})
+}
+
+func exportFactoryConfigurationBuiltInDefaults(tx *gorm.DB, factory *models.Factory, version *models.CanvasVersion, templateID string) (map[string]any, error) {
+	return factoryConfigurationBuiltInSettings(version, templateID, func(owner, field string) (string, error) {
+		email, err := exportConfigurationOwnerEmail(tx, factory, owner, field)
+		var invalidOwner *factoryConfigurationSettingError
+		// An unavailable comparison default must not block an explicit owner.
+		if errors.As(err, &invalidOwner) {
+			return "", nil
+		}
+		return email, err
+	})
+}
+
+func factoryConfigurationBuiltInSettings(version *models.CanvasVersion, templateID string, ownerEmail func(owner, field string) (string, error)) (map[string]any, error) {
 	if _, ok := factoryConfigurationBuiltInAlias(templateID); !ok {
 		return nil, fmt.Errorf("unknown built-in automation %q", templateID)
 	}
@@ -140,7 +158,7 @@ func exportFactoryConfigurationBuiltIn(tx *gorm.DB, factory *models.Factory, ver
 			logical = fields
 		}
 	}
-	if err := exportFactoryConfigurationPublicSettings(tx, factory, version, templateID, settings); err != nil {
+	if err := exportFactoryConfigurationPublicSettings(version, templateID, settings, ownerEmail); err != nil {
 		return nil, err
 	}
 	if len(logical) > 0 {
