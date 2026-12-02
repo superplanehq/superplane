@@ -187,6 +187,8 @@ func TestStageRuns_TaskFilterListsAutomationRunsForOneTask(t *testing.T) {
 	require.NotNil(t, byID[commented.RunID.String()].GithubCommentAt)
 	require.Empty(t, byID[attached.RunID.String()].GithubCommentUrl)
 	require.Equal(t, commented.ID.String(), byID[commented.RunID.String()].Run.RootEvent.GetId())
+	require.Equal(t, task.ID.String(), byID[commented.RunID.String()].WorkOrderId)
+	require.Empty(t, byID[attached.RunID.String()].WorkOrderId)
 
 	board, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), StageKey: "backlog"})
 	require.NoError(t, err)

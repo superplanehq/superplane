@@ -8,6 +8,7 @@ import type { FactoriesFactoryStageRun } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { TooltipProvider } from "@/ui/tooltip";
 
+import { TWO_HOURS_AGO } from "../../../__fixtures__/factoryPageIds";
 import { LiveHeaderSpendProvider } from "../liveHeaderSpendContext";
 import { SPLIT_RUN_RUNNING } from "../splitRunMocks";
 import { TaskRunsContext, type TaskRunsValue } from "../taskRuns/taskRunsContext";
@@ -28,25 +29,41 @@ function taskRun(id: string, stageKey: string, automationName: string, customNam
   } satisfies FactoriesFactoryStageRun;
 }
 
-function renderConsole(runs: FactoriesFactoryStageRun[]) {
+function backlogPhase(id: string, componentName: string, appId: string) {
+  return {
+    id,
+    name: "Analysis",
+    status: "passed" as const,
+    duration: "30s",
+    startedAt: TWO_HOURS_AGO,
+    componentName,
+    appId,
+    artifacts: [],
+    stream: [],
+    canvasSteps: [],
+  };
+}
+
+function renderConsole(runs: FactoriesFactoryStageRun[] | null, fixture = SPLIT_RUN_RUNNING) {
   const value: TaskRunsValue = {
     organizationId: "org-1",
     factoryId: "factory-1",
-    runs,
+    runs: runs ?? [],
+    loadFailed: false,
+    refreshing: false,
     canRetry: true,
     openRun: vi.fn(),
     runDetailsHref: () => undefined,
     refresh: async () => {},
   };
+  const console = <AutomationsConsoleVariant fixture={fixture} source={fixture.source} />;
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
             <LiveHeaderSpendProvider>
-              <TaskRunsContext.Provider value={value}>
-                <AutomationsConsoleVariant fixture={SPLIT_RUN_RUNNING} source={SPLIT_RUN_RUNNING.source} />
-              </TaskRunsContext.Provider>
+              {runs ? <TaskRunsContext.Provider value={value}>{console}</TaskRunsContext.Provider> : console}
             </LiveHeaderSpendProvider>
           </TooltipProvider>
         </ThemeProvider>
@@ -83,6 +100,22 @@ describe("AutomationsConsoleVariant task runs", () => {
 
     const rows = within(screen.getByTestId("task-runs-timeline")).getAllByRole("button");
     expect(rows.map((row) => row.dataset.testid)).toEqual(["task-run-row-ticket-814", "task-run-row-ticket-815"]);
+    expect(screen.queryByTestId("backlog-runs-summary")).not.toBeInTheDocument();
+  });
+
+  it("keeps every Backlog card when the stage board redesign is off", () => {
+    renderConsole(null, {
+      ...SPLIT_RUN_RUNNING,
+      phases: [
+        ...SPLIT_RUN_RUNNING.phases,
+        backlogPhase("analysis-1", "Backlog", "app-refund-backlog-analyzer"),
+        backlogPhase("triage-1", "Support triage", "app-support-triage"),
+      ],
+    });
+
+    const backlog = within(screen.getByTestId("redesign-console-column-backlog"));
+    expect(backlog.getByRole("button", { name: "Toggle Backlog details" })).toBeInTheDocument();
+    expect(backlog.getByRole("button", { name: "Toggle Support triage details" })).toBeInTheDocument();
     expect(screen.queryByTestId("backlog-runs-summary")).not.toBeInTheDocument();
   });
 });

@@ -4001,6 +4001,8 @@ message FactoryStageRun {
   // Set only for task run lists: the GitHub issue comment that the run posted.
   string github_comment_url = 13;
   google.protobuf.Timestamp github_comment_at = 14;
+  // The task that the run event names. Empty for runs attached to a task after they started.
+  string work_order_id = 15;
 }
 message ListFactoryStageRunSummariesRequest {
   string factory_id = 1;

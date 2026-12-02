@@ -42,6 +42,8 @@ function chat(runs: FactoriesFactoryStageRun[]) {
     factoryId: "factory-1",
     runs,
     acknowledgment: ACKNOWLEDGMENT,
+    loadFailed: false,
+    refreshing: false,
     canRetry: true,
     openRun: vi.fn(),
     runDetailsHref: () => undefined,

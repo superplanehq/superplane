@@ -11,6 +11,7 @@ import type * as ComponentDataModule from "@/hooks/useComponentData";
 import { unmockedSrc } from "@/test/unmockedModule";
 
 import { TaskRunRows } from "./TaskRunRow";
+import { TaskRunsLoadError } from "./TaskRunsLoadError";
 import { TaskRunsProvider } from "./TaskRunsProvider";
 
 const listStageRuns = vi.fn();
@@ -36,6 +37,7 @@ function stageRun(id: string, status: string, customName: string, minutesAgo: nu
     automationName: "Preview deployment",
     trigger: "Webhook",
     status,
+    workOrderId: "task-11",
     run: {
       id,
       canvasId: "preview-app",
@@ -81,7 +83,12 @@ function renderRows({ enabled = true, canRetry = true } = {}) {
           phases={[]}
           canRetry={canRetry}
         >
-          {(runs) => <TaskRunRows runs={runs} variant="timeline" />}
+          {(runs) => (
+            <>
+              <TaskRunsLoadError />
+              <TaskRunRows runs={runs} variant="timeline" />
+            </>
+          )}
         </TaskRunsProvider>
         <LocationProbe />
       </MemoryRouter>
@@ -103,8 +110,38 @@ describe("task automation runs", () => {
     const rows = await screen.findAllByTestId(/^task-run-row-/);
     expect(rows.map((row) => row.dataset.testid)).toEqual(["task-run-row-run-201", "task-run-row-run-202"]);
     expect(listStageRuns).toHaveBeenCalledWith(
-      expect.objectContaining({ path: { factoryId: "factory-1" }, query: { workOrderId: "task-11", limit: 100 } }),
+      expect.objectContaining({
+        path: { factoryId: "factory-1" },
+        query: expect.objectContaining({ workOrderId: "task-11" }),
+      }),
     );
+  });
+
+  it("keeps the first runs of a task that has more than one page of runs", async () => {
+    listStageRuns.mockReset();
+    listStageRuns
+      .mockResolvedValueOnce({ data: { runs: [FAILED], nextCursor: "older" } })
+      .mockResolvedValueOnce({ data: { runs: [PASSED] } });
+    renderRows();
+
+    expect(await screen.findByTestId("task-run-row-run-201")).toBeInTheDocument();
+    expect(screen.getByTestId("task-run-row-run-202")).toBeInTheDocument();
+    expect(listStageRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ cursor: "older" }) }),
+    );
+  });
+
+  it("tells the person when the runs did not load and loads them again on retry", async () => {
+    const user = userEvent.setup();
+    listStageRuns.mockReset();
+    listStageRuns.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue({ data: { runs: [PASSED] } });
+    renderRows();
+
+    const alert = await screen.findByRole("alert");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByTestId("task-run-row-run-201")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("opens the run summary over the task and keeps the task view", async () => {
@@ -149,6 +186,17 @@ describe("task automation runs", () => {
   it("hides Retry from people who cannot update the task", async () => {
     const user = userEvent.setup();
     renderRows({ canRetry: false });
+
+    await user.click(await screen.findByTestId("task-run-row-run-202"));
+
+    expect(screen.getByRole("region", { name: "Preview deployment failed step" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry run" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer Retry for a run attached to the task after it started", async () => {
+    const user = userEvent.setup();
+    listStageRuns.mockResolvedValue({ data: { runs: [{ ...FAILED, workOrderId: "" }] } });
+    renderRows();
 
     await user.click(await screen.findByTestId("task-run-row-run-202"));
 

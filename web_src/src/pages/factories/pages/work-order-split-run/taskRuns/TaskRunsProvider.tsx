@@ -48,6 +48,8 @@ export function TaskRunsProvider({
     [setParams],
   );
   const refetch = query.refetch;
+  const loadFailed = query.isError;
+  const refreshing = query.isFetching;
   const value = useMemo<TaskRunsValue>(() => {
     const acknowledgment = taskRunAcknowledgment(allRuns);
     return {
@@ -55,6 +57,8 @@ export function TaskRunsProvider({
       factoryId,
       runs: taskRunRows(allRuns, phases),
       acknowledgment,
+      loadFailed,
+      refreshing,
       canRetry,
       openRun,
       runDetailsHref: (run) =>
@@ -69,7 +73,20 @@ export function TaskRunsProvider({
         await refetch();
       },
     };
-  }, [allRuns, phases, organizationId, factoryId, factoryKey, lineId, orderNumber, canRetry, openRun, refetch]);
+  }, [
+    allRuns,
+    phases,
+    organizationId,
+    factoryId,
+    factoryKey,
+    lineId,
+    orderNumber,
+    loadFailed,
+    refreshing,
+    canRetry,
+    openRun,
+    refetch,
+  ]);
   if (!enabled) return children(NO_RUNS);
   return <TaskRunsContext.Provider value={value}>{children(allRuns)}</TaskRunsContext.Provider>;
 }

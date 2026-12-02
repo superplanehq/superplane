@@ -20,6 +20,7 @@ function taskRun({ id, stageKey, automationName, customName, minutesAgo, status 
     automationName,
     trigger: "Webhook",
     status,
+    workOrderId: "task-104",
     run: {
       id,
       canvasId: `${id}-app`,

@@ -20,6 +20,7 @@ import type { useSplitRunPopupData } from "./useSplitRunPopupData";
 import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
 import { phasesWithoutTaskRuns } from "./taskRuns/taskRuns";
+import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
 type SplitRunPopupTabsProps = {
@@ -175,6 +176,7 @@ function SplitRunPopupTabsContent({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {lookupErrorNote}
           {historyErrorNote}
+          <TaskRunsLoadError />
           <SplitRunPopupOverview
             fixture={fixture}
             edits={edits}
@@ -214,6 +216,7 @@ function SplitRunPopupTabsContent({
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
         {lookupErrorNote}
         {historyErrorNote}
+        <TaskRunsLoadError />
         <AutomationsConsoleVariant
           fixture={consoleFixture}
           organizationId={organizationId}

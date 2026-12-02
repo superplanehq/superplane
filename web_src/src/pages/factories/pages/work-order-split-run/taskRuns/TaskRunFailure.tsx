@@ -20,8 +20,10 @@ function failureTime(run: FactoriesFactoryStageRun, execution?: CanvasesCanvasNo
   return stageRunTime(execution?.updatedAt || execution?.createdAt || run.run?.finishedAt, true);
 }
 
+// A retry copies the root event. Only a run whose event names the task keeps
+// the task link; a run attached to the task later would leave the task.
 function canRetryRun(run: FactoriesFactoryStageRun, allowed?: boolean) {
-  return Boolean(allowed && run.run?.rootEvent?.id && run.run.rootEvent.nodeId);
+  return Boolean(allowed && run.workOrderId && run.run?.rootEvent?.id && run.run.rootEvent.nodeId);
 }
 
 function useStepName(

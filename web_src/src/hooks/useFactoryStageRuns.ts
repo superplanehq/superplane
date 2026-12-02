@@ -51,17 +51,34 @@ function runStartedAt(run: FactoriesFactoryStageRun) {
   return Date.parse(run.run?.createdAt ?? "") || 0;
 }
 
+const TASK_RUN_PAGE_SIZE = 100;
+const MAX_TASK_RUN_PAGES = 10;
+
+async function listTaskRuns(organizationId: string, factoryId: string, workOrderId: string) {
+  const runs: FactoriesFactoryStageRun[] = [];
+  let cursor = "";
+  for (let page = 0; page < MAX_TASK_RUN_PAGES; page++) {
+    const response = await factoriesListFactoryStageRuns(
+      withOrganizationHeader({
+        organizationId,
+        path: { factoryId },
+        query: { workOrderId, cursor, limit: TASK_RUN_PAGE_SIZE },
+        throwOnError: true,
+      }),
+    );
+    runs.push(...(response.data?.runs ?? []));
+    cursor = response.data?.nextCursor ?? "";
+    if (!cursor) break;
+  }
+  return runs.sort((a, b) => runStartedAt(a) - runStartedAt(b));
+}
+
 // Automation runs that belong to one task, oldest first. Line steps and
 // planning sessions are excluded on the server.
 export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string, enabled = true) {
   return useQuery({
     queryKey: [...factoryStageRunsKey(organizationId, factoryId), "task", workOrderId],
-    queryFn: async () => {
-      const response = await factoriesListFactoryStageRuns(
-        withOrganizationHeader({ organizationId, path: { factoryId }, query: { workOrderId, limit: 100 } }),
-      );
-      return [...(response.data?.runs ?? [])].sort((a, b) => runStartedAt(a) - runStartedAt(b));
-    },
+    queryFn: () => listTaskRuns(organizationId, factoryId, workOrderId),
     enabled: enabled && Boolean(organizationId && factoryId && workOrderId),
     refetchInterval: (query) => (query.state.data?.some(isActiveStageRun) ? 3000 : 15000),
     refetchOnWindowFocus: true,

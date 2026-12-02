@@ -250,7 +250,7 @@ func serializeStageRunsWithEvents(db *gorm.DB, factory *models.Factory, runs []m
 		context := run.FactoryContext.Data()
 		serialized := byID[run.ID.String()]
 		outcome, summary := stageRunTaskOutcome(serialized, context.TemplateID, tasksByRun[serialized.Id])
-		result = append(result, &pb.FactoryStageRun{Run: serialized, AutomationName: context.AutomationName, StageKey: context.StageKey, StageName: context.StageName, Trigger: context.Trigger, InitiatorId: context.InitiatorID, InitiatorName: context.InitiatorName, CreatedTasks: tasksByRun[serialized.Id], TaskOutcome: outcome, OutcomeSummary: summary, Status: stageRunStatus(serialized), TemplateId: context.TemplateID})
+		result = append(result, &pb.FactoryStageRun{Run: serialized, AutomationName: context.AutomationName, StageKey: context.StageKey, StageName: context.StageName, Trigger: context.Trigger, InitiatorId: context.InitiatorID, InitiatorName: context.InitiatorName, CreatedTasks: tasksByRun[serialized.Id], TaskOutcome: outcome, OutcomeSummary: summary, Status: stageRunStatus(serialized), TemplateId: context.TemplateID, WorkOrderId: context.WorkOrderID})
 	}
 	return result, nil
 }

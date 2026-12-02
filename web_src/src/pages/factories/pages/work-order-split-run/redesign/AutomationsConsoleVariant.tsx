@@ -372,6 +372,7 @@ function ColumnTimelineItem({
   const automationCount = column.automations.length + idleManualAutomations.length + column.taskRuns.length;
   const runCount = column.automations.length + column.taskRuns.length;
   const canRunManual = Boolean(canStopRun && organizationId && factoryId && orderId);
+  const inlineRuns = Boolean(useTaskRunsContext());
   return (
     <TimelineItem step={step} className="group/column" data-testid={`redesign-console-column-${column.id}`}>
       <TimelineHeader className="flex w-full items-center gap-2">
@@ -394,7 +395,7 @@ function ColumnTimelineItem({
           <ColumnRunList
             automations={column.automations}
             taskRuns={column.taskRuns}
-            collapsed={backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
+            collapsed={inlineRuns && backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
             renderCard={(automation) => (
               <ConsoleAutomationRunCard
                 key={automation.id}
