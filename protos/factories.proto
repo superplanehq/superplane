@@ -1575,6 +1575,8 @@ message FactoryCustomAutomation {
     Schedule schedule = 2;
     // ID of a workspace webhook. Set only for START_MODE_WEBHOOK.
     string webhook_id = 3;
+    // Resolved launch contexts: task, workspace, or both entries.
+    repeated string run_context = 4;
   }
 
   message Settings {
@@ -4006,6 +4008,9 @@ message FactoryConfigurationSource {
   FactoryConfigurationSourceSnapshot successful_source = 13;
   // Failed attempt that owns retained diagnostics, including during retries.
   FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
+  // disabled, missing, pending, provisioning, ready, or failed.
+  string webhook_status = 15;
+  string webhook_error = 16;
 }
 
 message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }

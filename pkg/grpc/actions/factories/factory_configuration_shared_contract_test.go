@@ -28,7 +28,7 @@ func TestFactoryConfigurationSharedSourcePreservesDestinationIdentity(t *testing
 	content, err := yaml.Marshal(manifest)
 	require.NoError(t, err)
 	bundle.Files[0].Content = string(content)
-	source := "# Shared across workspaces.\napiVersion: v2\nkind: Automation\nname: Shared review\nrun_context: task\ntriggers:\n  - uses: manual\nsteps:\n  - name: Review\n    prompt: Review the task.\n"
+	source := "# Shared across workspaces.\napiVersion: v2\nkind: Automation\nname: Shared review\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Review\n    prompt: Review the task.\n"
 	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: "automations/review.yml", Content: source})
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)

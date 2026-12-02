@@ -125,7 +125,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 		FactoryId: factory.ID.String(), Name: "Jira intake", ColumnKey: "backlog", Settings: settings,
 	})
 	require.NoError(t, err)
-	assert.True(t, proto.Equal(settings, automation.GetCustomAutomation().GetSettings()))
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), automation.GetCustomAutomation().GetSettings()))
 
 	canvasID := uuid.MustParse(automation.GetCustomAutomation().GetAutomation().GetId())
 	trigger, err := models.FindCanvasNode(db, canvasID, "webhook-"+webhookID)
@@ -204,7 +204,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 		FactoryId: factory.ID.String(), Name: "Implement webhook", ColumnKey: "implement", Settings: settings,
 	})
 	require.NoError(t, err)
-	assert.True(t, proto.Equal(settings, implement.GetCustomAutomation().GetSettings()))
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), implement.GetCustomAutomation().GetSettings()))
 	implementID := uuid.MustParse(implement.GetCustomAutomation().GetAutomation().GetId())
 	runnerNode, err = models.FindCanvasNode(db, implementID, customAutomationRunnerID)
 	require.NoError(t, err)
@@ -222,6 +222,49 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	source, err = importAutomationCanvas(db, factory, implementCanvas, version)
 	require.NoError(t, err)
 	assert.NotContains(t, source, "webhook started this run")
+
+	mixed := proto.Clone(settings).(*pb.FactoryCustomAutomation_Settings)
+	mixed.RunsOnTask = nil
+	mixed.Triggers = append(mixed.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
+		StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL, RunContext: []string{"task", "workspace"},
+	})
+	updated, err := UpdateFactoryCustomAutomation(ctx, deps, orgID, &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "Jira intake", Settings: mixed,
+	})
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(mixed), updated.GetCustomAutomation().GetSettings()))
+	version, err = models.FindLiveCanvasVersionInTransaction(db, canvasID)
+	require.NoError(t, err)
+	require.Len(t, version.Nodes, 4, "webhook and both manual entries share one runner")
+	for _, edge := range version.Edges {
+		require.Equal(t, customAutomationRunnerID, edge.TargetID)
+	}
+	order, err := factory.CreateWorkOrder(db, "Inspect Jira issue", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	for _, taskLaunch := range []bool{true, false} {
+		request := &pb.RunFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String()}
+		expectedEntry := customAutomationColumnStartID
+		if taskLaunch {
+			request.WorkOrderId = order.ID.String()
+			expectedEntry = customAutomationTaskTriggerID
+		}
+		started, err := RunFactoryCustomAutomation(ctx, deps, orgID, request)
+		require.NoError(t, err)
+		event, err := models.FindCanvasEventForCanvas(db, canvasID, uuid.MustParse(started.GetEventId()))
+		require.NoError(t, err)
+		require.Equal(t, expectedEntry, event.NodeID)
+	}
+	taskRuns, err := order.ListRuns(db)
+	require.NoError(t, err)
+	require.Len(t, taskRuns, 1)
+	canvas, err = models.FindCanvasWithoutOrgScope(canvasID)
+	require.NoError(t, err)
+	source, err = importAutomationCanvas(db, factory, canvas, version)
+	require.NoError(t, err)
+	document, err := automationspec.Parse(source)
+	require.NoError(t, err)
+	require.Equal(t, automationspec.Webhook, document.Triggers[0].Uses)
+	require.Equal(t, []string{"task", "workspace"}, document.Triggers[1].ResolvedRunContext())
 }
 
 func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {

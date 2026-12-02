@@ -311,7 +311,7 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
 	for _, trigger := range source.Triggers {
-		start := &pb.FactoryCustomAutomation_StartTrigger{}
+		start := &pb.FactoryCustomAutomation_StartTrigger{RunContext: trigger.ResolvedRunContext()}
 		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
@@ -334,10 +334,6 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 	triggers, startMode, schedule, err := parseCustomAutomationTriggers(input)
 	if err != nil {
 		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
-	}
-	runsOnTask := source.RunsOnTask
-	if err := validateCustomAutomationRunContext(runsOnTask, triggers); err != nil {
-		return nil, source.Diagnostic("run_context", grpcerrors.StatusMessage(err))
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
 	for index, step := range source.Steps {
@@ -379,7 +375,6 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		RunsOnTask:        runsOnTask,
 		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }

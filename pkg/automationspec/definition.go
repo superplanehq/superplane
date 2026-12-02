@@ -26,18 +26,17 @@ type Definition struct {
 	Icon           string    `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Timeout        string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Fleet          string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	RunContext     string    `yaml:"run_context,omitempty" json:"run_context,omitempty"`
 	Agent          *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
 	Triggers       []Trigger `yaml:"triggers" json:"triggers"`
 	Steps          []Step    `yaml:"steps" json:"steps"`
 	TimeoutSeconds int       `yaml:"-" json:"-"`
-	RunsOnTask     *bool     `yaml:"-" json:"-"`
 }
 
 type Trigger struct {
-	ID     string         `yaml:"id,omitempty" json:"id,omitempty"`
-	Uses   TriggerUse     `yaml:"uses" json:"uses"`
-	Config *TriggerConfig `yaml:"config,omitempty" json:"config,omitempty"`
+	ID         string         `yaml:"id,omitempty" json:"id,omitempty"`
+	Uses       TriggerUse     `yaml:"uses" json:"uses"`
+	RunContext []string       `yaml:"run_context,omitempty" json:"run_context,omitempty"`
+	Config     *TriggerConfig `yaml:"config,omitempty" json:"config,omitempty"`
 }
 
 type TriggerUse string
@@ -50,6 +49,28 @@ const (
 	Scheduled          TriggerUse = "schedule"
 	Webhook            TriggerUse = "webhook"
 )
+
+// ResolvedRunContext returns this trigger's launch contexts in execution order.
+// The authored list and omitted defaults remain unchanged in the definition.
+func (trigger Trigger) ResolvedRunContext() []string {
+	if trigger.RunContext == nil {
+		return []string{trigger.defaultRunContext()}
+	}
+	var contexts []string
+	for _, context := range []string{"task", "workspace"} {
+		if slices.Contains(trigger.RunContext, context) {
+			contexts = append(contexts, context)
+		}
+	}
+	return contexts
+}
+
+func (trigger Trigger) defaultRunContext() string {
+	if trigger.Uses == Scheduled || trigger.Uses == Webhook {
+		return "workspace"
+	}
+	return "task"
+}
 
 // TriggerConfig holds the schedule fields or the webhook ID. The schema
 // allows only the fields for the trigger type.
@@ -246,8 +267,8 @@ func ValidateDispatch(document *Document) error {
 	if len(document.Triggers) != 1 || document.Triggers[0].Uses != Manual {
 		return document.Diagnostic("triggers", "A phase requires exactly one manual trigger.")
 	}
-	if document.RunContext == "workspace" {
-		return document.Diagnostic("run_context", "A phase runs on a task.")
+	if !slices.Equal(document.Triggers[0].ResolvedRunContext(), []string{"task"}) {
+		return document.Diagnostic("triggers[0].run_context", "A phase runs on a task.")
 	}
 	return nil
 }
@@ -261,12 +282,18 @@ func ValidateStage(document *Document, stage Stage) error {
 		}
 	}
 	for index, trigger := range document.Triggers {
-		triggerPath := itemPath("triggers", index) + ".uses"
+		triggerPath := itemPath("triggers", index)
+		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
+			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
+		}
 		if trigger.Uses == PullRequestUpdated && stage != Verify {
-			return document.Diagnostic(triggerPath, "The pull_request_updated trigger requires Verify.")
+			return document.Diagnostic(triggerPath+".uses", "The pull_request_updated trigger requires Verify.")
+		}
+		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook {
+			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support only manual, task_enters_stage, and webhook triggers.")
 		}
 		if trigger.Uses == TaskEntersStage && stage == Verify {
-			return document.Diagnostic(triggerPath, "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")
+			return document.Diagnostic(triggerPath+".uses", "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")
 		}
 	}
 	return nil

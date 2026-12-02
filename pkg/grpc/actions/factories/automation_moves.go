@@ -241,7 +241,7 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID {
 		return false, nil
 	}
-	triggers, err := legacyAutomationTriggers(*canvas.ColumnKey, live.Nodes)
+	triggers, err := legacyAutomationTriggers(*canvas.ColumnKey, live.Nodes, live.Edges)
 	if err != nil {
 		return false, err
 	}

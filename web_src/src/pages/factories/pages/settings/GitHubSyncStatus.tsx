@@ -2,83 +2,64 @@ import type { FactoriesFactoryConfigurationDiagnostic, FactoriesFactoryConfigura
 import {
   factoryConfigurationSourceFileUrl,
   factoryConfigurationFailure,
+  factoryConfigurationWebhookError,
+  factoryConfigurationWebhookStatus,
   type FactoryConfigurationSourceState,
 } from "../../lib/factoryConfigurationSource";
 
 type SyncStatusProps = { source?: FactoryConfigurationSourceState };
 
 export function GitHubSyncStatus({ source }: SyncStatusProps) {
-  const labels: Record<string, string> = {
-    disabled: "Disabled",
-    pending: "Pending",
-    syncing: "Syncing",
-    successful: "Successful",
-    failed: "Failed",
-  };
   const status = source?.enabled ? (source.status ?? "pending") : "disabled";
   const failure = factoryConfigurationFailure(source);
   return (
     <div className="space-y-3">
-      <p role="status" className="font-medium">
-        {labels[status] ?? status}
-      </p>
-      <SyncSourceLinks source={source} />
+      <GitHubAutomaticSyncStatus source={source} />
       {failure ? (
         <div role="alert" className="space-y-2">
           <p className="text-destructive">
             The last sync failed. The workspace keeps its current configuration, including manual changes.
           </p>
-          <p>Fix the errors below, then select Sync now. To use a different file, select Edit source.</p>
+          <p>
+            Fix the errors below, then select Sync now. To use a different file, open Configuration source and change
+            the Factory YAML path. Then select Save source.
+          </p>
         </div>
       ) : null}
       <SyncDiagnostics source={failure ?? source} />
-      <details>
-        <summary className="cursor-pointer text-muted-foreground">Sync details</summary>
-        <div className="mt-3 space-y-3">
-          <SuccessfulSyncCheck source={source} />
-          <LatestAttemptedCommit source={source} />
-          <SyncOutcomeNotes source={source} status={status} />
-        </div>
-      </details>
+      <SuccessfulSyncCheck source={source} />
+      <LatestAttemptedCommit source={source} />
+      <SyncOutcomeNotes source={source} status={status} />
     </div>
   );
 }
 
-function SyncSourceLinks({ source }: SyncStatusProps) {
-  const snapshot = source?.source;
-  if (!snapshot?.repository) return null;
-  const repositoryUrl = `https://github.com/${snapshot.repository}`;
+export function GitHubAutomaticSyncStatus({ source, compact = false }: SyncStatusProps & { compact?: boolean }) {
+  const status = factoryConfigurationWebhookStatus(source);
+  const error = factoryConfigurationWebhookError(source);
+  const labels: Record<string, string> = {
+    disabled: "Disabled",
+    missing: "Not configured",
+    pending: "Setup pending",
+    provisioning: "Setup in progress",
+    ready: "Ready",
+    failed: "Setup failed",
+  };
   return (
-    <dl className="grid gap-2 sm:grid-cols-[auto_1fr]">
-      <dt className="text-muted-foreground">Repository</dt>
-      <dd>
-        <a href={repositoryUrl} target="_blank" rel="noreferrer" className="underline">
-          {snapshot.repository}
-        </a>
-      </dd>
-      <dt className="text-muted-foreground">Watched branch</dt>
-      <dd>
-        <a
-          href={`${repositoryUrl}/tree/${encodeURIComponent(snapshot.branch ?? "")}`}
-          target="_blank"
-          rel="noreferrer"
-          className="underline"
-        >
-          {snapshot.branch}
-        </a>
-      </dd>
-      <dt className="text-muted-foreground">Factory YAML</dt>
-      <dd>
-        <a
-          href={factoryConfigurationSourceFileUrl(snapshot)}
-          target="_blank"
-          rel="noreferrer"
-          className="break-all underline"
-        >
-          {snapshot.manifestPath}
-        </a>
-      </dd>
-    </dl>
+    <div className="space-y-1">
+      <p role="status" className={error ? "text-destructive" : "text-muted-foreground"}>
+        Automatic sync: {labels[status] ?? labels.missing}
+      </p>
+      {!compact && error ? (
+        <div role="alert" className="space-y-1 text-destructive">
+          <p>{error}</p>
+          <p>Select Sync now to retry setup. Manual YAML sync remains available.</p>
+        </div>
+      ) : null}
+      {!compact && status === "missing" ? (
+        <p className="text-muted-foreground">Automatic sync is not configured. Select Sync now to set it up.</p>
+      ) : null}
+    </div>
   );
 }
 
@@ -192,8 +173,8 @@ function SyncOutcomeNotes({ source, status }: SyncStatusProps & { status: string
       {noConfigurationChanges ? <p>No configuration changes were needed.</p> : null}
       {status === "successful" ? (
         <p className="text-muted-foreground">
-          The last checked commit succeeded. New pushes or Sync now trigger another check. Missed pushes require Sync
-          now.
+          The last checked commit succeeded. Select Sync now to check the source again. New pushes trigger a check when
+          automatic sync is ready.
         </p>
       ) : null}
       {source?.enabled ? (

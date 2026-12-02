@@ -21,7 +21,6 @@
       ]
     },
     "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
-    "run_context": { "enum": ["task", "workspace"] },
     "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
     "agent": { "$ref": "#/$defs/agent" },
     "triggers": {
@@ -49,6 +48,12 @@
           "description": "Use a unique ID within the automation."
         },
         "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook"] },
+        "run_context": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["task", "workspace"] }
+        },
         "config": true
       },
       "if": { "$ref": "#/$defs/isSchedule" },

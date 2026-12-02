@@ -103,7 +103,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         name={model.name}
         icon={model.icon}
         triggers={model.triggers}
-        runsOnTask={model.runsOnTask}
         draft={model.draft}
         organizationId="org"
         factoryId="factory"
@@ -114,7 +113,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         onNameChange={model.setName}
         onIconChange={model.setIcon}
         onTriggersChange={model.setTriggers}
-        onRunsOnTaskChange={model.setRunsOnTask}
         onDraftChange={model.setDraft}
         onSave={() => void model.save()}
         onClose={() => {}}
