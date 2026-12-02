@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
-	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
 )
 
@@ -46,26 +45,6 @@ func validateCustomAutomationModelUncached(tx *gorm.DB, factory *models.Factory,
 		return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model, callerID)
 	}
 	return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model)
-}
-
-func automationAgentSettings(tx *gorm.DB, factory *models.Factory, document *automationspec.Document) (*pb.FactoryAppTemplateAgent, error) {
-	spec := document.Agent
-	if spec == nil {
-		return nil, nil
-	}
-	agent := &pb.FactoryAppTemplateAgent{Component: automationHarnesses[spec.Harness], Model: spec.Model}
-	if spec.Harness == automationspec.SuperPlane && spec.Model != "" {
-		model, err := resolveAutomationHostedModel(tx, factory, document, "")
-		if err != nil {
-			return nil, err
-		}
-		agent.Model = model
-	}
-	if spec.Credentials != nil {
-		agent.CredentialSource = string(spec.Credentials.Source)
-		agent.CredentialIntegrationName = spec.Credentials.Name
-	}
-	return agent, nil
 }
 
 func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *models.CanvasVersion) (*intakeAgent, string) {
@@ -107,8 +86,9 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 			return nil, source.Diagnostic("agent.credentials", "Use the configured credentials. Change the model source in workspace settings.")
 		}
 	}
-	if credentials := configured.Credentials; credentials != nil && credentials.Source == automationspec.Integration {
-		connection, err := factoryAutomationIntegrationByName(tx, factory.OrganizationID, credentials.Name)
+	if agent.Credentials["source"] == runner.CredentialsSourceIntegration {
+		integration, _ := agent.Credentials["integration"].(map[string]any)
+		connection, err := factoryAutomationIntegrationByName(tx, factory.OrganizationID, configString(integration, "name"))
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
@@ -250,12 +230,9 @@ func automationAgentDefinition(agent *intakeAgent) (*automationspec.Agent, error
 		result := &automationspec.Agent{Harness: harness, Model: agent.Model}
 		source := configString(agent.Credentials, "source")
 		switch source {
-		case "":
+		case "", runner.CredentialsSourceIntegration:
 		case runner.CredentialsSourceHosted, runner.CredentialsSourceSubscription:
 			result.Credentials = &automationspec.Credentials{Source: automationspec.CredentialSource(source)}
-		case runner.CredentialsSourceIntegration:
-			connection, _ := agent.Credentials["integration"].(map[string]any)
-			result.Credentials = &automationspec.Credentials{Source: automationspec.Integration, Name: configString(connection, "name")}
 		default:
 			return nil, unrepresentableAutomationCanvas()
 		}

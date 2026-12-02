@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -98,7 +99,7 @@ func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.
 	if err != nil {
 		return *bundle, fmt.Errorf("read Factory manifest %q: %w", c.file, err)
 	}
-	references, err := configurationManifestReferences(content, manifestPath)
+	references, err := workspaceconfig.ManifestReferences(content, manifestPath)
 	if err != nil {
 		return *bundle, fmt.Errorf("%s: %w", manifestPath, err)
 	}
@@ -114,6 +115,9 @@ func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.
 		content, err := readConfigurationReference(directory, reference)
 		if err != nil {
 			return *bundle, fmt.Errorf("read custom automation %q: %w", reference, err)
+		}
+		if _, err := automationspec.Parse(content); err != nil {
+			return *bundle, fmt.Errorf("%s: %w", reference, err)
 		}
 		file := openapi_client.NewFactoriesFactoryConfigurationFile()
 		file.SetPath(reference)
@@ -132,7 +136,7 @@ func newConfigurationPlanCommand(options core.BindOptions) *cobra.Command {
 	command := &configurationPlanCommand{}
 	cmd := &cobra.Command{
 		Use: "plan", Short: "Plan workspace name, stage, and automation changes",
-		Long: "Plan workspace name, stage, and automation changes. Repository settings must match the workspace. Change repositories in workspace settings and export again.", Args: cobra.NoArgs,
+		Long: "Plan workspace name, stage, and automation changes. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
 	core.Bind(cmd, command, options)
@@ -206,7 +210,7 @@ func newConfigurationApplyCommand(options core.BindOptions) *cobra.Command {
 	command := &configurationApplyCommand{}
 	cmd := &cobra.Command{
 		Use: "apply", Short: "Apply workspace name, stage, and automation changes",
-		Long: "Apply workspace name, stage, and automation changes. Repository settings must match the workspace. Change repositories in workspace settings and export again.", Args: cobra.NoArgs,
+		Long: "Apply workspace name, stage, and automation changes. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
 	cmd.Flags().BoolVar(&command.yes, "yes", false, "apply the displayed plan without confirmation")
