@@ -66,7 +66,8 @@ describe("subscription model picker", () => {
   it("shows Default for an unset model and saves an explicit subscription selection", async () => {
     mockSelectableModels([
       selectableModel("subscription", "openai", "gpt-5.4"),
-      selectableModel("subscription", "openai", "gpt-5.3"),
+      selectableModel("subscription", "openai", "gpt-6.2-sol"),
+      selectableModel("subscription", "openai", "gpt-6.2-astra"),
       selectableModel("byok", "openai", "gpt-4o"),
     ]);
     const onChange = vi.fn();
@@ -96,12 +97,12 @@ describe("subscription model picker", () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("field-model-hosted-model"));
     expect(screen.getByRole("menuitem", { name: "gpt-5.4" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "gpt-5.3" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "gpt-6.2-astra" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /gpt-4o/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("menuitem", { name: "gpt-5.3" }));
-    expect(onChange).toHaveBeenCalledWith("gpt-5.3");
-    view.rerender(picker("gpt-5.3"));
-    expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-5.3");
+    await user.click(screen.getByRole("menuitem", { name: "gpt-6.2-sol" }));
+    expect(onChange).toHaveBeenCalledWith("gpt-6.2-sol");
+    view.rerender(picker("gpt-6.2-sol"));
+    expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-6.2-sol");
   });
 });
 
