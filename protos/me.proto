@@ -27,6 +27,18 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Me {
+  rpc DescribeCursorConnection(google.protobuf.Empty) returns (CursorConnection) {
+    option (google.api.http) = { get: "/api/v1/me/cursor-connection" };
+  }
+
+  rpc StartCursorConnection(google.protobuf.Empty) returns (CursorConnection) {
+    option (google.api.http) = { post: "/api/v1/me/cursor-connection" body: "*" };
+  }
+
+  rpc DisconnectCursorConnection(google.protobuf.Empty) returns (CursorConnection) {
+    option (google.api.http) = { delete: "/api/v1/me/cursor-connection" };
+  }
+
   rpc DescribeCodexConnection(DescribeCodexConnectionRequest) returns (DescribeCodexConnectionResponse) {
     option (google.api.http) = { get: "/api/v1/me/codex-connection" };
   }
@@ -526,3 +538,9 @@ message CancelCodexConnectionResponse { Superplane.Factories.FactoryCodexConnect
 
 message DisconnectCodexConnectionRequest { }
 message DisconnectCodexConnectionResponse { Superplane.Factories.FactoryCodexConnection connection = 1; }
+
+message CursorConnection {
+  string status = 1;
+  string login_url = 2;
+  bool available = 3;
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -150,6 +152,9 @@ func NewCanvasPublisher(tx *gorm.DB, canvas *models.Canvas, draft *models.Canvas
 }
 
 func (p *CanvasPublisher) Publish(ctx context.Context) error {
+	if err := p.validateCursorAgentAccess(); err != nil {
+		return err
+	}
 	if err := validateMergeConfidencePublication(p.canvas, p.draft); err != nil {
 		return err
 	}
@@ -181,6 +186,20 @@ func (p *CanvasPublisher) Publish(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func (p *CanvasPublisher) validateCursorAgentAccess() error {
+	usesCursor := slices.ContainsFunc(p.changeset.Changes, func(change *Change) bool {
+		return (change.Type == ChangeTypeAddNode || change.Type == ChangeTypeUpdateNode) && change.Node.Block == models.CursorRunnerComponent
+	})
+	if !usesCursor {
+		return nil
+	}
+	err := models.RequireCursorAgentFeature(p.tx, p.canvas.OrganizationID)
+	if errors.Is(err, models.ErrCursorFeatureDisabled) {
+		return grpcerrors.PermissionDenied(err, err.Error())
+	}
+	return err
 }
 
 func (p *CanvasPublisher) Result() CanvasPublishResult {

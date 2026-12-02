@@ -136,6 +136,7 @@ type RunnerCanvasNode = {
 const RUNNER_PROVIDER: Record<string, string> = {
   runnerClaudeCode: "anthropic",
   runnerCodex: "openai",
+  runnerCursor: "cursor",
   runnerOpenRouter: "openrouter",
   runnerSuperPlane: "hosted",
 };
@@ -145,6 +146,7 @@ export function runnerModelsFromCanvasNodes(nodes?: RunnerCanvasNode[]): string 
 }
 
 function runnerModelFromCanvasNode(node: RunnerCanvasNode): string | undefined {
+  if (node.component === "runnerCursor") return "composer-2.5";
   const model = node.configuration && "model" in node.configuration ? node.configuration.model : undefined;
   return typeof model === "string" ? model : undefined;
 }
@@ -172,6 +174,7 @@ function runnerAcceptsStartModel(component: string | undefined, model: string): 
     return false;
   }
   const runner = RUNNER_PROVIDER[component ?? ""];
+  if (runner === "cursor") return trimmed === "composer-2.5";
   if (!runner) {
     return false;
   }

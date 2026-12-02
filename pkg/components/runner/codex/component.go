@@ -143,45 +143,18 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	}
 	taskID := uuid.New()
 
-	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
-	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
+	environment := spec.AttachAgentCapabilities(ctx, resolved.Variables)
 	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model)
 	if err != nil {
 		return err
 	}
-
-	dispatched, err := runner.MintDispatchForRun(ctx, spec.ExecutionTimeoutSeconds, spec.Steps)
-	if err != nil {
-		return err
-	}
-	dispatched.Steps = runner.AppendVisualEvidenceProtocol(dispatched.Steps, runner.HasVisualEvidence(environment))
-	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
-	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
-	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	task := buildCodexTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
-	task = applyPlanningFollowUp(task, environment, spec)
-	if runner.HasPlanningSessionToken(environment) {
-		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
-	}
-	task.Files = runner.AppendTaskArtifactMCP(environment, task.Files)
-	task.Files = runner.AppendGlobalMCP(environment, task.Files)
-	task.Files = runner.AppendPlanningSessionContinuation(ctx, environment, task.Files)
-	environment, task.Files = runner.AttachWorkspaceAgentResources(ctx, environment, task.Files)
-	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
-	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
-	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
-		TaskID:         taskID.String(),
-		MachineType:    spec.MachineType,
-		Commands:       task.Commands,
-		Files:          task.Files,
-		Environment:    environment,
-		ExecutionMode:  runner.ExecutionModeHost,
-		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
+	return runner.DispatchAgentRun(ctx, spec, taskID.String(), environment, func(dispatched runner.MintedAgentDispatch, planning bool) runner.AgentTask {
+		task := buildCodexTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, planning)
+		if planning {
+			task = appendCodexPlanningFollowUp(task, spec)
+		}
+		return task
 	})
-	if err != nil {
-		return fmt.Errorf("create task: %w", err)
-	}
-	return runner.AfterRunnerTaskCreated(ctx, createdTaskID)
 }
 
 func injectCodexCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, timeoutSeconds int, model string) ([]runner.TaskEnvironmentVariable, error) {

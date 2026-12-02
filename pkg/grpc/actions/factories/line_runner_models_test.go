@@ -59,6 +59,28 @@ func Test__ListLineRunnerModels__CodexLineOmitsClaudeAliases(t *testing.T) {
 	assert.True(t, usesHostedFunding)
 }
 
+func TestCursorLineOnlyOffersComposer(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	app := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "", "")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	ids, hosted, err := listLineRunnerModels(db, r.Organization.ID, factory.ID, "ship")
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	assert.False(t, hosted)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	ids, hosted, err = listLineRunnerModels(db, r.Organization.ID, factory.ID, "ship")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"composer-2.5"}, ids)
+	assert.False(t, hosted)
+}
+
 func Test__ListLineRunnerModels__OpenRouterLineUsesOpenRouterIds(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

@@ -7,6 +7,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -29,18 +30,23 @@ func ListSelectableLLMModels(
 		return nil, grpcerrors.InvalidArgument(err, "invalid factory id")
 	}
 	if factoryID != nil {
-		if _, err := models.FindFactory(tx, organization.ID, *factoryID); err != nil {
+		f, err := models.FindFactory(tx, organization.ID, *factoryID)
+		if err != nil {
 			if errors.Is(err, models.ErrFactoryNotFound) {
 				return nil, grpcerrors.NotFound(err, "factory not found")
 			}
 			return nil, grpcerrors.Internal(err, "failed to list selectable models")
 		}
-	}
-
-	if factoryID != nil {
-		f, err := models.FindFactory(tx, organization.ID, *factoryID)
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "failed to load workspace")
+		if f.OnboardingConfigValue().UsesCursorSubscription() {
+			if !organization.HasExperimentalFeature(features.FeatureCursorAgent) {
+				return &pb.ListSelectableLLMModelsResponse{}, nil
+			}
+			return &pb.ListSelectableLLMModelsResponse{Models: []*pb.SelectableLLMModel{{
+				Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "X subscription"},
+				Provider: &pb.SelectableLLMNamedID{Id: "cursor", Name: "Cursor / Grok Build"},
+				Model:    &pb.SelectableLLMNamedID{Id: models.CursorModel, Name: "Composer 2.5"},
+				Key:      models.CursorModel, Label: "Composer 2.5",
+			}}}, nil
 		}
 		if f.OnboardingConfigValue().CodexSubscription {
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)

@@ -26,6 +26,8 @@ type ModelSourceBodyProps = {
 export function ModelSourceBody(props: ModelSourceBodyProps) {
   const { source, organizationId, factoryId, canUpdate } = props;
   const editorProps = { organizationId, factoryId, canUpdate };
+  if (source === "cursor")
+    return <p className="text-sm">Composer 2.5 uses the assigned task owner’s Cursor account.</p>;
   if (source === "subscription")
     return (
       <div className="space-y-5" data-testid="llm-models-codex-subscription">

@@ -172,6 +172,26 @@ func (c *CanvasNode) TableName() string {
 	return "workflow_nodes"
 }
 
+// AgentForVersion keeps a queued automation on the model source it started with.
+func (c *CanvasNode) AgentForVersion(tx *gorm.DB, versionID uuid.UUID) (*CanvasNode, error) {
+	if !IsAgentRunnerComponent(c.ComponentName()) {
+		return c, nil
+	}
+	var version CanvasVersion
+	if err := tx.Select("nodes").Where("workflow_id = ? AND id = ?", c.WorkflowID, versionID).Take(&version).Error; err != nil {
+		return nil, err
+	}
+	for _, node := range version.Nodes {
+		if node.ID == c.NodeID && IsAgentRunnerComponent(node.ComponentName()) {
+			snapshot := *c
+			snapshot.Ref = datatypes.NewJSONType(node.Ref)
+			snapshot.Configuration = datatypes.NewJSONType(node.Configuration)
+			return &snapshot, nil
+		}
+	}
+	return c, nil
+}
+
 // ConcurrencySpec returns the node's inline concurrency configuration,
 // or nil when the node uses the default (one execution at a time).
 func (c *CanvasNode) ConcurrencySpec() *ConcurrencySpec {

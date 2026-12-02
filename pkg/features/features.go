@@ -74,6 +74,8 @@ const FeatureFactoryStepActions = "factory_step_actions"
 
 const FeatureOrganizationRunners = "organization_runners"
 
+const FeatureCursorAgent = "cursor_agent"
+
 func released() *bool {
 	v := true
 	return &v
@@ -82,6 +84,7 @@ func released() *bool {
 var registry = []Feature{
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
+	{ID: FeatureCursorAgent, Label: "Cursor Agent", Description: "Run Cursor agents with each task owner's subscription"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
 	{ID: FeatureNewIntegrationSetupFlow, Label: "New Integration Setup Flow", Description: "Use the multi-step SetupProvider wizard when connecting integrations such as GitHub"},
 	{ID: FeatureFactoryScheduledIntake, Label: "Scheduled Intake", Description: "Propose backlog tasks on a schedule"},

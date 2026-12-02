@@ -444,6 +444,10 @@ func (s *Server) reconcileRunnerConnection(
 	if err != nil {
 		return err
 	}
+	payload, err = s.attachCursorOwnerKey(ctx, task, payload)
+	if err != nil {
+		return err
+	}
 	if err := connection.write(taskMessage{
 		Type: messageTypeTask,
 		Task: json.RawMessage(payload),

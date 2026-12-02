@@ -2,10 +2,12 @@ package factories
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -20,6 +22,9 @@ func SwitchFactoryModelSource(
 ) (*pb.SwitchFactoryModelSourceResponse, error) {
 	if req == nil {
 		return nil, grpcerrors.InvalidArgument(nil, "request is required")
+	}
+	if strings.TrimSpace(req.GetSource()) == modelSourceCursor && !me.CursorLoginAvailable() {
+		return nil, grpcerrors.FailedPrecondition(nil, "Cursor requires the local Docker SDK.")
 	}
 
 	changed, integrationID, err := SwitchFactoryModelSourceInTransaction(

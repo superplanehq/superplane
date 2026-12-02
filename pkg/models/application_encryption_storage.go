@@ -57,6 +57,12 @@ func ApplicationEncryptedStorage() []EncryptedStorageLocation {
 			Replace:  ReplaceRunnerTaskPayload,
 		},
 		{
+			Name:     "cursor_connections.key_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: readCursorConnectionKeyPage,
+			Replace:  replaceCursorConnectionKey,
+		},
+		{
 			Name:     "factory_codex_connections.bundle_ciphertext",
 			Format:   EncryptedStorageBytes,
 			ReadPage: ReadFactoryCodexConnectionBundlePage,
@@ -444,4 +450,19 @@ func scanEncryptedStorageRows(query *gorm.DB, limit int) ([]EncryptedStorageRow,
 		page = append(page, row)
 	}
 	return page, rows.Err()
+}
+
+func readCursorConnectionKeyPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("cursor_connections").
+		Select("user_id::text, key_ciphertext, 'cursor:' || user_id::text, ''").
+		Where("key_ciphertext IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("user_id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("user_id").Limit(limit), limit)
+}
+
+func replaceCursorConnectionKey(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE cursor_connections SET key_ciphertext = ? WHERE user_id = CAST(? AS uuid) AND key_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
 }

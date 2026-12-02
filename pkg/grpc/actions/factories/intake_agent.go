@@ -117,6 +117,9 @@ func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 
 func resolveIntakeAgentUncached(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	config := factory.OnboardingConfigValue()
+	if config.UsesCursorSubscription() {
+		return &intakeAgent{Component: models.CursorRunnerComponent}
+	}
 	if config.CodexSubscription {
 		return &intakeAgent{
 			Component:   "runnerCodex",

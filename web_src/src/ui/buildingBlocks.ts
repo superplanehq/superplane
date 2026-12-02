@@ -8,6 +8,7 @@ export function flattenBuildingBlocks(categories: BuildingBlockCategory[]): Buil
 
 export type BuildBuildingBlockCategoriesOptions = {
   isFactoryApp?: boolean;
+  cursorAgentEnabled?: boolean;
 };
 
 export function buildBuildingBlockCategories(
@@ -16,7 +17,9 @@ export function buildBuildingBlockCategories(
   integrations: IntegrationsIntegrationDefinition[],
   options: BuildBuildingBlockCategoriesOptions = {},
 ): BuildingBlockCategory[] {
-  const components = allComponents.filter((c) => !isRetiredBlock(c));
+  const components = allComponents.filter(
+    (c) => !isRetiredBlock(c) && (c.name !== "runnerCursor" || options.cursorAgentEnabled),
+  );
   const runnerCategory = runners(triggers, components);
   const superplaneCategory = superplane(triggers, components, options.isFactoryApp ?? false);
 
@@ -191,6 +194,7 @@ const RUNNER_BLOCK_ORDER: Record<string, number> = {
   runnerClaudeCode: 5,
   runnerCodex: 6,
   runnerOpenRouter: 7,
+  runnerCursor: 8,
 };
 
 function sortRunnerBlocks(a: BuildingBlock, b: BuildingBlock): number {
@@ -214,6 +218,7 @@ function isRunnerBlock(component: { name?: string }): boolean {
     name === "runnerSuperPlane" ||
     name === "runnerClaudeCode" ||
     name === "runnerCodex" ||
+    name === "runnerCursor" ||
     name === "runnerOpenRouter"
   );
 }

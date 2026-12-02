@@ -109,7 +109,7 @@
       "additionalProperties": false,
       "dependentRequired": { "credentials": ["harness"] },
       "properties": {
-        "harness": { "enum": ["superplane", "claude-code", "codex", "openrouter"] },
+        "harness": { "enum": ["superplane", "claude-code", "codex", "cursor", "openrouter"] },
         "model": { "$ref": "#/$defs/nonblank" },
         "credentials": { "$ref": "#/$defs/credentials" },
         "additional_instructions": { "type": "string" },
@@ -120,7 +120,7 @@
       },
       "allOf": [
         {
-          "if": { "required": ["harness"], "properties": { "harness": { "const": "superplane" } } },
+          "if": { "required": ["harness"], "properties": { "harness": { "enum": ["superplane", "cursor"] } } },
           "then": { "properties": { "credentials": false } }
         },
         {

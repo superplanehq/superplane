@@ -12,6 +12,7 @@ import (
 )
 
 const SuperPlaneRunnerComponent = "runnerSuperPlane"
+const CursorRunnerComponent = "runnerCursor"
 
 const hostedLLMModelKeySeparator = "::"
 
@@ -416,10 +417,9 @@ func isHostedProviderRunnerComponent(name string) bool {
 	return slices.Contains(hostedProviderRunnerComponents, name)
 }
 
-// IsAgentRunnerComponent reports whether the component runs an agent. These
-// are the SuperPlane runner and the Claude Code, Codex, and OpenRouter runners.
+// IsAgentRunnerComponent reports whether the component runs an agent.
 func IsAgentRunnerComponent(name string) bool {
-	return name == SuperPlaneRunnerComponent || isHostedProviderRunnerComponent(name)
+	return name == SuperPlaneRunnerComponent || name == CursorRunnerComponent || isHostedProviderRunnerComponent(name)
 }
 
 func hostedProviderForRunnerComponent(name string) string {

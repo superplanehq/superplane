@@ -79,7 +79,7 @@ func validateBuiltInResetNode(node yaml.Node, registry *registry.Registry) error
 	// Missing BYOK credentials can already exist on an unconfigured factory.
 	// Keep that connection visible rather than rejecting an otherwise valid reset.
 	if isFactoryAgentHarness(node.Component) && validator != nil &&
-		(node.Component == models.SuperPlaneRunnerComponent || node.Configuration["credentials"] != nil) {
+		(node.Component == models.SuperPlaneRunnerComponent || node.Component == models.CursorRunnerComponent || node.Configuration["credentials"] != nil) {
 		return validator.ValidateNodeConfiguration(node.Configuration)
 	}
 	return nil

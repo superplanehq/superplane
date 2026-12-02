@@ -144,18 +144,12 @@ func matchesBacklogIdentity(nodes []Node, requiredNodeIDs map[string]bool) bool 
 		return false
 	}
 
-	analysisComponents := map[string]bool{
-		SuperPlaneRunnerComponent: true,
-		"runnerClaudeCode":        true,
-		"runnerCodex":             true,
-		"runnerOpenRouter":        true,
-	}
 	for _, node := range nodes {
 		if !requiredNodeIDs[node.ID] {
 			return false
 		}
 		if node.ID == "analyze" || node.ID == "refine-task" {
-			if !analysisComponents[node.ComponentName()] {
+			if !IsAgentRunnerComponent(node.ComponentName()) {
 				return false
 			}
 			continue

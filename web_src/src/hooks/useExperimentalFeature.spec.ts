@@ -13,6 +13,8 @@ vi.mock("./useOrganizationId", () => ({
 }));
 
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { useComponents } from "@/hooks/useComponentData";
+import { FEATURE_CURSOR_AGENT } from "@/lib/experimentalFeatures";
 import * as experimentalFeaturesModule from "@/hooks/useExperimentalFeatures";
 import {
   experimentalFeaturesKeys,
@@ -20,7 +22,7 @@ import {
   type ExperimentalFeaturesRegistry,
 } from "@/hooks/useExperimentalFeatures";
 import { organizationKeys } from "@/hooks/useOrganizationData";
-import * as apiClient from "@/api-client";
+import * as apiClient from "@/api-client/sdk.gen";
 
 const ORG_ID = "org-1";
 
@@ -261,6 +263,32 @@ describe("useExperimentalFeature", () => {
     });
 
     expect(result.current.enabledExperimentalFeatures).toEqual(["alpha", "beta"]);
+  });
+
+  it("refreshes a mounted action catalog when the organization enables Cursor", async () => {
+    const queryClient = createQueryClient();
+    seedQueries(queryClient, {
+      organization: { spec: { enabledExperimentalFeatures: [] } },
+      registry: { features: [makeFeature({ id: FEATURE_CURSOR_AGENT })] },
+    });
+    const http = { request: new Request("http://localhost/api/v1/actions"), response: new Response() };
+    const codex = { name: "runnerCodex" };
+    const cursor = { name: "runnerCursor" };
+    const list = vi
+      .spyOn(apiClient, "actionsListActions")
+      .mockResolvedValueOnce({ ...http, data: { actions: [codex] } })
+      .mockResolvedValueOnce({ ...http, data: { actions: [codex, cursor] } });
+    try {
+      const { result } = renderHook(() => useComponents(ORG_ID), { wrapper: createWrapper(queryClient) });
+      await waitFor(() => expect(result.current.data).toEqual([codex]));
+      act(() =>
+        seedQueries(queryClient, { organization: { spec: { enabledExperimentalFeatures: [FEATURE_CURSOR_AGENT] } } }),
+      );
+      await waitFor(() => expect(result.current.data).toEqual([codex, cursor]));
+      expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ headers: { "x-organization-id": ORG_ID } }));
+    } finally {
+      list.mockRestore();
+    }
   });
 
   it("returns organization-enabled features when the registry lookup fails", () => {

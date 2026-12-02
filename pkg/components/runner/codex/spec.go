@@ -1,36 +1,17 @@
 package codex
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
 )
 
-type RunCodexSpec struct {
-	MachineType             string                        `mapstructure:"machineType"`
-	Steps                   []runner.AgentStep            `mapstructure:"steps"`
-	Credentials             runner.AgentCredentials       `mapstructure:"credentials"`
-	Model                   string                        `mapstructure:"model"`
-	ThinkingLevel           string                        `mapstructure:"thinkingLevel"`
-	WorkingDirectory        string                        `mapstructure:"workingDirectory"`
-	EnvironmentFrom         []runner.EnvironmentFromEntry `mapstructure:"environmentFrom"`
-	Environment             []runner.EnvironmentVariable  `mapstructure:"environment"`
-	ExecutionTimeoutSeconds int                           `mapstructure:"executionTimeoutSeconds"`
-	IncludeVisualEvidence   bool                          `mapstructure:"includeVisualEvidence"`
-}
+type RunCodexSpec = runner.AgentRunSpec
 
 func decodeRunCodexSpec(raw any) (RunCodexSpec, error) {
-	var spec RunCodexSpec
-	dec, err := runner.NewSpecDecoder(&spec)
+	spec, err := runner.DecodeAgentRunSpec(raw)
 	if err != nil {
-		return RunCodexSpec{}, fmt.Errorf("runnerCodex spec decoder: %w", err)
-	}
-	if err := dec.Decode(raw); err != nil {
-		return RunCodexSpec{}, fmt.Errorf("decode runnerCodex configuration: %w", err)
-	}
-	if spec.ExecutionTimeoutSeconds <= 0 {
-		spec.ExecutionTimeoutSeconds = runner.DefaultExecutionTimeoutSeconds
+		return RunCodexSpec{}, err
 	}
 	if thinking, err := runner.NormalizeCodexThinkingLevel(spec.ThinkingLevel); err == nil {
 		spec.ThinkingLevel = thinking
@@ -39,28 +20,11 @@ func decodeRunCodexSpec(raw any) (RunCodexSpec, error) {
 }
 
 func validateRunCodexSpec(spec RunCodexSpec) error {
-	if strings.TrimSpace(spec.MachineType) == "" {
-		return fmt.Errorf("machine type is required")
-	}
-	if err := runner.ValidateAgentSteps(spec.Steps); err != nil {
+	if err := spec.Validate(envOpenAIAPIKey); err != nil {
 		return err
 	}
 	if err := validateCodexCredentials(spec); err != nil {
 		return err
-	}
-	if err := runner.ValidateEnvironmentFrom(spec.EnvironmentFrom); err != nil {
-		return err
-	}
-	if err := runner.ValidateEnvironment(spec.Environment); err != nil {
-		return err
-	}
-	if err := runner.ValidateReservedEnvironmentName(spec.Environment, envOpenAIAPIKey); err != nil {
-		return err
-	}
-	if spec.ExecutionTimeoutSeconds != 0 {
-		if spec.ExecutionTimeoutSeconds < 1 || spec.ExecutionTimeoutSeconds > runner.MaxExecutionTimeoutSecondsRequest {
-			return fmt.Errorf("execution timeout must be between 1 and %d seconds, or 0 to use the default (%d seconds)", runner.MaxExecutionTimeoutSecondsRequest, runner.DefaultExecutionTimeoutSeconds)
-		}
 	}
 	_, err := runner.NormalizeCodexThinkingLevel(spec.ThinkingLevel)
 	return err
@@ -77,10 +41,7 @@ func validateCodexCredentials(spec RunCodexSpec) error {
 }
 
 // CodexTask is the ordered runner commands and task files for a run.
-type CodexTask struct {
-	Commands []runner.TaskCommand
-	Files    []runner.TaskFile
-}
+type CodexTask = runner.AgentTask
 
 func buildCodexTask(spec RunCodexSpec, usage string, setups []runner.IntegrationSetup, dispatched []runner.AgentStep, attachments []runner.TaskAttachment, inspectImages bool) CodexTask {
 	commands, files := runner.BuildAgentTask(runner.AgentTaskInput{
@@ -141,38 +102,16 @@ func applyPlanningFollowUp(task CodexTask, environment []runner.TaskEnvironmentV
 	if !runner.HasPlanningSessionToken(environment) {
 		return task
 	}
-	task.Files = runner.AppendAttachmentSetupFiles(runner.AppendAttachmentLimitFile(append(task.Files, runner.FollowUpLoopFile())))
-	followUp := planningFollowUpCommand(spec)
+	return appendCodexPlanningFollowUp(task, spec)
+}
+
+func appendCodexPlanningFollowUp(task CodexTask, spec RunCodexSpec) CodexTask {
 	if len(task.Commands) > 0 && task.Commands[len(task.Commands)-1].Name == "Save ChatGPT usage" {
 		last := task.Commands[len(task.Commands)-1]
-		task.Commands = append(append(task.Commands[:len(task.Commands)-1], followUp), last)
+		task.Commands = task.Commands[:len(task.Commands)-1]
+		task = task.AppendPlanningFollowUp(spec)
+		task.Commands = append(task.Commands, last)
 		return task
 	}
-	task.Commands = append(task.Commands, followUp)
-	return task
-}
-
-func planningFollowUpCommand(spec RunCodexSpec) runner.TaskCommand {
-	workdir := planningFollowUpWorkingDirectory(spec)
-	model := strings.TrimSpace(spec.Model)
-	return runner.TaskCommand{
-		Name: "Wait for the next message",
-		Command: runner.WrapAgentStepCommand(
-			runner.WrapPromptCommandInWorkingDirectory(
-				workdir,
-				runner.FollowUpLoopCommand(model, spec.ThinkingLevel),
-			),
-		),
-		Kind:    runner.LiveLogKindPrompt,
-		Preview: "Wait for the next user message",
-	}
-}
-
-func planningFollowUpWorkingDirectory(spec RunCodexSpec) string {
-	for i := len(spec.Steps) - 1; i >= 0; i-- {
-		if runner.NormalizeAgentStepType(spec.Steps[i].Type) == runner.AgentStepPrompt {
-			return runner.EffectiveWorkingDirectory(spec.WorkingDirectory, spec.Steps[i].WorkingDirectory)
-		}
-	}
-	return strings.TrimSpace(spec.WorkingDirectory)
+	return task.AppendPlanningFollowUp(spec)
 }

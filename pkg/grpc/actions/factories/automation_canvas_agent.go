@@ -18,6 +18,7 @@ var automationHarnesses = map[automationspec.Harness]string{
 	automationspec.SuperPlane: models.SuperPlaneRunnerComponent,
 	automationspec.ClaudeCode: "runnerClaudeCode",
 	automationspec.Codex:      "runnerCodex",
+	automationspec.Cursor:     models.CursorRunnerComponent,
 	automationspec.OpenRouter: "runnerOpenRouter",
 }
 
@@ -127,6 +128,16 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 	model := ""
 	if settings != nil {
 		model = strings.TrimSpace(settings.Model)
+	}
+	if agent.Component == models.CursorRunnerComponent {
+		if err := models.RequireCursorAgentFeature(tx, factory.OrganizationID); err != nil {
+			return nil, err
+		}
+		if model != "" && model != models.CursorModel {
+			return nil, source.Diagnostic("agent.model", "Cursor uses Composer 2.5.")
+		}
+		agent.Model = ""
+		return agent, nil
 	}
 	if model == "" && agent.subscription() {
 		return agent, nil // The task owner's subscription supplies the default at run time.

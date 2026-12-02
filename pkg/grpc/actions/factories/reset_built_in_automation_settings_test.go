@@ -989,6 +989,36 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 	}
 }
 
+func TestCursorSwitchPreservesAutomationStepsAndSurvivesReset(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	enableHostedSuperPlaneAgent(t, db)
+	canvas := resetTestTemplate(t, r, factory, "line-implementation", models.ProviderGitHub, func(doc *yaml.Canvas) {
+		findYAMLNode(t, doc, implementationAgentNodeID).Configuration["additionalInstructions"] = "Run the repository checks."
+	})
+	original := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID)
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "cursor", "", "", "")
+	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
+	assert.Equal(t, original.ComponentName(), findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID).ComponentName())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "cursor", "", "", "")
+	require.NoError(t, err)
+	current := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID)
+	require.Equal(t, "runnerCursor", current.ComponentName())
+	assert.Equal(t, original.Configuration["steps"], current.Configuration["steps"])
+	require.NoError(t, resetTestOrganization(t, r))
+	current = findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID)
+	require.Equal(t, "runnerCursor", current.ComponentName())
+	assert.Equal(t, "Run the repository checks.", current.Configuration["additionalInstructions"])
+	assert.NotContains(t, current.Configuration, "model")
+	assert.NotContains(t, current.Configuration, "credentials")
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "hosted", "", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, models.SuperPlaneRunnerComponent, findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID).ComponentName())
+}
+
 func TestResetSupportsLegacyHostedRunnerSettings(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	canvas := resetTestTemplate(t, r, factory, "line-implementation", models.ProviderGitHub, func(*yaml.Canvas) {})

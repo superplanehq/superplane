@@ -5,6 +5,8 @@ import { expect, it, vi } from "bun:test";
 import {
   factoriesListFactoryOwnerEligibility,
   meCancelCodexConnection,
+  meDescribeCursorConnection,
+  meStartCursorConnection,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
@@ -14,6 +16,66 @@ import { renderPage } from "./organizationLLMModels.spec.render";
 function expectSingleDialog(name: string) {
   expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
   expect(screen.getByRole("dialog", { name })).toBeInTheDocument();
+}
+
+export function cursorModelSourceCases({
+  enableCursor,
+  setReadOnly,
+  switchSource,
+}: {
+  enableCursor: () => void;
+  setReadOnly: () => void;
+  switchSource: ReturnType<typeof vi.fn>;
+}) {
+  it("lets a member sign in to Cursor without changing the workspace source", async () => {
+    enableCursor();
+    setReadOnly();
+    const loginUrl = "https://cursor.com/test-login";
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { available: true, status: "disconnected" },
+    } as never);
+    vi.mocked(meStartCursorConnection).mockResolvedValue({
+      data: { available: true, status: "pending", loginUrl },
+    } as never);
+    renderPage("AGENT_HARNESS_SUPERPLANE");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Connect Cursor" }));
+    expect(await screen.findByRole("link", { name: "Sign in to Cursor" })).toHaveAttribute("href", loginUrl);
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { available: true, status: "connected" },
+    } as never);
+    await screen.findByText("Your Cursor account is connected.", {}, { timeout: 5000 });
+    expect(screen.getByRole("status", { name: "SuperPlane is active" })).toBeInTheDocument();
+  });
+
+  it("lets an admin select Cursor without connecting their own account", async () => {
+    enableCursor();
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { available: true, status: "disconnected" },
+    } as never);
+    renderPage("AGENT_HARNESS_SUPERPLANE");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Change model source" }));
+    await user.click(await screen.findByRole("button", { name: "Select Cursor / Grok Build" }));
+    await user.click(screen.getByRole("button", { name: "Switch to Cursor" }));
+    expect(switchSource).toHaveBeenCalledWith(expect.objectContaining({ source: "cursor" }));
+    expect(await screen.findByRole("status", { name: "Cursor / Grok Build is active" })).toBeInTheDocument();
+  });
+
+  it("can switch away after Cursor is disabled without requesting or offering a connection", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["cursor-connection", "org-1", "me"], { available: true, status: "connected" });
+    renderPage("AGENT_HARNESS_CURSOR", false, client);
+    expect(screen.getByRole("status", { name: "Cursor / Grok Build is active" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your Cursor connection" })).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Change model source" }));
+    expect(screen.queryByRole("button", { name: /Cursor/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
+    await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
+    expect(await screen.findByRole("status", { name: "SuperPlane is active" })).toBeInTheDocument();
+    expect(meDescribeCursorConnection).not.toHaveBeenCalled();
+  });
 }
 
 export function subscriptionModelSourceSwitchCases({

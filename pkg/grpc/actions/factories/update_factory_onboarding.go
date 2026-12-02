@@ -82,6 +82,11 @@ func UpdateFactoryOnboarding(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
+	if config.UsesCursorSubscription() && (patch.AgentHarness != nil || patch.AgentIntegrationID != nil || req.GetComplete()) {
+		if err := models.RequireCursorAgentFeature(db, orgID); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
+		}
+	}
 	if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
 		integration, err := findReadyOnboardingIntegration(db, orgID, config.AgentIntegrationID)
 		if err != nil {

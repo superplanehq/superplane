@@ -28,6 +28,7 @@ import {
 } from "@/pages/app/canvasToolSidebarPanelContent";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useComponents } from "@/hooks/useComponentData";
+import { useCanvasBuildingBlocks } from "@/hooks/useCanvasBuildingBlocks";
 import {
   canvasKeys,
   type CanvasRunsFilters,
@@ -65,7 +66,6 @@ import { isFactoryApp, resolveCanvasFlowDirection } from "@/lib/canvasFlowDirect
 import { DefaultLayoutEngine } from "@/lib/layout";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { getActiveNoteId, restoreActiveNoteFocus } from "@/ui/annotationComponent/noteFocus";
-import { buildBuildingBlockCategories } from "@/ui/buildingBlocks";
 import type { BuildingBlock } from "@/ui/BuildingBlocksSidebar";
 import type { CanvasNode, CanvasPageProps, NewNodeData, NodeEditData } from "@/ui/CanvasPage";
 import { CANVAS_SIDEBAR_STORAGE_KEY, CanvasPage, type MissingIntegration } from "@/ui/CanvasPage";
@@ -1357,12 +1357,12 @@ export function AppPage({
     return merged;
   }, [components, availableIntegrations]);
 
-  const buildingBlocks = useMemo(
-    () =>
-      buildBuildingBlockCategories(triggers, components, availableIntegrations, {
-        isFactoryApp: Boolean(canvas?.metadata?.factoryId),
-      }),
-    [triggers, components, availableIntegrations, canvas?.metadata?.factoryId],
+  const buildingBlocks = useCanvasBuildingBlocks(
+    organizationId,
+    triggers,
+    components,
+    availableIntegrations,
+    canvas?.metadata?.factoryId,
   );
   const canvasEdges = canvas?.spec?.edges ?? EMPTY_CANVAS_SPEC_ITEMS;
   const canvasNodesById = useMemo(() => {

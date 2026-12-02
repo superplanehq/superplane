@@ -20,6 +20,7 @@ import (
 const vcsProviderInstallationCheckInterval = 10 * time.Second
 
 type MeService struct {
+	cursorLogins       me.CursorLogins
 	encryptor          crypto.Encryptor
 	authService        authorization.Authorization
 	installationChecks *me.VCSProviderInstallationChecks
@@ -149,4 +150,16 @@ func (s *MeService) DisconnectCodexConnection(ctx context.Context, req *pb.Disco
 		return nil, err
 	}
 	return &pb.DisconnectCodexConnectionResponse{Connection: result.Connection}, nil
+}
+
+func (s *MeService) DescribeCursorConnection(ctx context.Context, _ *emptypb.Empty) (*pb.CursorConnection, error) {
+	return me.DescribeCursorConnection(ctx)
+}
+
+func (s *MeService) StartCursorConnection(ctx context.Context, _ *emptypb.Empty) (*pb.CursorConnection, error) {
+	return s.cursorLogins.Start(ctx, s.encryptor)
+}
+
+func (s *MeService) DisconnectCursorConnection(ctx context.Context, _ *emptypb.Empty) (*pb.CursorConnection, error) {
+	return s.cursorLogins.Disconnect(ctx)
 }

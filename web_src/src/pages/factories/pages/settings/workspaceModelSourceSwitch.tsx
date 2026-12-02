@@ -98,6 +98,17 @@ function renderSourceDialogBody(settings: Settings, setup: CodexSetup) {
   switch (dialog.step) {
     case "choose":
       return <WorkspaceModelSourceSelector settings={settings} />;
+    case "cursor":
+      return (
+        <DialogFooter>
+          <Button
+            disabled={!settings.cursor.available || settings.switcher.saving}
+            onClick={() => void settings.switcher.saveSwitch("cursor")}
+          >
+            Switch to Cursor
+          </Button>
+        </DialogFooter>
+      );
     case "subscription":
       return <SubscriptionOwnerStep settings={settings} />;
     case "connect":
@@ -112,7 +123,7 @@ function ProviderSwitchStep({ settings, dialog }: { settings: Settings; dialog: 
   const { switcher, source, currentProvider } = settings;
   return (
     <SwitchDialogContent
-      source={source === "hosted" || source === "subscription" ? source : (currentProvider ?? "anthropic")}
+      source={source === "own-key" ? (currentProvider ?? "anthropic") : source}
       dialog={dialog}
       saving={switcher.saving}
       providerSelector={dialog.target !== "hosted" ? <ProviderSelector settings={settings} /> : undefined}
@@ -160,6 +171,16 @@ function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
           <DialogTitle>Connect Codex</DialogTitle>
         </div>
         <DialogDescription>Connect once to use Codex across this organization’s workspaces.</DialogDescription>
+      </DialogHeader>
+    );
+  }
+  if (dialog.step === "cursor") {
+    return (
+      <DialogHeader>
+        <DialogTitle>Switch automations to Cursor?</DialogTitle>
+        <DialogDescription>
+          New agent runs in this workspace will use Composer 2.5 with the task owner’s Cursor account.
+        </DialogDescription>
       </DialogHeader>
     );
   }

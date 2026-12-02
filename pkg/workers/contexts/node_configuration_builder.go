@@ -33,6 +33,7 @@ type NodeConfigurationBuilder struct {
 	workflowID          uuid.UUID
 	runID               uuid.UUID
 	nodeID              string
+	node                *models.CanvasNode
 	previousExecutionID *uuid.UUID
 	incomingEventID     *uuid.UUID
 	rootEventID         *uuid.UUID
@@ -62,6 +63,13 @@ func (b *NodeConfigurationBuilder) WithNodeID(nodeID string) *NodeConfigurationB
 func (b *NodeConfigurationBuilder) WithRootEvent(rootEventID *uuid.UUID) *NodeConfigurationBuilder {
 	b.rootEventID = rootEventID
 	return b
+}
+
+func (b *NodeConfigurationBuilder) executionNode() (*models.CanvasNode, error) {
+	if b.node != nil {
+		return b.node, nil
+	}
+	return models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
 }
 
 // WithRootPayload stores payload normalized for expression evaluation (see normalizeExpressionValue).
@@ -2408,14 +2416,14 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
 		return resolved, nil
 	}
-	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	node, err := b.executionNode()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return resolved, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if !models.IsAgentRunnerComponent(node.ComponentName()) {
 		return resolved, nil
 	}
 	credentials, _ := resolved["credentials"].(map[string]any)
@@ -2454,14 +2462,14 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
 		return resolved, nil
 	}
-	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	node, err := b.executionNode()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return resolved, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if !models.IsAgentRunnerComponent(node.ComponentName()) {
 		return resolved, nil
 	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
@@ -2494,15 +2502,6 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	}
 	resolved["model"] = model
 	return resolved, nil
-}
-
-func isAgentModelRunner(component string) bool {
-	switch component {
-	case models.SuperPlaneRunnerComponent, "runnerCodex", "runnerClaudeCode", "runnerOpenRouter":
-		return true
-	default:
-		return false
-	}
 }
 
 func (b *NodeConfigurationBuilder) executionRunID() (uuid.UUID, error) {
@@ -2539,7 +2538,7 @@ func (b *NodeConfigurationBuilder) claudeAliasCandidates(resolved map[string]any
 	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
 		return nil, nil
 	}
-	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	node, err := b.executionNode()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -2638,7 +2637,7 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 		return false, nil
 	}
 
-	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	node, err := b.executionNode()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil

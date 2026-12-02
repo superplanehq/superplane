@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -109,6 +110,13 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 }
 
 func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, error) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		enabled, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureCursorAgent)
+		if err != nil || !enabled {
+			return nil, err
+		}
+		return []string{models.CursorModel}, nil
+	}
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if node.ComponentName() == runnerCodex && credentials["source"] == "subscription" {
 		if len(ownerIDs) != 1 {

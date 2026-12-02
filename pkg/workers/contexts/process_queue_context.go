@@ -52,6 +52,7 @@ func BuildProcessQueueContext(
 		WithPreviousExecution(event.ExecutionID).
 		WithIncomingEventID(&event.ID).
 		WithInput(map[string]any{event.NodeID: event.Data.Data()})
+	configBuilder.node = node
 	if len(configFields) > 0 {
 		configBuilder = configBuilder.WithConfigurationFields(configFields)
 	}
@@ -109,6 +110,9 @@ func BuildProcessQueueContext(
 			UpdatedAt:           &now,
 		}
 
+		if models.IsAgentRunnerComponent(node.ComponentName()) {
+			execution.Metadata = datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionFrozenComponentKey: node.ComponentName()})
+		}
 		err := tx.Create(&execution).Error
 		if err != nil {
 			return nil, err

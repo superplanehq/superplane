@@ -5,24 +5,28 @@ import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import type { LLMModelsSwitchDialog, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
 import { byokProviderProductName } from "./organizationLLMModelsCopy";
 
-type ModelSourceDialog = { step: "choose" } | { step: "subscription" } | { step: "connect" } | LLMModelsSwitchDialog;
+type ModelSourceDialog = { step: "choose" | "cursor" | "subscription" | "connect" } | LLMModelsSwitchDialog;
+export type WorkspaceSwitchTarget = LLMModelsSwitchTarget | "subscription" | "cursor";
 
 export function useModelSourceSwitch(
   organizationId: string,
   factoryId: string,
-  onSaved: (target: LLMModelsSwitchTarget | "subscription") => void,
+  onSaved: (target: WorkspaceSwitchTarget) => void,
+  cursorAvailable: boolean,
   savedDefaultOwnerId = "",
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<ModelSourceDialog>(null);
+  const [requestedDialog, setDialog] = useState<ModelSourceDialog>(null);
+  const dialog = requestedDialog?.step === "cursor" && !cursorAvailable ? { step: "choose" as const } : requestedDialog;
   const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
   const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
 
   const saveSwitch = async (
-    target: LLMModelsSwitchTarget | "subscription",
+    target: WorkspaceSwitchTarget,
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
+    if (target === "cursor" && !cursorAvailable) return false;
     try {
       await switchSource.mutateAsync({
         source: target,
@@ -33,13 +37,15 @@ export function useModelSourceSwitch(
       onSaved(target);
       setDialog(null);
       setSwitchedNotice(
-        target === "subscription"
-          ? "Automations in this workspace now use Codex subscriptions."
-          : target === "hosted"
-            ? "Automations in this workspace now use the SuperPlane agent."
-            : target === "custom"
-              ? "Automations in this workspace now use your custom provider."
-              : `Automations in this workspace now use the ${byokProviderProductName(target)} agent.`,
+        target === "cursor"
+          ? "Automations in this workspace now use Cursor."
+          : target === "subscription"
+            ? "Automations in this workspace now use Codex subscriptions."
+            : target === "hosted"
+              ? "Automations in this workspace now use the SuperPlane agent."
+              : target === "custom"
+                ? "Automations in this workspace now use your custom provider."
+                : `Automations in this workspace now use the ${byokProviderProductName(target)} agent.`,
       );
       showSuccessToast("Model source saved.");
       return true;

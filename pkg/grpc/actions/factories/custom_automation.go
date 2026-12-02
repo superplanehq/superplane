@@ -675,6 +675,12 @@ func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.Facto
 	}
 	source := strings.TrimSpace(input.GetCredentialSource())
 	integrationName := strings.TrimSpace(input.GetCredentialIntegrationName())
+	if agent.Component == models.CursorRunnerComponent {
+		if source != "" || integrationName != "" || (agent.Model != "" && agent.Model != models.CursorModel) {
+			return nil, invalidArgument("Cursor uses Composer 2.5 with the task owner's connection.")
+		}
+		return &intakeAgent{Component: models.CursorRunnerComponent}, nil
+	}
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:
 	case runner.CredentialsSourceSubscription:

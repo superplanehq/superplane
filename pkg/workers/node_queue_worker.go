@@ -327,7 +327,8 @@ func (w *NodeQueueWorker) processNodeQueueItems(tx *gorm.DB, logger *log.Entry, 
 	}
 
 	blocked := map[string]bool{}
-	for _, item := range live {
+	for _, ready := range live {
+		item := ready.item
 		//
 		// Self-managed items have no queue name; key them by node.
 		//
@@ -352,12 +353,17 @@ func (w *NodeQueueWorker) processNodeQueueItems(tx *gorm.DB, logger *log.Entry, 
 			}
 		}
 
-		if err := w.dispatchQueueItem(tx, logger, node, item, collector); err != nil {
+		if err := w.dispatchQueueItem(tx, logger, ready.node, item, collector); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+type preparedQueueItem struct {
+	item *models.CanvasNodeQueueItem
+	node *models.CanvasNode
 }
 
 // prepareQueueItems drops items for cancelling runs and resolves the queue
@@ -373,8 +379,8 @@ func (w *NodeQueueWorker) prepareQueueItems(
 	items []models.CanvasNodeQueueItem,
 	selfManaged bool,
 	collector *MessageCollector,
-) ([]*models.CanvasNodeQueueItem, error) {
-	live := make([]*models.CanvasNodeQueueItem, 0, len(items))
+) ([]preparedQueueItem, error) {
+	live := make([]preparedQueueItem, 0, len(items))
 	for i := range items {
 		item := &items[i]
 
@@ -393,21 +399,48 @@ func (w *NodeQueueWorker) prepareQueueItems(
 			continue
 		}
 
+		pinned, err := node.AgentForVersion(tx, run.VersionID)
+		if err != nil {
+			return nil, err
+		}
+		// An ownerless Cursor run must report the missing owner even when the
+		// queue key or agent configuration references task().
+		if err := checkQueuedCursorOwner(tx, pinned, run.ID); err != nil {
+			if !errors.Is(err, models.ErrCursorFeatureDisabled) && !errors.Is(err, models.ErrCursorOwnerRequired) && !errors.Is(err, models.ErrCursorOwnerDisconnected) {
+				return nil, err
+			}
+			if err := w.failQueueItem(tx, pinned, item, err, collector); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
 		if !selfManaged {
-			if _, err := contexts.ResolveQueueName(tx, node, item); err != nil {
+			if _, err := contexts.ResolveQueueName(tx, pinned, item); err != nil {
 				logging.WithCanvasWorkspace(logger, unscopedCanvas(tx, node.WorkflowID)).
 					Errorf("Error resolving queue name for item %s: %v", item.ID, err)
-				if err := w.handleQueueNameResolutionError(tx, node, item, err, collector); err != nil {
+				if err := w.failQueueItem(tx, pinned, item, err, collector); err != nil {
 					return nil, err
 				}
 				continue
 			}
 		}
 
-		live = append(live, item)
+		live = append(live, preparedQueueItem{item: item, node: pinned})
 	}
 
 	return live, nil
+}
+
+func checkQueuedCursorOwner(tx *gorm.DB, node *models.CanvasNode, runID uuid.UUID) error {
+	if node.ComponentName() != models.CursorRunnerComponent {
+		return nil
+	}
+	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(tx, node.WorkflowID)
+	if err != nil {
+		return err
+	}
+	return contexts.NewCursorSubscriptionContext(tx, canvas, runID).RequireOwner()
 }
 
 func (w *NodeQueueWorker) dispatchQueueItem(
@@ -482,14 +515,12 @@ func (w *NodeQueueWorker) dispatchQueueItem(
 	return nil
 }
 
-// handleQueueNameResolutionError treats a failing queue name expression
-// like a configuration error: it will keep failing until the user fixes
-// the node, so the item is consumed and a failed execution records why.
-func (w *NodeQueueWorker) handleQueueNameResolutionError(
+// failQueueItem consumes a permanently invalid item and records its failed execution.
+func (w *NodeQueueWorker) failQueueItem(
 	tx *gorm.DB,
 	node *models.CanvasNode,
 	item *models.CanvasNodeQueueItem,
-	resolutionErr error,
+	cause error,
 	collector *MessageCollector,
 ) error {
 	event, err := models.FindCanvasEventInTransaction(tx, item.EventID)
@@ -498,7 +529,7 @@ func (w *NodeQueueWorker) handleQueueNameResolutionError(
 	}
 
 	return w.handleNodeConfigurationError(tx, &contexts.ConfigurationBuildError{
-		Err:         resolutionErr,
+		Err:         cause,
 		QueueItem:   item,
 		Node:        node,
 		Event:       event,
