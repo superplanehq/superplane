@@ -63,6 +63,10 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
   const savedVersion = JSON.stringify(saved);
   const [baseline, setBaseline] = useState(savedVersion);
   const [draft, setDraft] = useState(saved);
+  const { onProviderChange } = props;
+  useEffect(() => {
+    onProviderChange?.(draft.provider);
+  }, [draft.provider, onProviderChange]);
   const dirty = JSON.stringify(draft) !== baseline;
   const sourceChanged = savedVersion !== baseline;
   useEffect(() => {
@@ -227,7 +231,6 @@ function GitHubSyncRepositoryDialog({
               disabled={settings.disabled}
               onValueChange={(provider: "github" | "bitbucket") => {
                 model.setDraft((current) => ({ ...current, provider, repositoryId: "", repository: "", branch: "" }));
-                settings.onProviderChange?.(provider);
               }}
             >
               <SelectTrigger id="sync-provider">

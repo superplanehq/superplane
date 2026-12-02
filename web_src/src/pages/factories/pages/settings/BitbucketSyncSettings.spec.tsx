@@ -113,3 +113,52 @@ for (const provider of ["github", "bitbucket"] as const) {
     expect(input.onConfigure).toHaveBeenCalledWith(expect.objectContaining({ branch: "release/config" }));
   });
 }
+
+for (const savedProvider of ["github", "bitbucket"] as const) {
+  it(`restores the ${savedProvider} catalog when reopening an unsaved provider change`, async () => {
+    const input = props();
+    function Editor() {
+      const [provider, setProvider] = useState<"github" | "bitbucket">(savedProvider);
+      return (
+        <GitHubSyncSettings
+          {...input}
+          source={{
+            ...source,
+            source: { ...source.source, provider: savedProvider, repositoryExternalId: "repository-uuid" },
+          }}
+          provider={provider}
+          onProviderChange={setProvider}
+          repositories={
+            provider === "bitbucket"
+              ? [{ fullName: "acme/config", externalId: "repository-uuid", defaultBranch: "main" }]
+              : input.repositories
+          }
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Editor />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    openSource();
+    fireEvent.click(screen.getByRole("button", { name: "Change repository" }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Provider" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: savedProvider === "github" ? "Bitbucket" : "GitHub" }));
+    fireEvent.click(await screen.findByRole("option", { name: "acme/config" }));
+    openSource();
+    openSource();
+    expect(screen.getByRole("combobox", { name: "Branch" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Factory YAML path"), { target: { value: ".superplane/reopened.yml" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save source" })));
+    expect(input.onConfigure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryId: savedProvider === "github" ? 42 : 0,
+        branch: "release/config",
+        manifestPath: ".superplane/reopened.yml",
+      }),
+    );
+  });
+}
