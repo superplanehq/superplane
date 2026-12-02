@@ -2486,13 +2486,35 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 			return nil, err
 		}
 		resolved["model"] = model
-		return resolved, nil
+		return b.applyTaskCodexFastMode(resolved, canvas, runID, ownerID)
 	}
 	model, err := models.ResolveBYOKRunnerModel(b.tx, canvas.OrganizationID, canvas.FactoryID, node.ComponentName(), resolved)
 	if err != nil {
 		return nil, err
 	}
 	resolved["model"] = model
+	return resolved, nil
+}
+
+func (b *NodeConfigurationBuilder) applyTaskCodexFastMode(resolved map[string]any, canvas *models.Canvas, runID, ownerID uuid.UUID) (map[string]any, error) {
+	// Task preferences never change workspace automation defaults.
+	resolved["fastMode"] = false
+	order, err := models.FindSubscriptionWorkOrderForRun(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
+	if errors.Is(err, models.ErrSubscriptionTaskAssociation) {
+		return resolved, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !order.CodexFastMode {
+		return resolved, nil
+	}
+	connection, err := models.FindCodexConnection(b.tx, canvas.OrganizationID, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	model, _ := resolved["model"].(string)
+	resolved["fastMode"] = connection.SupportsFastMode(model)
 	return resolved, nil
 }
 

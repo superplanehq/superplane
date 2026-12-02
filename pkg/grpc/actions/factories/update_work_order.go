@@ -69,6 +69,14 @@ func UpdateWorkOrder(
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
 		}
+		if req.CodexFastMode != nil {
+			if req.GetCodexFastMode() && !factory.OnboardingConfigValue().CodexSubscription {
+				return invalidArgument("Fast mode requires a ChatGPT subscription")
+			}
+			if err := order.SetCodexFastMode(tx, req.GetCodexFastMode()); err != nil {
+				return err
+			}
+		}
 		if req.RefinementModel != nil {
 			if err := order.SetRefinementModel(tx, strings.TrimSpace(req.GetRefinementModel())); err != nil {
 				return err
@@ -179,7 +187,7 @@ func restartFailedPlanningAfterModelSave(tx *gorm.DB, factory *models.Factory, o
 }
 
 func workOrderContentFromRequest(req *pb.UpdateWorkOrderRequest) (*string, *string, error) {
-	if req.Title == nil && req.Description == nil && req.RefinementModel == nil {
+	if req.Title == nil && req.Description == nil && req.RefinementModel == nil && req.CodexFastMode == nil {
 		return nil, nil, invalidArgument("title or description is required")
 	}
 

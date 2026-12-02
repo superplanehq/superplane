@@ -16,11 +16,13 @@ import {
 import {
   draftStartDefaultLabels,
   draftStartModelOptions,
+  draftStartSupportsFastMode,
   resolveDraftStartSelection,
   type DraftStartSelection,
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
+import { TaskCodexFastModeMenuItem } from "../TaskCodexFastModeMenuItem";
 
 const THINKING_OPTIONS = [
   { value: THINKING_LEVEL_LOW, label: "Low" },
@@ -55,6 +57,7 @@ export function MobileDraftStartModelSelect({
   const catalog = models.data?.models;
   const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
   const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
+  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, models.data);
   const resolved = resolveDraftStartSelection(
     { model, thinkingLevel },
     defaults.values ?? {},
@@ -117,6 +120,9 @@ export function MobileDraftStartModelSelect({
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
+        ) : null}
+        {supportsFastMode && organizationId && factoryId ? (
+          <TaskCodexFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

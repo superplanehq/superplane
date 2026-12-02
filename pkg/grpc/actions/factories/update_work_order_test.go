@@ -85,6 +85,31 @@ func Test__UpdateWorkOrder(t *testing.T) {
 		assert.Equal(t, codes.InvalidArgument, code)
 	})
 
+	t.Run("persists subscription fast mode independently of content", func(t *testing.T) {
+		db := database.DB(t.Context())
+		enabled := true
+		_, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), CodexFastMode: &enabled,
+		})
+		require.Error(t, err, "API-key and hosted workspaces cannot enable fast mode")
+		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled}))
+		for _, selected := range []bool{true, false} {
+			resp, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), CodexFastMode: &selected,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, selected, resp.Order.CodexFastMode)
+			title := "Keep this preference"
+			_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), Title: &title,
+			})
+			require.NoError(t, err)
+			stored, err := factoryModel.FindWorkOrder(db, order.ID)
+			require.NoError(t, err)
+			assert.Equal(t, selected, stored.CodexFastMode)
+		}
+	})
+
 	t.Run("rejects a request with no fields", func(t *testing.T) {
 		_, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
 			FactoryId: factoryModel.ID.String(),
