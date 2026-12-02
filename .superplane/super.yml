@@ -1,18 +1,6 @@
 apiVersion: v2
 kind: Factory
 name: "SuperPlane Prod \U0001F680"
-repositories:
-  binding:
-    integration_name: github-superplanehq (1)
-  primary:
-    repository: superplanehq/superplane
-    ref: main
-  additional:
-    - repository: superplanehq/docs
-      ref: main
-      access: write
-      enabled: true
-      provider: github
 stages:
   - id: backlog
     name: Backlog
@@ -52,8 +40,6 @@ stages:
       - id: dependabot-alerts
         name: Dependabot alerts
         uses: '@superplane/intake/dependabot-alerts'
-        binding:
-          integration_name: github-superplanehq (1)
         with:
           intake:
             default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
@@ -66,8 +52,6 @@ stages:
       - id: github-issues
         name: GitHub issues
         uses: '@superplane/intake/github-issues'
-        binding:
-          integration_name: github-superplanehq (1)
         with:
           intake:
             default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
@@ -78,7 +62,6 @@ stages:
         name: Sentry exceptions
         uses: '@superplane/intake/sentry-exceptions'
         binding:
-          integration_name: sentry
           resource_id: production
         with:
           intake:
@@ -129,8 +112,6 @@ stages:
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
-            runner_integration_ids:
-              - 3e8fbd20-d522-4ce9-a57a-c7f88f4cc41f
       - id: merge-confidence
         name: Merge confidence
         uses: '@superplane/merge-confidence'
