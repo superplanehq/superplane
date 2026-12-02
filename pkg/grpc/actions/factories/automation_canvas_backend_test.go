@@ -26,6 +26,7 @@ import (
 func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -181,6 +182,7 @@ func TestCanvasAutomationReadTranslatesStoredSourceByArtifactIdentity(t *testing
 func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -458,6 +460,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	repository := "superplanehq/superplane"
@@ -534,6 +537,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds", "team-tests")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -554,6 +558,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 					StartMode:              tc.mode,
 					Triggers:               triggers,
 					RunsOnTask:             &runsOnTask,
+					FleetId:                "team-builds",
 					SkipRepositoryCheckout: &skip,
 					SkipSetupCommands:      &skip,
 					Agent:                  &pb.FactoryAppTemplateAgent{Component: models.SuperPlaneRunnerComponent, Model: "hosted::anthropic::sonnet"},
@@ -571,6 +576,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.NoError(t, err)
 			doc, err := automationspec.Parse(source)
 			require.NoError(t, err)
+			require.Equal(t, "team-builds", doc.Fleet)
 			require.Equal(t, "sonnet", doc.Agent.Model)
 			context := "workspace"
 			if tc.runsOnTask {
@@ -612,6 +618,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			}
 
 			settings := created.GetCustomAutomation().GetSettings()
+			settings.FleetId = "team-tests"
 			skipWorkspaceSetup := false
 			settings.SkipSetupCommands = &skipWorkspaceSetup
 			settings.SkipRepositoryCheckout = &skipWorkspaceSetup
@@ -625,6 +632,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.NoError(t, err)
 			doc, err = automationspec.Parse(reopened.YAML)
 			require.NoError(t, err)
+			require.Equal(t, "team-tests", doc.Fleet)
 			require.Equal(t, "Inspect latest task", reopened.Name)
 			require.Equal(t, strings.TrimSpace(newPrompt), updated.GetCustomAutomation().GetSettings().Steps[0].Prompt)
 			wantPrompt = newPrompt
@@ -802,6 +810,7 @@ steps:
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
