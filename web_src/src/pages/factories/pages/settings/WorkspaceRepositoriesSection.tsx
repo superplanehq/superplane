@@ -13,6 +13,8 @@ import {
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showInfoToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../../components/FactoryConfigurationNotice";
 
 import { IntegrationChoiceIcon, RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { VcsHostId } from "../onboarding/onboardingFixtures";
@@ -212,13 +214,15 @@ export function WorkspaceRepositoriesCard({
   organizationId,
   factoryId,
   factory,
-  canUpdate,
+  canUpdate: hasUpdatePermission,
 }: {
   organizationId: string;
   factoryId: string;
   factory: RepositoryWorkspace | null | undefined;
   canUpdate: boolean;
 }) {
+  const readOnly = useFactoryConfigurationReadOnly();
+  const canUpdate = hasUpdatePermission && !readOnly;
   const [adding, setAdding] = useState(false);
   const [addAttempt, setAddAttempt] = useState(0);
   const contextRepos = useFactoryAgentResources(organizationId, factoryId, "KIND_CONTEXT_REPO");
@@ -281,6 +285,7 @@ export function WorkspaceRepositoriesCard({
         }
         data-testid="agent-cross-repo"
       >
+        <FactoryConfigurationReadOnlyNotice />
         {contextRepos.isLoading ? (
           <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.repositoriesLoadingResources}</p>
         ) : contextRepos.isError ? (

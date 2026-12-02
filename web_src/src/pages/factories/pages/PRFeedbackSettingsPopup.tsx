@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 
 import { PRFeedbackSettingsFooter } from "./PRFeedbackSettingsChrome";
 import { PRFeedbackChecksFields, PRFeedbackDiscussionFields } from "./PRFeedbackSettingsFields";
@@ -50,7 +52,7 @@ export function PRFeedbackSettingsPopup({
   automationError = false,
   onRetryAutomation,
   onSave,
-  onDelete,
+  onDelete: deleteHandler,
   savePending = false,
   deletePending = false,
   saveError,
@@ -60,6 +62,8 @@ export function PRFeedbackSettingsPopup({
   fixed = true,
   initialTab = "general",
 }: PRFeedbackSettingsPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const onDelete = configurationReadOnly ? undefined : deleteHandler;
   const [draft, setDraft] = useState(settings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
@@ -70,7 +74,7 @@ export function PRFeedbackSettingsPopup({
   const busy = saving || savePending;
 
   const save = async (next: PRFeedbackDraftSettings) => {
-    if (busy || agentUnavailable) return;
+    if (configurationReadOnly || busy || agentUnavailable) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {
@@ -141,7 +145,7 @@ export function PRFeedbackSettingsPopup({
           agent={agent}
           agentDraft={agentDraft}
           onAgentChange={setEditedAgent}
-          saveDisabled={agentUnavailable}
+          saveDisabled={configurationReadOnly || agentUnavailable}
           savePending={busy}
           deletePending={deletePending}
           saveError={localSaveError || saveError}
@@ -207,11 +211,17 @@ function PRFeedbackGeneralTab({
   onConfirmDelete: (next: boolean) => void;
   onClose: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const checks = draft.source === "checks";
 
   return (
     <>
-      <div inert={savePending || undefined} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      <FactoryConfigurationReadOnlyNotice />
+      <fieldset
+        disabled={configurationReadOnly}
+        inert={savePending || undefined}
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+      >
         <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
           {agent?.isLoading ? (
             <p role="status" className="text-sm text-muted-foreground">
@@ -251,7 +261,7 @@ function PRFeedbackGeneralTab({
             />
           )}
         </div>
-      </div>
+      </fieldset>
       <PRFeedbackSettingsFooter
         draft={draft}
         confirmDelete={confirmDelete}
