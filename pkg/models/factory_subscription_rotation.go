@@ -1,0 +1,64 @@
+package models
+
+import (
+	"errors"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+const (
+	FactoryCodexAssignmentModeRoundRobin = "round_robin"
+	AssignmentPurposeCodexSubscription   = "codex_subscription"
+)
+
+var (
+	ErrFactoryCodexAssignmentModeInvalid    = errors.New("Select a valid Codex assignment mode")
+	ErrFactoryCodexAssignmentMembersInvalid = errors.New("Select each workspace member once for the rotation")
+)
+
+func (f *Factory) UsesCodexRoundRobin() bool {
+	config := f.OnboardingConfigValue()
+	return config.CodexSubscription && config.CodexAssignmentMode == FactoryCodexAssignmentModeRoundRobin
+}
+
+// NextSubscriptionAssignee advances the shared workspace rotation. The caller
+// must create the task or persist the run owner in the same transaction.
+func (f *Factory) NextSubscriptionAssignee(tx *gorm.DB) (uuid.UUID, error) {
+	var ownerID uuid.UUID
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		if err := f.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if !f.UsesCodexRoundRobin() {
+			return ErrSubscriptionOwnerInvalid
+		}
+		rotation, err := FindFactoryAssignmentRotation(tx, f.ID, AssignmentPurposeCodexSubscription)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrSubscriptionOwnerInvalid
+		}
+		if err != nil {
+			return err
+		}
+		ownerID, err = rotation.NextAssignee(tx, func(id uuid.UUID) (bool, error) {
+			return SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, id)
+		})
+		if errors.Is(err, ErrAssignmentRotationUnavailable) {
+			return ErrSubscriptionOwnerInvalid
+		}
+		return err
+	})
+	return ownerID, err
+}
+
+func (f *Factory) saveCodexAssignmentRotation(tx *gorm.DB, config FactoryOnboardingConfig) error {
+	members := make([]uuid.UUID, 0, len(config.CodexAssignmentMemberIDs))
+	for _, value := range config.CodexAssignmentMemberIDs {
+		id, err := uuid.Parse(value)
+		if err != nil || id == uuid.Nil {
+			return ErrFactoryCodexAssignmentMembersInvalid
+		}
+		members = append(members, id)
+	}
+	return SaveFactoryAssignmentRotation(tx, f.ID, AssignmentPurposeCodexSubscription, members)
+}

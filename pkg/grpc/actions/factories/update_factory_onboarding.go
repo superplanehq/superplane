@@ -106,6 +106,18 @@ func UpdateFactoryOnboarding(
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		config, err = factory.OnboardingConfigAfter(patch)
+		if err != nil {
+			return err
+		}
+		if patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
+			if err := validateCodexAssignmentSettings(tx, factory, config); err != nil {
+				return err
+			}
+		}
 		if !wasComplete && config.CodexSubscription {
 			ownerID, err := onboardingSubscriptionOwner(ctx, tx, factory)
 			if err != nil {
@@ -446,6 +458,17 @@ func factoryOnboardingPatchFromRequest(req *pb.UpdateFactoryOnboardingRequest) (
 	if req.CodexSubscription != nil {
 		value := req.GetCodexSubscription()
 		patch.CodexSubscription = &value
+	}
+	if req.CodexAssignmentMode != nil {
+		mode := strings.TrimSpace(req.GetCodexAssignmentMode())
+		if mode != "" && mode != models.FactoryCodexAssignmentModeRoundRobin {
+			return models.FactoryOnboardingPatch{}, invalidArgument("invalid Codex assignment mode")
+		}
+		patch.CodexAssignmentMode = &mode
+	}
+	if req.CodexAssignmentMemberIds != nil {
+		members := slices.Clone(req.CodexAssignmentMemberIds)
+		patch.CodexAssignmentMemberIDs = &members
 	}
 
 	return patch, nil

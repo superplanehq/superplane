@@ -47,6 +47,8 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 	}
 
 	switch {
+	case errors.Is(err, models.ErrFactoryCodexAssignmentModeInvalid), errors.Is(err, models.ErrFactoryCodexAssignmentMembersInvalid):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
 		return grpcerrors.FailedPreconditionWithReason("Connect your Codex account to take ownership of this task.", "CODEX_CONNECTION_REQUIRED")
 	case errors.Is(err, billing.ErrPaymentMethodRequired):

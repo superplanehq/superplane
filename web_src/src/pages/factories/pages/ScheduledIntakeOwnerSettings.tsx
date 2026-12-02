@@ -1,10 +1,11 @@
 import { useState } from "react";
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { IntakeDefaultOwnerField } from "./IntakeDefaultOwnerField";
+import { IntakeDefaultOwnerField, WorkspaceRotationAssignmentNotice } from "./IntakeDefaultOwnerField";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
 
 export function ScheduledIntakeOwnerSettings({
@@ -28,6 +29,13 @@ export function ScheduledIntakeOwnerSettings({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   if (!layout?.factory?.onboarding?.codexSubscription) return null;
+  if (usesCodexRoundRobin(layout.factory.onboarding)) {
+    return (
+      <div className="p-6">
+        <WorkspaceRotationAssignmentNotice />
+      </div>
+    );
+  }
   const canUpdate = canAct("factories", "update");
   return (
     <div className="space-y-4 p-6">
