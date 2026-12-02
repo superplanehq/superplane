@@ -57,6 +57,7 @@ type Factory struct {
 	// the workspace key changes.
 	URLID                   string `gorm:"column:url_id"`
 	NextWorkOrderNumber     int64
+	CodexAssignmentCursor   int64
 	OnboardingConfig        datatypes.JSONType[FactoryOnboardingConfig]
 	OnboardingCompletedAt   *time.Time
 	HostedSpendBudgetCents  *int64

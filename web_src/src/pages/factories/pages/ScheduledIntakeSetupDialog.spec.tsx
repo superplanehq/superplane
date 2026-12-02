@@ -7,12 +7,17 @@ import { FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 
 const mocks = vi.hoisted(() => ({
   subscription: false,
+  rotation: false,
   enabled: true,
   create: vi.fn(),
   previewError: null as Error | null,
 }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
-  useOptionalFactoriesLayout: () => ({ factory: { onboarding: { codexSubscription: mocks.subscription } } }),
+  useOptionalFactoriesLayout: () => ({
+    factory: {
+      onboarding: { codexSubscription: mocks.subscription, codexAssignmentMode: mocks.rotation ? "round_robin" : "" },
+    },
+  }),
 }));
 vi.mock("@/hooks/useOrganizationData", () => ({
   useOrganizationUsers: () => ({
@@ -43,6 +48,7 @@ vi.mock("@/hooks/useFactoryData", () => ({
 
 beforeEach(() => {
   mocks.subscription = false;
+  mocks.rotation = false;
   mocks.enabled = true;
   mocks.previewError = null;
   mocks.create.mockReset();
@@ -65,6 +71,17 @@ describe("Scheduled intake", () => {
       <ScheduledIntakeSetupDialog organizationId="org" factoryId="factory" onClose={vi.fn()} onCreated={vi.fn()} />,
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("creates a scheduled intake without an owner while workspace rotation is active", async () => {
+    mocks.subscription = true;
+    mocks.rotation = true;
+    render(
+      <ScheduledIntakeSetupDialog organizationId="org" factoryId="factory" onClose={vi.fn()} onCreated={vi.fn()} />,
+    );
+    expect(screen.queryByRole("combobox", { name: /Default task owner/ })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Create intake" }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+    expect(mocks.create.mock.calls[0][0].installParams.defaultOwnerId).toBeUndefined();
   });
   it("passes the required subscription owner through install parameters", async () => {
     mocks.subscription = true;

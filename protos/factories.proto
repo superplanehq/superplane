@@ -1260,6 +1260,9 @@ message UpdateFactoryOnboardingRequest {
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
+  // Empty keeps saved owners. round_robin uses the ordered connected members.
+  optional string codex_assignment_mode = 13;
+  repeated string codex_assignment_member_ids = 14;
 }
 
 message UpdateFactoryOnboardingResponse {
@@ -1358,6 +1361,8 @@ message FactoryOnboarding {
   // True when setup uses a ChatGPT subscription instead of an API key.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
+  string codex_assignment_mode = 18;
+  repeated string codex_assignment_member_ids = 19;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
