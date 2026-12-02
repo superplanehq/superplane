@@ -26,7 +26,7 @@ func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies,
 		if err := requireFactoryConfigurationAccess(tx, source.OrganizationID); err != nil {
 			return err
 		}
-		if err := source.ValidateAccess(tx); err != nil {
+		if err := ValidateConfigurationSourceAccess(ctx, tx, source); err != nil {
 			return err
 		}
 		target, err := lockFactoryConfigurationTarget(tx, source.OrganizationID, source.FactoryID.String(), source.LineID.String())
