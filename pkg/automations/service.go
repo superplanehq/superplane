@@ -105,7 +105,9 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 			return err
 		}
 		if legacy == nil {
-			if _, parseErr := automationspec.Parse(record.Source); parseErr != nil {
+			var parseErr error
+			_, record.Source, parseErr = automationspec.ParseStored(record.Source)
+			if parseErr != nil {
 				importer, ok := s.Backend.(LegacyImporter)
 				if !ok {
 					return parseErr

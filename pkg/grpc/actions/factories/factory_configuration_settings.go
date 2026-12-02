@@ -154,7 +154,7 @@ func exportFactoryConfigurationIntakeSettings(source string, settings intakeSett
 
 func factoryConfigurationPRFeedbackFields(source string) map[string]string {
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
-		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts", "runner_integration_ids": "RunnerIntegrationIDs"}
+		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts"}
 	}
 	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "allowed_bots": "AllowedBots"}
 }

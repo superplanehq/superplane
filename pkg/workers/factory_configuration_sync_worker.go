@@ -207,6 +207,11 @@ func configurationSyncDiagnostic(err error, manifestPath, attemptID string) *pb.
 		diagnostic.Line = loadError.Line
 		diagnostic.Column = loadError.Column
 		diagnostic.Message = loadError.Cause.Error()
+		var field *workspaceconfig.SettingsFieldError
+		if errors.As(loadError, &field) {
+			diagnostic.Field = field.Field
+			diagnostic.Message = field.Message
+		}
 		return diagnostic
 	}
 	if errors.Is(err, models.ErrFactoryConfigurationSourceUnavailable) {

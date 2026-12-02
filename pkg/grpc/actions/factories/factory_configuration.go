@@ -223,7 +223,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				}
 			}
 			// Save identities before resolving automation dependencies.
-			if configurationShouldSaveOwnership(current, automation) {
+			if current == nil || current.placement != automation.placement {
 				if err := saveFactoryConfigurationOwnership(tx, target, live, automation, id); err != nil {
 					return nil, nil, err
 				}
@@ -252,7 +252,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) && (!factoryConfigurationBindingChanged(current, automation) || !configurationHasVCSListener(current)) {
+				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err
