@@ -13,6 +13,7 @@ import {
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showInfoToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 
 import { IntegrationChoiceIcon, RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { VcsHostId } from "../onboarding/onboardingFixtures";
@@ -212,13 +213,15 @@ export function WorkspaceRepositoriesCard({
   organizationId,
   factoryId,
   factory,
-  canUpdate,
+  canUpdate: hasUpdatePermission,
 }: {
   organizationId: string;
   factoryId: string;
   factory: RepositoryWorkspace | null | undefined;
   canUpdate: boolean;
 }) {
+  const readOnly = useFactoryConfigurationReadOnly();
+  const canUpdate = hasUpdatePermission && !readOnly;
   const [adding, setAdding] = useState(false);
   const [addAttempt, setAddAttempt] = useState(0);
   const contextRepos = useFactoryAgentResources(organizationId, factoryId, "KIND_CONTEXT_REPO");
@@ -227,13 +230,12 @@ export function WorkspaceRepositoriesCard({
   const choices = useWorkspaceRepositoryChoices(organizationId, factory);
 
   const added = (contextRepos.data ?? []).map(contextRepoName).filter(Boolean);
-  const mainRepository = factory?.onboarding?.appRepository;
-  const primaryRepository = mainRepository?.trim() ?? "";
+  const primaryRepository = factory?.onboarding?.appRepository?.trim() ?? "";
   const otherRepos = (contextRepos.data ?? []).filter(
-    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), mainRepository),
+    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), primaryRepository),
   );
   const available = choices.repositories.filter(
-    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, mainRepository),
+    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, primaryRepository),
   );
   const isSaving = createResource.isPending || edits.isSaving;
 
@@ -281,6 +283,12 @@ export function WorkspaceRepositoriesCard({
         }
         data-testid="agent-cross-repo"
       >
+        {readOnly ? (
+          <p role="note" className="text-[12px] text-muted-foreground">
+            Disable GitHub sync, change repository settings here, then export the updated configuration to GitHub before
+            enabling sync again.
+          </p>
+        ) : null}
         {contextRepos.isLoading ? (
           <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.repositoriesLoadingResources}</p>
         ) : contextRepos.isError ? (
@@ -317,7 +325,7 @@ export function WorkspaceRepositoriesCard({
         choices={choices}
         catalog={available}
         added={added}
-        mainRepository={mainRepository}
+        mainRepository={primaryRepository}
         disabled={!canUpdate || createResource.isPending}
         onAdd={create}
       />
