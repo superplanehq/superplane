@@ -329,10 +329,14 @@ func requireSubscriptionRunOwner(tx *gorm.DB, orgID, factoryID, runID, leaseOwne
 	if err != nil {
 		return uuid.Nil, err
 	}
+	assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return uuid.Nil, err
+	}
 	var ownerID uuid.UUID
 	switch {
-	case run.CodexOwnerUserID != nil:
-		ownerID = *run.CodexOwnerUserID
+	case assignment != nil:
+		ownerID = assignment.OwnerUserID
 	case factory.UsesCodexRoundRobin():
 		ownerID, err = pinSubscriptionRunOwner(tx, factory, run, leaseOwnerID)
 	default:
@@ -396,7 +400,11 @@ func subscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	if run.CodexOwnerUserID != nil || factory.UsesCodexRoundRobin() {
+	assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if assignment != nil || factory.UsesCodexRoundRobin() {
 		return subscriptionExecutionWorkOrdersForRun(tx, orgID, factoryID, runID)
 	}
 	var orders []FactoryWorkOrder

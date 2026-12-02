@@ -41,7 +41,9 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 	mode, enabled := models.FactoryCodexAssignmentModeRoundRobin, true
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled, CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &memberIDs}))
 	// Task creation must adopt the active lease before another Codex step or refresh.
-	require.NoError(t, db.Model(factory).Update("codex_assignment_cursor", 1).Error)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(rotation).Update("cursor", 1).Error)
 	signer := jwt.NewSigner("test-codex-round-robin")
 	server := &Server{jwt: signer, encryptor: r.Encryptor}
 	token, err := runneraction.MintRunnerToken(signer, runneraction.RunnerScope{

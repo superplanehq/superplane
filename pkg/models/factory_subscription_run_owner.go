@@ -29,10 +29,14 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 		if len(orders) > 1 {
 			return ErrSubscriptionTaskAssociation
 		}
+		assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 		taskless := len(orders) == 0
-		if taskless && run.CodexOwnerUserID != nil && !run.CodexOwnerFirstTaskUsed {
-			ownerID = *run.CodexOwnerUserID
-			return tx.Model(run).Update("codex_owner_first_task_used", true).Error
+		if taskless && assignment != nil && !assignment.FirstTaskUsed {
+			ownerID = assignment.OwnerUserID
+			return assignment.MarkFirstTaskUsed(tx)
 		}
 		current, err := FindFactory(tx, f.OrganizationID, f.ID)
 		if err != nil {
@@ -41,15 +45,17 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 		if !current.UsesCodexRoundRobin() {
 			return gorm.ErrRecordNotFound
 		}
-		if taskless && run.CodexOwnerUserID == nil {
+		if taskless && assignment == nil {
 			ownerID, err = subscriptionLeasedRunOwner(tx, current, run.ID)
 			if err != nil {
 				return err
 			}
 			if ownerID != uuid.Nil {
-				return tx.Model(run).Updates(map[string]any{
-					"codex_owner_user_id": ownerID, "codex_owner_first_task_used": true,
-				}).Error
+				assignment = &FactoryRunAssignment{
+					RunID: run.ID, Purpose: AssignmentPurposeCodexSubscription, FactoryID: f.ID,
+					OwnerUserID: ownerID, FirstTaskUsed: true,
+				}
+				return assignment.Create(tx)
 			}
 		}
 		ownerID, err = current.NextSubscriptionAssignee(tx)
@@ -94,12 +100,16 @@ func lockSubscriptionOwnerRun(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error) 
 }
 
 func pinSubscriptionRunOwner(tx *gorm.DB, factory *Factory, run *CanvasRun, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
-	locked, err := lockSubscriptionOwnerRun(tx, run.ID)
+	_, err := lockSubscriptionOwnerRun(tx, run.ID)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if locked.CodexOwnerUserID != nil {
-		return *locked.CodexOwnerUserID, nil
+	assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
+	if err == nil {
+		return assignment.OwnerUserID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return uuid.Nil, err
 	}
 	ownerID := leaseOwnerID
 	if ownerID == uuid.Nil {
@@ -114,7 +124,11 @@ func pinSubscriptionRunOwner(tx *gorm.DB, factory *Factory, run *CanvasRun, leas
 			return uuid.Nil, err
 		}
 	}
-	if err := tx.Model(locked).Update("codex_owner_user_id", ownerID).Error; err != nil {
+	assignment = &FactoryRunAssignment{
+		RunID: run.ID, Purpose: AssignmentPurposeCodexSubscription, FactoryID: factory.ID,
+		OwnerUserID: ownerID,
+	}
+	if err := assignment.Create(tx); err != nil {
 		return uuid.Nil, err
 	}
 	return ownerID, nil

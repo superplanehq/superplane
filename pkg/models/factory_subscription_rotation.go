@@ -7,7 +7,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const FactoryCodexAssignmentModeRoundRobin = "round_robin"
+const (
+	FactoryCodexAssignmentModeRoundRobin = "round_robin"
+	AssignmentPurposeCodexSubscription   = "codex_subscription"
+)
 
 var (
 	ErrFactoryCodexAssignmentModeInvalid    = errors.New("Select a valid Codex assignment mode")
@@ -27,33 +30,35 @@ func (f *Factory) NextSubscriptionAssignee(tx *gorm.DB) (uuid.UUID, error) {
 		if err := f.LockForUpdate(tx); err != nil {
 			return err
 		}
-		members := f.OnboardingConfigValue().CodexAssignmentMemberIDs
-		if !f.UsesCodexRoundRobin() || len(members) == 0 {
+		if !f.UsesCodexRoundRobin() {
 			return ErrSubscriptionOwnerInvalid
 		}
-		start := f.CodexAssignmentCursor % int64(len(members))
-		for offset := range members {
-			index := (start + int64(offset)) % int64(len(members))
-			id, err := uuid.Parse(members[index])
-			if err != nil || id == uuid.Nil {
-				continue
-			}
-			eligible, err := SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, id)
-			if err != nil {
-				return err
-			}
-			if !eligible {
-				continue
-			}
-			next := (index + 1) % int64(len(members))
-			if err := tx.Model(f).Update("codex_assignment_cursor", next).Error; err != nil {
-				return err
-			}
-			f.CodexAssignmentCursor = next
-			ownerID = id
-			return nil
+		rotation, err := FindFactoryAssignmentRotation(tx, f.ID, AssignmentPurposeCodexSubscription)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrSubscriptionOwnerInvalid
 		}
-		return ErrSubscriptionOwnerInvalid
+		if err != nil {
+			return err
+		}
+		ownerID, err = rotation.NextAssignee(tx, func(id uuid.UUID) (bool, error) {
+			return SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, id)
+		})
+		if errors.Is(err, ErrAssignmentRotationUnavailable) {
+			return ErrSubscriptionOwnerInvalid
+		}
+		return err
 	})
 	return ownerID, err
+}
+
+func (f *Factory) saveCodexAssignmentRotation(tx *gorm.DB, config FactoryOnboardingConfig) error {
+	members := make([]uuid.UUID, 0, len(config.CodexAssignmentMemberIDs))
+	for _, value := range config.CodexAssignmentMemberIDs {
+		id, err := uuid.Parse(value)
+		if err != nil || id == uuid.Nil {
+			return ErrFactoryCodexAssignmentMembersInvalid
+		}
+		members = append(members, id)
+	}
+	return SaveFactoryAssignmentRotation(tx, f.ID, AssignmentPurposeCodexSubscription, members)
 }

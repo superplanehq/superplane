@@ -490,7 +490,6 @@ CREATE TABLE public.factories (
     public_badge_show_cost boolean DEFAULT false NOT NULL,
     public_badge_token text,
     url_id text NOT NULL,
-    codex_assignment_cursor bigint DEFAULT 0 NOT NULL,
     CONSTRAINT factories_hosted_spend_budget_non_negative CHECK (((hosted_spend_budget_cents IS NULL) OR (hosted_spend_budget_cents >= 0))),
     CONSTRAINT factories_key_format_check CHECK (((key)::text ~ '^[A-Z]{2,5}$'::text)),
     CONSTRAINT factories_url_id_format_check CHECK ((url_id ~ '^[a-z0-9]{8}$'::text))
@@ -532,6 +531,20 @@ CREATE TABLE public.factory_agent_resources (
     oauth_pending_expiry timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: factory_assignment_rotations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_assignment_rotations (
+    factory_id uuid NOT NULL,
+    purpose text NOT NULL,
+    member_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    cursor bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_assignment_rotations_cursor_check CHECK ((cursor >= 0)),
+    CONSTRAINT factory_assignment_rotations_member_ids_check CHECK ((jsonb_typeof(member_ids) = 'array'::text))
 );
 
 
@@ -878,6 +891,19 @@ CREATE TABLE public.factory_pull_requests (
     draft_state_updated_at timestamp with time zone,
     CONSTRAINT factory_pull_requests_number_positive CHECK ((number > 0)),
     CONSTRAINT factory_pull_requests_state_valid CHECK ((state = ANY (ARRAY['open'::text, 'draft'::text, 'closed'::text, 'merged'::text])))
+);
+
+
+--
+-- Name: factory_run_assignments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_run_assignments (
+    run_id uuid NOT NULL,
+    purpose text NOT NULL,
+    factory_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    first_task_used boolean DEFAULT false NOT NULL
 );
 
 
@@ -2570,9 +2596,7 @@ CREATE TABLE public.workflow_runs (
     parent_execution_id uuid,
     callbacks jsonb DEFAULT '[]'::jsonb NOT NULL,
     input jsonb DEFAULT '{}'::jsonb NOT NULL,
-    errors jsonb DEFAULT '[]'::jsonb NOT NULL,
-    codex_owner_user_id uuid,
-    codex_owner_first_task_used boolean DEFAULT false NOT NULL
+    errors jsonb DEFAULT '[]'::jsonb NOT NULL
 );
 
 
@@ -2983,6 +3007,14 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 
 --
+-- Name: factory_assignment_rotations factory_assignment_rotations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_pkey PRIMARY KEY (factory_id, purpose);
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3140,6 +3172,14 @@ ALTER TABLE ONLY public.factory_pull_request_runs
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_pkey PRIMARY KEY (run_id, purpose);
 
 
 --
@@ -4179,6 +4219,13 @@ CREATE INDEX factory_configuration_sources_work ON public.factory_configuration_
 --
 
 CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_configuration_sync_attempts USING btree (factory_id, started_at DESC);
+
+
+--
+-- Name: factory_run_assignments_factory_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
 
 
 --
@@ -6034,6 +6081,14 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 
 --
+-- Name: factory_assignment_rotations factory_assignment_rotations_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6303,6 +6358,22 @@ ALTER TABLE ONLY public.factory_pull_requests
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
 
 
 --
@@ -7489,7 +7560,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261202155015	f
+20261202171023	f
 \.
 
 

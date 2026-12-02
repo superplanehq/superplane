@@ -1204,7 +1204,9 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	assert.Equal(t, defaultOwnerID, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
 	assert.Equal(t, mode, reloaded.OnboardingConfigValue().CodexAssignmentMode)
 	assert.Equal(t, members, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
-	assert.EqualValues(t, 1, reloaded.CodexAssignmentCursor)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {

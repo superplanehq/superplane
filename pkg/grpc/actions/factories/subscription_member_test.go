@@ -70,9 +70,9 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, implicit.Order.Assignees, 1)
 	assert.Equal(t, owner.ID.String(), implicit.Order.Assignees[0].Id)
-	reloaded, err := models.FindFactory(db, r.Organization.ID, f.ID)
+	rotation, err := models.FindFactoryAssignmentRotation(db, f.ID, models.AssignmentPurposeCodexSubscription)
 	require.NoError(t, err)
-	assert.Zero(t, reloaded.CodexAssignmentCursor, "manual creation must not consume a turn")
+	assert.Zero(t, rotation.Cursor, "manual creation must not consume a turn")
 	_, err = CreateWorkOrder(caller, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Invalid selection", AssigneeIds: []string{r.User.String()}})
 	requireCodexConnectionRequired(t, err)
 	app := createLineAppWithRunner(t, r, f.ID, runnerCodex, "subscription", "owner-model")
@@ -219,9 +219,9 @@ func TestSubscriptionStartPreservesOwnersOfOpenTasksAndStepRetries(t *testing.T)
 			assert.Equal(t, scenario.index, response.Order.LineDispatches[0].StepExecutions[0].StepIndex)
 		})
 	}
-	reloaded, err := models.FindFactory(db, r.Organization.ID, f.ID)
+	rotation, err := models.FindFactoryAssignmentRotation(db, f.ID, models.AssignmentPurposeCodexSubscription)
 	require.NoError(t, err)
-	assert.Zero(t, reloaded.CodexAssignmentCursor, "Start and retries must not consume a turn")
+	assert.Zero(t, rotation.Cursor, "Start and retries must not consume a turn")
 }
 
 func TestSubscriptionStartKeepsDraftOwnerWhilePlanningRunnerStops(t *testing.T) {

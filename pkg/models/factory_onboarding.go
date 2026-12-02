@@ -290,29 +290,37 @@ func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) 
 }
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
-	now := time.Now()
-	updates := map[string]any{
-		"onboarding_config": datatypes.NewJSONType(config),
-		"updated_at":        now,
-	}
-	if completedAt != nil {
-		updates["onboarding_completed_at"] = *completedAt
-	} else {
-		updates["onboarding_completed_at"] = nil
-	}
+	return tx.Transaction(func(tx *gorm.DB) error {
+		saveRotation := config.CodexAssignmentMode != "" || len(config.CodexAssignmentMemberIDs) > 0 || len(f.OnboardingConfigValue().CodexAssignmentMemberIDs) > 0
+		now := time.Now()
+		updates := map[string]any{
+			"onboarding_config": datatypes.NewJSONType(config),
+			"updated_at":        now,
+		}
+		if completedAt != nil {
+			updates["onboarding_completed_at"] = *completedAt
+		} else {
+			updates["onboarding_completed_at"] = nil
+		}
 
-	err := tx.Model(f).
-		Where("organization_id = ? AND id = ?", f.OrganizationID, f.ID).
-		Updates(updates).
-		Error
-	if err != nil {
-		return err
-	}
+		err := tx.Model(f).
+			Where("organization_id = ? AND id = ?", f.OrganizationID, f.ID).
+			Updates(updates).
+			Error
+		if err != nil {
+			return err
+		}
+		if saveRotation {
+			if err := f.saveCodexAssignmentRotation(tx, config); err != nil {
+				return err
+			}
+		}
 
-	f.OnboardingConfig = datatypes.NewJSONType(config)
-	f.OnboardingCompletedAt = completedAt
-	f.UpdatedAt = now
-	return nil
+		f.OnboardingConfig = datatypes.NewJSONType(config)
+		f.OnboardingCompletedAt = completedAt
+		f.UpdatedAt = now
+		return nil
+	})
 }
 
 func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch FactoryOnboardingPatch) (FactoryOnboardingConfig, error) {

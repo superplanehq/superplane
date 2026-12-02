@@ -13,6 +13,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
 
 func TestCodexAssignmentSettingsRoundTrip(t *testing.T) {
@@ -45,9 +46,9 @@ func TestCodexAssignmentSettingsRoundTrip(t *testing.T) {
 		assert.Equal(t, owner, response.Factory.Onboarding.CodexDefaultOwnerId)
 	}
 	assert.Empty(t, response.Factory.Onboarding.CodexAssignmentMode)
-	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
 	require.NoError(t, err)
-	assert.Zero(t, reloaded.CodexAssignmentCursor)
+	assert.Zero(t, rotation.Cursor)
 }
 
 func TestCodexAssignmentSettingsRejectInvalidPool(t *testing.T) {
@@ -84,7 +85,8 @@ func TestCodexAssignmentSettingsRejectInvalidPool(t *testing.T) {
 			reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 			require.NoError(t, err)
 			assert.Empty(t, reloaded.OnboardingConfigValue().CodexAssignmentMode)
-			assert.Zero(t, reloaded.CodexAssignmentCursor)
+			_, err = models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		})
 	}
 }
