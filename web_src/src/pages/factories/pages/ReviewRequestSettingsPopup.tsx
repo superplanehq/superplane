@@ -1,4 +1,5 @@
 import { useState, type ComponentProps } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoryAutomationNavigation } from "@/hooks/useFactoryAutomationNavigation";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -37,6 +38,7 @@ export interface ReviewRequestSettingsPopupProps {
 }
 
 export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const history = useFactoryAutomationNavigation({
     organizationId: props.organizationId,
     factoryId: props.factoryId,
@@ -60,9 +62,9 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
               noun="Review request"
               testId="review-request-settings"
               enabled={editor.enabled}
-              disabled={editor.saving || editor.unavailable}
+              disabled={configurationReadOnly || editor.saving || editor.unavailable}
               onEnabledChange={(next) => void editor.setEnabled(next)}
-              onDelete={props.onDelete ? () => setConfirmDelete(true) : undefined}
+              onDelete={!configurationReadOnly && props.onDelete ? () => setConfirmDelete(true) : undefined}
             />
           }
         >
@@ -96,7 +98,7 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
           <PlanningSettingsFooter
             error={editor.saveError}
             saving={editor.saving}
-            disabled={editor.saving || editor.unavailable || editor.findingsMissingDestination}
+            disabled={configurationReadOnly || editor.saving || editor.unavailable || editor.findingsMissingDestination}
             onSave={() => void editor.save()}
             testId="review-request-settings-save"
           />

@@ -1,4 +1,6 @@
 import type { ChangeEvent } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -16,6 +18,7 @@ type ConfigurationProps = ReviewRequestSettingsPopupProps & {
 };
 
 export function ReviewRequestSettingsConfiguration(props: ConfigurationProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { editor } = props;
   return (
     <section
@@ -23,14 +26,18 @@ export function ReviewRequestSettingsConfiguration(props: ConfigurationProps) {
       inert={editor.saving || undefined}
       className="min-h-0 flex-1 overflow-y-auto"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+      <FactoryConfigurationReadOnlyNotice />
+      <fieldset
+        disabled={configurationReadOnly}
+        className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
+      >
         {!editor.enabled ? (
           <p role="status" className="text-sm text-muted-foreground">
             Review request is paused. New reports do not start reviewer selection.
           </p>
         ) : null}
         <ReviewRequestConfigurationFields {...props} />
-      </div>
+      </fieldset>
     </section>
   );
 }
