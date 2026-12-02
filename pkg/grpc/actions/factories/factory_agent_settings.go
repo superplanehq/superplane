@@ -82,6 +82,9 @@ func (s *factoryAgentSettings) configure(node yaml.Node) yaml.Node {
 	maps.Copy(node.Configuration, s.configuration)
 	if node.Component == models.CursorRunnerComponent {
 		clearRunnerProviderSettings(node.Configuration)
+		if model, present := s.configuration["model"]; s.component == models.CursorRunnerComponent && present {
+			node.Configuration["model"] = model
+		}
 	}
 	if s.concurrency != nil {
 		if node.Concurrency == nil {

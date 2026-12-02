@@ -15,7 +15,11 @@ const CursorModel = "composer-2.5"
 // RunnerAcceptsModel checks the provider and funding source of the executing node.
 func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, component string, configuration map[string]any, model string, ownerIDs ...uuid.UUID) (bool, error) {
 	if component == CursorRunnerComponent {
-		return strings.TrimSpace(model) == CursorModel, nil
+		if len(ownerIDs) != 1 {
+			return false, nil
+		}
+		available, err := CursorModelIDs(tx, orgID, ownerIDs[0])
+		return slices.Contains(available, strings.TrimSpace(model)), err
 	}
 	if component == SuperPlaneRunnerComponent {
 		parsed, err := ParseHostedLLMModelKey(model)

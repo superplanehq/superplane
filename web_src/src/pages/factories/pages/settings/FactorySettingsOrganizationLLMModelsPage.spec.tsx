@@ -9,6 +9,7 @@ import {
   meDescribeCodexConnection,
   meDescribeCursorConnection,
   meStartCodexConnection,
+  organizationsListSelectableLlmModels,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { showErrorToast } from "@/lib/toast";
@@ -84,6 +85,7 @@ vi.mock("@/api-client", () => ({
   meDescribeCodexConnection: vi.fn(),
   meDescribeCursorConnection: vi.fn(),
   meStartCursorConnection: vi.fn(),
+  organizationsListSelectableLlmModels: vi.fn(),
   meStartCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),
   factoriesListFactoryOwnerEligibility: vi.fn(),
@@ -122,6 +124,9 @@ describe("workspace LLM model settings", () => {
     vi.mocked(meDescribeCursorConnection)
       .mockReset()
       .mockResolvedValue({ data: { available: false } } as never);
+    vi.mocked(organizationsListSelectableLlmModels)
+      .mockReset()
+      .mockResolvedValue({ data: { models: [] } } as never);
     vi.mocked(meDescribeCodexConnection)
       .mockReset()
       .mockImplementation(async () => ({ data: { connection: codexConnection } }) as never);

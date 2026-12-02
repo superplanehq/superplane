@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { meDescribeCursorConnection, meDisconnectCursorConnection, meStartCursorConnection } from "@/api-client";
 import { getApiErrorMessage } from "@/lib/errors";
 import { FEATURE_CURSOR_AGENT } from "@/lib/experimentalFeatures";
@@ -17,6 +18,15 @@ export function useCursorConnection(organizationId: string, memberId: string | u
       (await meDescribeCursorConnection(withOrganizationHeader({ organizationId, signal }))).data,
     refetchInterval: (query) => (query.state.data?.status === "pending" ? 2000 : false),
   });
+  const status = query.data?.status;
+  useEffect(() => {
+    if (!canConnect || (status !== "connected" && status !== "disconnected")) return;
+    void client.invalidateQueries({ queryKey: ["organizations", organizationId, "selectable-llm-models"] });
+    void client.invalidateQueries({
+      queryKey: ["factories", organizationId],
+      predicate: (query) => query.queryKey[3] === "line-runner-models",
+    });
+  }, [canConnect, status, organizationId, memberId, client]);
   const update = useMutation({
     mutationFn: async (action: "connect" | "disconnect") => {
       if (action === "connect")

@@ -37,6 +37,25 @@ func (c *CursorConnection) Status() string {
 	return "connected"
 }
 
+func (c *CursorConnection) APIKey(tx *gorm.DB, encryptor crypto.Encryptor) (string, error) {
+	if c.Status() != "connected" {
+		return "", ErrCursorOwnerDisconnected
+	}
+	if encryptor == nil {
+		return "", errors.New("Cursor credential encryption is unavailable")
+	}
+	if scoped, ok := encryptor.(interface {
+		ForDB(*gorm.DB) crypto.Encryptor
+	}); ok {
+		encryptor = scoped.ForDB(tx)
+	}
+	key, err := encryptor.Decrypt(tx.Statement.Context, c.KeyCiphertext, c.associatedData())
+	if err == nil && len(key) == 0 {
+		return "", ErrCursorOwnerDisconnected
+	}
+	return string(key), err
+}
+
 func FindCursorConnection(tx *gorm.DB, userID uuid.UUID) (*CursorConnection, error) {
 	var c CursorConnection
 	err := tx.Where("user_id = ?", userID).First(&c).Error
@@ -161,12 +180,5 @@ func CursorAPIKeyForRun(tx *gorm.DB, encryptor crypto.Encryptor, orgID uuid.UUID
 	if err != nil {
 		return "", err
 	}
-	if encryptor == nil {
-		return "", errors.New("Cursor credential encryption is unavailable")
-	}
-	key, err := encryptor.Decrypt(tx.Statement.Context, c.KeyCiphertext, c.associatedData())
-	if err == nil && len(key) == 0 {
-		return "", ErrCursorOwnerDisconnected
-	}
-	return string(key), err
+	return c.APIKey(tx, encryptor)
 }

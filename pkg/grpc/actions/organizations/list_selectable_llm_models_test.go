@@ -3,7 +3,11 @@ package organizations
 import (
 	"context"
 	"github.com/superplanehq/superplane/pkg/features"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,7 +15,9 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -105,6 +111,64 @@ func Test__ListSelectableLLMModels__EnablesConnectedKeyModelsByDefault(t *testin
 	resp, err = ListSelectableLLMModels(context.Background(), r.Registry, r.Organization.ID.String(), &pb.ListSelectableLLMModelsRequest{})
 	require.NoError(t, err)
 	assert.Empty(t, resp.Models)
+}
+
+type cursorModelCatalogTransport func(*http.Request) (*http.Response, error)
+
+func (transport cursorModelCatalogTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestSelectableCursorModelsUseTheRequestedHarnessAndTaskOwner(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	crypto.SetProcessEncryptor(r.Encryptor)
+	t.Cleanup(func() { crypto.SetProcessEncryptor(nil) })
+	previous := http.DefaultClient.Transport
+	t.Cleanup(func() { http.DefaultClient.Transport = previous })
+	http.DefaultClient.Transport = cursorModelCatalogTransport(func(request *http.Request) (*http.Response, error) {
+		key, _, _ := request.BasicAuth()
+		catalogs := map[string]string{
+			"caller-key": `{"items":[{"id":"caller-model","displayName":"Caller model"}]}`,
+			"owner-key":  `{"items":[{"id":"owner-model","displayName":"Owner model"}]}`,
+		}
+		catalog, ok := catalogs[key]
+		require.True(t, ok, "unexpected Cursor account key")
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(catalog)), Header: http.Header{}}, nil
+	})
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("hosted"), "", "")
+	require.NoError(t, err)
+	require.False(t, factory.OnboardingConfigValue().UsesCursorSubscription())
+	owner := models.User{OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: "Task owner"}
+	require.NoError(t, db.Create(&owner).Error)
+	for userID, key := range map[uuid.UUID]string{r.User: "caller-key", owner.ID: "owner-key"} {
+		pending, _, err := models.BeginCursorLogin(db, r.Organization.ID, userID)
+		require.NoError(t, err)
+		require.NoError(t, pending.Complete(db, r.Encryptor, key, time.Now().Add(time.Hour)))
+	}
+	order, err := factory.CreateWorkOrder(db, "Owned task", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	for _, test := range []struct {
+		name, orderID, modelID, modelName string
+	}{
+		{name: "caller in hosted workspace", modelID: "caller-model", modelName: "Caller model"},
+		{name: "assigned task owner", orderID: order.ID.String(), modelID: "owner-model", modelName: "Owner model"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := ListSelectableLLMModels(ctx, r.Registry, r.Organization.ID.String(), &pb.ListSelectableLLMModelsRequest{
+				FactoryId: factory.ID.String(), Harness: "cursor", OrderId: test.orderID,
+			})
+			require.NoError(t, err)
+			require.Len(t, response.GetModels(), 1)
+			model := response.GetModels()[0]
+			require.Equal(t, test.modelID, model.GetKey())
+			require.Equal(t, test.modelName, model.GetModel().GetName())
+			require.Equal(t, "cursor", model.GetProvider().GetId())
+			require.Equal(t, "subscription", model.GetSource().GetId())
+		})
+	}
 }
 
 func saveEmptyHostedModelSelections(t *testing.T, db *gorm.DB, orgID uuid.UUID) {

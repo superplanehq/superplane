@@ -2427,7 +2427,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		return resolved, nil
 	}
 	credentials, _ := resolved["credentials"].(map[string]any)
-	if credentials["source"] != "subscription" && models.IsClaudeFamilyAlias(override) {
+	if node.ComponentName() != models.CursorRunnerComponent && credentials["source"] != "subscription" && models.IsClaudeFamilyAlias(override) {
 		candidates, err := b.claudeAliasCandidates(resolved)
 		if err != nil {
 			return nil, err
@@ -2440,7 +2440,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		return nil, err
 	}
 	if !ok {
-		if credentials["source"] == "subscription" {
+		if node.ComponentName() == models.CursorRunnerComponent || credentials["source"] == "subscription" {
 			return nil, models.SubscriptionModelUnavailableError(override)
 		}
 		if llmFundingSource(resolved) == models.UsageFundingSourceBYOK {
@@ -2456,9 +2456,6 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string]any) (map[string]any, error) {
 	credentials, _ := resolved["credentials"].(map[string]any)
 	source, _ := credentials["source"].(string)
-	if source != "subscription" && source != "integration" && source != "secret" {
-		return resolved, nil
-	}
 	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
 		return resolved, nil
 	}
@@ -2472,9 +2469,35 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	if !models.IsAgentRunnerComponent(node.ComponentName()) {
 		return resolved, nil
 	}
+	if node.ComponentName() != models.CursorRunnerComponent && source != "subscription" && source != "integration" && source != "secret" {
+		return resolved, nil
+	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
 	if err != nil {
 		return nil, err
+	}
+	if node.ComponentName() == models.CursorRunnerComponent {
+		runID, err := b.executionRunID()
+		if err != nil {
+			return nil, err
+		}
+		connection, err := models.CursorConnectionForRun(b.tx, canvas.OrganizationID, canvas.FactoryID, runID)
+		if err != nil {
+			return nil, err
+		}
+		model, _ := resolved["model"].(string)
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return resolved, nil
+		}
+		allowed, err := models.RunnerAcceptsModel(b.tx, canvas.OrganizationID, canvas.FactoryID, node.ComponentName(), resolved, model, connection.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, models.SubscriptionModelUnavailableError(model)
+		}
+		return resolved, nil
 	}
 	if source == "subscription" {
 		if node.ComponentName() != "runnerCodex" || canvas.FactoryID == nil {
@@ -2523,6 +2546,15 @@ func (b *NodeConfigurationBuilder) replaceClaudeModelAlias(resolved map[string]a
 	model, _ := resolved["model"].(string)
 	if !models.IsClaudeFamilyAlias(model) {
 		return resolved, nil
+	}
+	if b.tx != nil && b.workflowID != uuid.Nil && b.nodeID != "" {
+		node, err := b.executionNode()
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil && node.ComponentName() == models.CursorRunnerComponent {
+			return resolved, nil
+		}
 	}
 	candidates, err := b.claudeAliasCandidates(resolved)
 	if err != nil {
@@ -2651,6 +2683,17 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 	}
 
 	credentials, _ := resolved["credentials"].(map[string]any)
+	if node.ComponentName() == models.CursorRunnerComponent {
+		runID, err := b.executionRunID()
+		if err != nil {
+			return false, err
+		}
+		connection, err := models.CursorConnectionForRun(b.tx, workflow.OrganizationID, workflow.FactoryID, runID)
+		if err != nil {
+			return false, err
+		}
+		return models.RunnerAcceptsModel(b.tx, workflow.OrganizationID, workflow.FactoryID, node.ComponentName(), resolved, model, connection.UserID)
+	}
 	if credentials["source"] == "subscription" && workflow.FactoryID != nil {
 		runID, err := b.executionRunID()
 		if err != nil {

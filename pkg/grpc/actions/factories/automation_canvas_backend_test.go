@@ -872,6 +872,57 @@ func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	require.Empty(t, agent.Model)
 }
 
+func TestCanvasAutomationPreservesSelectedCursorModel(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	stubCursorModelCatalog(t, r, map[string]string{
+		"member-key": `{"items":[{"id":"composer-2.5"},{"id":"grok-4.5"}]}`,
+	})
+	pending, _, err := models.BeginCursorLogin(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, pending.Complete(db, r.Encryptor, "member-key", time.Now().Add(time.Hour)))
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	harness := models.FactoryOnboardingAgentHarnessCursor
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		VCSIntegrationID: &vcsID, AgentHarness: &harness,
+	}))
+	ctx := onboardingContext(r)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	const source = `apiVersion: v2
+kind: Automation
+name: Inspect task
+agent:
+  harness: cursor
+  model: grok-4.5
+triggers:
+  - uses: manual
+steps:
+  - name: Inspect
+    prompt: Inspect the task.
+`
+	created, err := service.Create(ctx, automations.Placement{
+		OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog,
+	}, r.User, source)
+	require.NoError(t, err)
+	read, err := service.Read(ctx, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	document, err := automationspec.Parse(read.YAML)
+	require.NoError(t, err)
+	require.Equal(t, "grok-4.5", document.Agent.Model)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User,
+		strings.Replace(read.YAML, "Inspect the task.", "Review the task.", 1), nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	agent := intakeAgentFromCanvasNodes(live.Nodes)
+	require.NotNil(t, agent)
+	require.Equal(t, models.CursorRunnerComponent, agent.Component)
+	require.Equal(t, "grok-4.5", agent.Model)
+}
+
 func TestCanvasAutomationResolvesAllowedDefaultModel(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

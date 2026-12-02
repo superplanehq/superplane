@@ -33,7 +33,7 @@ func validateCustomAutomationModel(tx *gorm.DB, factory *models.Factory, agent *
 func validateCustomAutomationModelUncached(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
 	config := map[string]any{"credentials": agent.credentials()}
 	agent.applyLLMProvider(config)
-	if agent.subscription() {
+	if agent.subscription() || agent.Component == models.CursorRunnerComponent {
 		member, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), callerID.String())
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
@@ -133,10 +133,17 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		if err := models.RequireCursorAgentFeature(tx, factory.OrganizationID); err != nil {
 			return nil, err
 		}
-		if model != "" && model != models.CursorModel {
-			return nil, source.Diagnostic("agent.model", "Cursor uses Composer 2.5.")
+		agent.Model = model
+		if model == "" {
+			return agent, nil
 		}
-		agent.Model = ""
+		allowed, err := validateCustomAutomationModel(tx, factory, agent, callerID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, source.Diagnostic("agent.model", "Select an available model for the configured agent.")
+		}
 		return agent, nil
 	}
 	if model == "" && agent.subscription() {

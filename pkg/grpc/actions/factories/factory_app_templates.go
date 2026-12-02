@@ -200,7 +200,7 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 		return nil
 	}
 	if agent.Component == models.CursorRunnerComponent {
-		return &factoryTemplateAgent{component: models.CursorRunnerComponent}
+		return &factoryTemplateAgent{component: models.CursorRunnerComponent, model: agent.Model}
 	}
 	if agent.Component == models.SuperPlaneRunnerComponent {
 		return &factoryTemplateAgent{
@@ -489,6 +489,9 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		clearRunnerProviderSettings(node.Configuration)
 		if agent.component == models.CursorRunnerComponent {
 			node.Component = models.CursorRunnerComponent
+			if agent.model != "" {
+				node.Configuration["model"] = agent.model
+			}
 			return
 		}
 		node.Component = "runnerCodex"
@@ -808,7 +811,7 @@ func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 	for _, node := range nodes {
 		name := node.ComponentName()
 		if name == models.CursorRunnerComponent {
-			return &factoryTemplateAgent{component: name}
+			return &factoryTemplateAgent{component: name, model: storedRunnerModel(node.Configuration)}
 		}
 		if name == models.SuperPlaneRunnerComponent {
 			return &factoryTemplateAgent{

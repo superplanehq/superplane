@@ -12,7 +12,7 @@ function sourceOptions(settings: Settings) {
     {
       value: "cursor",
       label: "Cursor / Grok Build",
-      description: "Run Composer 2.5 with each task owner’s Cursor account.",
+      description: "Use models available to each task owner’s Cursor account.",
       visible: settings.cursor.available,
       disabled: false,
     },

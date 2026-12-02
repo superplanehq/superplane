@@ -7,7 +7,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -29,6 +28,9 @@ func ListSelectableLLMModels(
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid factory id")
 	}
+	if req.GetHarness() != "" && req.GetHarness() != "cursor" {
+		return nil, grpcerrors.InvalidArgument(nil, "unsupported model harness")
+	}
 	if factoryID != nil {
 		f, err := models.FindFactory(tx, organization.ID, *factoryID)
 		if err != nil {
@@ -37,16 +39,8 @@ func ListSelectableLLMModels(
 			}
 			return nil, grpcerrors.Internal(err, "failed to list selectable models")
 		}
-		if f.OnboardingConfigValue().UsesCursorSubscription() {
-			if !organization.HasExperimentalFeature(features.FeatureCursorAgent) {
-				return &pb.ListSelectableLLMModelsResponse{}, nil
-			}
-			return &pb.ListSelectableLLMModelsResponse{Models: []*pb.SelectableLLMModel{{
-				Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "X subscription"},
-				Provider: &pb.SelectableLLMNamedID{Id: "cursor", Name: "Cursor / Grok Build"},
-				Model:    &pb.SelectableLLMNamedID{Id: models.CursorModel, Name: "Composer 2.5"},
-				Key:      models.CursorModel, Label: "Composer 2.5",
-			}}}, nil
+		if req.GetHarness() == "cursor" || f.OnboardingConfigValue().UsesCursorSubscription() {
+			return listSelectableCursorModels(ctx, organization.ID, f, req.GetOrderId())
 		}
 		if f.OnboardingConfigValue().CodexSubscription {
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
@@ -73,6 +67,9 @@ func ListSelectableLLMModels(
 			return out, nil
 		}
 	}
+	if req.GetHarness() == "cursor" {
+		return listSelectableCursorModels(ctx, organization.ID, nil, req.GetOrderId())
+	}
 
 	byokAllowed, err := models.OrganizationBYOKAccess(tx, organization.ID, "")
 	if err != nil {
@@ -87,6 +84,37 @@ func ListSelectableLLMModels(
 		return nil, grpcerrors.Internal(err, "failed to list selectable models")
 	}
 	return &pb.ListSelectableLLMModelsResponse{Models: serializeSelectableLLMModels(listed)}, nil
+}
+
+func listSelectableCursorModels(ctx context.Context, orgID uuid.UUID, factory *models.Factory, orderRef string) (*pb.ListSelectableLLMModelsResponse, error) {
+	rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
+	ownerID, err := uuid.Parse(rawCaller)
+	if err != nil {
+		return nil, grpcerrors.Unauthenticated(err, "Sign in to view Cursor models.")
+	}
+	tx := database.DB(ctx)
+	if factory != nil {
+		ownerID, err = factory.ResolveCursorCatalogOwner(tx, ownerID, orderRef)
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "Could not resolve the Cursor model owner.")
+		}
+	} else if orderRef != "" {
+		return nil, grpcerrors.InvalidArgument(nil, "A workspace is required to select task models.")
+	}
+	catalog, err := models.CursorModels(tx, orgID, ownerID)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "Could not load Cursor models. Try again.")
+	}
+	out := &pb.ListSelectableLLMModelsResponse{}
+	for _, model := range catalog {
+		out.Models = append(out.Models, &pb.SelectableLLMModel{
+			Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "Cursor subscription"},
+			Provider: &pb.SelectableLLMNamedID{Id: "cursor", Name: "Cursor / Grok Build"},
+			Model:    &pb.SelectableLLMNamedID{Id: model.ID, Name: model.Name},
+			Key:      model.ID, Label: model.Name,
+		})
+	}
+	return out, nil
 }
 
 func serializeSelectableLLMModels(listed []models.SelectableLLMModel) []*pb.SelectableLLMModel {

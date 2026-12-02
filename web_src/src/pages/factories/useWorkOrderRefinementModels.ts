@@ -37,7 +37,8 @@ export function useWorkOrderRefinementModels(
   const models = useSelectableLLMModels(organizationId, {
     factoryId,
     orderId,
-    sources: [refinementCatalogSource(configuration, hosted)],
+    sources: [refinementCatalogSource(configuration, hosted, provider)],
+    ...(provider === "cursor" ? { harness: "cursor" } : {}),
     enabled: Boolean(node && provider),
   });
   const usage = useOrganizationWorkspaceUsage(organizationId);
@@ -80,6 +81,16 @@ function refinementModelSelection(
   models: SelectableLLMModel[],
   usage: { defaultHostedProvider?: string; defaultHostedModel?: string } | undefined,
 ): WorkOrderRefinementModelSelection {
+  const provider = field?.typeOptions?.hostedModel?.provider ?? "";
+  if (provider === "cursor") {
+    return {
+      defaultModel: modelValue(configuration.model),
+      options: selectableLLMModelsForProvider(models, provider).map((model) => ({
+        value: model.model.id,
+        label: model.model.name,
+      })),
+    };
+  }
   if (refinementCatalogSource(configuration, false) === SELECTABLE_LLM_SOURCE_SUBSCRIPTION) {
     return {
       defaultModel: modelValue(configuration.model),
@@ -87,7 +98,6 @@ function refinementModelSelection(
     };
   }
   const current = modelValue(configuration.model);
-  const provider = field?.typeOptions?.hostedModel?.provider ?? "";
   if (!provider) {
     return staticModelSelection(field, current);
   }
@@ -132,7 +142,8 @@ function byokModelSelection(
   };
 }
 
-function refinementCatalogSource(configuration: Record<string, unknown>, hosted: boolean) {
+function refinementCatalogSource(configuration: Record<string, unknown>, hosted: boolean, provider = "") {
+  if (provider === "cursor") return SELECTABLE_LLM_SOURCE_SUBSCRIPTION;
   const credentials = configuration.credentials as { source?: string } | undefined;
   if (credentials?.source === "subscription") return SELECTABLE_LLM_SOURCE_SUBSCRIPTION;
   return hosted ? SELECTABLE_LLM_SOURCE_HOSTED : SELECTABLE_LLM_SOURCE_BYOK;

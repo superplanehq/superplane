@@ -7,7 +7,30 @@ const taskDir = process.env.SUPERPLANE_TASK_DIR;
 const resultFile = process.env.SUPERPLANE_RESULT_FILE;
 const { createActivityStream, sanitizeLogText, sanitizeLogValue } = require(path.join(taskDir, "activity_stream.js"));
 const redactionEnv = { ...process.env };
-const model = { id: "composer-2.5" };
+
+function selectModel(models, id) {
+  const available = models.find((model) => model.id === id);
+  if (!available) throw new Error(`${id} is unavailable for the task owner's Cursor connection. Select another model.`);
+  const variant = available.variants?.find((item) => item.isDefault) || available.variants?.[0];
+  const params = variant?.params || (available.parameters || []).map((parameter) => {
+    const value = parameter.values[0]?.value;
+    if (value === undefined) throw new Error(`${id} has no available value for ${parameter.id}.`);
+    return { id: parameter.id, value };
+  });
+  return {
+    id: available.id,
+    ...(params.length ? { params } : {}),
+    ...(variant?.isMaxMode ? { maxMode: true } : {}),
+  };
+}
+
+function matchesSelectedModel(actual, selected) {
+  if (actual?.id !== selected.id || Boolean(actual.maxMode) !== Boolean(selected.maxMode)) return false;
+  const params = actual.params || [];
+  const selectedParams = selected.params || [];
+  return params.length === selectedParams.length && selectedParams.every((parameter) =>
+    params.some((item) => item.id === parameter.id && item.value === parameter.value));
+}
 
 function taskMCPServers() {
   const servers = Object.create(null);
@@ -66,7 +89,8 @@ async function runPrompt() {
   for (const name of Object.keys(process.env)) {
     if (name.startsWith("CURSOR_")) delete process.env[name];
   }
-  const { createAgentPlatform, JsonlLocalAgentStore } = require("/opt/cursor-sdk/node_modules/@cursor/sdk");
+  const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = require("/opt/cursor-sdk/node_modules/@cursor/sdk");
+  const model = selectModel(await Cursor.models.list({ apiKey: key }), process.argv[3] || "composer-2.5");
   const sessionFile = path.join(taskDir, "cursor_session");
   const countFile = path.join(taskDir, "prompt_count");
   const turn = Number(fs.readFileSync(countFile, "utf8").trim()) + 1;
@@ -110,8 +134,8 @@ async function runPrompt() {
   process.once("SIGINT", cancel);
   try {
     activity.start();
-    if (agent.model?.id !== model.id || agent.model.maxMode || agent.model.params?.length) {
-      throw new Error("Composer 2.5 at its standard rate is unavailable for this connection.");
+    if (!matchesSelectedModel(agent.model, model)) {
+      throw new Error(`${model.id} is unavailable with the selected model settings for this connection.`);
     }
     fs.writeFileSync(sessionFile, agent.agentId, { mode: 0o600 });
     run = await agent.send(prompt, { model });

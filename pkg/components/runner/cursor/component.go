@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -54,7 +55,7 @@ func (c *RunCursor) OutputChannels(configuration any) []core.OutputChannel {
 }
 
 func (c *RunCursor) Description() string {
-	return "Run prompt and shell steps with Composer 2.5 on a fleet runner."
+	return "Run prompt and shell steps with a Cursor model on a fleet runner."
 }
 
 func (c *RunCursor) Documentation() string {
@@ -64,7 +65,7 @@ Assign the task to a workspace member who connected Cursor in Workspace Settings
 
 ## Subscription usage
 
-Each prompt uses Composer 2.5 on the task owner's subscription. Before a live test, verify that the X subscription blocks paid Additional Usage. With Auto Top-up off, existing prepaid credit can still pay for overages. [Spending controls](https://docs.grok.com/x-subscription/spending-caps)
+Each prompt uses the selected model on the task owner's subscription. Cursor supplies the model's default parameters. Some models require Max Mode. Before a live test, verify that the X subscription blocks paid Additional Usage. With Auto Top-up off, existing prepaid credit can still pay for overages. [Spending controls](https://docs.grok.com/x-subscription/spending-caps)
 
 Check the SDK-tagged runs in Grok's usage dashboard for included usage and additional spend. [SDK billing](https://docs.grok.com/build/agents-window/sdk/typescript#usage-and-billing) · [Usage dashboard](https://grok.com/dashboard/usage)
 `
@@ -73,6 +74,7 @@ Check the SDK-tagged runs in Grok's usage dashboard for included usage and addit
 func (c *RunCursor) Configuration() []configuration.Field {
 	return []configuration.Field{
 		runner.MachineTypeField("machineType"),
+		runner.AgentModelField("cursor"),
 		runner.AgentStepsField(
 			"Shell commands and Cursor prompts in execution order.",
 			"Fix the failing tests and commit the changes.",
@@ -93,7 +95,10 @@ func validatedSpec(raw any) (runner.AgentRunSpec, error) {
 	if err != nil {
 		return spec, err
 	}
-	spec.Model = models.CursorModel
+	spec.Model = strings.TrimSpace(spec.Model)
+	if spec.Model == "" {
+		spec.Model = models.CursorModel
+	}
 	spec.ThinkingLevel = ""
 	return spec, spec.Validate("CURSOR_API_KEY")
 }

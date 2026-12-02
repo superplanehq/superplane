@@ -179,7 +179,7 @@ function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
       <DialogHeader>
         <DialogTitle>Switch automations to Cursor?</DialogTitle>
         <DialogDescription>
-          New agent runs in this workspace will use Composer 2.5 with the task owner’s Cursor account.
+          New agent runs in this workspace will use models available to the task owner’s Cursor account.
         </DialogDescription>
       </DialogHeader>
     );

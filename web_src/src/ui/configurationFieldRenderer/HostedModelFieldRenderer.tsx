@@ -37,6 +37,9 @@ export const HostedModelFieldRenderer: React.FC<FieldRendererProps> = (props) =>
   if (provider === HOSTED_MODEL_ALL_PROVIDERS) {
     return <SuperPlaneModelField {...props} />;
   }
+  if (provider === "cursor") {
+    return <SubscriptionModelField {...props} />;
+  }
   if (provider !== "") {
     const credentials = props.allValues?.credentials;
     if (
@@ -117,18 +120,24 @@ function superPlanePickerValue(current: string, defaultKey: string, models: Arra
 }
 
 function SubscriptionModelField(props: FieldRendererProps) {
+  const provider = props.field.typeOptions?.hostedModel?.provider ?? "openai";
+  const cursor = provider === "cursor";
   const selection = useSelectablePickerModels(
     props.organizationId,
     [SELECTABLE_LLM_SOURCE_SUBSCRIPTION],
     props.factoryId,
+    cursor ? "cursor" : undefined,
   );
   const status = modelFieldStatus(props.organizationId, selection.isLoading, selection.isError);
   if (status) return status;
   const current = typeof props.value === "string" ? props.value : "";
-  if (selection.models.length === 0 && current === "") {
+  const models = selectableLLMModelsForProvider(selection.models, provider);
+  if (models.length === 0 && current === "") {
     return (
       <Text className="text-sm text-gray-500 dark:text-gray-400">
-        No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models.
+        {cursor
+          ? "No Cursor models are available. Connect your Cursor account in Workspace Models."
+          : "No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models."}
       </Text>
     );
   }
@@ -140,11 +149,15 @@ function SubscriptionModelField(props: FieldRendererProps) {
       thinkingLevel={normalizeThinkingLevel(props.allValues?.[THINKING_LEVEL_KEY])}
       placeholder="Default"
       readOnly={props.readOnly}
-      options={selection.models.map((model) => ({ value: model.model.id, label: model.model.name }))}
-      modelOnly={props.modelOnly ?? false}
+      options={models.map((model) => ({ value: model.model.id, label: model.model.name }))}
+      modelOnly={cursor || (props.modelOnly ?? false)}
       thinkingOptions={CODEX_THINKING_LEVELS}
       unavailableSeverity="warning"
-      unavailableMessage="Your Codex account cannot run this model. Choose an available model here or for a specific task."
+      unavailableMessage={
+        cursor
+          ? "Your Cursor account cannot run this model. Choose an available model here or for a specific task."
+          : "Your Codex account cannot run this model. Choose an available model here or for a specific task."
+      }
       triggerClassName={props.triggerClassName}
       onCommit={(model, thinking) =>
         commitModelAndThinking(props.field.name, model, thinking, props.onChange, props.onValuesChange)
@@ -375,12 +388,14 @@ function useSelectablePickerModels(
   organizationId: string | undefined,
   sources: SelectableLLMSourceID[],
   explicitFactoryId?: string,
+  harness?: string,
 ) {
   const canvasScope = useCanvasFactoryScope(organizationId);
   const { factoryId, waitingForCanvas } = preferredFactoryScope(explicitFactoryId, canvasScope);
   const query = useSelectableLLMModels(organizationId, {
     factoryId,
     sources,
+    ...(harness ? { harness } : {}),
     enabled: Boolean(organizationId) && !waitingForCanvas,
   });
   return {

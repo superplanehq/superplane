@@ -1,6 +1,9 @@
 package factories
 
 import (
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,9 +13,12 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -59,9 +65,15 @@ func Test__ListLineRunnerModels__CodexLineOmitsClaudeAliases(t *testing.T) {
 	assert.True(t, usesHostedFunding)
 }
 
-func TestCursorLineOnlyOffersComposer(t *testing.T) {
+func TestCursorLineOffersTheConnectedOwnersModels(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	stubCursorModelCatalog(t, r, map[string]string{
+		"owner-key": `{"items":[{"id":"composer-2.5"},{"id":"grok-4.5"}]}`,
+	})
+	pending, _, err := models.BeginCursorLogin(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, pending.Complete(db, r.Encryptor, "owner-key", time.Now().Add(time.Hour)))
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	app := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "", "")
@@ -70,15 +82,37 @@ func TestCursorLineOnlyOffersComposer(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ids, hosted, err := listLineRunnerModels(db, r.Organization.ID, factory.ID, "ship")
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	request := &pb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: "ship"}
+	listed, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), request)
 	require.NoError(t, err)
-	assert.Empty(t, ids)
-	assert.False(t, hosted)
+	assert.Empty(t, listed.Models)
+	assert.False(t, listed.UsesHostedFunding)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
-	ids, hosted, err = listLineRunnerModels(db, r.Organization.ID, factory.ID, "ship")
+	listed, err = ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), request)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"composer-2.5"}, ids)
-	assert.False(t, hosted)
+	assert.Equal(t, []string{"composer-2.5", "grok-4.5"}, codexLineModelIDs(listed.Models))
+	assert.False(t, listed.UsesHostedFunding)
+}
+
+type cursorModelCatalogTransport func(*http.Request) (*http.Response, error)
+
+func (transport cursorModelCatalogTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func stubCursorModelCatalog(t *testing.T, r *support.ResourceRegistry, catalogs map[string]string) {
+	t.Helper()
+	crypto.SetProcessEncryptor(r.Encryptor)
+	t.Cleanup(func() { crypto.SetProcessEncryptor(nil) })
+	previous := http.DefaultClient.Transport
+	t.Cleanup(func() { http.DefaultClient.Transport = previous })
+	http.DefaultClient.Transport = cursorModelCatalogTransport(func(request *http.Request) (*http.Response, error) {
+		key, _, _ := request.BasicAuth()
+		catalog, ok := catalogs[key]
+		require.True(t, ok, "unexpected Cursor account key")
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(catalog)), Header: http.Header{}}, nil
+	})
 }
 
 func Test__ListLineRunnerModels__OpenRouterLineUsesOpenRouterIds(t *testing.T) {

@@ -9,6 +9,8 @@ import type { LLMModelsSwitchProvider } from "./FactorySettingsLLMModelsSwitchPr
 import { byokProviderProductName, ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
 import type { WorkspaceModelSource } from "./workspaceModelSource";
 import { WorkspaceModelPolicyEditor } from "./WorkspaceModelPolicyEditor";
+import { WorkspaceCursorModels } from "./WorkspaceCursorModels";
+import type { useCursorConnection } from "@/hooks/useCursorConnection";
 
 type BYOKQuery = ReturnType<typeof useBYOKLLMModels>;
 
@@ -21,13 +23,14 @@ type ModelSourceBodyProps = {
   byokQueries: Record<string, BYOKQuery>;
   canUpdate: boolean;
   integrationsHref: string;
+  cursor: ReturnType<typeof useCursorConnection>;
 };
 
 export function ModelSourceBody(props: ModelSourceBodyProps) {
   const { source, organizationId, factoryId, canUpdate } = props;
   const editorProps = { organizationId, factoryId, canUpdate };
   if (source === "cursor")
-    return <p className="text-sm">Composer 2.5 uses the assigned task owner’s Cursor account.</p>;
+    return <WorkspaceCursorModels organizationId={organizationId} factoryId={factoryId} connection={props.cursor} />;
   if (source === "subscription")
     return (
       <div className="space-y-5" data-testid="llm-models-codex-subscription">

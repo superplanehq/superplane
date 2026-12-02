@@ -404,7 +404,7 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
-	if strings.TrimSpace(input.GetAgent().GetModel()) == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
+	if strings.TrimSpace(input.GetAgent().GetModel()) == "" || (agent.Component != models.SuperPlaneRunnerComponent && agent.Component != models.CursorRunnerComponent && !agent.subscription()) {
 		return settings, nil
 	}
 	allowed, err := validateCustomAutomationModel(tx, factory, agent, callerID)
@@ -676,10 +676,10 @@ func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.Facto
 	source := strings.TrimSpace(input.GetCredentialSource())
 	integrationName := strings.TrimSpace(input.GetCredentialIntegrationName())
 	if agent.Component == models.CursorRunnerComponent {
-		if source != "" || integrationName != "" || (agent.Model != "" && agent.Model != models.CursorModel) {
-			return nil, invalidArgument("Cursor uses Composer 2.5 with the task owner's connection.")
+		if source != "" || integrationName != "" {
+			return nil, invalidArgument("Cursor uses the task owner's connection.")
 		}
-		return &intakeAgent{Component: models.CursorRunnerComponent}, nil
+		return &intakeAgent{Component: models.CursorRunnerComponent, Model: strings.TrimSpace(agent.Model)}, nil
 	}
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:

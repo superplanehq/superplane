@@ -7,10 +7,12 @@ import {
   meCancelCodexConnection,
   meDescribeCursorConnection,
   meStartCursorConnection,
+  organizationsListSelectableLlmModels,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factoryCodexConnectionKey } from "../onboarding/useFactoryCodexConnection";
+import { selectableLLMModelsQueryKey } from "@/hooks/useSelectableLLMModels";
 import { renderPage } from "./organizationLLMModels.spec.render";
 
 function expectSingleDialog(name: string) {
@@ -27,6 +29,33 @@ export function cursorModelSourceCases({
   setReadOnly: () => void;
   switchSource: ReturnType<typeof vi.fn>;
 }) {
+  it("shows models from the member's Cursor account in workspace models", async () => {
+    enableCursor();
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { available: true, status: "connected" },
+    } as never);
+    vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
+      data: {
+        models: [
+          {
+            source: { id: "subscription", name: "Cursor" },
+            provider: { id: "cursor", name: "Cursor" },
+            model: { id: "claude-sonnet-4-6", name: "Claude Sonnet" },
+            key: "subscription::cursor::claude-sonnet-4-6",
+            label: "Claude Sonnet",
+          },
+        ],
+      },
+    } as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(
+      selectableLLMModelsQueryKey("org-1", REFUND_FACTORY.id, "subscription", { memberId: "me" }, "cursor"),
+      [],
+    );
+    renderPage("AGENT_HARNESS_CURSOR", false, client);
+    expect(await screen.findByRole("list", { name: "Your Cursor models" })).toHaveTextContent("Claude Sonnet");
+  });
+
   it("lets a member sign in to Cursor without changing the workspace source", async () => {
     enableCursor();
     setReadOnly();

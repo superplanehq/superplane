@@ -11,7 +11,7 @@ export function WorkspaceCursorConnection({ connection }: { connection: ReturnTy
           ? "Your Cursor account is connected."
           : pending
             ? "Finish signing in to connect your Cursor account."
-            : "Connect your Cursor account to run Composer 2.5 on tasks assigned to you."}
+            : "Connect your Cursor account to use its models on tasks assigned to you."}
       </p>
       {connection.error && (
         <p role="alert" className="text-sm">

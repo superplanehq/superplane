@@ -72,6 +72,36 @@ describe("useSelectableLLMModels", () => {
       }),
     );
   });
+
+  it("keeps the Cursor account catalog separate from the workspace catalog", async () => {
+    organizationsListSelectableLlmModels.mockImplementation(async (request) => {
+      const provider = request.query.harness === "cursor" ? "cursor" : "openai";
+      const id = provider === "cursor" ? "composer-2.5" : "gpt-5.4";
+      return {
+        data: {
+          models: [
+            {
+              source: { id: "subscription" },
+              provider: { id: provider },
+              model: { id },
+              key: `subscription::${provider}::${id}`,
+            },
+          ],
+        },
+      };
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(
+      () => ({
+        workspace: useSelectableLLMModels("org-1", { factoryId: "factory-1" }),
+        cursor: useSelectableLLMModels("org-1", { factoryId: "factory-1", harness: "cursor" }),
+      }),
+      { wrapper: createWrapper(queryClient) },
+    );
+    await waitFor(() => expect(result.current.cursor.isSuccess).toBe(true));
+    expect(result.current.workspace.data?.map((model) => model.model.id)).toEqual(["gpt-5.4"]);
+    expect(result.current.cursor.data?.map((model) => model.model.id)).toEqual(["composer-2.5"]);
+  });
 });
 
 it("refreshes an active model catalog when billing synchronization removes BYOK access", async () => {

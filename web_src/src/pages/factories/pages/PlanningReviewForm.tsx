@@ -201,6 +201,7 @@ function AgentPanel({
       credentials?.source !== "subscription" &&
       modelUsedField?.type === "hosted-model" &&
       modelProvider !== "" &&
+      modelProvider !== "cursor" &&
       modelProvider !== HOSTED_MODEL_ALL_PROVIDERS,
     organizationId,
     factoryId,
