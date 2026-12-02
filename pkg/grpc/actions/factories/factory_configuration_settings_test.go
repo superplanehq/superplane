@@ -32,7 +32,7 @@ func TestFactoryConfigurationIntakeSettingsRetainExplicitValues(t *testing.T) {
 		t.Run(tc.source, func(t *testing.T) {
 			settings, err := parseFactoryConfigurationIntakeSettings(tc.source, tc.fields)
 			require.NoError(t, err)
-			document, err := buildIntakeCanvas(intakeCanvasRequest{Source: tc.source, Settings: settings, Binding: &intakeBinding{Configuration: map[string]any{"repository": "acme/app", "project": "APP"}}})
+			document, err := buildIntakeCanvas(intakeCanvasRequest{Source: tc.source, Settings: settings.intakeSettings, Binding: &intakeBinding{Configuration: map[string]any{"repository": "acme/app", "project": "APP"}}})
 			require.NoError(t, err)
 			nodes := document.Nodes()
 			trigger := findIntakeNode(nodes, intakeTriggerNodeID)
@@ -40,7 +40,7 @@ func TestFactoryConfigurationIntakeSettingsRetainExplicitValues(t *testing.T) {
 			require.Equal(t, tc.expected, trigger.Configuration[tc.triggerField])
 			spec := models.LiveCanvasSpec{Nodes: nodes, Edges: document.Edges()}
 			restored := intakeSettingsFromGraph(tc.source, resolveIntakeGraph(tc.source, spec), spec)
-			exported := exportFactoryConfigurationIntakeSettings(tc.source, restored)
+			exported := exportFactoryConfigurationIntakeSettings(tc.source, restored, "")
 			for field, value := range tc.fields {
 				require.True(t, equalCanvasJSON(value, exported[field]), "%s: wanted %#v, got %#v", field, value, exported[field])
 			}
@@ -56,6 +56,7 @@ func TestFactoryConfigurationIntakeSettingsRejectUnsupportedFieldsAndTypes(t *te
 		fields map[string]any
 	}{
 		{field: "sentry_levels", value: []any{"error"}},
+		{field: "default_owner_id", value: "00000000-0000-0000-0000-000000000001"},
 		{field: "labels", value: "bug"},
 		{field: "authors_with_access", value: "false"},
 		{field: "confidence_pct", value: 101},
@@ -139,6 +140,7 @@ func TestFactoryConfigurationScheduleReportsTheInvalidField(t *testing.T) {
 		settings map[string]any
 	}{
 		{field: "hour", value: 24},
+		{field: "default_owner_id", value: "00000000-0000-0000-0000-000000000001"},
 		{field: "minute", value: -1},
 		{field: "timezone", value: "NaN"},
 		{field: "timezone", value: ""},

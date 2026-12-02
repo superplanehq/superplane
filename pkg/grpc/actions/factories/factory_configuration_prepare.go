@@ -160,7 +160,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
-	generated, err := exportFactoryConfigurationBuiltIn(&models.CanvasVersion{Nodes: prepared.Nodes, Edges: prepared.Edges}, templateID)
+	generated, err := exportFactoryConfigurationBuiltIn(tx, target.factory, &models.CanvasVersion{Nodes: prepared.Nodes, Edges: prepared.Edges}, templateID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			}
 		}
 	}
-	prepared.Settings, err = exportFactoryConfigurationBuiltIn(&models.CanvasVersion{Nodes: prepared.Nodes, Edges: prepared.Edges}, templateID)
+	prepared.Settings, err = exportFactoryConfigurationBuiltIn(tx, target.factory, &models.CanvasVersion{Nodes: prepared.Nodes, Edges: prepared.Edges}, templateID)
 	if err != nil {
 		return nil, err
 	}
@@ -257,16 +257,23 @@ func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependen
 		return nil, err
 	}
 	source := models.FactoryIntakeSourceWebhook
-	settings, err := parseFactoryConfigurationIntakeSettings(source, section)
+	publicSettings, err := parseFactoryConfigurationIntakeSettings(source, section)
 	if err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
+	settings := publicSettings.intakeSettings
+	if _, present := section["default_owner_email"]; present {
+		settings.DefaultOwnerID, err = resolveConfigurationOwnerEmail(tx, factory, publicSettings.DefaultOwnerEmail, "with.intake.default_owner_email")
+		if err != nil {
+			return nil, err
+		}
+	}
 	if factory.OnboardingConfigValue().CodexSubscription {
-		if _, present := section["default_owner_id"]; !present {
+		if _, present := section["default_owner_email"]; !present {
 			settings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 		}
 	}
-	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID, "with.intake.default_owner_email"); err != nil {
 		return nil, err
 	}
 	nodes, edges, err := copyFactoryConfigurationBuiltIn(current.version, current.defaults, current.templateID, automation.With)
@@ -283,7 +290,7 @@ func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependen
 	if err := validateFactoryConfigurationBuiltInNodes(tx, deps, factory, nodes); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
-	public, err := exportFactoryConfigurationBuiltIn(&models.CanvasVersion{Nodes: nodes, Edges: edges}, current.templateID)
+	public, err := exportFactoryConfigurationBuiltIn(tx, factory, &models.CanvasVersion{Nodes: nodes, Edges: edges}, current.templateID)
 	if err != nil {
 		return nil, err
 	}
@@ -537,9 +544,16 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 		if err != nil {
 			return nil, err
 		}
-		intakeSettings, err := parseFactoryConfigurationIntakeSettings(source, section)
+		publicSettings, err := parseFactoryConfigurationIntakeSettings(source, section)
 		if err != nil {
 			return nil, prefixConfigurationPreparationSettings(err)
+		}
+		intakeSettings := publicSettings.intakeSettings
+		if _, present := section["default_owner_email"]; present {
+			intakeSettings.DefaultOwnerID, err = resolveConfigurationOwnerEmail(tx, factory, publicSettings.DefaultOwnerEmail, "with.intake.default_owner_email")
+			if err != nil {
+				return nil, err
+			}
 		}
 		if source == models.FactoryIntakeSourceLinearIssues {
 			intakeSettings.LinearTeamID = binding.TeamID
@@ -554,12 +568,12 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 			intakeSettings.SentryProjectIDs = sentryProjectIDsFromResource(binding.ResourceID)
 		}
 		if factory.OnboardingConfigValue().CodexSubscription {
-			if _, present := section["default_owner_id"]; !present {
+			if _, present := section["default_owner_email"]; !present {
 				intakeSettings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 			}
 		}
 		if prepared != nil {
-			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID, "with.intake.default_owner_email"); err != nil {
 				return nil, err
 			}
 		}
@@ -684,9 +698,15 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
+	if email, present := input.installParams["defaultOwnerEmail"]; templateID == scheduledIntakeTemplateID && present {
+		input.installParams["defaultOwnerId"], err = resolveConfigurationOwnerEmail(tx, factory, email, "with.template.default_owner_email")
+		if err != nil {
+			return nil, err
+		}
+	}
 	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]
-		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner, "with.template.default_owner_id"); err != nil {
+		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner, "with.template.default_owner_email"); err != nil {
 			return nil, err
 		}
 	}

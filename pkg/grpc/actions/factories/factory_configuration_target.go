@@ -492,11 +492,11 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 			return nil, err
 		}
 
-		automation.defaultSettings, err = exportFactoryConfigurationBuiltIn(automation.defaults, template)
+		automation.defaultSettings, err = exportFactoryConfigurationBuiltInDefaults(tx, factory, automation.defaults, template)
 		if err != nil {
 			return nil, err
 		}
-		automation.settings, err = exportFactoryConfigurationBuiltIn(version, template)
+		automation.settings, err = exportFactoryConfigurationBuiltIn(tx, factory, version, template)
 		if err == nil {
 			supplementFactoryConfigurationRecordSettings(tx, automation, metadata)
 		}
