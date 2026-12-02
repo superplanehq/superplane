@@ -8,6 +8,8 @@ import { canvasKeys } from "@/hooks/useCanvasData";
 import { useFactoryAutomations } from "@/hooks/useFactoryData";
 import { useFactoryIntakes, useUpdateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
@@ -110,6 +112,7 @@ function ExternalIntakeOwnerRepair({
   initialOwnerId?: string;
 }) {
   const [ownerId, setOwnerId] = useState(initialOwnerId ?? "");
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const update = useUpdateFactoryIntake(organizationId, factoryId);
   return (
     <div className="space-y-4">
@@ -119,7 +122,7 @@ function ExternalIntakeOwnerRepair({
         required
         value={ownerId}
         onChange={setOwnerId}
-        disabled={update.isPending}
+        disabled={configurationReadOnly || update.isPending}
       />
       {update.error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -127,7 +130,7 @@ function ExternalIntakeOwnerRepair({
         </p>
       ) : null}
       <Button
-        disabled={!ownerId || update.isPending}
+        disabled={configurationReadOnly || !ownerId || update.isPending}
         onClick={() =>
           void update
             .mutateAsync({ intakeId: intake.id!, settings: { ...intake.settings, defaultOwnerId: ownerId } })
@@ -219,6 +222,7 @@ function IntakeOwnerRecoveryNotice({
   onRetry: () => void;
   onSetup: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <div
       role="status"
@@ -233,6 +237,8 @@ function IntakeOwnerRecoveryNotice({
         <Button size="sm" variant="outline" onClick={onRetry}>
           Try again
         </Button>
+      ) : configurationReadOnly ? (
+        <FactoryConfigurationReadOnlyNotice />
       ) : canUpdate ? (
         <Button size="sm" variant="outline" onClick={onSetup}>
           {connectedMembers ? "Set default owner" : "Connect Codex"}

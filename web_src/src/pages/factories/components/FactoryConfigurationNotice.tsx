@@ -5,19 +5,35 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+
+export function FactoryConfigurationReadOnlyNotice() {
+  const readOnly = useFactoryConfigurationReadOnly();
+  if (!readOnly) return null;
+  return (
+    <p role="note" className="text-[12px] text-muted-foreground">
+      YAML manages these settings. Edit the YAML file in GitHub to change them.
+    </p>
+  );
+}
 
 export function FactoryConfigurationNotice({
   factory,
   organizationId,
 }: { factory?: FactoriesFactory | null; organizationId?: string } = {}) {
-  const context = useOptionalFactoriesLayout();
-  const workspace = factory ?? context?.factory;
-  const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
+  const {
+    factory: contextFactory,
+    configurationSource,
+    organizationId: contextOrganizationId,
+    routeSegment,
+  } = useOptionalFactoriesLayout() ?? {};
+  const workspace = factory ?? contextFactory;
+  const source = factory?.configurationSource ?? configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
 
   const settingsUrl = `${factoryAgentPath(
-    organizationId ?? context?.organizationId ?? "",
-    context?.routeSegment ?? factoryRouteSegment(workspace),
+    organizationId ?? contextOrganizationId ?? "",
+    routeSegment ?? factoryRouteSegment(workspace),
   )}#github-sync`;
 
   return (

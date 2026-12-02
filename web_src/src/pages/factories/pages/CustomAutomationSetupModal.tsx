@@ -10,6 +10,8 @@ import {
   useSaveCustomAutomationSource,
 } from "@/hooks/useCustomAutomationSource";
 import { useDeleteFactoryAutomation } from "@/hooks/useFactoryData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { ColumnAutomationViewHost } from "./ColumnAutomationViewPopup";
 import { useProtectCustomAutomationDraft } from "@/hooks/useProtectCustomAutomationDraft";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
@@ -34,6 +36,7 @@ import { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourc
 import { useAutomationRunNavigation } from "./useAutomationRunNavigation";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 import { factoryColumnAutomationViewPath } from "../lib/factoryPagePaths";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 
 type CustomAutomationSetupModalProps = {
   automationId?: string;
@@ -43,6 +46,32 @@ type CustomAutomationSetupModalProps = {
 };
 
 export function CustomAutomationSetupModal(props: CustomAutomationSetupModalProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const layout = useFactoriesLayout();
+  if (configurationReadOnly && props.automationId) {
+    return (
+      <ColumnAutomationViewHost
+        organizationId={layout.organizationId}
+        factoryId={layout.factoryId}
+        factoryKey={layout.routeSegment}
+        canvasId={props.automationId}
+        title="Automation"
+        onClose={props.onClose}
+      />
+    );
+  }
+  if (configurationReadOnly) {
+    return (
+      <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create automation</DialogTitle>
+          </DialogHeader>
+          <FactoryConfigurationReadOnlyNotice />
+        </DialogContent>
+      </Dialog>
+    );
+  }
   const key = props.automationId ?? "new";
   return props.yamlEnabled ? (
     <AutomationSourceModal key={key} {...props} />
