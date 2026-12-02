@@ -4210,6 +4210,13 @@ CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_con
 
 
 --
+-- Name: factory_configuration_webhook_deliveries_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.factory_configuration_webhook_deliveries USING btree (created_at);
+
+
+--
 -- Name: factory_work_orders_factory_id_number_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7525,7 +7532,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261202184012	f
+20261202192531	f
 \.
 
 

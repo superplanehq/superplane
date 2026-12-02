@@ -62,3 +62,38 @@ func TestConfigurationPushWaitsForWorkspaceWithoutBlockingHookRetirement(t *test
 	require.False(t, stored.Enabled)
 	require.Nil(t, stored.RunAt)
 }
+
+func TestConfigurationWebhookDeliveryCleanupKeepsRecentReceiptsAndLimitsBatch(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	source := configurationSourceGrantFixture(t)
+	db := database.DB(t.Context())
+	hook := &Webhook{ID: uuid.New(), State: WebhookStateReady, Secret: []byte("test-secret"), OrganizationID: &source.OrganizationID, AppInstallationID: &source.IntegrationID,
+		Configuration: datatypes.NewJSONType[any](FactoryConfigurationSyncWebhookConfiguration{Type: WebhookTypeFactoryConfigurationSync, InstallationID: source.InstallationID, RepositoryID: source.RepositoryID, Repository: source.Repository})}
+	require.NoError(t, db.Create(hook).Error)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	for _, receipt := range []FactoryConfigurationWebhookDelivery{
+		{WebhookID: hook.ID, Delivery: "oldest", CreatedAt: cutoff.Add(-2 * time.Hour)},
+		{WebhookID: hook.ID, Delivery: "expired", CreatedAt: cutoff.Add(-time.Hour)},
+		{WebhookID: hook.ID, Delivery: "boundary", CreatedAt: cutoff},
+	} {
+		require.NoError(t, EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, receipt.Delivery, receipt.CreatedAt))
+	}
+	require.NoError(t, DeleteExpiredFactoryConfigurationWebhookDeliveries(db, cutoff, 1))
+	var receipts []FactoryConfigurationWebhookDelivery
+	require.NoError(t, db.Order("created_at").Find(&receipts).Error)
+	require.Len(t, receipts, 2)
+	require.Equal(t, "expired", receipts[0].Delivery)
+	require.NoError(t, DeleteExpiredFactoryConfigurationWebhookDeliveries(db, cutoff, 1))
+	require.NoError(t, DeleteExpiredFactoryConfigurationWebhookDeliveries(db, cutoff, 1))
+	require.NoError(t, db.Find(&receipts).Error)
+	require.Len(t, receipts, 1)
+	require.Equal(t, "boundary", receipts[0].Delivery)
+	// A retained receipt still prevents a duplicate push from changing the queue.
+	require.NoError(t, source.Disable(db, now))
+	require.NoError(t, source.SaveConfiguration(db, now))
+	require.NoError(t, EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, "boundary", now))
+	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
+	require.NoError(t, err)
+	require.Equal(t, FactoryConfigurationSyncTriggerConfigure, stored.Trigger)
+}

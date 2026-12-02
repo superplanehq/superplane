@@ -46,6 +46,18 @@ func EnqueueFactoryConfigurationWebhookDelivery(tx *gorm.DB, webhook *Webhook, b
 	return enqueueFactoryConfigurationSources(tx, selection.Where("branch = ?", branch), FactoryConfigurationSyncTriggerPush, now, receipt)
 }
 
+// DeleteExpiredFactoryConfigurationWebhookDeliveries bounds receipt storage while
+// retaining recent deliveries for duplicate suppression.
+func DeleteExpiredFactoryConfigurationWebhookDeliveries(tx *gorm.DB, before time.Time, limit int) error {
+	return tx.Exec(`
+ DELETE FROM factory_configuration_webhook_deliveries
+ WHERE (webhook_id, delivery) IN (
+   SELECT webhook_id, delivery FROM factory_configuration_webhook_deliveries
+   WHERE created_at < ? ORDER BY created_at
+   LIMIT ? FOR UPDATE SKIP LOCKED
+ )`, before, limit).Error
+}
+
 func configurationWebhookSources(tx *gorm.DB, webhook *Webhook) (*gorm.DB, error) {
 	config, err := webhook.ConfigurationSyncConfig()
 	if err != nil {

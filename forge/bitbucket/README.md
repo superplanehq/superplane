@@ -35,7 +35,9 @@ Deploy the updated manifest to receive `avi:bitbucket:push:repository` events.
 The existing `read:repository:bitbucket` scope covers this event.
 SuperPlane creates a local subscription for each source repository.
 Only authenticated branch pushes from that installation and repository can queue sync.
-Deleted branches, tags, other branches, and repeated deliveries do not queue sync.
+Deleted branches, tags, and other branches do not queue sync.
+SuperPlane retains delivery receipts for 30 days to suppress duplicate pushes.
+The webhook cleanup worker deletes expired receipts in batches of at most 1,000 rows.
 Changing or disabling the source retires unused subscriptions.
 Manual sync remains available if subscription setup fails.
 
