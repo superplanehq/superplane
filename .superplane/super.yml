@@ -56,7 +56,7 @@ stages:
           integration_name: github-superplanehq (1)
         with:
           intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
+            default_owner_email: alex@superplane.com
       - id: e2e-pruner
         name: E2E Pruner
         uses: automations/e2e-pruner.yaml
@@ -70,7 +70,7 @@ stages:
           integration_name: github-superplanehq (1)
         with:
           intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
+            default_owner_email: alex@superplane.com
             labels:
               - superplane
             superplane_label_added: true
@@ -82,7 +82,7 @@ stages:
           resource_id: production
         with:
           intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
+            default_owner_email: alex@superplane.com
   - id: implement
     name: Implement
     run: implement
