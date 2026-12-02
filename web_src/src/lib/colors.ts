@@ -159,57 +159,37 @@ export function resolveNodeIconColorClass(iconColor?: string): string {
   return `${trimmed} dark:text-gray-300`;
 }
 
+const BACKGROUND_COLOR_CLASS: Readonly<Record<string, string>> = {
+  slate: "bg-slate-100",
+  gray: "bg-gray-100",
+  zinc: "bg-gray-100",
+  neutral: "bg-neutral-100",
+  stone: "bg-stone-100",
+  red: "bg-red-100",
+  orange: "bg-orange-100",
+  amber: "bg-amber-100",
+  yellow: "bg-yellow-100",
+  lime: "bg-lime-100",
+  green: "bg-green-100",
+  emerald: "bg-emerald-100",
+  teal: "bg-teal-100",
+  cyan: "bg-cyan-100",
+  sky: "bg-sky-100",
+  blue: "bg-blue-100",
+  indigo: "bg-indigo-100",
+  violet: "bg-violet-100",
+  purple: "bg-purple-100",
+  fuchsia: "bg-fuchsia-100",
+  pink: "bg-pink-100",
+  rose: "bg-rose-100",
+  white: "bg-white",
+  black: "bg-black",
+};
+
 export const getBackgroundColorClass = (color?: string): string => {
-  switch (color) {
-    case "slate":
-      return "bg-slate-100";
-    case "gray":
-      return "bg-gray-100";
-    case "zinc":
-      return "bg-gray-100";
-    case "neutral":
-      return "bg-neutral-100";
-    case "stone":
-      return "bg-stone-100";
-    case "red":
-      return "bg-red-100";
-    case "orange":
-      return "bg-orange-100";
-    case "amber":
-      return "bg-amber-100";
-    case "yellow":
-      return "bg-yellow-100";
-    case "lime":
-      return "bg-lime-100";
-    case "green":
-      return "bg-green-100";
-    case "emerald":
-      return "bg-emerald-100";
-    case "teal":
-      return "bg-teal-100";
-    case "cyan":
-      return "bg-cyan-100";
-    case "sky":
-      return "bg-sky-100";
-    case "blue":
-      return "bg-blue-100";
-    case "indigo":
-      return "bg-indigo-100";
-    case "violet":
-      return "bg-violet-100";
-    case "purple":
-      return "bg-purple-100";
-    case "fuchsia":
-      return "bg-fuchsia-100";
-    case "pink":
-      return "bg-pink-100";
-    case "rose":
-      return "bg-rose-100";
-    case "white":
-      return "bg-white";
-    case "black":
-      return "bg-black";
-    default:
-      return "bg-gray-100";
+  if (color === undefined || !Object.prototype.hasOwnProperty.call(BACKGROUND_COLOR_CLASS, color)) {
+    return "bg-gray-100";
   }
+
+  return BACKGROUND_COLOR_CLASS[color];
 };
