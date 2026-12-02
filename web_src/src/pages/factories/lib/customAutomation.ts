@@ -254,9 +254,11 @@ export function workspaceAgentFromOnboarding(
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
+  const standaloneHarness = onboarding.agentIntegrationId ? undefined : onboarding.agentHarness;
+  if (standaloneHarness === "AGENT_HARNESS_CURSOR") return { component: "runnerCursor" };
   if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
   const hosted = { component: "runnerSuperPlane" };
-  if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
+  if (standaloneHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;
   const ready = connections.filter(
     ({ metadata, status }) =>

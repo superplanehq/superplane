@@ -467,8 +467,7 @@ func validateLineThinkingLevel(tx *gorm.DB, steps []models.FactoryLineStep, leve
 		}
 		for _, node := range version.Nodes {
 			component := node.ComponentName()
-			_, isRunner := runnerComponentProvider(component)
-			if component != runnerCodex && (isRunner || component == models.SuperPlaneRunnerComponent) {
+			if component != runnerCodex && models.IsAgentRunnerComponent(component) {
 				return invalidArgument("minimal and xhigh thinking levels require a line with only Codex runners")
 			}
 		}

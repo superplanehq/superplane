@@ -113,6 +113,34 @@ describe("Manual task refinement models", () => {
     expect(modelQuery).toHaveBeenCalledWith("org-1", { factoryId: "factory-1", sources: ["byok"], enabled: true });
   });
 
+  it("offers the task owner's Cursor models for manual refinement", () => {
+    state.component = "runnerCursor";
+    state.model = "composer-2.5";
+    state.provider = "cursor";
+    modelQuery.mockReturnValue({
+      data: [
+        {
+          source: { id: "subscription", name: "Cursor" },
+          provider: { id: "cursor", name: "Cursor" },
+          model: { id: "claude-sonnet-4-6", name: "Claude Sonnet" },
+          key: "subscription::cursor::claude-sonnet-4-6",
+          label: "Claude Sonnet",
+        },
+      ],
+      isLoading: false,
+    });
+    const { result } = renderHook(() => useWorkOrderRefinementModels("org-1", "factory-1", "order-1"));
+    expect(result.current.defaultModel).toBe("composer-2.5");
+    expect(result.current.options).toEqual([{ value: "claude-sonnet-4-6", label: "Claude Sonnet" }]);
+    expect(modelQuery).toHaveBeenCalledWith("org-1", {
+      factoryId: "factory-1",
+      orderId: "order-1",
+      sources: ["subscription"],
+      harness: "cursor",
+      enabled: true,
+    });
+  });
+
   it("keeps a saved alias as the phase default when a newer model is available", () => {
     state.component = "runnerClaudeCode";
     state.model = "sonnet";

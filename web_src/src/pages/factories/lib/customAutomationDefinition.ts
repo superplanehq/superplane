@@ -12,7 +12,7 @@ import {
   type CustomAutomationRunContext,
 } from "./customAutomation";
 
-type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
+type AutomationHarness = "superplane" | "claude-code" | "codex" | "cursor" | "openrouter";
 type AutomationCredentials = { source: "integration"; name: string } | { source: "subscription" | "hosted" };
 type AutomationAgent = {
   harness?: AutomationHarness;
@@ -273,14 +273,11 @@ function parseAgent(value: unknown): AutomationAgent {
     harness !== "superplane" &&
     harness !== "claude-code" &&
     harness !== "codex" &&
+    harness !== "cursor" &&
     harness !== "openrouter"
   ) {
     problem("agent.harness", "Choose a supported agent.");
   }
-  if (entry.credentials !== undefined && harness === undefined)
-    problem("agent.harness", "Select a harness for explicit credentials.");
-  if (entry.credentials !== undefined && harness === "superplane")
-    problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (entry.additional_instructions !== undefined && typeof entry.additional_instructions !== "string")
     problem("agent.additional_instructions", "Enter a string.");
   const timeout = optionalText(entry.timeout, "agent.timeout");
@@ -288,7 +285,7 @@ function parseAgent(value: unknown): AutomationAgent {
   return {
     harness,
     model: optionalText(entry.model, "agent.model"),
-    credentials: entry.credentials === undefined ? undefined : parseAgentCredentials(entry.credentials, harness!),
+    credentials: parseAgentCredentials(entry.credentials, harness),
     additional_instructions: entry.additional_instructions,
     thinking_level: optionalText(entry.thinking_level, "agent.thinking_level"),
     timeout,
@@ -297,7 +294,11 @@ function parseAgent(value: unknown): AutomationAgent {
   };
 }
 
-function parseAgentCredentials(value: unknown, harness: AutomationHarness): AutomationCredentials {
+function parseAgentCredentials(value: unknown, harness?: AutomationHarness): AutomationCredentials | undefined {
+  if (value === undefined) return undefined;
+  if (!harness) problem("agent.harness", "Select a harness for explicit credentials.");
+  if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
+  if (harness === "cursor") problem("agent.credentials", "Cursor uses the task owner’s connection.");
   const credentials = mapping(value, "agent.credentials", ["source", "name"]);
   if (credentials.source === "integration") {
     return { source: "integration", name: singleLine(credentials.name, "agent.credentials.name") };

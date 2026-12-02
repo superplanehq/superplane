@@ -558,6 +558,9 @@ func (w *NodeExecutor) executeActionNode(
 		CodexSubscription: contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
 		Logger:            logger,
 	}
+	if componentName == models.CursorRunnerComponent {
+		ctx.CursorSubscription = contexts.NewCursorSubscriptionContext(tx, workflow, execution.RunID)
+	}
 	if node.AppInstallationID != nil {
 		instance, err := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)
 		if err != nil {

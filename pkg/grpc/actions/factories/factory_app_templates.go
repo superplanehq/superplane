@@ -199,6 +199,9 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 	if agent == nil {
 		return nil
 	}
+	if agent.Component == models.CursorRunnerComponent {
+		return &factoryTemplateAgent{component: models.CursorRunnerComponent, model: agent.Model}
+	}
 	if agent.Component == models.SuperPlaneRunnerComponent {
 		return &factoryTemplateAgent{
 			component:        models.SuperPlaneRunnerComponent,
@@ -476,20 +479,23 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 	if agent == nil {
 		return
 	}
-	if agent.credentialSource == runner.CredentialsSourceSubscription {
-		switch node.Component {
-		case "runnerClaudeCode", models.SuperPlaneRunnerComponent, "runnerCodex", "runnerOpenRouter":
-		default:
+	if agent.credentialSource == runner.CredentialsSourceSubscription || agent.component == models.CursorRunnerComponent {
+		if !models.IsAgentRunnerComponent(node.Component) {
 			return
 		}
 		if node.Configuration == nil {
 			node.Configuration = map[string]any{}
 		}
+		clearRunnerProviderSettings(node.Configuration)
+		if agent.component == models.CursorRunnerComponent {
+			node.Component = models.CursorRunnerComponent
+			if agent.model != "" {
+				node.Configuration["model"] = agent.model
+			}
+			return
+		}
 		node.Component = "runnerCodex"
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
-		delete(node.Configuration, "model")
-		delete(node.Configuration, "maxTurns")
-		delete(node.Configuration, "llmProvider")
 		return
 	}
 	if node.Component != "runnerClaudeCode" && node.Component != models.SuperPlaneRunnerComponent {
@@ -766,6 +772,9 @@ func deriveFactoryInstallParams(nodes []models.Node) map[string]string {
 }
 
 func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *factoryTemplateAgent {
+	if factory != nil && factory.OnboardingConfigValue().UsesCursorSubscription() {
+		return &factoryTemplateAgent{component: models.CursorRunnerComponent}
+	}
 	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
 		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: "subscription"}
 	}
@@ -786,6 +795,9 @@ func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 }
 
 func resetFactoryIntakeAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *intakeAgent {
+	if factory != nil && factory.OnboardingConfigValue().UsesCursorSubscription() {
+		return &intakeAgent{Component: models.CursorRunnerComponent}
+	}
 	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
 		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": "subscription"}}
 	}
@@ -798,6 +810,9 @@ func resetFactoryIntakeAgent(tx *gorm.DB, factory *models.Factory, nodes []model
 func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 	for _, node := range nodes {
 		name := node.ComponentName()
+		if name == models.CursorRunnerComponent {
+			return &factoryTemplateAgent{component: name, model: storedRunnerModel(node.Configuration)}
+		}
 		if name == models.SuperPlaneRunnerComponent {
 			return &factoryTemplateAgent{
 				component:        models.SuperPlaneRunnerComponent,
@@ -1026,12 +1041,7 @@ func canvasAgentIncludesVisualEvidence(nodes []models.Node) bool {
 }
 
 func isFactoryAgentHarness(component string) bool {
-	switch component {
-	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
-		return true
-	default:
-		return false
-	}
+	return models.IsAgentRunnerComponent(component)
 }
 
 func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {

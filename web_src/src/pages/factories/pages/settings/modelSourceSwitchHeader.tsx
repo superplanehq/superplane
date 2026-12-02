@@ -3,7 +3,7 @@ import type { LLMModelsSwitchDialog, LLMModelsSwitchProvider } from "./FactorySe
 import { modelSourceSwitchLabel } from "./organizationLLMModelsCopy";
 
 export function renderModelSourceSwitchHeader(
-  source: "hosted" | "subscription" | LLMModelsSwitchProvider,
+  source: "hosted" | "subscription" | "cursor" | LLMModelsSwitchProvider,
   dialog: LLMModelsSwitchDialog,
 ) {
   if (!dialog) return null;

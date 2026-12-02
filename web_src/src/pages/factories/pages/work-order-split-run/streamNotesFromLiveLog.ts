@@ -14,6 +14,7 @@ export const RUNNER_COMPONENTS = new Set([
   "runnerSuperPlane",
   "runnerClaudeCode",
   "runnerCodex",
+  "runnerCursor",
   "runnerOpenRouter",
   "runnerBash",
   "runner",

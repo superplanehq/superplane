@@ -28,7 +28,7 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 		}
 		needsRewrite := false
 		for _, node := range live.Nodes {
-			if !isWorkspaceAgentComponent(node.ComponentName()) {
+			if !models.IsAgentRunnerComponent(node.ComponentName()) {
 				continue
 			}
 			credentials, _ := node.Configuration["credentials"].(map[string]any)
@@ -58,6 +58,9 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 func onboardingAgentRewrite(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, config models.FactoryOnboardingConfig) (workspaceAgentRewrite, error) {
 	if config.CodexSubscription {
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription"}, nil
+	}
+	if config.UsesCursorSubscription() {
+		return workspaceAgentRewriteFor(modelSourceCursor, "", nil)
 	}
 	if config.AgentIntegrationID == "" {
 		return workspaceAgentRewriteFor(modelSourceHosted, "", nil)

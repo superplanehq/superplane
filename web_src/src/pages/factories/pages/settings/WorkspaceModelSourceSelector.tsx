@@ -10,6 +10,13 @@ function sourceOptions(settings: Settings) {
   const ownKeyDisabled = !ownKeyAvailable || (!settings.canCreateIntegration && settings.connected.length === 0);
   return [
     {
+      value: "cursor",
+      label: "Cursor / Grok Build",
+      description: "Use models available to each task owner’s Cursor account.",
+      visible: settings.cursor.available,
+      disabled: false,
+    },
+    {
       value: "hosted",
       label: "SuperPlane",
       description: "Use models managed by SuperPlane. SuperPlane bills these runs.",

@@ -71,17 +71,21 @@ func (s *factoryAgentSettings) configure(node yaml.Node) yaml.Node {
 		s = s.forCodexSubscription()
 	}
 	if s.component != "" && node.Component != s.component {
-		for _, field := range []string{"credentials", "model", "maxTurns", "llmProvider", "hostedProvider"} {
-			delete(node.Configuration, field)
-		}
+		clearRunnerProviderSettings(node.Configuration)
 	}
-	if s.component != "" {
+	if s.component != "" && node.Component != models.CursorRunnerComponent {
 		node.Component = s.component
 	}
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
 	}
 	maps.Copy(node.Configuration, s.configuration)
+	if node.Component == models.CursorRunnerComponent {
+		clearRunnerProviderSettings(node.Configuration)
+		if model, present := s.configuration["model"]; s.component == models.CursorRunnerComponent && present {
+			node.Configuration["model"] = model
+		}
+	}
 	if s.concurrency != nil {
 		if node.Concurrency == nil {
 			node.Concurrency = &yaml.ConcurrencySpec{}

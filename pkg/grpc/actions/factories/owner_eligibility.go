@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -82,12 +83,26 @@ func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.
 }
 
 func resolveModelCatalogOwner(ctx context.Context, tx *gorm.DB, f *models.Factory, orderRef string) (uuid.UUID, error) {
-	if !f.OnboardingConfigValue().CodexSubscription {
-		return uuid.Nil, nil
+	config := f.OnboardingConfigValue()
+	if !config.CodexSubscription && !config.UsesCursorSubscription() {
+		// A custom automation can use Cursor in a workspace with another model source.
+		rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
+		callerID, err := uuid.Parse(rawCaller)
+		if err != nil {
+			return uuid.Nil, nil
+		}
+		ownerID, err := f.ResolveCursorCatalogOwner(tx, callerID, orderRef)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return uuid.Nil, nil
+		}
+		return ownerID, err
 	}
 	callerID, err := codexCallerID(ctx)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if config.UsesCursorSubscription() {
+		return f.ResolveCursorCatalogOwner(tx, callerID, orderRef)
 	}
 	return f.ResolveSubscriptionCatalogOwner(tx, callerID, orderRef)
 }

@@ -34,6 +34,7 @@ const planningAgentNodeID = "planner-agent-no-issue"
 const (
 	modelSourceHosted       = "hosted"
 	modelSourceSubscription = "subscription"
+	modelSourceCursor       = "cursor"
 	modelSourceAnthropic    = "anthropic"
 	modelSourceOpenAI       = "openai"
 	modelSourceOpenRouter   = "openrouter"
@@ -52,6 +53,8 @@ type workspaceAgentRewrite struct {
 
 func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string) (workspaceAgentRewrite, error) {
 	switch strings.TrimSpace(source) {
+	case modelSourceCursor:
+		return workspaceAgentRewrite{Component: models.CursorRunnerComponent, Harness: models.FactoryOnboardingAgentHarnessCursor}, nil
 	case modelSourceSubscription:
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription", Harness: models.FactoryOnboardingAgentHarnessCodex}, nil
 	case modelSourceHosted:
@@ -109,17 +112,8 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 	}
 }
 
-func isWorkspaceAgentComponent(name string) bool {
-	switch name {
-	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
-		return true
-	default:
-		return false
-	}
-}
-
 func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite) bool {
-	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
+	if node == nil || !models.IsAgentRunnerComponent(node.ComponentName()) {
 		return false
 	}
 	if node.Ref.Component == nil {
@@ -129,11 +123,8 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
 	}
-	if rewrite.Component == models.SuperPlaneRunnerComponent {
-		delete(node.Configuration, "credentials")
-		delete(node.Configuration, "model")
-		delete(node.Configuration, "maxTurns")
-		delete(node.Configuration, "llmProvider")
+	if rewrite.Component == models.SuperPlaneRunnerComponent || rewrite.Component == models.CursorRunnerComponent {
+		clearRunnerProviderSettings(node.Configuration)
 		return true
 	}
 
@@ -158,6 +149,12 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		node.Configuration["model"] = rewrite.PlanningModel
 	}
 	return true
+}
+
+func clearRunnerProviderSettings(configuration map[string]any) {
+	for _, field := range []string{"credentials", "model", "maxTurns", "llmProvider", "hostedProvider"} {
+		delete(configuration, field)
+	}
 }
 
 func rewriteFactoryCanvases(
@@ -539,6 +536,11 @@ func switchFactoryModelSource(
 	defaultOwnerID string,
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
+	if source == modelSourceCursor {
+		if err := models.RequireCursorAgentFeature(tx, factory.OrganizationID); err != nil {
+			return nil, "", err
+		}
+	}
 	subscription := source == modelSourceSubscription
 	if subscription {
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, versionOwnerID(ctx)); err != nil {
@@ -558,7 +560,7 @@ func switchFactoryModelSource(
 		}
 	}
 	var integration *models.Integration
-	if source != modelSourceHosted && !subscription {
+	if source != modelSourceHosted && source != modelSourceCursor && !subscription {
 		if err := models.RequireOrganizationBYOKAccess(tx, factory.OrganizationID, source); err != nil {
 			return nil, "", factoryErrorToStatus(err, "failed to switch model source")
 		}
@@ -605,17 +607,9 @@ func switchFactoryModelSource(
 		}
 	}
 
-	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription}
+	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, AgentIntegrationID: &integrationID, CodexSubscription: &subscription}
 	if subscription {
 		patch.CodexDefaultOwnerID = &defaultOwnerID
-	}
-	if integration != nil {
-		id := integration.ID.String()
-		patch.AgentIntegrationID = &id
-	}
-	if rewrite.Component == models.SuperPlaneRunnerComponent || subscription {
-		cleared := ""
-		patch.AgentIntegrationID = &cleared
 	}
 	if err := factory.UpdateOnboarding(tx, patch); err != nil {
 		return nil, "", err

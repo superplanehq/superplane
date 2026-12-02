@@ -109,6 +109,12 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 }
 
 func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, error) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		if len(ownerIDs) != 1 {
+			return nil, nil
+		}
+		return models.CursorModelIDs(tx, orgID, ownerIDs[0])
+	}
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if node.ComponentName() == runnerCodex && credentials["source"] == "subscription" {
 		if len(ownerIDs) != 1 {

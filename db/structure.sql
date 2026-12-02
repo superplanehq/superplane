@@ -414,6 +414,19 @@ CREATE TABLE public.credit_packs (
 
 
 --
+-- Name: cursor_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_connections (
+    user_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    login_url text DEFAULT ''::text NOT NULL,
+    key_ciphertext bytea,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: data_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2905,6 +2918,14 @@ ALTER TABLE ONLY public.casbin_rule
 
 ALTER TABLE ONLY public.credit_packs
     ADD CONSTRAINT credit_packs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cursor_connections cursor_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_pkey PRIMARY KEY (user_id);
 
 
 --
@@ -5991,6 +6012,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: cursor_connections cursor_connections_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factories factories_planning_auto_start_line_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7486,7 +7515,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261201193933	f
+20261202153804	f
 \.
 
 

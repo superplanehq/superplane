@@ -4,6 +4,9 @@ export const FEATURE_FACTORIES = "factories";
 /** Organization-owned fleets and directly managed runners. */
 export const FEATURE_ORGANIZATION_RUNNERS = "organization_runners";
 
+/** Run Cursor Agent with models available to connected members. */
+export const FEATURE_CURSOR_AGENT = "cursor_agent";
+
 /** Organization experimental feature: Claude managed agents on the canvas. */
 
 /** Organization experimental feature: SetupProvider wizard for GitHub and similar integrations. */

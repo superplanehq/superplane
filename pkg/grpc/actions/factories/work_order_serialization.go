@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -100,11 +101,17 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 		return nil, err
 	}
 
-	// Recorded aliases use a fixed versioned id. Today's selectable list must
-	// not change the model shown for a past dispatch or usage row.
-	dispatches := resolveDispatchModelAliases(dispatchesByOrderID[order.ID])
+	dispatches := dispatchesByOrderID[order.ID]
 	usageModels := resolveUsageModelAliases(byModel[order.ID])
-	executionModels := resolveExecutionModelAliases(modelsByExecution)
+	executionModels := modelsByExecution
+	// Cursor model IDs stay native, including after the workspace changes sources.
+	usesCursor := factory.OnboardingConfigValue().UsesCursorSubscription() || slices.ContainsFunc(usageModels, func(usage models.UsageByModel) bool {
+		return usage.Provider == models.UsageProviderCursor
+	})
+	if !usesCursor {
+		dispatches = resolveDispatchModelAliases(dispatches)
+		executionModels = resolveExecutionModelAliases(executionModels)
+	}
 
 	serialized, err := serializeWorkOrder(
 		factory,
@@ -403,6 +410,9 @@ func resolveDispatchModelAliases(
 
 func resolveUsageModelAliases(rows []models.UsageByModel) []models.UsageByModel {
 	for i := range rows {
+		if rows[i].Provider == models.UsageProviderCursor {
+			continue
+		}
 		rows[i].Model = models.ConcreteClaudeModelID(rows[i].Model, nil)
 	}
 	return rows

@@ -71,6 +71,10 @@ COPY --from=gosec /bin/gosec /usr/local/bin/gosec
 
 CMD [ "/bin/bash",  "-c", "sleep infinity" ]
 
+FROM dev-base AS local-dev
+COPY scripts/install-cursor-sdk.sh /tmp/install-cursor-sdk.sh
+RUN sh /tmp/install-cursor-sdk.sh && rm /tmp/install-cursor-sdk.sh
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Builder stage to create production artifacts.
 # Used to build the final runner image.

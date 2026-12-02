@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { actionsListActions, actionsDescribeAction } from "../api-client/sdk.gen";
+import { FEATURE_CURSOR_AGENT } from "../lib/experimentalFeatures";
 import { withOrganizationHeader } from "../lib/withOrganizationHeader";
 import { useExperimentalFeature } from "./useExperimentalFeature";
 import { useExperimentalFeaturesRegistry } from "./useExperimentalFeatures";
@@ -19,9 +20,9 @@ export const useComponents = (organizationId: string) => {
     expRegistry?.features.filter((feature) => !feature.released).map((feature) => feature.id) || [];
 
   return useQuery({
-    queryKey: componentKeys.list(organizationId),
-    queryFn: async () => {
-      const response = await actionsListActions(withOrganizationHeader({}));
+    queryKey: [...componentKeys.list(organizationId), enabledExperimentalFeatures.includes(FEATURE_CURSOR_AGENT)],
+    queryFn: async ({ signal }) => {
+      const response = await actionsListActions(withOrganizationHeader({ organizationId, signal }));
       return response.data?.actions || [];
     },
     select: (data) => {
@@ -40,9 +41,11 @@ export const useComponents = (organizationId: string) => {
 export const useComponent = (organizationId: string, componentName: string) => {
   return useQuery({
     queryKey: componentKeys.detail(organizationId, componentName),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await actionsDescribeAction(
         withOrganizationHeader({
+          organizationId,
+          signal,
           path: { name: componentName },
         }),
       );

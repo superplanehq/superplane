@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -25,6 +26,26 @@ func TestCreateCanvasDuplicateName(t *testing.T) {
 	_, err = CreateCanvas(ctx, r.Registry, r.Encryptor, r.AuthService, baseURL, r.Organization.ID, "Duplicate Canvas", "", nil, nil, nil)
 	require.Error(t, err)
 	require.Equal(t, codes.AlreadyExists, grpcerrors.Code(err))
+}
+
+func TestCreateCanvasWithCursorRequiresOrganizationFeature(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	nodes := []models.Node{{
+		ID: "cursor", Name: "Run Cursor Agent", Type: models.NodeTypeComponent,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}},
+		Configuration: map[string]any{
+			"machineType": "e1-large-amd64",
+			"steps":       []any{map[string]any{"name": "Review", "type": "prompt", "prompt": "Review the change."}},
+		},
+	}}
+	create := func() error {
+		_, err := CreateCanvas(ctx, r.Registry, r.Encryptor, r.AuthService, "https://example.com", r.Organization.ID, "Review", "", nil, nodes, nil)
+		return err
+	}
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(create()))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	require.NoError(t, create())
 }
 
 func TestCreateCanvasNameUniquenessIsScopedToWorkspace(t *testing.T) {

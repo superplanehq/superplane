@@ -18,6 +18,7 @@ var automationHarnesses = map[automationspec.Harness]string{
 	automationspec.SuperPlane: models.SuperPlaneRunnerComponent,
 	automationspec.ClaudeCode: "runnerClaudeCode",
 	automationspec.Codex:      "runnerCodex",
+	automationspec.Cursor:     models.CursorRunnerComponent,
 	automationspec.OpenRouter: "runnerOpenRouter",
 }
 
@@ -32,7 +33,7 @@ func validateCustomAutomationModel(tx *gorm.DB, factory *models.Factory, agent *
 func validateCustomAutomationModelUncached(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
 	config := map[string]any{"credentials": agent.credentials()}
 	agent.applyLLMProvider(config)
-	if agent.subscription() {
+	if agent.subscription() || agent.Component == models.CursorRunnerComponent {
 		member, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), callerID.String())
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
@@ -127,6 +128,23 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 	model := ""
 	if settings != nil {
 		model = strings.TrimSpace(settings.Model)
+	}
+	if agent.Component == models.CursorRunnerComponent {
+		if err := models.RequireCursorAgentFeature(tx, factory.OrganizationID); err != nil {
+			return nil, err
+		}
+		agent.Model = model
+		if model == "" {
+			return agent, nil
+		}
+		allowed, err := validateCustomAutomationModel(tx, factory, agent, callerID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, source.Diagnostic("agent.model", "Select an available model for the configured agent.")
+		}
+		return agent, nil
 	}
 	if model == "" && agent.subscription() {
 		return agent, nil // The task owner's subscription supplies the default at run time.

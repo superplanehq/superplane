@@ -131,7 +131,7 @@ func AttachMergeConfidenceEnv(tx *gorm.DB, ctx core.ExecutionContext, environmen
 	if err != nil {
 		return nil, nil, fmt.Errorf("merge confidence workspace: %w", err)
 	}
-	if factory.OnboardingConfigValue().CodexSubscription {
+	if ctx.CursorSubscription != nil || factory.OnboardingConfigValue().CodexSubscription {
 		order, err := models.FindSubscriptionWorkOrderForRun(tx, orgID, factory.ID, ctx.RunID)
 		if err != nil {
 			return nil, nil, err

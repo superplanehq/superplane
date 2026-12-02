@@ -140,6 +140,16 @@ func TestRecordRunnerLLMUsageFromFinishedEvent(t *testing.T) {
 	assert.Equal(t, models.UsageIdempotencyKeyRunner, recorder.records[0].IdempotencyKey)
 }
 
+func TestCursorUsageIsAttributedToTheOwnerSubscription(t *testing.T) {
+	recorder := &recordingUsage{}
+	RecordRunnerLLMUsage(recorder, nil, "runnerCursor.finished", nil, json.RawMessage(`{"model":"composer-2.5","usage":{"input_tokens":11,"output_tokens":7}}`))
+	require.Len(t, recorder.records, 1)
+	require.Equal(t, "cursor", recorder.records[0].Provider)
+	require.Equal(t, models.UsageFundingSourceSubscription, recorder.records[0].FundingSource)
+	require.Equal(t, int64(18), recorder.records[0].TotalTokens)
+	require.Nil(t, recorder.records[0].CostMicros)
+}
+
 func TestRecordRunnerLLMUsageFromCustomProvider(t *testing.T) {
 	t.Parallel()
 

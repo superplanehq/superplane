@@ -8,6 +8,7 @@ import { useWorkspaceModelSettings } from "./useWorkspaceModelSettings";
 import { workspaceModelSourceLabel } from "./workspaceModelSource";
 import { WorkspaceModelSourceDialog } from "./workspaceModelSourceSwitch";
 import { WorkspaceCodexMembers } from "./WorkspaceCodexMembers";
+import { WorkspaceCursorConnection } from "./WorkspaceCursorConnection";
 
 export function FactorySettingsOrganizationLLMModelsPage() {
   const settings = useWorkspaceModelSettings();
@@ -69,6 +70,11 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
           }
         />
       </FactorySettingsCard>
+      {settings.cursor.available ? (
+        <FactorySettingsCard title="Your Cursor connection">
+          <WorkspaceCursorConnection connection={settings.cursor} />
+        </FactorySettingsCard>
+      ) : null}
       {settings.source === "subscription" ? (
         <WorkspaceCodexMembers
           organizationId={settings.organizationId}

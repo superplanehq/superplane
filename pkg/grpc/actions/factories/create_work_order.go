@@ -56,7 +56,7 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 			return err
 		}
 		if !factory.OnboardingConfigValue().CodexSubscription {
-			if err := validateRefinementModel(tx, factory, strings.TrimSpace(req.GetModel())); err != nil {
+			if err := validateRefinementModel(tx, factory, strings.TrimSpace(req.GetModel()), assigneeIDs...); err != nil {
 				return err
 			}
 		}
@@ -152,7 +152,7 @@ func workOrderCreationOwners(tx *gorm.DB, factory *models.Factory, creatorID uui
 	return owners, nil
 }
 
-func validateRefinementModel(tx *gorm.DB, factory *models.Factory, model string) error {
+func validateRefinementModel(tx *gorm.DB, factory *models.Factory, model string, ownerIDs ...uuid.UUID) error {
 	if model == "" {
 		return nil
 	}
@@ -181,7 +181,7 @@ func validateRefinementModel(tx *gorm.DB, factory *models.Factory, model string)
 			if node.ID != backlogRefinementNodeID {
 				continue
 			}
-			accepted, err := models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, node.ComponentName(), node.Configuration, model)
+			accepted, err := models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, node.ComponentName(), node.Configuration, model, ownerIDs...)
 			if err != nil {
 				return err
 			}

@@ -44,6 +44,9 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 	}
 
 	source := configurationCredentialsSource(configuration)
+	if provider == models.UsageProviderCursor {
+		source = CredentialsSourceSubscription
+	}
 	total := parsed.InputTokens + parsed.OutputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens + parsed.ReasoningTokens
 	return core.UsageRecord{
 		Provider:         provider,
@@ -63,6 +66,8 @@ func providerForFinishedEvent(finishedEventType string, configuration any) (stri
 	switch finishedEventType {
 	case "runnerClaudeCode.finished":
 		return models.UsageProviderAnthropic, true
+	case models.CursorRunnerComponent + ".finished":
+		return models.UsageProviderCursor, true
 	case "runnerCodex.finished":
 		return models.UsageProviderOpenAI, true
 	case "runnerOpenRouter.finished":

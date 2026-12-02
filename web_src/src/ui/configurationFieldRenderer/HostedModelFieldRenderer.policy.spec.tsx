@@ -63,6 +63,30 @@ function renderField(element: React.ReactElement) {
 }
 
 describe("subscription model picker", () => {
+  it("saves a model from the connected Cursor account without offering ChatGPT models", async () => {
+    mockSelectableModels([
+      selectableModel("subscription", "cursor", "composer-2.5"),
+      selectableModel("subscription", "cursor", "claude-sonnet-4-6"),
+      selectableModel("subscription", "openai", "gpt-5.4"),
+    ]);
+    const onChange = vi.fn();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("cursor")}
+        value="composer-2.5"
+        onChange={onChange}
+        organizationId="org-1"
+        factoryId="factory-1"
+        modelOnly
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    expect(screen.queryByRole("menuitem", { name: "gpt-5.4" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "claude-sonnet-4-6" }));
+    expect(onChange).toHaveBeenCalledWith("claude-sonnet-4-6");
+  });
+
   it("shows Default for an unset model and saves an explicit subscription selection", async () => {
     mockSelectableModels([
       selectableModel("subscription", "openai", "gpt-5.4"),

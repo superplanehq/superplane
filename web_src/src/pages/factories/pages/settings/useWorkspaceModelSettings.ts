@@ -6,13 +6,13 @@ import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
-import type { LLMModelsSwitchProvider, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
+import type { LLMModelsSwitchProvider } from "./FactorySettingsLLMModelsSwitchPreview";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { workspaceModelSource } from "./workspaceModelSource";
-import { useModelSourceSwitch } from "./useModelSourceSwitch";
+import { useModelSourceSwitch, type WorkspaceSwitchTarget } from "./useModelSourceSwitch";
+import { useCursorConnection } from "@/hooks/useCursorConnection";
 
 type BYOKQuery = ReturnType<typeof useBYOKLLMModels>;
-type SwitchTarget = LLMModelsSwitchTarget | "subscription";
 const NAMED_BYOK_PROVIDERS: LLMModelsSwitchProvider[] = ["anthropic", "openai", "openrouter"];
 
 function useModelProviderConnections(organizationId: string, factoryId: string, canRead: boolean) {
@@ -34,19 +34,24 @@ function byokProviders(allowed: boolean, customAllowed: boolean) {
   return customAllowed ? [...NAMED_BYOK_PROVIDERS, "custom" as const] : NAMED_BYOK_PROVIDERS;
 }
 
-function sourceForTarget(target: SwitchTarget) {
-  if (target === "hosted" || target === "subscription") return target;
+function sourceForTarget(target: WorkspaceSwitchTarget) {
+  if (target === "hosted" || target === "subscription" || target === "cursor") return target;
   return "own-key" as const;
 }
 
 function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnType<typeof useModelProviderConnections>) {
   const baseline = JSON.stringify(factory.onboarding);
-  const [committed, setCommitted] = useState<{ baseline: string; target: SwitchTarget } | null>(null);
+  const [committed, setCommitted] = useState<{ baseline: string; target: WorkspaceSwitchTarget } | null>(null);
   const target = committed?.baseline === baseline ? committed.target : null;
   const subscriptionSelected = target ? target === "subscription" : factory.onboarding?.codexSubscription === true;
   const source = target
     ? sourceForTarget(target)
-    : workspaceModelSource(factory.onboarding?.agentHarness, providers.connected.length > 0, subscriptionSelected);
+    : workspaceModelSource(
+        factory.onboarding?.agentHarness,
+        providers.connected.length > 0,
+        subscriptionSelected,
+        factory.onboarding?.agentIntegrationId,
+      );
   const currentProvider =
     target && sourceForTarget(target) === "own-key"
       ? (target as LLMModelsSwitchProvider)
@@ -55,7 +60,7 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
     source,
     currentProvider,
     subscriptionSelected,
-    onSaved: (next: SwitchTarget) => setCommitted({ baseline, target: next }),
+    onSaved: (next: WorkspaceSwitchTarget) => setCommitted({ baseline, target: next }),
   };
 }
 
@@ -69,16 +74,19 @@ export function useWorkspaceModelSettings() {
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
   const subscription = useCodexSubscriptionAccess();
+  const cursor = useCursorConnection(organizationId, permissions.currentUserId, canRead);
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
+    cursor.available,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
     if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
-    if (target === "subscription") {
-      switcher.setDialog({ step: "subscription" });
+    if (target === "cursor" && !cursor.available) return;
+    if (target === "subscription" || target === "cursor") {
+      switcher.setDialog({ step: target });
       return;
     }
     if (target === "hosted") {
@@ -103,6 +111,7 @@ export function useWorkspaceModelSettings() {
     ...providers,
     ...selection,
     subscription,
+    cursor,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
     chooseSource,

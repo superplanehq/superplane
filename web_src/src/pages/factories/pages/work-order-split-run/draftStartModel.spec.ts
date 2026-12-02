@@ -26,6 +26,10 @@ describe("displayRunnerModel", () => {
     expect(displayRunnerModel("opus")).toBe("opus 5-5");
   });
 
+  it("keeps an exact native model ID when the catalog also includes versioned Claude models", () => {
+    expect(displayRunnerModel("opus", ["opus", "claude-opus-5-5"])).toBe("opus");
+  });
+
   it("shows the newest model in the alias family", () => {
     expect(displayRunnerModel("sonnet", ["claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-5-5"])).toBe(
       "sonnet 4-6",
@@ -73,6 +77,12 @@ describe("canvasNodesForRunnerModel", () => {
 });
 
 describe("phaseWithRunnerModel", () => {
+  it("keeps an explicit Cursor model and uses its configured model as the default", () => {
+    const nodes = [{ component: "runnerCursor", configuration: { model: "claude-sonnet-4-6" } }];
+    expect(phaseWithRunnerModel({ model: "gpt-5" }, nodes).model).toBe("gpt-5");
+    expect(phaseWithRunnerModel({ model: undefined }, nodes).model).toBe("claude-sonnet-4-6");
+  });
+
   it("keeps a model already on the phase", () => {
     expect(phaseWithRunnerModel({ model: "opus" }, [{ configuration: { model: "sonnet" } }]).model).toBe("opus");
   });

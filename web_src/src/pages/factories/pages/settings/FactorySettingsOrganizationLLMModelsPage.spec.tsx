@@ -7,14 +7,19 @@ import {
   factoriesListFactoryOwnerEligibility,
   factoriesListFactoryCodexUsage,
   meDescribeCodexConnection,
+  meDescribeCursorConnection,
   meStartCodexConnection,
+  organizationsListSelectableLlmModels,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
 
 import { renderPage } from "./organizationLLMModels.spec.render";
-import { subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
+import {
+  cursorModelSourceCases,
+  subscriptionModelSourceSwitchCases,
+} from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
 const switchSource = vi.fn();
@@ -78,6 +83,9 @@ vi.mock("@/hooks/useLLMModelAllowlists", () => ({
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
   meDescribeCodexConnection: vi.fn(),
+  meDescribeCursorConnection: vi.fn(),
+  meStartCursorConnection: vi.fn(),
+  organizationsListSelectableLlmModels: vi.fn(),
   meStartCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),
   factoriesListFactoryOwnerEligibility: vi.fn(),
@@ -113,6 +121,12 @@ describe("workspace LLM model settings", () => {
     policy("anthropic", "hosted", ["claude-sonnet-4-6", "claude-opus-4-6"]);
     policy("openai", "byok", ["gpt-5", "gpt-4.1"]);
     codexConnection = { status: "disconnected", eligible: true };
+    vi.mocked(meDescribeCursorConnection)
+      .mockReset()
+      .mockResolvedValue({ data: { available: false } } as never);
+    vi.mocked(organizationsListSelectableLlmModels)
+      .mockReset()
+      .mockResolvedValue({ data: { models: [] } } as never);
     vi.mocked(meDescribeCodexConnection)
       .mockReset()
       .mockImplementation(async () => ({ data: { connection: codexConnection } }) as never);
@@ -486,6 +500,14 @@ describe("workspace LLM model settings", () => {
     renderPage("AGENT_HARNESS_CODEX", true);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Other member")).toBeInTheDocument();
+  });
+
+  cursorModelSourceCases({
+    switchSource,
+    enableCursor: () => enabledFeatures.push("cursor_agent"),
+    setReadOnly: () => {
+      canUpdate = false;
+    },
   });
 
   subscriptionModelSourceSwitchCases({

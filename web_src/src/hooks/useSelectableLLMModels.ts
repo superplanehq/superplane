@@ -14,6 +14,7 @@ export function selectableLLMModelsQueryKey(
   factoryId?: string,
   sources?: string,
   context: TaskModelCatalogContext = {},
+  harness = "",
 ) {
   return [
     "organizations",
@@ -24,26 +25,34 @@ export function selectableLLMModelsQueryKey(
     context.orderId ?? "",
     context.ownerId ?? "",
     context.memberId ?? "",
+    harness,
   ] as const;
 }
 
 export function useSelectableLLMModels(
   organizationId: string | undefined,
-  options?: { factoryId?: string; sources?: SelectableLLMSourceID[]; orderId?: string; enabled?: boolean },
+  options?: {
+    factoryId?: string;
+    sources?: SelectableLLMSourceID[];
+    orderId?: string;
+    harness?: string;
+    enabled?: boolean;
+  },
 ) {
   const orderId = options?.orderId;
   const context = useTaskModelCatalogContext(organizationId, options?.factoryId, orderId);
   const factoryId = options?.factoryId;
   const sources = options?.sources;
+  const harness = options?.harness;
   const enabled = options?.enabled ?? true;
   return useQuery({
-    queryKey: selectableLLMModelsQueryKey(organizationId ?? "", factoryId, sources?.join(",") ?? "", context),
+    queryKey: selectableLLMModelsQueryKey(organizationId ?? "", factoryId, sources?.join(",") ?? "", context, harness),
     queryFn: async (): Promise<SelectableLLMModel[]> => {
       const response = await organizationsListSelectableLlmModels(
         withOrganizationHeader({
           organizationId: organizationId!,
           path: { id: organizationId! },
-          query: { factoryId, ...(orderId ? { orderId } : {}) },
+          query: { factoryId, ...(orderId ? { orderId } : {}), ...(harness ? { harness } : {}) },
         }),
       );
       return selectableLLMModelsFromResponse(response.data?.models ?? [], sources);

@@ -119,6 +119,7 @@ export function displayRunnerModel(id: string, modelIds: readonly string[] = [])
   if (trimmed.includes(" · ")) {
     return joinRunnerModels(trimmed.split(" · ").map((part) => displayRunnerModel(part, modelIds)));
   }
+  if (modelIds.includes(trimmed) && /^(haiku|opus|sonnet)$/i.test(trimmed)) return trimmed;
   return displayModelName(concreteClaudeModelId(trimmed, modelIds));
 }
 
@@ -136,6 +137,7 @@ type RunnerCanvasNode = {
 const RUNNER_PROVIDER: Record<string, string> = {
   runnerClaudeCode: "anthropic",
   runnerCodex: "openai",
+  runnerCursor: "cursor",
   runnerOpenRouter: "openrouter",
   runnerSuperPlane: "hosted",
 };
@@ -146,6 +148,7 @@ export function runnerModelsFromCanvasNodes(nodes?: RunnerCanvasNode[]): string 
 
 function runnerModelFromCanvasNode(node: RunnerCanvasNode): string | undefined {
   const model = node.configuration && "model" in node.configuration ? node.configuration.model : undefined;
+  if (node.component === "runnerCursor") return typeof model === "string" && model.trim() ? model : "composer-2.5";
   return typeof model === "string" ? model : undefined;
 }
 
@@ -175,7 +178,7 @@ function runnerAcceptsStartModel(component: string | undefined, model: string): 
   if (!runner) {
     return false;
   }
-  if (runner === "hosted" || runner === "openrouter") {
+  if (runner === "hosted" || runner === "openrouter" || runner === "cursor") {
     return true;
   }
   const hint = startModelProvider(trimmed);

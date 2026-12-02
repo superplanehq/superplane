@@ -57,6 +57,9 @@ RUN apt-get update \
   && chmod -R a+rX /ms-playwright \
   && rm -rf /var/lib/apt/lists/*
 
+COPY scripts/install-cursor-sdk.sh /tmp/install-cursor-sdk.sh
+RUN sh /tmp/install-cursor-sdk.sh
+
 # ffmpeg, ffprobe, whisper-cli, the baked Whisper model, and the pinned
 # yt-dlp binary. Build tools are removed after the install. libgomp1
 # stays because whisper-cli links it.

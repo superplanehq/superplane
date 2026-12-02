@@ -295,6 +295,7 @@ const COMPONENT_PRESENTATION: Record<string, { title: string; iconSlug: string; 
   runnerSuperPlane: { title: "Run SuperPlane Agent", iconSlug: "code" },
   runnerClaudeCode: { title: "Run Claude Code", iconSlug: "code" },
   runnerCodex: { title: "Run Codex", iconSlug: "code" },
+  runnerCursor: { title: "Run Cursor Agent", iconSlug: "code" },
   runnerOpenRouter: { title: "Run OpenRouter Agent", iconSlug: "code" },
   runnerJS: { title: "Run JavaScript", iconSlug: "code" },
   if: { title: "If", iconSlug: "split" },

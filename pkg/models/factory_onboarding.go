@@ -114,6 +114,11 @@ func ValidateFactoryOnboardingVCSProvider(provider string) error {
 	}
 }
 
+// A legacy Cursor integration keeps its existing provider selection.
+func (c FactoryOnboardingConfig) UsesCursorSubscription() bool {
+	return c.AgentHarness == FactoryOnboardingAgentHarnessCursor && c.AgentIntegrationID == ""
+}
+
 // EffectiveVCSProvider returns the stored Git host. An empty value means GitHub.
 func (c FactoryOnboardingConfig) EffectiveVCSProvider() string {
 	provider := strings.TrimSpace(c.VCSProvider)

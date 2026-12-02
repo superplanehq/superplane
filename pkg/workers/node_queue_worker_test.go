@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
@@ -180,6 +181,87 @@ func Test__NodeQueueWorker_SkipsMissingNode(t *testing.T) {
 
 	err := worker.tryProcessReadyNode(uuid.New(), "deleted-node", time.Now())
 	require.NoError(t, err)
+}
+
+func TestQueuedAgentExecutesItsRunVersionAfterSourceSwitch(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	agent := models.CanvasNode{
+		NodeID: "agent", Type: models.NodeTypeComponent,
+		Ref:           datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "runnerCodex"}}),
+		Configuration: datatypes.NewJSONType(map[string]any{"additionalInstructions": "Original instructions"}),
+	}
+	canvas, nodes := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{agent}, nil)
+	event := support.EmitCanvasEventForNode(t, canvas.ID, "agent", "default", nil)
+	// The upstream event belongs to the old version. The agent has not entered its queue yet.
+	require.NoError(t, db.Model(&nodes[0]).Updates(map[string]any{
+		"ref":           datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}}),
+		"configuration": datatypes.NewJSONType(map[string]any{"additionalInstructions": "New instructions"}),
+	}).Error)
+	support.CreateQueueItem(t, canvas.ID, "agent", event.ID, event.ID)
+	var instructions any
+	r.Registry.Actions["runnerCodex"] = impl.NewDummyAction(impl.DummyActionOptions{
+		Name: "runnerCodex",
+		ExecuteFunc: func(ctx core.ExecutionContext) error {
+			instructions = ctx.Configuration.(map[string]any)["additionalInstructions"]
+			return ctx.ExecutionState.Pass()
+		},
+	})
+	require.NoError(t, NewNodeQueueWorker(r.Registry, "").LockAndProcessNode(log.NewEntry(log.New()), nodes[0], time.Now()))
+	executions, err := models.ListNodeExecutions(db, canvas.ID, "agent", nil, nil, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, executions, 1)
+	require.NoError(t, newTestNodeExecutor(t, r).LockAndProcessNodeExecution(executions[0].ID))
+	require.Equal(t, "Original instructions", instructions)
+}
+
+func TestOwnerlessCursorRunFailsBeforeResolvingTaskExpressions(t *testing.T) {
+	t.Run("feature disabled", func(t *testing.T) {
+		verifyCursorQueueRejection(t, false, models.ErrCursorFeatureDisabled)
+	})
+	t.Run("enabled without an owner", func(t *testing.T) {
+		verifyCursorQueueRejection(t, true, models.ErrCursorOwnerRequired)
+	})
+}
+
+func verifyCursorQueueRejection(t *testing.T, enabled bool, denied error) {
+	t.Helper()
+	r := support.Setup(t)
+	defer r.Close()
+	if enabled {
+		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursorAgent))
+	}
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Workspace", "", "CUR")
+	require.NoError(t, err)
+	agent := models.CanvasNode{
+		NodeID: "agent", Type: models.NodeTypeComponent,
+		Ref:           datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}}),
+		Configuration: datatypes.NewJSONType(map[string]any{"workingDirectory": "{{ task().repository_url }}"}),
+	}
+	canvas, nodes := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{agent}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	event := support.EmitCanvasEventForNode(t, canvas.ID, "agent", "default", nil)
+	require.NoError(t, db.Model(event).Update("state", models.CanvasEventStateRouted).Error)
+	require.NoError(t, db.Model(&nodes[0]).Update("ref", datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "runnerCodex"}})).Error)
+	item := support.CreateQueueItem(t, canvas.ID, "agent", event.ID, event.ID)
+	require.NoError(t, NewNodeQueueWorker(r.Registry, "").LockAndProcessNode(log.NewEntry(log.New()), nodes[0], time.Now()))
+	executions, err := models.ListNodeExecutions(db, canvas.ID, "agent", nil, nil, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, executions, 1)
+	require.Equal(t, denied.Error(), executions[0].ResultMessage)
+	require.Equal(t, models.CanvasNodeExecutionResultFailed, executions[0].Result)
+	items, err := models.ListNodeQueueItems(db, canvas.ID, "agent", 10, nil)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.NoError(t, NewRunFinalizer("", r.Registry).finalizeRun(canvas.ID, item.RunID, runFinalizerTriggerExecutionFinished))
+	run, err := models.FindCanvasRunInTransaction(db, canvas.ID, item.RunID)
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasRunStateFinished, run.State)
+	require.Equal(t, models.CanvasRunResultFailed, run.Result)
 }
 
 func Test__NodeQueueWorker_PicksOldestQueueItem(t *testing.T) {

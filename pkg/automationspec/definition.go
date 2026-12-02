@@ -105,6 +105,7 @@ const (
 	SuperPlane Harness = "superplane"
 	ClaudeCode Harness = "claude-code"
 	Codex      Harness = "codex"
+	Cursor     Harness = "cursor"
 	OpenRouter Harness = "openrouter"
 )
 

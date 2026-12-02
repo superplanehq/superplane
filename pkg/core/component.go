@@ -23,38 +23,39 @@ var (
  * to control the state and metadata of each execution of it.
  */
 type ExecutionContext struct {
-	ID                uuid.UUID
-	RunID             uuid.UUID
-	WorkflowID        string
-	OrganizationID    string
-	CanvasName        string
-	NodeID            string
-	NodeName          string
-	SourceNodeID      string
-	BaseURL           string
-	Data              any
-	Configuration     any
-	Logger            *log.Entry
-	HTTP              HTTPContext
-	Metadata          MetadataWriter
-	NodeMetadata      MetadataReader
-	ExecutionState    ExecutionStateContext
-	Requests          RequestContext
-	Auth              AuthReader
-	Integration       IntegrationContext
-	Secrets           SecretsContext
-	CanvasMemory      CanvasMemoryContext
-	Webhook           NodeWebhookContext
-	Expressions       ExpressionContext
-	OIDC              oidc.Provider
-	Apps              AppExecutionContext
-	Publications      PublicationContext
-	Runs              RunExecutionContext
-	Factory           FactoryContext
-	Usage             UsageRecorder
-	HostedLLM         HostedLLMContext
-	RunnerTasks       RunnerTaskContext
-	CodexSubscription CodexSubscriptionContext
+	ID                 uuid.UUID
+	RunID              uuid.UUID
+	WorkflowID         string
+	OrganizationID     string
+	CanvasName         string
+	NodeID             string
+	NodeName           string
+	SourceNodeID       string
+	BaseURL            string
+	Data               any
+	Configuration      any
+	Logger             *log.Entry
+	HTTP               HTTPContext
+	Metadata           MetadataWriter
+	NodeMetadata       MetadataReader
+	ExecutionState     ExecutionStateContext
+	Requests           RequestContext
+	Auth               AuthReader
+	Integration        IntegrationContext
+	Secrets            SecretsContext
+	CanvasMemory       CanvasMemoryContext
+	Webhook            NodeWebhookContext
+	Expressions        ExpressionContext
+	OIDC               oidc.Provider
+	Apps               AppExecutionContext
+	Publications       PublicationContext
+	Runs               RunExecutionContext
+	Factory            FactoryContext
+	Usage              UsageRecorder
+	HostedLLM          HostedLLMContext
+	RunnerTasks        RunnerTaskContext
+	CodexSubscription  CodexSubscriptionContext
+	CursorSubscription CursorSubscriptionContext
 	// ResolvedEnvironment stays in this execution so startup does not resolve credentials twice.
 	ResolvedEnvironment *ResolvedEnvironment
 	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
@@ -72,6 +73,10 @@ type CodexSubscriptionLease struct {
 // CodexSubscriptionContext reserves the factory ChatGPT connection before a task is created.
 type CodexSubscriptionContext interface {
 	Reserve(taskID uuid.UUID, model string) (CodexSubscriptionLease, error)
+}
+
+type CursorSubscriptionContext interface {
+	RequireOwner() error
 }
 
 type AppExecutionContext interface {

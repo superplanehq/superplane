@@ -62,7 +62,7 @@ func ListFactoryWorkOrderRunUsage(
 func resolveRunUsageModelAliases(rows []billing.WorkOrderRunUsage) []billing.WorkOrderRunUsage {
 	for i := range rows {
 		rows[i].Models = resolveModelNames(rows[i].Models)
-		rows[i].BYOKModels = resolveModelNames(rows[i].BYOKModels)
+		// BYOK usage contains the provider's actual model ID, including Cursor-native IDs.
 	}
 	return rows
 }

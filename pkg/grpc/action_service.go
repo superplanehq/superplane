@@ -2,8 +2,15 @@ package grpc
 
 import (
 	"context"
+	"slices"
 
+	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -21,8 +28,20 @@ func NewActionService(registry *registry.Registry) *ActionService {
 }
 
 func (s *ActionService) ListActions(ctx context.Context, req *pb.ListActionsRequest) (*pb.ListActionsResponse, error) {
+	available := s.registry.ListActions()
+	showCursor := false
+	if ref, _ := ctx.Value(authorization.OrganizationContextKey).(string); ref != "" {
+		org, err := models.FindOrganizationByIDOrSlug(database.DB(ctx), ref)
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to load organization features")
+		}
+		showCursor = org.HasExperimentalFeature(features.FeatureCursorAgent)
+	}
+	if !showCursor {
+		available = slices.DeleteFunc(available, func(action core.Action) bool { return action.Name() == models.CursorRunnerComponent })
+	}
 	return &pb.ListActionsResponse{
-		Actions: actions.SerializeActions(s.registry.ListActions()),
+		Actions: actions.SerializeActions(available),
 	}, nil
 }
 
