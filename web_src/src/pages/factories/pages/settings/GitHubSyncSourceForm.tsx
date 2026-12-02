@@ -1,4 +1,4 @@
-import { factoriesListFactoryConfigurationSourceBranches } from "@/api-client";
+import { factoriesListFactoryConfigurationSourceBranches, type MeVcsProviderRepository } from "@/api-client";
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
@@ -8,12 +8,16 @@ import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useState } from "react";
 
-import { factoryConfigurationSourceFileUrl } from "../../lib/factoryConfigurationSource";
+import {
+  factoryConfigurationSourceFileUrl,
+  factoryConfigurationSourceProvider,
+} from "../../lib/factoryConfigurationSource";
 import { RepositoryPicker } from "../onboarding/onboardingSteps";
 import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
 import { BranchPicker } from "./BranchPicker";
@@ -22,6 +26,8 @@ import { RepositoryAccessFooter } from "./WorkspaceRepositoriesSection";
 type SourceFormProps = Pick<
   GitHubSyncSettingsProps,
   | "source"
+  | "provider"
+  | "onProviderChange"
   | "organizationId"
   | "factoryId"
   | "repositories"
@@ -41,10 +47,14 @@ type SourceFormProps = Pick<
 
 function useGitHubSyncSourceDraft(props: SourceFormProps) {
   const savedRepository = props.source?.source?.repository ?? "";
-  const savedRepositoryId = props.source?.source?.repositoryId ?? "";
+  const savedProvider = factoryConfigurationSourceProvider(props.source?.source);
+  const savedRepositoryId =
+    (savedProvider === "bitbucket" ? props.source?.source?.repositoryExternalId : props.source?.source?.repositoryId) ??
+    "";
   const savedBranch = props.source?.source?.branch ?? "";
   const savedPath = props.source?.source?.manifestPath || ".superplane/main.yml";
   const saved = {
+    provider: savedProvider,
     repositoryId: savedRepositoryId,
     repository: savedRepository,
     branch: savedBranch,
@@ -58,24 +68,28 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
   useEffect(() => {
     if (dirty || !sourceChanged) return;
     setDraft({
+      provider: savedProvider,
       repositoryId: savedRepositoryId,
       repository: savedRepository,
       branch: savedBranch,
       manifestPath: savedPath,
     });
     setBaseline(savedVersion);
-  }, [dirty, sourceChanged, savedVersion, savedRepositoryId, savedRepository, savedBranch, savedPath]);
-  const selected = props.repositories.find((candidate) =>
-    draft.repositoryId ? candidate.repositoryId === draft.repositoryId : candidate.fullName === draft.repository,
-  );
+  }, [dirty, sourceChanged, savedVersion, savedRepositoryId, savedRepository, savedBranch, savedPath, savedProvider]);
+  const selected = props.repositories.find((candidate) => {
+    if (draft.repositoryId) return sourceRepositoryId(draft.provider, candidate) === draft.repositoryId;
+    return candidate.fullName === draft.repository;
+  });
   const selectRepository = (repository: string) => {
     const choice = props.repositories.find((candidate) => candidate.fullName === repository);
     setDraft((current) => ({
       ...current,
-      repositoryId: choice?.repositoryId ?? "",
+      provider: props.provider ?? savedProvider,
+      repositoryId: sourceRepositoryId(props.provider ?? savedProvider, choice),
       repository,
       branch:
-        repository.toLowerCase() === current.repository.toLowerCase() || choice?.repositoryId === current.repositoryId
+        repository.toLowerCase() === current.repository.toLowerCase() ||
+        sourceRepositoryId(props.provider ?? savedProvider, choice) === current.repositoryId
           ? current.branch
           : (choice?.defaultBranch ?? ""),
     }));
@@ -83,8 +97,12 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
   return { draft, setDraft, selected, selectRepository, dirty, hasNewerSource: dirty && sourceChanged };
 }
 
+function sourceRepositoryId(provider: string, repository?: MeVcsProviderRepository) {
+  return (provider === "bitbucket" ? repository?.externalId : repository?.repositoryId) ?? "";
+}
+
 function sourceDraftIsValid(model: ReturnType<typeof useGitHubSyncSourceDraft>, disabled: boolean): boolean {
-  if (disabled || model.hasNewerSource || !model.selected?.repositoryId) return false;
+  if (disabled || model.hasNewerSource || !sourceRepositoryId(model.draft.provider, model.selected)) return false;
   return Boolean(model.draft.branch.trim() && model.draft.manifestPath.trim());
 }
 
@@ -114,7 +132,8 @@ export function GitHubSyncSourceForm(props: SourceFormProps) {
           event.preventDefault();
           if (!canSave) return;
           void props.onSave({
-            repositoryId: Number(selected?.repositoryId),
+            repositoryId: draft.provider === "bitbucket" ? 0 : Number(selected?.repositoryId),
+            ...(draft.provider === "bitbucket" ? { provider: draft.provider, repository: selected?.fullName } : {}),
             branch: draft.branch.trim(),
             manifestPath: draft.manifestPath.trim(),
           });
@@ -198,11 +217,30 @@ function GitHubSyncRepositoryDialog({
       <DialogContent className="max-h-[85vh] w-[calc(100%-2rem)] min-w-0 overflow-y-auto p-8 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{draft.repository ? "Change repository" : "Choose repository"}</DialogTitle>
-          <DialogDescription>Choose a GitHub repository with write access.</DialogDescription>
+          <DialogDescription>Choose a repository with write access.</DialogDescription>
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-6">
+          <div className="space-y-2">
+            <Label htmlFor="sync-provider">Provider</Label>
+            <Select
+              value={settings.provider ?? draft.provider}
+              disabled={settings.disabled}
+              onValueChange={(provider: "github" | "bitbucket") => {
+                model.setDraft((current) => ({ ...current, provider, repositoryId: "", repository: "", branch: "" }));
+                settings.onProviderChange?.(provider);
+              }}
+            >
+              <SelectTrigger id="sync-provider">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="github">GitHub</SelectItem>
+                <SelectItem value="bitbucket">Bitbucket</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <RepositoryPicker
-            host="github"
+            host={settings.provider ?? factoryConfigurationSourceProvider(settings.source?.source)}
             repos={repositoryNames}
             selectedRepo={selected?.fullName ?? draft.repository}
             listClassName="max-h-96 min-h-72"
@@ -214,7 +252,7 @@ function GitHubSyncRepositoryDialog({
           />
           <RepositoryAccessFooter
             organizationId={settings.organizationId}
-            bitbucket={false}
+            bitbucket={(settings.provider ?? draft.provider) === "bitbucket"}
             disabled={settings.disabled}
           />
           {repositoryRecoveryIsNeeded(settings, selectedRepositoryUnavailable) ? (
@@ -235,18 +273,24 @@ function GitHubSyncBranchField({
 }) {
   const { draft, setDraft, selected } = model;
   const branches = useQuery({
-    queryKey: ["factory-configuration-branches", settings.organizationId, settings.factoryId, selected?.repositoryId],
+    queryKey: [
+      "factory-configuration-branches",
+      settings.organizationId,
+      settings.factoryId,
+      draft.provider,
+      selected?.externalId ?? selected?.repositoryId,
+    ],
     queryFn: async () => {
       const response = await factoriesListFactoryConfigurationSourceBranches(
         withOrganizationHeader({
           organizationId: settings.organizationId,
           path: { factoryId: settings.factoryId },
-          query: { repositoryId: selected?.repositoryId },
+          query: { repositoryId: selected?.repositoryId, provider: draft.provider, repository: selected?.fullName },
         }),
       );
       return response.data?.branches ?? [];
     },
-    enabled: !settings.disabled && Boolean(selected?.repositoryId),
+    enabled: !settings.disabled && Boolean(sourceRepositoryId(draft.provider, selected)),
     retry: false,
   });
   return (
@@ -290,7 +334,7 @@ function GitHubRepositoryAvailability(
           <p>
             {props.selectedRepositoryUnavailable
               ? "The selected repository is unavailable."
-              : "GitHub repositories are unavailable."}{" "}
+              : "Repositories are unavailable."}{" "}
             Check your connection or refresh the list.
           </p>
         ) : null}

@@ -73,6 +73,13 @@ authentication:
 githubApp:
   secretName: ""
 
+# Optional Bitbucket Forge Secret for the API. Supply
+# SUPERPLANE_BITBUCKET_FORGE_APP_ID and SUPERPLANE_BITBUCKET_FORGE_INSTALL_URL.
+# Include BITBUCKET_CLIENT_ID and BITBUCKET_CLIENT_SECRET for account linking.
+# Workers use cached installation tokens and the existing encryption Secret.
+bitbucketApp:
+  secretName: ""
+
 #
 # GitHub Enterprise Cloud (ghe.com) connections. This is separate from
 # authentication.github, which is GitHub OAuth login.
