@@ -46,6 +46,9 @@ import { ChatMessageTimestamp } from "./ChatMessageTimestamp";
 import { WorkOrderIntentTranscript } from "./WorkOrderIntentTranscript";
 import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 import { useStageRunDesign } from "@/hooks/useStageRunDesign";
+import { TaskRunAcknowledgment } from "./taskRuns/TaskRunAcknowledgment";
+import { TaskRunRows } from "./taskRuns/TaskRunRow";
+import { useTaskRunsContext } from "./taskRuns/taskRunsContext";
 
 export type { IntentAnalysisChat };
 
@@ -159,6 +162,7 @@ function AnalysisRequestChat({
               hasSession={analysis.planningSessionExists}
             />
             <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
+            <ChatTaskRuns />
             {state.showSurvey && analysis.view.survey ? (
               <WorkOrderIntentSurvey
                 survey={analysis.view.survey}
@@ -473,11 +477,21 @@ function RequestMessage({
             <WorkOrderSplitRunSource source={source} compact />
           </div>
         ) : null}
+        <TaskRunAcknowledgment />
         {body}
         {source?.run ? <RequestSourceRun source={source} /> : null}
       </div>
     </div>
   );
+}
+
+/** Runs keep their arrival order below the plan. The acknowledgment has its own line. */
+function ChatTaskRuns() {
+  const taskRuns = useTaskRunsContext();
+  if (!taskRuns) return null;
+  const acknowledgmentId = taskRuns.acknowledgment?.run?.id;
+  const runs = taskRuns.runs.filter((run) => run.run?.id !== acknowledgmentId);
+  return <TaskRunRows runs={runs} variant="chat" />;
 }
 
 function RequestSourceRun({ source }: { source: SplitRunSource }) {

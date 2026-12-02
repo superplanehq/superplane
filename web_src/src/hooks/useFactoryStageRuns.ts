@@ -2,6 +2,7 @@ import {
   factoriesDescribeFactoryStageRun,
   factoriesListFactoryStageRuns,
   factoriesListFactoryStageRunSummaries,
+  type FactoriesFactoryStageRun,
 } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -38,6 +39,33 @@ export function stageRunQuery(organizationId: string, factoryId: string, runId: 
 
 export function useFactoryStageRun(organizationId: string, factoryId: string, runId: string) {
   return useQuery(stageRunQuery(organizationId, factoryId, runId));
+}
+
+const ACTIVE_TASK_RUN_STATUSES = new Set(["queued", "running", "cancelling"]);
+
+export function isActiveStageRun(run: FactoriesFactoryStageRun) {
+  return ACTIVE_TASK_RUN_STATUSES.has(run.status ?? "");
+}
+
+function runStartedAt(run: FactoriesFactoryStageRun) {
+  return Date.parse(run.run?.createdAt ?? "") || 0;
+}
+
+// Automation runs that belong to one task, oldest first. Line steps and
+// planning sessions are excluded on the server.
+export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string, enabled = true) {
+  return useQuery({
+    queryKey: [...factoryStageRunsKey(organizationId, factoryId), "task", workOrderId],
+    queryFn: async () => {
+      const response = await factoriesListFactoryStageRuns(
+        withOrganizationHeader({ organizationId, path: { factoryId }, query: { workOrderId, limit: 100 } }),
+      );
+      return [...(response.data?.runs ?? [])].sort((a, b) => runStartedAt(a) - runStartedAt(b));
+    },
+    enabled: enabled && Boolean(organizationId && factoryId && workOrderId),
+    refetchInterval: (query) => (query.state.data?.some(isActiveStageRun) ? 3000 : 15000),
+    refetchOnWindowFocus: true,
+  });
 }
 
 export function useFactoryStageRunHistory(
