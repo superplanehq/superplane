@@ -88,7 +88,7 @@ func factoryConfigurationLogicalAgents(version *models.CanvasVersion, templateID
 	return agents, nil
 }
 
-func exportFactoryConfigurationBuiltIn(version *models.CanvasVersion, templateID string) (map[string]any, error) {
+func exportFactoryConfigurationBuiltIn(tx *gorm.DB, factory *models.Factory, version *models.CanvasVersion, templateID string) (map[string]any, error) {
 	if _, ok := factoryConfigurationBuiltInAlias(templateID); !ok {
 		return nil, fmt.Errorf("unknown built-in automation %q", templateID)
 	}
@@ -140,7 +140,7 @@ func exportFactoryConfigurationBuiltIn(version *models.CanvasVersion, templateID
 			logical = fields
 		}
 	}
-	if err := exportFactoryConfigurationPublicSettings(version, templateID, settings); err != nil {
+	if err := exportFactoryConfigurationPublicSettings(tx, factory, version, templateID, settings); err != nil {
 		return nil, err
 	}
 	if len(logical) > 0 {
@@ -375,15 +375,16 @@ func factoryConfigurationOverrides(settings, defaults map[string]any) map[string
 				baselineValue = "0s"
 			}
 		}
-		if equalCanvasJSON(value, baselineValue) {
-			continue
-		}
 		if fields, ok := value.(map[string]any); ok {
 			baseline, _ := defaults[field].(map[string]any)
 			nested := factoryConfigurationOverrides(fields, baseline)
 			if len(nested) > 0 {
 				overrides[field] = nested
 			}
+			continue
+		}
+		// Keep the selected person explicit when copying YAML to another workspace.
+		if equalCanvasJSON(value, baselineValue) && (field != "default_owner_email" || value == "") {
 			continue
 		}
 		overrides[field] = value
