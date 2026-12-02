@@ -21,14 +21,19 @@ export function FactoryConfigurationNotice({
   factory,
   organizationId,
 }: { factory?: FactoriesFactory | null; organizationId?: string } = {}) {
-  const context = useOptionalFactoriesLayout();
-  const workspace = factory ?? context?.factory;
-  const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
+  const {
+    factory: contextFactory,
+    configurationSource,
+    organizationId: contextOrganizationId,
+    routeSegment,
+  } = useOptionalFactoriesLayout() ?? {};
+  const workspace = factory ?? contextFactory;
+  const source = factory?.configurationSource ?? configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
 
   const settingsUrl = `${factoryAgentPath(
-    organizationId ?? context?.organizationId ?? "",
-    context?.routeSegment ?? factoryRouteSegment(workspace),
+    organizationId ?? contextOrganizationId ?? "",
+    routeSegment ?? factoryRouteSegment(workspace),
   )}#github-sync`;
 
   return (
