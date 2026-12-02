@@ -92,11 +92,19 @@ func RunUsesSupersededVersion(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 // CreateIntakeWorkOrder preserves a configured active owner after their Codex
 // disconnects. Interactive creation continues to require a connected owner.
 func (f *Factory) CreateIntakeWorkOrder(tx *gorm.DB, title, description string, sourceRunID uuid.UUID, origin *WorkOrderOrigin) (*FactoryWorkOrder, error) {
-	ownerID, err := FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
-	if err != nil {
-		return nil, err
-	}
-	return f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+	var order *FactoryWorkOrder
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, sourceRunID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
+		}
+		if err != nil {
+			return err
+		}
+		order, err = f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+		return err
+	})
+	return order, err
 }
 
 // ValidateSubscriptionIntakeOwners protects settings saved through the canvas
@@ -108,6 +116,9 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 	f, err := FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
 	if err != nil || !f.OnboardingConfigValue().CodexSubscription {
 		return err
+	}
+	if f.UsesCodexRoundRobin() {
+		return nil
 	}
 	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
 	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {

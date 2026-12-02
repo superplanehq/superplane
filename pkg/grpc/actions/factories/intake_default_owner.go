@@ -29,6 +29,9 @@ func intakeSourceSupportsDefaultOwner(source string) bool {
 }
 
 func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, currentOwner string, settings *pb.FactoryIntake_Settings) error {
+	if factory.UsesCodexRoundRobin() && (settings == nil || settings.DefaultOwnerId == nil || settings.GetDefaultOwnerId() == currentOwner) {
+		return nil
+	}
 	subscription := factory.OnboardingConfigValue().CodexSubscription
 	ownerID := currentOwner
 	if settings != nil && settings.DefaultOwnerId != nil {

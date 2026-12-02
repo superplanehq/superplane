@@ -167,13 +167,19 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		var assignees []uuid.UUID
 		config := factoryModel.OnboardingConfigValue()
 		if config.CodexSubscription {
-			owner := strings.TrimSpace(config.CodexDefaultOwnerID)
-			if owner == "" {
-				return models.ErrSubscriptionOwnerRequired
+			ownerID, err := factoryModel.SubscriptionAssigneeForCreatedTask(tx, sourceRunID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				owner := strings.TrimSpace(config.CodexDefaultOwnerID)
+				if owner == "" {
+					return models.ErrSubscriptionOwnerRequired
+				}
+				ownerID, err = uuid.Parse(owner)
+				if err != nil || ownerID == uuid.Nil {
+					return models.ErrSubscriptionOwnerInvalid
+				}
 			}
-			ownerID, err := uuid.Parse(owner)
-			if err != nil || ownerID == uuid.Nil {
-				return models.ErrSubscriptionOwnerInvalid
+			if err != nil {
+				return err
 			}
 			assignees = []uuid.UUID{ownerID}
 		}

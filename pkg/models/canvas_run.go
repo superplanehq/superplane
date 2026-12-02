@@ -32,23 +32,25 @@ const (
 )
 
 type CanvasRun struct {
-	ID                uuid.UUID `gorm:"primaryKey;default:uuid_generate_v4()"`
-	WorkflowID        uuid.UUID
-	NodeID            string
-	VersionID         uuid.UUID
-	ParentRunID       *uuid.UUID
-	ParentWorkflowID  *uuid.UUID
-	ParentExecutionID *uuid.UUID
-	Callbacks         datatypes.JSONSlice[core.RunCallback]
-	Input             JSONValue
-	State             string
-	Result            string
-	Errors            datatypes.JSONSlice[RunError]
-	CreatedAt         *time.Time
-	UpdatedAt         *time.Time
-	CancelledAt       *time.Time
-	CancelledBy       *uuid.UUID
-	FinishedAt        *time.Time
+	ID                      uuid.UUID `gorm:"primaryKey;default:uuid_generate_v4()"`
+	WorkflowID              uuid.UUID
+	NodeID                  string
+	VersionID               uuid.UUID
+	ParentRunID             *uuid.UUID
+	ParentWorkflowID        *uuid.UUID
+	ParentExecutionID       *uuid.UUID
+	CodexOwnerUserID        *uuid.UUID
+	CodexOwnerFirstTaskUsed bool
+	Callbacks               datatypes.JSONSlice[core.RunCallback]
+	Input                   JSONValue
+	State                   string
+	Result                  string
+	Errors                  datatypes.JSONSlice[RunError]
+	CreatedAt               *time.Time
+	UpdatedAt               *time.Time
+	CancelledAt             *time.Time
+	CancelledBy             *uuid.UUID
+	FinishedAt              *time.Time
 }
 
 type RunDeletionSummary struct {
