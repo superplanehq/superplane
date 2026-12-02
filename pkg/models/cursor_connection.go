@@ -68,8 +68,8 @@ func RequireCursorAdmission(tx *gorm.DB, organizationID uuid.UUID) error {
 	return nil
 }
 
-// ActiveCursorMember locks the account before membership, matching account
-// blocking. Member removal locks membership before it invalidates connections.
+// ActiveCursorMember locks account, organization, then membership to match
+// account deletion and member removal. Account blocking locks the account first.
 // Call inside a transaction; the membership lock also serializes first starts.
 func ActiveCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID) (*User, error) {
 	var snapshot User
@@ -91,6 +91,9 @@ func ActiveCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID) (*User, e
 	if err != nil {
 		return nil, err
 	}
+	if _, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String()); err != nil {
+		return nil, err
+	}
 	var member User
 	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("organization_id = ? AND id = ? AND type = ? AND account_id = ?", organizationID, userID, UserTypeHuman, account.ID).First(&member).Error
@@ -98,9 +101,6 @@ func ActiveCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID) (*User, e
 		return nil, ErrCursorMemberIneligible
 	}
 	if err != nil {
-		return nil, err
-	}
-	if _, err := FindOrganizationByIDInTransaction(tx, organizationID.String()); err != nil {
 		return nil, err
 	}
 	return &member, nil
@@ -119,10 +119,10 @@ func BeginCursorLogin(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.T
 	var connection *CursorConnection
 	started := false
 	err := tx.Transaction(func(tx *gorm.DB) error {
-		if err := RequireCursorAdmission(tx, organizationID); err != nil {
+		if _, err := ActiveCursorMember(tx, organizationID, ownerID); err != nil {
 			return err
 		}
-		if _, err := ActiveCursorMember(tx, organizationID, ownerID); err != nil {
+		if err := RequireCursorAdmission(tx, organizationID); err != nil {
 			return err
 		}
 		var err error
@@ -211,10 +211,10 @@ func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 
 func (c *CursorConnection) withAdmission(tx *gorm.DB, apply func(*gorm.DB) error) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		if err := RequireCursorAdmission(tx, c.OrganizationID); err != nil {
+		if _, err := ActiveCursorMember(tx, c.OrganizationID, c.OwnerUserID); err != nil {
 			return err
 		}
-		if _, err := ActiveCursorMember(tx, c.OrganizationID, c.OwnerUserID); err != nil {
+		if err := RequireCursorAdmission(tx, c.OrganizationID); err != nil {
 			return err
 		}
 		return apply(tx)
