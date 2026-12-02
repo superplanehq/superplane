@@ -117,11 +117,16 @@ func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
 	before = configurationResourceCounts(t)
+	exported := f.export(t)
+	for id, section := range map[string]string{"issues": "intake", "scheduled": "template"} {
+		automation := configurationManifestAutomation(t, exported, "backlog", id)
+		require.Equal(t, f.r.UserModel.GetEmail(), automation.With[section].(map[string]any)["default_owner_email"])
+	}
 
 	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReconnectRequired).Error)
 	rejected := f.plan(t, bundle)
 	require.Len(t, rejected.Diagnostics, 1)
-	require.Equal(t, "stages[0].automations[0].with.intake.default_owner_id", rejected.Diagnostics[0].Field)
+	require.Equal(t, "stages[0].automations[0].with.intake.default_owner_email", rejected.Diagnostics[0].Field)
 	require.Empty(t, rejected.BaseStateToken)
 	_, err = f.apply(bundle, plan.BaseStateToken)
 	require.ErrorContains(t, err, "Select a default task owner with Codex connected")

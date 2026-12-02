@@ -50,7 +50,7 @@ func TestFactoryConfigurationKeepsInstalledUnboundIntake(t *testing.T) {
 		if automation.With == nil {
 			automation.With = map[string]any{}
 		}
-		automation.With["intake"] = map[string]any{"confidence_pct": 37, "paused": true}
+		automation.With["intake"] = map[string]any{"confidence_pct": 37, "paused": true, "default_owner_email": f.r.Account.Email}
 	})
 	applyConfigurationBundle(t, f, bundle)
 	list, err := ListFactoryIntakes(f.ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factoryID})
@@ -59,6 +59,7 @@ func TestFactoryConfigurationKeepsInstalledUnboundIntake(t *testing.T) {
 	require.Empty(t, list.Intakes[0].GetIntegrationId())
 	require.Equal(t, int32(37), list.Intakes[0].GetSettings().GetConfidencePct())
 	require.True(t, list.Intakes[0].GetPaused())
+	require.Equal(t, f.r.User.String(), list.Intakes[0].GetSettings().GetDefaultOwnerId())
 }
 
 func TestFactoryConfigurationRetainsIntakeAndRunnerConnections(t *testing.T) {

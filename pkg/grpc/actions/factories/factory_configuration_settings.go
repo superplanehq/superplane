@@ -15,6 +15,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
+type factoryConfigurationIntakeSettings struct {
+	intakeSettings
+	DefaultOwnerEmail string
+}
+
 // Public settings have a fixed schema. Decode over fresh defaults so presence,
 // including false, zero, and empty lists, is independent of the installed graph.
 func decodeFactoryConfigurationSettings(section string, values map[string]any, fields map[string]string, defaults, result any) error {
@@ -65,7 +70,7 @@ func configurationSettingError(field, message string) error {
 }
 
 func factoryConfigurationIntakeFields(source string) map[string]string {
-	fields := map[string]string{"confidence_pct": "ConfidencePct", "default_owner_id": "DefaultOwnerID", "paused": "Paused"}
+	fields := map[string]string{"confidence_pct": "ConfidencePct", "default_owner_email": "DefaultOwnerEmail", "paused": "Paused"}
 	switch source {
 	case models.FactoryIntakeSourceGitHubIssues, models.FactoryIntakeSourceJiraIssues:
 		maps.Copy(fields, map[string]string{"labels": "Labels", "label_filter_mode": "LabelFilterMode", "assignment": "Assignment", "new_issues": "NewIssues", "reopened_issues": "ReopenedIssues"})
@@ -87,8 +92,8 @@ func factoryConfigurationIntakeFields(source string) map[string]string {
 	return fields
 }
 
-func parseFactoryConfigurationIntakeSettings(source string, section map[string]any) (intakeSettings, error) {
-	defaults := intakeSettingsOrDefault(source, intakeSettings{})
+func parseFactoryConfigurationIntakeSettings(source string, section map[string]any) (factoryConfigurationIntakeSettings, error) {
+	defaults := factoryConfigurationIntakeSettings{intakeSettings: intakeSettingsOrDefault(source, intakeSettings{})}
 	settings := defaults
 	if err := decodeFactoryConfigurationSettings("intake", section, factoryConfigurationIntakeFields(source), defaults, &settings); err != nil {
 		return settings, err
@@ -130,15 +135,16 @@ func parseFactoryConfigurationIntakeSettings(source string, section map[string]a
 		_, newIssues := section["new_issues"]
 		_, labeled := section["superplane_label_added"]
 		if !newIssues && !labeled {
-			settings = deriveGitHubIssueListening(settings)
+			settings.intakeSettings = deriveGitHubIssueListening(settings.intakeSettings)
 		}
 		settings.listeningConfigured = true
 	}
-	return settings.normalized(), nil
+	settings.intakeSettings = settings.intakeSettings.normalized()
+	return settings, nil
 }
 
-func exportFactoryConfigurationIntakeSettings(source string, settings intakeSettings) map[string]any {
-	encoded, _ := json.Marshal(settings)
+func exportFactoryConfigurationIntakeSettings(source string, settings intakeSettings, ownerEmail string) map[string]any {
+	encoded, _ := json.Marshal(factoryConfigurationIntakeSettings{intakeSettings: settings, DefaultOwnerEmail: ownerEmail})
 	var values map[string]any
 	_ = json.Unmarshal(encoded, &values)
 	result := map[string]any{}
@@ -198,7 +204,7 @@ func exportFactoryConfigurationPRFeedbackSettings(source string, settings prFeed
 func factoryConfigurationTemplateFields(templateID string) map[string]string {
 	switch templateID {
 	case scheduledIntakeTemplateID:
-		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt", "default_owner_id": "defaultOwnerId"}
+		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt", "default_owner_email": "defaultOwnerEmail"}
 	case lineImplementationTemplateID:
 		return map[string]string{"draft_pull_requests": "draftPullRequests"}
 	case "risk-score":
@@ -317,12 +323,17 @@ func configurationStringList(value any) ([]string, error) {
 	return result, nil
 }
 
-func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, templateID string, settings map[string]any) error {
+func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, templateID string, settings map[string]any, ownerEmail func(owner, field string) (string, error)) error {
 	if strings.HasPrefix(templateID, "intake:") {
 		source := strings.TrimPrefix(templateID, "intake:")
 		spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 		graph := resolveIntakeGraph(source, spec)
-		settings["intake"] = exportFactoryConfigurationIntakeSettings(source, intakeSettingsFromGraph(source, graph, spec))
+		intake := intakeSettingsFromGraph(source, graph, spec)
+		email, err := ownerEmail(intake.DefaultOwnerID, "intake.default_owner_email")
+		if err != nil {
+			return err
+		}
+		settings["intake"] = exportFactoryConfigurationIntakeSettings(source, intake, email)
 		return nil
 	}
 	if templateID == prFeedbackDiscussionTemplateID || templateID == prFeedbackChecksTemplateID {
@@ -350,7 +361,11 @@ func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, tem
 				section["prompt"] = scheduledIntakePromptFromSteps(node.Configuration["steps"])
 			}
 			if node.ID == "create-task" {
-				section["default_owner_id"] = configString(node.Configuration, "defaultOwnerId")
+				email, err := ownerEmail(configString(node.Configuration, "defaultOwnerId"), "template.default_owner_email")
+				if err != nil {
+					return err
+				}
+				section["default_owner_email"] = email
 			}
 		}
 	case lineImplementationTemplateID:

@@ -1321,3 +1321,31 @@ func TestResetMergeConfidencePreservesPublicationDestinations(t *testing.T) {
 		})
 	}
 }
+
+func TestResetPreservesOwnersSelectedThroughYAML(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	db := database.DB(t.Context())
+	owner := support.CreateUser(t, f.r, f.r.Organization.ID)
+	bundle := f.export(t)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "issues", Name: "issues", Uses: "@superplane/intake/github-issues", With: map[string]any{"intake": map[string]any{"default_owner_email": owner.GetEmail()}}},
+			{ID: "scheduled", Name: "scheduled", Uses: "@superplane/scheduled-intake", With: map[string]any{"template": map[string]any{"default_owner_email": owner.GetEmail()}}},
+		}
+	})
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	// Admin reset must preserve owners selected through YAML.
+	require.NoError(t, resetTestOrganization(t, f.r))
+	for _, name := range []string{"issues", "scheduled"} {
+		canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, name)
+		require.NoError(t, err)
+		createNode := intakeCreateNodeID
+		if name == "scheduled" {
+			createNode = "create-task"
+		}
+		require.Equal(t, owner.ID.String(), findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, createNode).Configuration["defaultOwnerId"])
+	}
+}
