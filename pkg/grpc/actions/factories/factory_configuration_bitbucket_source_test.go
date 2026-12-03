@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
@@ -17,9 +18,10 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
-func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.FactoryConfigurationSource, *atomic.Bool) {
+func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.FactoryConfigurationSource, *atomic.Bool, *atomic.Bool) {
 	t.Helper()
 	t.Setenv(config.EnvBitbucketForgeAppID, "ari:cloud:ecosystem::app/source-test")
 	t.Setenv(config.EnvBitbucketForgeInstallURL, "https://bitbucket.example/install")
@@ -36,7 +38,18 @@ func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.Fac
 	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
 	granted := &atomic.Bool{}
 	granted.Store(true)
+	unavailable := &atomic.Bool{}
+	checkLocks := &atomic.Bool{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if checkLocks.Load() && !unavailable.Load() && r.URL.Path == "/repositories/config" {
+			err := db.Transaction(func(tx *gorm.DB) error {
+				return tx.Exec("SELECT id FROM factories WHERE id = ? FOR UPDATE NOWAIT", f.factory.ID).Error
+			})
+			if !assert.NoError(t, err, "provider calls must not hold the factory lock") {
+				http.Error(w, "factory locked", http.StatusInternalServerError)
+				return
+			}
+		}
 		switch r.URL.Path {
 		case "/workspaces/config/permissions/repositories", "/workspaces/{" + workspaceID + "}/permissions/repositories":
 			if granted.Load() {
@@ -47,6 +60,10 @@ func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.Fac
 		case "/workspaces/config/permissions", "/workspaces/{" + workspaceID + "}/permissions":
 			_, _ = w.Write([]byte(`{"values":[]}`))
 		case "/repositories/config":
+			if unavailable.Load() {
+				http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = w.Write([]byte(`{"values":[{"uuid":"{` + repository + `}","full_name":"config/manifests"}]}`))
 		default:
 			http.NotFound(w, r)
@@ -64,14 +81,15 @@ func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.Fac
 	source, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, f.factory.OnboardingConfigValue().VCSIntegrationID, source.IntegrationID.String(), "the source uses its own connection")
-	return source, granted
+	checkLocks.Store(true)
+	return source, granted, unavailable
 }
 
 func TestBitbucketConfigurationSourceRechecksAuthorityAndFencesOldClaims(t *testing.T) {
-	for _, change := range []string{"none", "workspace known only by UUID", "revoke write access", "unlink account", "other organization", "uninstall", "replace connection", "disable", "replace source"} {
+	for _, change := range []string{"none", "workspace known only by UUID", "revoke write access", "repository listing failure", "unlink account", "other organization", "uninstall", "replace connection", "disable", "replace source"} {
 		t.Run(change, func(t *testing.T) {
 			f := newConfigurationFixture(t)
-			source, granted := configureBitbucketSource(t, f)
+			source, granted, unavailable := configureBitbucketSource(t, f)
 			db := database.DB(t.Context())
 			deps := testIntakeDependencies(f.r)
 			bundle := f.export(t)
@@ -84,6 +102,8 @@ func TestBitbucketConfigurationSourceRechecksAuthorityAndFencesOldClaims(t *test
 				require.NoError(t, db.Model(&models.BitbucketForgeInstallation{}).Where("installation_id = ?", source.InstallationExternalID).Update("workspace_slug", "").Error)
 			case "revoke write access":
 				granted.Store(false)
+			case "repository listing failure":
+				unavailable.Store(true)
 			case "unlink account":
 				require.NoError(t, db.Where("account_id = ? AND provider = ?", f.r.Account.ID, models.ProviderBitbucket).Delete(&models.AccountLinkedAccount{}).Error)
 			case "other organization":
@@ -113,7 +133,12 @@ func TestBitbucketConfigurationSourceRechecksAuthorityAndFencesOldClaims(t *test
 				return
 			}
 			require.Error(t, err)
-			if change == "disable" || change == "replace source" {
+			if change == "repository listing failure" {
+				require.NotErrorIs(t, err, models.ErrFactoryConfigurationSourceUnavailable)
+				var api *bitbucket.APIError
+				require.ErrorAs(t, err, &api)
+				require.Equal(t, http.StatusServiceUnavailable, api.StatusCode)
+			} else if change == "disable" || change == "replace source" {
 				require.ErrorIs(t, err, models.ErrFactoryConfigurationClaimExpired)
 			} else {
 				require.ErrorIs(t, err, models.ErrFactoryConfigurationSourceUnavailable)
@@ -127,7 +152,7 @@ func TestBitbucketConfigurationSourceRechecksAuthorityAndFencesOldClaims(t *test
 
 func TestBitbucketConfigurationSourceRejectsAnUnauthorizedRepository(t *testing.T) {
 	f := newConfigurationFixture(t)
-	source, _ := configureBitbucketSource(t, f)
+	source, _, _ := configureBitbucketSource(t, f)
 	_, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{FactoryId: f.factory.ID.String(), Provider: models.ProviderBitbucket, Repository: "other/private", Branch: "main"})
 	require.Error(t, err)
 	current, err := models.FindFactoryConfigurationSource(database.DB(t.Context()), f.r.Organization.ID, f.factory.ID)

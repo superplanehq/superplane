@@ -16,6 +16,18 @@ import (
 // ApplyFactoryConfigurationSync is an internal worker entry point. Its authority
 // comes from a current database claim, never from the request's user or fields.
 func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies, claim *models.FactoryConfigurationSyncClaim, bundle *pb.FactoryConfigurationBundle, baseStateToken, commit string) (*pb.ApplyFactoryConfigurationResponse, error) {
+	if claim.Source.ProviderName() == models.ProviderBitbucket {
+		// Fence stale claims before the remote check, then fence again before apply.
+		if err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			_, err := claim.LockCurrent(tx, time.Now())
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if err := ValidateConfigurationSourceAccess(ctx, database.DB(ctx), &claim.Source); err != nil {
+			return nil, err
+		}
+	}
 	var response *pb.ApplyFactoryConfigurationResponse
 	var notifications []func()
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -26,7 +38,7 @@ func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies,
 		if err := requireFactoryConfigurationAccess(tx, source.OrganizationID); err != nil {
 			return err
 		}
-		if err := ValidateConfigurationSourceAccess(ctx, tx, source); err != nil {
+		if err := source.ValidateAccess(tx); err != nil {
 			return err
 		}
 		target, err := lockFactoryConfigurationTarget(tx, source.OrganizationID, source.FactoryID.String(), source.LineID.String())

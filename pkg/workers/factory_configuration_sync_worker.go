@@ -143,13 +143,16 @@ func (w *FactoryConfigurationSyncWorker) load(ctx context.Context, claim *models
 	if claim.Source.ProviderName() != models.ProviderBitbucket {
 		return "", nil, models.ErrFactoryConfigurationSourceUnavailable
 	}
+	if err := factories.ValidateConfigurationSourceAccess(ctx, database.DB(ctx), &claim.Source); err != nil {
+		return "", nil, err
+	}
 	var repository string
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		source, err := claim.LockCurrent(tx, time.Now())
 		if err != nil {
 			return err
 		}
-		if err := factories.ValidateConfigurationSourceAccess(ctx, tx, source); err != nil {
+		if err := source.ValidateAccess(tx); err != nil {
 			return err
 		}
 		installation, err := models.FindBitbucketForgeInstallation(tx, source.InstallationExternalID)

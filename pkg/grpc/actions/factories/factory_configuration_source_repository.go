@@ -8,9 +8,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -18,8 +20,10 @@ import (
 )
 
 type configurationSourceRepositorySelection struct {
-	source models.FactoryConfigurationSource
-	appID  int64
+	source              models.FactoryConfigurationSource
+	appID               int64
+	bitbucketRepository *bitbucket.VisibleRepository
+	bitbucketAccount    string
 }
 
 func selectConfigurationSourceRepository(ctx context.Context, db *gorm.DB, deps IntakeDependencies, organizationID string, req *pb.ConfigureFactoryConfigurationSourceRequest) (*configurationSourceRepositorySelection, error) {
@@ -42,7 +46,14 @@ func selectConfigurationSourceRepository(ctx context.Context, db *gorm.DB, deps 
 		if repository == nil {
 			return nil, grpcerrors.PermissionDenied(nil, "Repository is not accessible.")
 		}
-		return &configurationSourceRepositorySelection{source: models.FactoryConfigurationSource{Provider: provider, Repository: repository.FullName, RepositoryExternalID: repository.UUID, InstallationExternalID: repository.InstallationID}}, nil
+		return &configurationSourceRepositorySelection{
+			source: models.FactoryConfigurationSource{
+				Provider: provider, Repository: repository.FullName,
+				RepositoryExternalID: repository.UUID, InstallationExternalID: repository.InstallationID,
+			},
+			bitbucketRepository: repository,
+			bitbucketAccount:    account,
+		}, nil
 	}
 	if provider != models.ProviderGitHub {
 		return nil, grpcerrors.InvalidArgument(nil, "Select GitHub or Bitbucket as the source provider.")
@@ -72,11 +83,8 @@ func bindConfigurationSourceRepository(ctx context.Context, tx *gorm.DB, deps In
 		if err != nil {
 			return nil, nil, err
 		}
-		repository, err := findVisibleBitbucketRepository(ctx, tx, account, source.Repository)
-		if err != nil {
-			return nil, nil, err
-		}
-		if repository == nil || repository.UUID != source.RepositoryExternalID || repository.InstallationID != source.InstallationExternalID {
+		repository := selection.bitbucketRepository
+		if account != selection.bitbucketAccount || repository == nil || repository.UUID != source.RepositoryExternalID || repository.InstallationID != source.InstallationExternalID {
 			return nil, nil, grpcerrors.PermissionDenied(nil, "Repository is not accessible.")
 		}
 		installation, err := models.FindBitbucketForgeInstallation(locked, source.InstallationExternalID)
@@ -122,20 +130,31 @@ func bindConfigurationSourceRepository(ctx context.Context, tx *gorm.DB, deps In
 }
 
 // ValidateConfigurationSourceAccess rechecks the configuring account's live
-// Bitbucket grant. The worker service actor cannot supply repository authority.
-func ValidateConfigurationSourceAccess(ctx context.Context, tx *gorm.DB, source *models.FactoryConfigurationSource) error {
-	if err := source.ValidateAccess(tx); err != nil {
+// Bitbucket grant outside a transaction. Callers must recheck the current claim
+// and local source access inside the write transaction.
+func ValidateConfigurationSourceAccess(ctx context.Context, db *gorm.DB, source *models.FactoryConfigurationSource) error {
+	if err := source.ValidateAccess(db); err != nil {
 		return err
 	}
 	if source.ProviderName() != models.ProviderBitbucket {
 		return nil
 	}
 	editorContext := authentication.SetUserIdInMetadata(ctx, source.ConfiguredByUserID.String())
-	account, err := linkedBitbucketAccountID(editorContext, tx, source.OrganizationID.String())
+	account, err := linkedBitbucketAccountID(editorContext, db, source.OrganizationID.String())
 	if err != nil {
 		return fmt.Errorf("%w: Bitbucket account access was removed", models.ErrFactoryConfigurationSourceUnavailable)
 	}
-	repositories, err := visibleBitbucketRepositories(ctx, tx, account)
+	installation, err := models.FindBitbucketForgeInstallation(db, source.InstallationExternalID)
+	if err != nil {
+		return err
+	}
+	installations := []bitbucket.InstallationRef{{
+		ID: installation.InstallationID, WorkspaceUUID: installation.WorkspaceUUID, WorkspaceSlug: installation.WorkspaceSlug,
+	}}
+	repositories, err := bitbucket.CurrentDirectory().RepositoriesVisibleTo(ctx, account, installations, func(id string) (string, error) {
+		token, _, err := bitbucketapp.CurrentSystemToken(id)
+		return token, err
+	})
 	if err != nil {
 		return err
 	}
