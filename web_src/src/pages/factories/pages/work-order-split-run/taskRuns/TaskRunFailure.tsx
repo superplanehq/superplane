@@ -68,15 +68,15 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
       id={id}
       role="region"
       aria-label={`${run.automationName} failed step`}
-      className="rounded-md border border-red-500/25 bg-red-500/[0.07] px-3 py-2.5 dark:border-red-400/25 dark:bg-red-400/10"
+      className="rounded-lg border border-red-500/30 bg-red-500/[0.06] px-3 py-2.5 dark:border-red-400/30 dark:bg-red-500/[0.08]"
       data-testid="task-run-failure"
     >
       <p className="truncate text-[13px] font-medium text-foreground">
         {step.name}
-        {step.componentLabel ? <span className="text-muted-foreground"> · {step.componentLabel}</span> : null}
+        {step.componentLabel ? ` · ${step.componentLabel}` : null}
       </p>
-      <p className="mt-1 text-[12px] leading-5 break-words whitespace-pre-wrap text-red-800 dark:text-red-200">
-        <span className="mr-2 tabular-nums text-muted-foreground">{step.time}</span>
+      <p className="mt-1 text-[12px] leading-5 break-words whitespace-pre-wrap text-foreground/80">
+        <span className="mr-1.5 tabular-nums">{step.time}</span>
         {step.message}
       </p>
       <div className="mt-2 flex items-center justify-between gap-3">
@@ -85,7 +85,7 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
             href={detailsHref}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[12px] font-medium text-foreground underline-offset-2 hover:underline"
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
           >
             Full run details
             <ArrowUpRight className="size-3" aria-hidden />
@@ -95,7 +95,7 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
           <span />
         )}
         {canRetryRun(run, taskRuns?.canRetry) ? (
-          <Button size="xs" variant="outline" disabled={restart.isPending} onClick={restart.restart}>
+          <Button size="xs" variant="secondary" disabled={restart.isPending} onClick={restart.restart}>
             {restart.isPending ? "Retrying…" : "Retry run"}
           </Button>
         ) : null}

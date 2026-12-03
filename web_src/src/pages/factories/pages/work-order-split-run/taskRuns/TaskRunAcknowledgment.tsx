@@ -8,17 +8,17 @@ export function TaskRunAcknowledgment() {
   if (!run?.githubCommentUrl) return null;
   return (
     <div
-      className="mb-2 flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground"
+      className="mb-3 flex min-w-0 items-center gap-1.5 px-1 text-[12px] text-muted-foreground"
       data-testid="task-run-acknowledgment"
     >
-      <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-300" aria-hidden />
+      <Check className="size-3.5 shrink-0 stroke-[2.5] text-emerald-600 dark:text-emerald-400" aria-hidden />
       <span className="truncate font-medium text-foreground">Posted comment on GitHub</span>
       <span className="shrink-0 tabular-nums">{stageRunTime(run.githubCommentAt)}</span>
       <a
         href={run.githubCommentUrl}
         target="_blank"
         rel="noreferrer"
-        className="ml-auto inline-flex shrink-0 items-center gap-0.5 font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
+        className="ml-auto inline-flex shrink-0 items-center gap-0.5 font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
       >
         View comment
         <ArrowUpRight className="size-3" aria-hidden />

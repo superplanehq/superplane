@@ -38,7 +38,7 @@ import {
   type ConsoleAutomation,
   type ConsoleColumnId,
 } from "./automationsViewModel";
-import { META_TEXT_CLASSNAME } from "./redesignFormat";
+import { META_TEXT_CLASSNAME, RAIL_LINE_CLASSNAME } from "./redesignFormat";
 import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
 import { backlogCollapsed, taskRunsForColumn } from "../taskRuns/taskRuns";
 import { ColumnRunList, IdleManualAutomation } from "./consoleColumnRuns";
@@ -376,8 +376,8 @@ function ColumnTimelineItem({
   return (
     <TimelineItem step={step} className="group/column" data-testid={`redesign-console-column-${column.id}`}>
       <TimelineHeader className="flex w-full items-center gap-2">
-        <TimelineSeparator />
-        <ColumnStatusIndicator marker={marker} columnId={column.id} />
+        <TimelineSeparator className={cn(inlineRuns && RAIL_LINE_CLASSNAME)} />
+        <ColumnStatusIndicator marker={marker} columnId={column.id} tinted={inlineRuns} />
         <TimelineTitle className="font-semibold">{column.title}</TimelineTitle>
         {automationCount > 0 ? (
           <Badge variant="secondary" className="h-5 min-w-5 px-1.5">
@@ -508,16 +508,34 @@ const COLUMN_MARKER_LABEL: Record<ColumnMarker, string> = {
   pending: "Not started",
 };
 
-function ColumnStatusIndicator({ marker, columnId }: { marker: ColumnMarker; columnId: string }) {
+const TINTED_MARKER_CLASSNAME: Record<ColumnMarker, string> = {
+  completed: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300",
+  running: "bg-sky-500/15 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300",
+  waiting: "bg-amber-500/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
+  failed: "bg-red-500/15 text-red-700 dark:bg-red-400/15 dark:text-red-300",
+  cancelled: "bg-muted text-muted-foreground",
+  pending: "bg-muted text-muted-foreground/60 ring-1 ring-inset ring-border",
+};
+
+function markerClassName(marker: ColumnMarker, tinted: boolean) {
+  if (tinted) return TINTED_MARKER_CLASSNAME[marker];
+  if (marker === "pending") return "bg-muted text-muted-foreground";
+  return "bg-foreground text-background group-data-completed/timeline-item:bg-foreground group-data-completed/timeline-item:text-background";
+}
+
+function ColumnStatusIndicator({
+  marker,
+  columnId,
+  tinted,
+}: {
+  marker: ColumnMarker;
+  columnId: string;
+  tinted: boolean;
+}) {
   return (
     <TimelineIndicator
       aria-hidden={false}
-      className={cn(
-        "flex size-5 items-center justify-center border-none",
-        marker === "pending"
-          ? "bg-muted text-muted-foreground"
-          : "bg-foreground text-background group-data-completed/timeline-item:bg-foreground group-data-completed/timeline-item:text-background",
-      )}
+      className={cn("flex size-5 items-center justify-center border-none", markerClassName(marker, tinted))}
       data-testid={`redesign-console-column-marker-${columnId}`}
       data-status={marker}
     >

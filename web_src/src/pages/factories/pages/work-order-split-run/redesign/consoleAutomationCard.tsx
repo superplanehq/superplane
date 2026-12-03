@@ -20,7 +20,8 @@ import {
 import { StepOutputCounts } from "./consoleOutputChips";
 import type { ConsoleAutomation } from "./automationsViewModel";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
-import { StageStatusGlyph } from "./redesignShared";
+import { PlainStatusGlyph, StageStatusGlyph } from "./redesignShared";
+import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 
 function isLiveAutomationStatus(status: ConsoleDisplayStatus): boolean {
   return status === "running" || status === "waiting" || status === "queued";
@@ -210,6 +211,11 @@ function cardStopRun({
   };
 }
 
+function CardStatusGlyph({ status }: { status: ConsoleDisplayStatus }) {
+  if (useTaskRunsContext()) return <PlainStatusGlyph status={status} />;
+  return <StageStatusGlyph status={status} />;
+}
+
 function ConsoleCardHeader({
   automation,
   shownStatus,
@@ -234,7 +240,7 @@ function ConsoleCardHeader({
         className="absolute inset-0 z-10 cursor-pointer rounded-[inherit]"
         aria-label={`Toggle ${automation.name} details`}
       />
-      <StageStatusGlyph status={shownStatus} />
+      <CardStatusGlyph status={shownStatus} />
       {shownStatus === "cancelled" ? (
         <span className="shrink-0 text-[13px] font-medium text-muted-foreground">Stopped</span>
       ) : null}

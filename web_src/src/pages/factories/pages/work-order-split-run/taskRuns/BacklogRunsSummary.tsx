@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { stageRunTime } from "../../../lib/stageRunPresentation";
 import type { SplitRunPhaseStatus } from "../splitRunMocks";
 import { META_TEXT_CLASSNAME } from "../redesign/redesignFormat";
-import { StageStatusGlyph } from "../redesign/redesignShared";
+import { PlainStatusGlyph } from "../redesign/redesignShared";
 import { otherRunsLabel } from "./taskRuns";
 
 export type BacklogRunsLead = { name: string; startedAt?: string; status: SplitRunPhaseStatus | "queued" };
@@ -35,12 +35,10 @@ export function BacklogRunsSummary({
             onClick={() => setOpen((current) => !current)}
             data-testid="backlog-runs-summary"
           >
-            <StageStatusGlyph status={lead.status} />
+            <PlainStatusGlyph status={lead.status} />
             <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
               {lead.name}
-              {others > 0 ? (
-                <span className="font-normal text-muted-foreground"> · {otherRunsLabel(others)}</span>
-              ) : null}
+              {others > 0 ? ` · ${otherRunsLabel(others)}` : null}
             </span>
             <span className={cn(META_TEXT_CLASSNAME, "ml-auto shrink-0")}>{stageRunTime(lead.startedAt)}</span>
             <ChevronRight
