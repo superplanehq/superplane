@@ -94,7 +94,7 @@ func RunUsesSupersededVersion(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 func (f *Factory) CreateIntakeWorkOrder(tx *gorm.DB, title, description string, sourceRunID uuid.UUID, origin *WorkOrderOrigin) (*FactoryWorkOrder, error) {
 	var order *FactoryWorkOrder
 	err := tx.Transaction(func(tx *gorm.DB) error {
-		ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, sourceRunID)
+		ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, sourceRunID, true)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
 		}

@@ -167,7 +167,7 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		var assignees []uuid.UUID
 		config := factoryModel.OnboardingConfigValue()
 		if config.CodexSubscription {
-			ownerID, err := factoryModel.SubscriptionAssigneeForCreatedTask(tx, sourceRunID)
+			ownerID, err := factoryModel.SubscriptionAssigneeForCreatedTask(tx, sourceRunID, false)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				owner := strings.TrimSpace(config.CodexDefaultOwnerID)
 				if owner == "" {

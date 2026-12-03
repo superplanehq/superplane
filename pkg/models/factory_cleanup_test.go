@@ -145,6 +145,13 @@ func Test__FactoryResourceCleaner__HardDeletesFactoryDomain(t *testing.T) {
 	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	run := createRunForRootEvent(t, rootEvent)
 
+	const purpose = "review_assignment"
+	require.NoError(t, models.SaveFactoryAssignmentRotation(db, factory.ID, purpose, []uuid.UUID{r.User}))
+	pinnedRun, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "trigger", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	assignment := models.FactoryRunAssignment{RunID: pinnedRun.ID, Purpose: purpose, FactoryID: factory.ID, OwnerUserID: r.User}
+	require.NoError(t, assignment.Create(db))
+
 	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, factory.ID, order.ID, line.ID, line.Name, nil)
 
 	now := time.Now()
@@ -197,6 +204,11 @@ func Test__FactoryResourceCleaner__HardDeletesFactoryDomain(t *testing.T) {
 	var factoryCount int64
 	require.NoError(t, db.Unscoped().Model(&models.Factory{}).Where("id = ?", factory.ID).Count(&factoryCount).Error)
 	assert.Equal(t, int64(0), factoryCount)
+
+	_, err = models.FindFactoryAssignmentRotation(db, factory.ID, purpose)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = models.FindFactoryRunAssignment(db, pinnedRun.ID, purpose)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 	var orderCount int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrder{}).Where("factory_id = ?", factory.ID).Count(&orderCount).Error)

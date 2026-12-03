@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // This exercises reservation and continuation after task creation: creator links
@@ -74,9 +76,32 @@ func TestRoundRobinScheduledRunWithoutTasksKeepsTurnAfterModelFailure(t *testing
 	child, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "schedule", models.CanvasRunStateStarted, "")
 	require.NoError(t, err)
 	require.NoError(t, db.Model(child).Update("parent_run_id", run.ID).Error)
-	owner, err = models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, child.ID)
+	lookupQueries := func(runID uuid.UUID) int {
+		queries := &subscriptionQueryCount{Interface: db.Logger}
+		owner, err := models.RequireSubscriptionRunOwner(db.Session(&gorm.Session{Logger: queries}), factory.OrganizationID, factory.ID, runID)
+		require.NoError(t, err)
+		assert.Equal(t, connections[0].OwnerUserID, owner)
+		return queries.count
+	}
+	assert.Equal(t, lookupQueries(run.ID), lookupQueries(child.ID), "nested runs must not issue more database queries")
+
+	otherFactory, err := models.CreateFactory(db, factory.OrganizationID, support.RandomName("other"), "", "")
 	require.NoError(t, err)
-	assert.Equal(t, connections[0].OwnerUserID, owner)
+	foreignParent := createRoundRobinAutomationRun(t, db, otherFactory, connections[0].OwnerUserID, uuid.New())
+	require.NoError(t, db.Model(foreignParent).Update("parent_run_id", run.ID).Error)
+	require.NoError(t, db.Model(child).Update("parent_run_id", foreignParent.ID).Error)
+	_, err = models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, child.ID)
+	require.ErrorIs(t, err, models.ErrSubscriptionTaskAssociation)
+}
+
+type subscriptionQueryCount struct {
+	logger.Interface
+	count int
+}
+
+func (q *subscriptionQueryCount) Trace(ctx context.Context, begin time.Time, query func() (string, int64), err error) {
+	q.count++
+	q.Interface.Trace(ctx, begin, query, err)
 }
 
 func TestRoundRobinExecutionUsesSavedTaskOwnerAndRejectsAmbiguousLinks(t *testing.T) {

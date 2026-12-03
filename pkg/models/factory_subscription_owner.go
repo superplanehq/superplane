@@ -183,14 +183,14 @@ func (f *Factory) DefaultSubscriptionAssignees(tx *gorm.DB, userID *uuid.UUID) (
 // FindSubscriptionWorkOrderForRun uses persisted associations and ancestors.
 // Event payloads and agent-supplied task IDs are never authority for routing.
 func FindSubscriptionWorkOrderForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (*FactoryWorkOrder, error) {
-	orders, err := subscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return nil, err
 	}
-	if len(orders) != 1 {
+	if len(run.workOrders) != 1 {
 		return nil, ErrSubscriptionTaskAssociation
 	}
-	return &orders[0], nil
+	return &run.workOrders[0], nil
 }
 
 // RequireSubscriptionRunOwner prefers execution-task owners. Taskless runs in
@@ -311,34 +311,22 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 }
 
 func requireSubscriptionRunOwner(tx *gorm.DB, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
-	run, err := subscriptionRootRun(tx, orgID, factoryID, runID)
+	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	orders, err := subscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if len(orders) > 1 {
+	if len(run.workOrders) > 1 {
 		return uuid.Nil, ErrSubscriptionTaskAssociation
 	}
-	if len(orders) == 1 {
-		return orders[0].RequireSubscriptionOwner(tx, true)
-	}
-	factory, err := FindFactory(tx, orgID, factoryID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return uuid.Nil, err
+	if len(run.workOrders) == 1 {
+		return run.workOrders[0].RequireSubscriptionOwner(tx, true)
 	}
 	var ownerID uuid.UUID
 	switch {
-	case assignment != nil:
-		ownerID = assignment.OwnerUserID
-	case factory.UsesCodexRoundRobin():
-		ownerID, err = pinSubscriptionRunOwner(tx, factory, run, leaseOwnerID)
+	case run.assignment != nil:
+		ownerID = run.assignment.OwnerUserID
+	case run.factory.UsesCodexRoundRobin():
+		ownerID, err = pinSubscriptionRunOwner(tx, run.factory, run.rootID, leaseOwnerID)
 	default:
 		ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, orgID, factoryID, runID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -391,8 +379,15 @@ func subscriptionAutomationOwnerForRun(tx *gorm.DB, orgID, factoryID, runID, lea
 	return ownerID, nil
 }
 
-func subscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) ([]FactoryWorkOrder, error) {
-	run, err := subscriptionRootRun(tx, orgID, factoryID, runID)
+type subscriptionRun struct {
+	rootID     uuid.UUID
+	factory    *Factory
+	assignment *FactoryRunAssignment
+	workOrders []FactoryWorkOrder
+}
+
+func findSubscriptionRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (*subscriptionRun, error) {
+	rootID, err := subscriptionRootRunID(tx, orgID, factoryID, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -400,17 +395,27 @@ func subscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	assignment, err := FindFactoryRunAssignment(tx, run.ID, AssignmentPurposeCodexSubscription)
+	assignment, err := FindFactoryRunAssignment(tx, rootID, AssignmentPurposeCodexSubscription)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	var orders []FactoryWorkOrder
 	if assignment != nil || factory.UsesCodexRoundRobin() {
-		return subscriptionExecutionWorkOrdersForRun(tx, orgID, factoryID, runID)
+		orders, err = subscriptionExecutionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	} else {
+		orders, err = legacySubscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &subscriptionRun{rootID: rootID, factory: factory, assignment: assignment, workOrders: orders}, nil
+}
+
+func legacySubscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) ([]FactoryWorkOrder, error) {
 	var orders []FactoryWorkOrder
 	// History excludes shared creator runs, but admission must see every
 	// creator link so an ambiguous run cannot fall back to an intake owner.
-	err = tx.Raw(factoryTaskRunAssociationsCTE+`
+	err := tx.Raw(factoryTaskRunAssociationsCTE+`
  , source_ancestors AS (
   SELECT id, parent_run_id FROM scoped_runs WHERE id = ?
   UNION

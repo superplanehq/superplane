@@ -62,12 +62,32 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 	var found runnerCreateTaskView
 	require.NoError(t, json.Unmarshal(duplicateResponse.Body.Bytes(), &found))
 	assert.Equal(t, existing.ID.String(), found.ID)
-	// Finding an existing task must leave the run's first new task turn unused.
-	for i, expected := range memberIDs {
+	// Overlap the requests on the run lock before any can claim its first turn.
+	locker := db.Begin()
+	require.NoError(t, locker.Error)
+	defer locker.Rollback()
+	var lockerPID int
+	require.NoError(t, locker.Raw("SELECT pg_backend_pid() FROM workflow_runs WHERE id = ? FOR NO KEY UPDATE", execution.RunID).Scan(&lockerPID).Error)
+	responses := make(chan *httptest.ResponseRecorder, len(memberIDs))
+	for range memberIDs {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/tasks", strings.NewReader(`{"title":"Created by running automation"}`))
 		request.Header.Set("Authorization", "Bearer "+token)
-		response := httptest.NewRecorder()
-		server.handleRunnerCreateTask(response, request)
+		go func() {
+			response := httptest.NewRecorder()
+			server.handleRunnerCreateTask(response, request)
+			responses <- response
+		}()
+	}
+	require.Eventually(t, func() bool {
+		var waiting bool
+		require.NoError(t, db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", lockerPID).Scan(&waiting).Error)
+		return waiting || len(responses) > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, locker.Commit().Error)
+
+	ownersByNumber := map[int64]string{}
+	for range memberIDs {
+		response := <-responses
 		require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 		var created runnerCreateTaskView
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &created))
@@ -76,13 +96,14 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 		owners, err := order.ListAssignees(db)
 		require.NoError(t, err)
 		require.Len(t, owners, 1)
-		assert.Equal(t, expected, owners[0].UserID.String(), "created task %d", i+1)
-		if i == 0 {
-			owner, err := models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, execution.RunID)
-			require.NoError(t, err)
-			assert.Equal(t, connection.OwnerUserID, owner, "the next Codex step must keep the active subscription")
-		}
+		ownersByNumber[order.Number] = owners[0].UserID.String()
 	}
+	for i, expected := range memberIDs {
+		assert.Equal(t, expected, ownersByNumber[existing.Number+int64(i)+1])
+	}
+	owner, err := models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, execution.RunID)
+	require.NoError(t, err)
+	assert.Equal(t, connection.OwnerUserID, owner, "the next Codex step must keep the active subscription")
 	mode = ""
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode}))
 	nextAccess := codexTestAccessToken(time.Now().Add(time.Hour))

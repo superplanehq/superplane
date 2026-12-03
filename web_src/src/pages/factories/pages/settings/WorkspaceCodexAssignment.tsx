@@ -29,7 +29,7 @@ export function WorkspaceCodexAssignment(props: AssignmentProps) {
   return (
     <FactorySettingsCard
       title="Round robin"
-      description="Selected members take turns for automatic tasks and taskless Codex automations."
+      description="Selected members take turns for automatic tasks and taskless automations."
       action={
         <Switch
           aria-label="Round robin"
@@ -187,9 +187,6 @@ function AssignmentMembers({
       {!hasEligibleSelection ? (
         <p className="text-sm text-muted-foreground">Select at least one connected member.</p>
       ) : null}
-      <p className="text-xs text-muted-foreground">
-        Unavailable members are skipped. Manual tasks keep their selected owner.
-      </p>
     </div>
   );
 }
