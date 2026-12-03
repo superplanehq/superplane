@@ -21,7 +21,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.FactoryConfigurationSource, *atomic.Bool, *atomic.Bool) {
+func configureBitbucketSource(t *testing.T, f configurationFixture, expiredFirst ...bool) (*models.FactoryConfigurationSource, *atomic.Bool, *atomic.Bool) {
 	t.Helper()
 	t.Setenv(config.EnvBitbucketForgeAppID, "ari:cloud:ecosystem::app/source-test")
 	t.Setenv(config.EnvBitbucketForgeInstallURL, "https://bitbucket.example/install")
@@ -30,8 +30,31 @@ func configureBitbucketSource(t *testing.T, f configurationFixture) (*models.Fac
 	workspaceID := uuid.NewString()
 	now := time.Now()
 	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(f.r.Account.ID, models.ProviderBitbucket, uuid.NewString(), "writer", "Writer", "")))
+	expiredInstallation := uuid.NewString()
+	createExpired := func() {
+		require.NoError(t, db.Create(&models.BitbucketForgeInstallation{InstallationID: expiredInstallation, WorkspaceSlug: "unrelated", SystemToken: []byte("expired"), TokenExpiresAt: now.Add(-time.Hour), LastDeliveryAt: now, InstalledAt: now}).Error)
+	}
+	if len(expiredFirst) > 0 && expiredFirst[0] {
+		createExpired()
+	}
 	require.NoError(t, db.Create(&models.BitbucketForgeInstallation{InstallationID: installation, WorkspaceSlug: "config", WorkspaceUUID: workspaceID, SystemToken: []byte("encrypted"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now}).Error)
+	if len(expiredFirst) > 0 && !expiredFirst[0] {
+		createExpired()
+	}
+	if len(expiredFirst) > 0 {
+		installations, err := models.ListActiveBitbucketForgeInstallations(db)
+		require.NoError(t, err)
+		require.Len(t, installations, 2)
+		first := installation
+		if expiredFirst[0] {
+			first = expiredInstallation
+		}
+		require.Equal(t, first, installations[0].InstallationID)
+	}
 	bitbucketapp.SetSystemTokenSource(func(id string) (string, time.Time, error) {
+		if id == expiredInstallation {
+			return "", time.Time{}, bitbucketapp.ErrReconnect
+		}
 		require.Equal(t, installation, id)
 		return "source-token", now.Add(time.Hour), nil
 	})
@@ -158,4 +181,24 @@ func TestBitbucketConfigurationSourceRejectsAnUnauthorizedRepository(t *testing.
 	current, err := models.FindFactoryConfigurationSource(database.DB(t.Context()), f.r.Organization.ID, f.factory.ID)
 	require.NoError(t, err)
 	require.Equal(t, source, current)
+}
+
+func TestBitbucketConfigurationSourceIgnoresUnrelatedExpiredInstallations(t *testing.T) {
+	for _, expiredFirst := range []bool{true, false} {
+		name := "healthy installation first"
+		if expiredFirst {
+			name = "expired installation first"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newConfigurationFixture(t)
+			source, granted, _ := configureBitbucketSource(t, f, expiredFirst)
+			// A missing match in an incomplete listing must remain a provider error.
+			granted.Store(false)
+			_, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{FactoryId: f.factory.ID.String(), Provider: models.ProviderBitbucket, Repository: source.Repository, Branch: "main"})
+			require.ErrorIs(t, err, bitbucketapp.ErrReconnect)
+			current, err := models.FindFactoryConfigurationSource(database.DB(t.Context()), f.r.Organization.ID, f.factory.ID)
+			require.NoError(t, err)
+			require.Equal(t, source, current)
+		})
+	}
 }
