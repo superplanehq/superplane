@@ -336,7 +336,7 @@ function IntakeGeneralTab({
       sourceId={sourceId}
       organizationId={organizationId}
       draft={draft}
-      disabled={savePending}
+      disabled={!canEdit || savePending}
       onDraftChange={onDraftChange}
     />
   );
@@ -357,7 +357,7 @@ function IntakeGeneralTab({
                 : "You do not have permission to change intake settings. Ask an organization admin for access."}
             </p>
           ) : null}
-          <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
+          <div className="flex min-w-0 flex-col gap-6">
             {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
             {isGitHub && automaticIntakeSetting ? (
               <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
@@ -377,7 +377,7 @@ function IntakeGeneralTab({
               onLinearFilterChoicesChange={onLinearFilterChoicesChange}
             />
             {ownerAtBottom && organizationId ? <div className="border-t border-border pt-4">{ownerField}</div> : null}
-          </fieldset>
+          </div>
         </div>
       </div>
       <IntakeSourceSettingsFooter
@@ -433,8 +433,33 @@ function IntakeFilterFields({
   | "linearFilterChoices"
   | "onLinearFilterChoicesChange"
 >) {
+  if (sourceId === "sentry-exceptions") {
+    return (
+      <SentryIntakeFilterFields
+        disabled={!canEdit}
+        sourceId={sourceId}
+        settings={draft}
+        onSettingsChange={onDraftChange}
+        organizationId={organizationId}
+        integrationId={integrationId}
+      />
+    );
+  }
+  if (sourceId === "datadog") {
+    return (
+      <DatadogIntakeFilterFields
+        disabled={!canEdit}
+        sourceId={sourceId}
+        settings={draft}
+        onSettingsChange={onDraftChange}
+        organizationId={organizationId}
+        integrationId={integrationId}
+        resourceId={resourceId}
+      />
+    );
+  }
   return (
-    <>
+    <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
       <GitHubIntakeFilterFields
         sourceId={sourceId}
         settings={draft}
@@ -451,22 +476,9 @@ function IntakeFilterFields({
         integrationId={integrationId}
         projectId={resourceId}
       />
-      <SentryIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-      />
+
       <DependabotIntakeFilterFields sourceId={sourceId} settings={draft} onSettingsChange={onDraftChange} />
-      <DatadogIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-        resourceId={resourceId}
-      />
+
       <LinearIntakeFilterFields
         sourceId={sourceId}
         settings={draft}
@@ -483,6 +495,6 @@ function IntakeFilterFields({
         organizationId={organizationId}
         disabled={!canEdit}
       />
-    </>
+    </fieldset>
   );
 }

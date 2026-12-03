@@ -101,18 +101,20 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
           onRemoveStep={(index) => removeStepAt(steps.indexOf(renderedSteps[index]))}
           onAddStep={addStep}
         />
-        <FactoryConfigurationReadOnlyFields className="min-h-0 flex-1 overflow-y-auto bg-background">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-background">
           {activeStep ? (
-            <StepEditor
-              step={activeStep}
-              position={selectedStep ?? 0}
-              stepCount={steps.length}
-              onChange={updateStep}
-              onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
-              onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
-              organizationId={organizationId}
-              asCode={asCode}
-            />
+            <FactoryConfigurationReadOnlyFields>
+              <StepEditor
+                step={activeStep}
+                position={selectedStep ?? 0}
+                stepCount={steps.length}
+                onChange={updateStep}
+                onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
+                onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
+                organizationId={organizationId}
+                asCode={asCode}
+              />
+            </FactoryConfigurationReadOnlyFields>
           ) : (
             <TriggerEditor
               columnKey={columnKey}
@@ -130,7 +132,7 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
               onDraftChange={onDraftChange}
             />
           )}
-        </FactoryConfigurationReadOnlyFields>
+        </div>
       </div>
       <CustomAutomationSetupFooter
         error={error}

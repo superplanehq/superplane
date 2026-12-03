@@ -2,13 +2,48 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { automationDefinitionYaml } from "../lib/customAutomationDefinition";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
 import { AutomationModalProviders } from "./AutomationModalTestProviders";
-import { hooks, savedAutomation, resetModalHooks } from "./customAutomationModalTestSupport";
+import { hooks, savedAutomation, resetModalHooks, sourceSync } from "./customAutomationModalTestSupport";
+
+vi.mock("@/hooks/useFactoryWebhooks", () => ({
+  useFactoryWebhooks: () => ({ data: [{ id: "hook-1", name: "Deploy hook", url: "https://example.com/hook" }] }),
+}));
 
 describe("GitHub-managed custom automation configuration", () => {
   beforeEach(resetModalHooks);
   afterEach(() => vi.restoreAllMocks());
+
+  it("expands saved schedules and webhooks while keeping their settings disabled", async () => {
+    const saved = {
+      ...sourceSync.updated,
+      yaml: automationDefinitionYaml({
+        ...sourceSync.next,
+        triggers: [...sourceSync.next.triggers, { id: "hook", uses: "webhook", config: { webhook_id: "hook-1" } }],
+      }),
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(saved));
+    render(
+      <MemoryRouter initialEntries={["/org/workspaces/sp?customAutomation=custom-1"]}>
+        <AutomationModalProviders yamlManaged>
+          <CustomAutomationSetupModal automationId="custom-1" columnKey="backlog" yamlEnabled onClose={vi.fn()} />
+        </AutomationModalProviders>
+      </MemoryRouter>,
+    );
+    const user = userEvent.setup();
+    const schedule = await screen.findByRole("button", { name: /^Schedule/ });
+    expect(schedule).toBeEnabled();
+    await user.click(schedule);
+    expect(screen.getByLabelText("Cron expression")).toHaveValue("30 11 * * *");
+    expect(screen.getByLabelText("Cron expression")).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Timezone" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /^Webhook/ }));
+    expect(await screen.findByText("https://example.com/hook")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Webhook" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove Webhook" })).toBeDisabled();
+    expect(hooks.update).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])(
     "keeps the editor available for inspection with YAML editor enabled: %s",
