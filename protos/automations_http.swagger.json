@@ -169,6 +169,7 @@
         "icon": { "type": "string", "default": "sparkles" },
         "timeout": { "type": "string" },
         "fleet": { "type": "string" },
+        "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
         "agent": {
           "type": "object",
           "description": "Choose a model from the configured source. New automations use the workspace source. Existing automations use their current source.",

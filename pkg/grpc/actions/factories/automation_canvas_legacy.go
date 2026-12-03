@@ -102,6 +102,7 @@ func legacyFormPreservesCanvas(tx *gorm.DB, factory *models.Factory, canvas *mod
 	if err != nil || preserveCustomAutomationIdentities(version, expected) != nil {
 		return false
 	}
+	preserveCustomRunnerQueues(version, expected, settings.keepExistingRunLimits)
 	return equalAutomationExecutionGraph(version, expected)
 }
 
@@ -137,7 +138,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
 		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
-		Fleet: settings.GetFleetId(),
+		Fleet: settings.GetFleetId(), MaxSimultaneousRuns: int(settings.GetMaxSimultaneousRuns()),
 	}
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
 	if err != nil {
@@ -213,6 +214,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err := preserveCustomAutomationIdentities(version, expected); err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
+	preserveCustomRunnerQueues(version, expected, definition.MaxSimultaneousRuns == 0)
 	if !equalAutomationExecutionGraph(version, expected) {
 		return "", unrepresentableAutomationCanvas()
 	}
@@ -327,6 +329,10 @@ func generatedTriggerKey(node models.Node) string {
 }
 
 func executionNode(node models.Node) models.Node {
+	// A missing limit and an explicit limit of one produce the same runner queue.
+	if node.Concurrency != nil && node.Concurrency.Key == "" && node.Concurrency.EffectiveMax() == models.DefaultConcurrencyMax {
+		node.Concurrency = nil
+	}
 	node.Position = models.Position{}
 	node.IsCollapsed = false
 	node.ErrorMessage = nil

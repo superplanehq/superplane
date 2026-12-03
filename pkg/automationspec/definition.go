@@ -20,16 +20,17 @@ const (
 )
 
 type Definition struct {
-	APIVersion     string    `yaml:"apiVersion" json:"apiVersion"`
-	Kind           string    `yaml:"kind" json:"kind"`
-	Name           string    `yaml:"name" json:"name"`
-	Icon           string    `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Timeout        string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Fleet          string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	Agent          *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
-	Triggers       []Trigger `yaml:"triggers" json:"triggers"`
-	Steps          []Step    `yaml:"steps" json:"steps"`
-	TimeoutSeconds int       `yaml:"-" json:"-"`
+	APIVersion          string    `yaml:"apiVersion" json:"apiVersion"`
+	Kind                string    `yaml:"kind" json:"kind"`
+	Name                string    `yaml:"name" json:"name"`
+	Icon                string    `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Timeout             string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxSimultaneousRuns int       `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
+	Fleet               string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
+	Agent               *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Triggers            []Trigger `yaml:"triggers" json:"triggers"`
+	Steps               []Step    `yaml:"steps" json:"steps"`
+	TimeoutSeconds      int       `yaml:"-" json:"-"`
 }
 
 type Trigger struct {

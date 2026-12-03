@@ -104,7 +104,13 @@ function MergeConfidenceConfigurationView({
             <FactoryConfigurationReadOnlyTooltip>
               <Button
                 type="button"
-                disabled={saving || settings.checkingPRCheck || draft.durationInvalid || missingDestination}
+                disabled={
+                  configurationReadOnly ||
+                  saving ||
+                  settings.checkingPRCheck ||
+                  draft.durationInvalid ||
+                  missingDestination
+                }
                 onClick={() => void settings.save(onSave, onClose)}
                 data-testid="merge-confidence-settings-save"
               >

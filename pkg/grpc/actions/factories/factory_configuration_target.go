@@ -304,6 +304,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	if err != nil {
 		return nil, err
 	}
+	reads.configurationMetadata = metadata
 	target.reads = reads
 	tx = withFactoryAutomationReadInputs(tx, reads)
 	if err := loadFactoryConfigurationRepositories(tx, target); err != nil {

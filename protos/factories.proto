@@ -1608,6 +1608,7 @@ message FactoryCustomAutomation {
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
     string fleet_id = 11;
+    optional int32 max_simultaneous_runs = 12;
   }
 
   Factory.Automation automation = 1;
