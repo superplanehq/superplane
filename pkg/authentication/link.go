@@ -44,6 +44,10 @@ func (a *Handler) sessionAccountFromCookie(r *http.Request) (*models.Account, er
 		return nil, err
 	}
 
+	if !IsAccountSessionWithinMaxAge(claims) {
+		return nil, errors.New("session exceeded maximum age")
+	}
+
 	accountID, _ := claims["sub"].(string)
 	if accountID == "" {
 		return nil, errors.New("account ID missing from token")
