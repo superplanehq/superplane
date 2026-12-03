@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useByokRunnerModelDefault } from "@/hooks/useByokRunnerModelDefault";
@@ -51,7 +52,7 @@ export function PlanningReviewForm({
   restoreError,
   onRetryRestore,
   restoreRetryDisabled = false,
-  disabled = false,
+  disabled: disabledByParent = false,
   beforeSteps,
 }: {
   draft: PlanningReviewDraft;
@@ -78,6 +79,8 @@ export function PlanningReviewForm({
   disabled?: boolean;
   beforeSteps?: ReactNode;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const disabled = disabledByParent || configurationReadOnly;
   const updateComponent = (id: string, next: PlanningReviewComponent) => {
     onChange({
       ...draft,
@@ -103,13 +106,14 @@ export function PlanningReviewForm({
           modelLabel={modelLabel}
           modelDescription={modelDescription}
           modelOnly={modelOnly}
-          applyModelDefault={applyModelDefault}
+          applyModelDefault={applyModelDefault && !configurationReadOnly}
           onRestoreDefaultPrompt={onRestoreDefaultPrompt}
           restoreDefaultPromptDisabled={restoreDefaultPromptDisabled}
           restoreError={restoreError}
           onRetryRestore={onRetryRestore}
           restoreRetryDisabled={restoreRetryDisabled}
           disabled={disabled}
+          workspaceSettingsDisabled={disabledByParent}
           beforeSteps={beforeSteps}
           onChange={(next) => updateComponent(component.id, next)}
         />
@@ -139,6 +143,7 @@ function AgentPanel({
   onRetryRestore,
   restoreRetryDisabled,
   disabled,
+  workspaceSettingsDisabled,
   beforeSteps,
   onChange,
 }: {
@@ -162,6 +167,7 @@ function AgentPanel({
   onRetryRestore?: () => void;
   restoreRetryDisabled: boolean;
   disabled: boolean;
+  workspaceSettingsDisabled: boolean;
   beforeSteps?: ReactNode;
   onChange: (next: PlanningReviewComponent) => void;
 }) {
@@ -259,7 +265,7 @@ function AgentPanel({
       type="number"
       min={1}
       value={component.concurrency.max}
-      disabled={disabled}
+      disabled={workspaceSettingsDisabled}
       onChange={(event) =>
         onChange({ ...component, concurrency: { ...component.concurrency, max: event.target.value } })
       }
@@ -308,7 +314,7 @@ function AgentPanel({
               value={component.configuration.machineType ?? "e1-large-amd64"}
               onChange={(value) => setConfigurationField("machineType", value)}
               organizationId={organizationId}
-              readOnly={disabled}
+              readOnly={workspaceSettingsDisabled}
               allowExpressions={false}
             />
           </ImplementSettingRow>
