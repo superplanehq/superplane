@@ -57,15 +57,13 @@ func main() {
 	defer stop()
 
 	httpClient := &http.Client{Timeout: config.RequestTimeout()}
-	admin, err := adminclient.New(
-		config.SuperPlaneURL,
-		config.InstallationAdminToken,
-		httpClient,
-	)
+	admin, err := newFleetClient(ctx, config, httpClient)
 	if err != nil {
-		log.Error("create installation admin API client", slog.Any("error", err))
+		log.Error("create fleet API client", slog.Any("error", err))
 		os.Exit(1)
 	}
+	organizationID := admin.OrganizationID()
+	log = log.With(slog.String("fleet_manager_id", config.ResourceOwnerID(organizationID)), slog.String("organization_id", organizationID))
 	if isSyncFleetsCommand(args) {
 		if err := syncConfiguredFleets(ctx, admin, config.Fleets); err != nil {
 			log.Error("sync fleets", slog.Any("error", err))
@@ -73,6 +71,15 @@ func main() {
 		}
 		log.Info("Fleet configuration synchronized", slog.Int("fleet_count", len(config.Fleets)))
 		return
+	}
+	// Verify the whole organization scope before initializing providers.
+	if config.Organization != "" {
+		for _, fleet := range config.Fleets {
+			if _, err := admin.DescribeFleet(ctx, fleet.ID); err != nil {
+				log.Error("verify organization fleet", slog.String("fleet_id", fleet.ID), slog.Any("error", err))
+				os.Exit(1)
+			}
+		}
 	}
 	var releaseArtifactResolver reconcile.ArtifactResolver
 	var awsSDKConfig aws.Config
@@ -136,7 +143,8 @@ func main() {
 			ec2Client = newEC2Client(awsSDKConfig, fleet.AWS.Region)
 		}
 		resourceProvider, artifactResolver, architecture, err := buildProvider(
-			config.ID,
+			config,
+			organizationID,
 			fleet,
 			ec2Client,
 			azureClients[fleet.Azure.SubscriptionID],
@@ -158,7 +166,7 @@ func main() {
 			resourceProvider,
 			reconcile.Config{
 				FleetID:         fleet.ID,
-				FleetManagerID:  config.ID,
+				FleetManagerID:  config.ResourceOwnerID(organizationID),
 				WarmCapacity:    fleet.WarmCapacity,
 				MaxCapacity:     fleet.MaxCapacity,
 				OperatingSystem: "linux",
@@ -188,6 +196,13 @@ func main() {
 	)
 	<-ctx.Done()
 	log.Info("Fleet Manager stopped")
+}
+
+func newFleetClient(ctx context.Context, config *fleetconfig.Config, httpClient *http.Client) (*adminclient.Client, error) {
+	if config.Organization != "" {
+		return adminclient.NewOrganization(ctx, config.SuperPlaneURL, config.InstallationAdminToken, config.Organization, httpClient)
+	}
+	return adminclient.New(config.SuperPlaneURL, config.InstallationAdminToken, httpClient)
 }
 
 func isSyncFleetsCommand(args []string) bool {
@@ -233,7 +248,8 @@ func hasProvider(config *fleetconfig.Config, providerName string) bool {
 }
 
 func buildProvider(
-	fleetManagerID string,
+	manager *fleetconfig.Config,
+	organizationID string,
 	fleet fleetconfig.Fleet,
 	ec2Client *ec2.Client,
 	azureClient azureprovider.ComputeAPI,
@@ -241,6 +257,7 @@ func buildProvider(
 	releaseArtifactResolver reconcile.ArtifactResolver,
 	log *slog.Logger,
 ) (provider.Provider, reconcile.ArtifactResolver, string, error) {
+	fleetManagerID := manager.ResourceOwnerID(organizationID)
 	switch fleet.Provider {
 	case fleetconfig.ProviderAWS:
 		resourceProvider, err := awsprovider.New(ec2Client, awsprovider.Config{
@@ -296,15 +313,16 @@ func buildProvider(
 		return resourceProvider, releaseArtifactResolver, fleet.GCP.Architecture, err
 	case fleetconfig.ProviderDocker:
 		resourceProvider, err := dockerprovider.New(dockerprovider.Config{
-			FleetManagerID: fleetManagerID,
-			Image:          fleet.Docker.Image,
-			RunnerAPIURL:   fleet.Docker.RunnerAPIURL,
-			Network:        fleet.Docker.Network,
-			Volumes:        fleet.Docker.Volumes,
-			ExtraHosts:     fleet.Docker.ExtraHosts,
-			Init:           fleet.Docker.Init,
-			User:           fleet.Docker.User,
-			Entrypoint:     fleet.Docker.Entrypoint,
+			SkipLegacyDiscovery: organizationID != "",
+			FleetManagerID:      fleetManagerID,
+			Image:               fleet.Docker.Image,
+			RunnerAPIURL:        fleet.Docker.RunnerAPIURL,
+			Network:             fleet.Docker.Network,
+			Volumes:             fleet.Docker.Volumes,
+			ExtraHosts:          fleet.Docker.ExtraHosts,
+			Init:                fleet.Docker.Init,
+			User:                fleet.Docker.User,
+			Entrypoint:          fleet.Docker.Entrypoint,
 		}, log)
 		return resourceProvider, emptyArtifactResolver{},
 			fleet.Docker.Architecture, err
