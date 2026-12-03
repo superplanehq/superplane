@@ -40,9 +40,6 @@ stages:
       - id: dependabot-alerts
         name: Dependabot alerts
         uses: '@superplane/intake/dependabot-alerts'
-        with:
-          intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
       - id: e2e-pruner
         name: E2E Pruner
         uses: automations/e2e-pruner.yaml
@@ -54,7 +51,6 @@ stages:
         uses: '@superplane/intake/github-issues'
         with:
           intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
             labels:
               - superplane
             superplane_label_added: true
@@ -63,9 +59,6 @@ stages:
         uses: '@superplane/intake/sentry-exceptions'
         binding:
           resource_id: production
-        with:
-          intake:
-            default_owner_id: b69e6f19-7830-4000-ae4e-1206572032c2
   - id: implement
     name: Implement
     run: implement
