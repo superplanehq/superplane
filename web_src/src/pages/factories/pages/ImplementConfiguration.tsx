@@ -1,4 +1,6 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { ColumnAutomationFooterAction } from "./columnAutomationFooterSlot";
 import { Switch } from "@/components/ui/switch";
@@ -149,6 +151,7 @@ function ImplementConfigurationView({
   onDurationStateChange: (state: { minutes: string; invalid: boolean }) => void;
   onSave: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <ImplementDurationDraftProvider
       minutes={durationMinutes}
@@ -161,7 +164,11 @@ function ImplementConfigurationView({
           inert={saving || undefined}
           className="min-h-0 flex-1 overflow-y-auto"
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+          <FactoryConfigurationReadOnlyNotice />
+          <fieldset
+            disabled={configurationReadOnly}
+            className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
+          >
             <AgentRunnerSettings
               key={agent.id}
               node={agent}
@@ -188,12 +195,12 @@ function ImplementConfigurationView({
               description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
               placeholder="For example: Avoid new production dependencies unless the task requires them."
             />
-          </div>
+          </fieldset>
         </section>
         <ImplementSettingsFooter
           saving={saving}
           saveError={saveError}
-          disabled={saving || durationInvalid}
+          disabled={configurationReadOnly || saving || durationInvalid}
           onSave={onSave}
         />
       </div>
