@@ -68,6 +68,12 @@ export function FactoryConfigurationReadOnlyTooltip({ children }: { children: Re
       <TooltipTrigger
         asChild
         className="disabled:!pointer-events-auto [&_:disabled]:!pointer-events-auto"
+        onPointerDownCapture={(event: PointerEvent<HTMLElement>) => {
+          // Keep hover available, but do not let a disabled button open a menu on pointer down.
+          if (event.target instanceof Element && event.target.closest(LOCKED_CONTROLS)?.matches("button")) {
+            event.stopPropagation();
+          }
+        }}
         onPointerOver={(event: PointerEvent<HTMLElement>) => {
           if (event.pointerType !== "touch") showControl(event);
         }}

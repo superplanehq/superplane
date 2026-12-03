@@ -18,6 +18,31 @@ Behind the experimental feature flag `factories` (`pkg/features/features.go`). E
 
 Lines are stored on `factory_lines`; steps are JSON on the line row. Work orders and assignees live in `factory_work_orders` / `factory_work_order_assignees`. Executions in `factory_work_order_executions`. Artifacts in `factory_work_order_artifacts`. All history is appended to `factory_work_order_events`.
 
+## Agent run settings in workspace YAML
+
+For a built-in automation, set the runner fleet, run limit, and timeout under
+`with.agent` in the workspace manifest. For example, this stage automation
+uses the `e1-large-amd64` fleet and allows five simultaneous agent runs.
+
+```yaml
+- id: implement
+  name: Implement
+  uses: '@superplane/implement'
+  with:
+    agent:
+      fleet: e1-large-amd64
+      max_simultaneous_runs: 5
+      timeout: 4h
+```
+
+An existing built-in automation keeps its installed fleet and run limit
+when the manifest omits those fields. Set a value explicitly to change it.
+
+For a custom automation, set `fleet`, `max_simultaneous_runs`, and `timeout`
+at the top level of its `kind: Automation` YAML file. Use a positive integer
+for the run limit. In a workspace with GitHub sync enabled, edit these
+settings in the repository.
+
 ## Dispatch flow
 
 1. User dispatches an **open** work order to a **line name** (`PATCH …/orders/{id}/dispatch`).
