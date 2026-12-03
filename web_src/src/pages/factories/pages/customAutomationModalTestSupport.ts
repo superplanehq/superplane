@@ -1,5 +1,6 @@
 import { vi } from "bun:test";
 import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
+import type { PlanningReviewForm } from "./PlanningReviewForm";
 import {
   automationDefinitionYaml,
   parseAutomationForCanvas,
@@ -14,6 +15,7 @@ export const hooks = vi.hoisted(() => ({
   runs: vi.fn(),
   run: vi.fn(),
   runtime: vi.fn(),
+  editConfiguration: vi.fn<(configuration: Record<string, unknown>) => void>(),
 }));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
@@ -35,7 +37,16 @@ vi.mock("@/hooks/useCanvasWebsocket", () => ({ useCanvasRuntimeWebsocket: hooks.
 vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
 // Agent model controls have separate coverage; retain the real setup form and step selection.
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
-vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
+vi.mock("./PlanningReviewForm", () => ({
+  PlanningReviewForm: ({ draft, onChange }: Parameters<typeof PlanningReviewForm>[0]) => {
+    hooks.editConfiguration.mockImplementation((configuration) => {
+      const component = draft.components[0];
+      const next = { ...component, configuration: { ...component.configuration, ...configuration } };
+      onChange({ ...draft, components: [next] });
+    });
+    return null;
+  },
+}));
 
 export const automation: FactoriesFactoryCustomAutomation = {
   automation: { id: "custom-1", name: "Deploy preview" },
@@ -76,6 +87,30 @@ export const savedAutomation = {
   yaml: savedYaml,
   revision: 1,
 };
+
+export const timeoutEdits = [
+  ["top-level", "timeout: 60m\n", "", 7200, ["2h", undefined]],
+  ["agent-only", "", "  timeout: 60m\n", 7200, [undefined, "2h"]],
+  ["dual-location", "timeout: 60m\n", "  timeout: 60m\n", 7200, ["2h", "2h"]],
+  ["unchanged", "timeout: 60m\n", "  timeout: 60m\n", 3600, ["60m", "60m"]],
+  ["nonnumeric", "timeout: 60m\n", "  timeout: 60m\n", "7200", ["60m", "60m"]],
+  ["absent", "", "", 7200, ["2h", undefined]],
+] as const;
+
+export function automationWithTimeouts(location: (typeof timeoutEdits)[number][0], top: string, nested: string) {
+  const stage = location === "agent-only" ? "custom-qa" : "backlog";
+  const yaml =
+    location === "absent"
+      ? savedYaml.replace(/^agent:\n(?: {2}.*\n)+/m, "")
+      : savedYaml.replace("agent:\n", `${top}agent:\n${nested}`);
+  const placed = { ...savedAutomation, stage, yaml };
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (_url, init) =>
+      Response.json(init?.method === "PUT" ? { ...placed, revision: 2 } : placed),
+    );
+  return { placed, fetch };
+}
 
 export function resetModalHooks() {
   Object.values(hooks).forEach((hook) => hook.mockReset());
