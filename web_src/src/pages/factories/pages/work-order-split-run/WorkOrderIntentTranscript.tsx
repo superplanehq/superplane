@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import type { FilesFile } from "@/api-client";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
@@ -24,8 +24,11 @@ import {
   USER_BUBBLE_FADE_CLASSNAME,
   USER_TURN_CLASSNAME,
 } from "./chatBubbleStyle";
+import { STAGE_AGENT_TEXT, STAGE_USER_BUBBLE } from "./redesign/stageChatStyle";
+import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 const MESSAGE_MARKDOWN = "max-w-none font-sans text-[14px] leading-5 text-foreground [&_p]:!my-0";
+const STAGE_MESSAGE_MARKDOWN = cn(MESSAGE_MARKDOWN, STAGE_AGENT_TEXT);
 
 export function WorkOrderIntentTranscript({
   messages,
@@ -33,12 +36,15 @@ export function WorkOrderIntentTranscript({
   streaming = false,
   files,
   activities = [],
+  afterMessage,
 }: {
   messages: CreateWithAgentMessage[];
   organizationId: string;
   streaming?: boolean;
   files?: FilesFile[];
   activities?: AgentActivity[];
+  /** Content that follows one message, such as runs that started after it. */
+  afterMessage?: (messageId: string) => ReactNode;
 }) {
   const { resolveUser } = useOrgUserLookup(organizationId);
   const visible = messages.filter((message) => message.kind !== "plan");
@@ -86,6 +92,7 @@ export function WorkOrderIntentTranscript({
                 sameSenderAbove={sameUserSender(visible[index - 1], message)}
               />
             </ChatMessageTimestamp>
+            {afterMessage?.(message.id)}
           </div>
         );
       })}
@@ -162,6 +169,7 @@ const AgentMessage = memo(function AgentMessage({
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const animateWords = useRef(streaming).current;
+  const stageBoard = useStageBoardLayout();
 
   useEffect(() => {
     if (!animateWords || !contentRef.current) return;
@@ -169,12 +177,24 @@ const AgentMessage = memo(function AgentMessage({
   }, [animateWords]);
 
   return (
-    <div className="flex w-full items-start px-2 py-0.5" data-testid="split-run-intent-agent-message">
+    <div
+      className={cn("flex w-full items-start py-0.5", stageBoard ? "px-0" : "px-2")}
+      data-testid="split-run-intent-agent-message"
+    >
       <div
         ref={contentRef}
-        className={`min-w-0 flex-1 whitespace-normal break-words text-[14px] leading-5 text-foreground ${animateWords ? "sp-stream-words" : "sp-text-reveal"}`}
+        className={cn(
+          "min-w-0 flex-1 whitespace-normal break-words text-foreground",
+          stageBoard ? STAGE_AGENT_TEXT : "text-[14px] leading-5",
+          animateWords ? "sp-stream-words" : "sp-text-reveal",
+        )}
       >
-        <MarkdownContent content={text} files={files} variant="workspace" className={MESSAGE_MARKDOWN} />
+        <MarkdownContent
+          content={text}
+          files={files}
+          variant="workspace"
+          className={stageBoard ? STAGE_MESSAGE_MARKDOWN : MESSAGE_MARKDOWN}
+        />
       </div>
     </div>
   );
@@ -198,11 +218,12 @@ function ComposerNoteBubble({
   files?: FilesFile[];
   frameClassName: string;
 }) {
+  const bubbleClassName = useStageBoardLayout() ? STAGE_USER_BUBBLE : USER_BUBBLE_CLASSNAME;
   return (
     <div className={frameClassName}>
       <div className={USER_TURN_CLASSNAME} data-testid="split-run-intent-user-note">
         {sender ? <ChatSenderRow display={sender} /> : null}
-        <div className={USER_BUBBLE_CLASSNAME}>
+        <div className={bubbleClassName}>
           <WorkOrderDescription
             description={text}
             files={files}
