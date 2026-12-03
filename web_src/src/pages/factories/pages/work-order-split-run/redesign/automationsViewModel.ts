@@ -46,7 +46,7 @@ export interface AgentToolRow {
 }
 
 export type AgentStepEvent =
-  | { kind: "note"; id: string; text: string }
+  | { kind: "note"; id: string; text: string; at?: string }
   | { kind: "tools"; id: string; label: string; tools: AgentToolRow[] };
 
 /**
@@ -494,7 +494,7 @@ function agentStepFromGroup(group: ClaudeStepGroup): AgentStep {
     commandStdout: group.line.commandStdout,
     events: group.events.map((event) =>
       event.kind === "note"
-        ? { kind: "note", id: event.line.id, text: event.line.componentName }
+        ? { kind: "note", id: event.line.id, text: event.line.componentName, at: event.line.at }
         : {
             kind: "tools",
             id: event.id,
