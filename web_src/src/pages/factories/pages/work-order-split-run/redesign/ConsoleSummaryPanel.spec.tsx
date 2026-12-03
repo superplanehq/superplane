@@ -7,6 +7,8 @@ mock.module("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => false
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrderCheck } from "@/api-client";
 
+import { TooltipProvider } from "@/ui/tooltip";
+
 import { OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { splitRunFixtureForWorkOrder } from "../splitRunMocks";
 import { outcomeSummary } from "./automationsViewModel";
@@ -43,6 +45,26 @@ function renderPanel(checks: FactoriesWorkOrderCheck[], pr = pullRequest) {
   const fixture = splitRunFixtureForWorkOrder(OPEN_WORK_ORDER, { checks, demoArtifacts: false });
   render(<ConsoleSummaryPanel fixture={fixture} outcome={outcomeSummary(fixture)} stages={[]} pullRequests={[pr]} />);
 }
+
+describe("ConsoleSummaryPanel start time", () => {
+  it("announces the start time with the person who started the task on the stage board", () => {
+    const fixture = {
+      ...splitRunFixtureForWorkOrder(OPEN_WORK_ORDER, { demoArtifacts: false }),
+      startedLabel: "Started 14:20",
+      startedBy: { id: "user-1", name: "Ada Lovelace", initials: "AL" },
+      autoStarted: false,
+    };
+    render(
+      <TaskRunsContext.Provider value={STAGE_BOARD}>
+        <TooltipProvider>
+          <ConsoleSummaryPanel fixture={fixture} outcome={outcomeSummary(fixture)} stages={[]} />
+        </TooltipProvider>
+      </TaskRunsContext.Provider>,
+    );
+
+    expect(screen.getByRole("img", { name: "14:20, started by Ada Lovelace" })).toBeInTheDocument();
+  });
+});
 
 describe("ConsoleSummaryPanel empty assessments", () => {
   it("shows failure without scores", () => {

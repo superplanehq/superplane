@@ -69,7 +69,7 @@ function StartSummaryRow({ fixture, plain }: { fixture: SplitRunFixture; plain: 
               <span
                 tabIndex={0}
                 role="img"
-                aria-label={`Started by ${startedBy.name}`}
+                aria-label={plain ? `${time}, started by ${startedBy.name}` : `Started by ${startedBy.name}`}
                 className="inline-flex shrink-0"
               >
                 {plain ? time : <OrgUserReference display={startedBy} size="xs" showName={false} />}
