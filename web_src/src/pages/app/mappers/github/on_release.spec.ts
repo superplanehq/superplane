@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { EventInfo, TriggerEventContext, TriggerRendererContext } from "../types";
 import { onReleaseTriggerRenderer } from "./on_release";
-import { buildGithubSubtitle } from "./utils";
+import { buildSubtitle as buildGithubSubtitle } from "../eventDisplay";
 
 describe("onReleaseTriggerRenderer", () => {
   const titleCases: { name: string; data: unknown; title: string }[] = [
