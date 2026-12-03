@@ -725,10 +725,17 @@ func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The invitation link is also returned to the sender. A password alone does
-	// not prove that this person can read the invited mailbox.
-	if invitedSignup && !a.confirmInvitationEmailProof(w, r, utils.NormalizeEmail(email)) {
-		return
+	if invitedSignup {
+		withoutSMTP, err := invitationSignupWithoutSMTP(r.Context())
+		if err != nil {
+			log.Errorf("Failed to load email settings for invitation signup: %v", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		// Copied invitations authorize new accounts only when self-hosted email is unconfigured.
+		if !withoutSMTP && !a.confirmInvitationEmailProof(w, r, utils.NormalizeEmail(email)) {
+			return
+		}
 	}
 
 	tx := database.Conn().Begin()
@@ -1355,6 +1362,17 @@ func writeAuthStatusJSON(w http.ResponseWriter, status int, authError string) {
 	if err := json.NewEncoder(w).Encode(map[string]string{"error": authError}); err != nil {
 		log.Errorf("Error encoding authentication error response: %v", err)
 	}
+}
+
+func invitationSignupWithoutSMTP(ctx context.Context) (bool, error) {
+	if os.Getenv("OWNER_SETUP_ENABLED") != "yes" {
+		return false, nil
+	}
+	_, err := models.FindEmailSettingsInTransaction(database.DB(ctx), models.EmailProviderSMTP)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Request, email string) bool {
