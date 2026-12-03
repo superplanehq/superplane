@@ -21,6 +21,37 @@ import "./intakeSettingsHostSentryCases";
 import { selectLinearProject } from "./linearScopeFields.testHelpers";
 
 describe("IntakeSettingsHost", () => {
+  it("explains YAML ownership on intake controls and keeps run history available", async () => {
+    updateIntake.mockClear();
+    deleteIntake.mockClear();
+    const user = userEvent.setup();
+    renderHost({ yamlManaged: true });
+    const reopened = screen.getByRole("checkbox", { name: "Include reopened issues" });
+    expect(reopened).toBeChecked();
+    expect(reopened).toBeDisabled();
+    expect(screen.getByTestId("intake-source-settings-automatic-intake")).toBeDisabled();
+    expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+    const message = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    await user.hover(screen.getByText("Include reopened issues"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.hover(screen.getByTestId("intake-source-settings"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.hover(reopened);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(message);
+    await user.unhover(reopened);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    const allIssues = screen.getByRole("radio", { name: "All issues" });
+    expect(allIssues).toBeDisabled();
+    await user.hover(allIssues);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(message);
+    await user.unhover(allIssues);
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    expect(screen.getByRole("button", { name: "Open run run-intake-1" })).toBeInTheDocument();
+    expect(updateIntake).not.toHaveBeenCalled();
+    expect(deleteIntake).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetHostMocks();
   });

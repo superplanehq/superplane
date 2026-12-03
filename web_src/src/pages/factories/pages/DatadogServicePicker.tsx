@@ -9,6 +9,7 @@ import { useMemo } from "react";
 import { DATADOG_INTAKE_SETUP_COPY } from "./datadogIntakeSetupCopy";
 
 export function DatadogServicePicker({
+  disabled,
   services,
   serviceName,
   loading,
@@ -19,6 +20,7 @@ export function DatadogServicePicker({
 }: {
   services: Array<{ id?: string; name?: string; type?: string }>;
   serviceName: string;
+  disabled?: boolean;
   loading: boolean;
   error: boolean;
   onChange: (name: string) => void;
@@ -45,6 +47,7 @@ export function DatadogServicePicker({
         <div className="space-y-2">
           <Label htmlFor="datadog-service-name">{DATADOG_INTAKE_SETUP_COPY.wizardServiceNameLabel}</Label>
           <Input
+            disabled={disabled}
             id="datadog-service-name"
             value={serviceName}
             onChange={(event) => onChange(event.target.value)}
@@ -89,6 +92,7 @@ export function DatadogServicePicker({
                     <Button
                       type="button"
                       variant="ghost"
+                      disabled={disabled}
                       role="option"
                       aria-selected={selected}
                       onClick={() => onChange(id)}
