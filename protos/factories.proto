@@ -4050,6 +4050,10 @@ message FactoryConfigurationSourceSnapshot {
   string branch = 6;
   string manifest_path = 7;
   string configured_by_user_id = 8;
+  // Empty values from older clients mean github.
+  string provider = 9;
+  string repository_external_id = 10;
+  string installation_external_id = 11;
 }
 
 message FactoryConfigurationSyncAttempt {
@@ -4095,11 +4099,15 @@ message DescribeFactoryConfigurationSourceResponse { FactoryConfigurationSource 
 message ConfigureFactoryConfigurationSourceRequest {
   string factory_id = 1;
   string line_id = 2;
-  // Select from the GitHub repository catalog. Write access is required.
+  // Select from the authorized repository catalog. Write access is required.
   int64 repository_id = 3;
   string branch = 4;
   // Defaults to .superplane/main.yml.
   string manifest_path = 5;
+  // github (default) or bitbucket.
+  string provider = 6;
+  // Bitbucket repository full name from the authorized picker.
+  string repository = 7;
 }
 message ConfigureFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
 
@@ -4112,6 +4120,8 @@ message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source 
 message ListFactoryConfigurationSourceBranchesRequest {
   string factory_id = 1;
   int64 repository_id = 2;
+  string provider = 3;
+  string repository = 4;
 }
 
 message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }
