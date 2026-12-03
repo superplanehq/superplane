@@ -25,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestResetBuiltInAutomationPreservesTaskAnalysisRemoval(t *testing.T) {
@@ -1166,6 +1167,13 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "native-allowed"}, {Model: "native-excluded"}}, time.Now()))
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	members := []string{otherOwner.ID.String(), r.User.String()}
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := factory.NextSubscriptionAssignee(tx)
+		return err
+	}))
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, datatypes.JSONSlice[string]{"native-allowed"}, &inherit)
 	require.NoError(t, err)
@@ -1194,6 +1202,11 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 	require.NoError(t, err)
 	assert.Equal(t, defaultOwnerID, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
+	assert.Equal(t, mode, reloaded.OnboardingConfigValue().CodexAssignmentMode)
+	assert.Equal(t, members, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {
