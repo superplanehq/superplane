@@ -2,17 +2,41 @@ import { describe, expect, it } from "bun:test";
 import { getBackgroundColorClass, getColorClass, resolveNodeIconColorClass } from "@/lib/colors";
 
 describe("colors", () => {
-  it("returns the mapped text color class", () => {
-    expect(getColorClass("emerald")).toBe("text-emerald-600 dark:text-emerald-400");
+  it.each([
+    ["slate", "text-slate-600 dark:text-slate-400"],
+    ["gray", "text-gray-500 dark:text-gray-400"],
+    ["zinc", "text-gray-500 dark:text-gray-400"],
+    ["neutral", "text-neutral-600 dark:text-neutral-400"],
+    ["stone", "text-stone-600 dark:text-stone-400"],
+    ["red", "text-red-600 dark:text-red-400"],
+    ["orange", "text-orange-600 dark:text-orange-400"],
+    ["amber", "text-amber-600 dark:text-amber-400"],
+    ["yellow", "text-yellow-600 dark:text-yellow-400"],
+    ["lime", "text-lime-600 dark:text-lime-400"],
+    ["green", "text-green-600 dark:text-green-400"],
+    ["emerald", "text-emerald-600 dark:text-emerald-400"],
+    ["teal", "text-teal-600 dark:text-teal-400"],
+    ["cyan", "text-cyan-600 dark:text-cyan-400"],
+    ["sky", "text-sky-600 dark:text-sky-400"],
+    ["blue", "text-blue-600 dark:text-blue-400"],
+    ["indigo", "text-indigo-600 dark:text-indigo-400"],
+    ["violet", "text-violet-600 dark:text-violet-400"],
+    ["purple", "text-purple-600 dark:text-purple-400"],
+    ["fuchsia", "text-fuchsia-600 dark:text-fuchsia-400"],
+    ["pink", "text-pink-600 dark:text-pink-400"],
+    ["rose", "text-rose-600 dark:text-rose-400"],
+    ["white", "text-white dark:text-white"],
+    ["black", "text-gray-900 dark:text-gray-300"],
+  ])("returns the mapped text color class for %s", (color, expected) => {
+    expect(getColorClass(color)).toBe(expected);
   });
 
-  it("maps black to a light icon color in dark mode", () => {
-    expect(getColorClass("black")).toBe("text-gray-900 dark:text-gray-300");
-  });
-
-  it("falls back to gray text classes for unknown colors", () => {
-    expect(getColorClass("unknown")).toBe("text-gray-500 dark:text-gray-400");
-  });
+  it.each([undefined, "unknown", "toString", "constructor", "__proto__"])(
+    "falls back to gray text classes for %s",
+    (color) => {
+      expect(getColorClass(color)).toBe("text-gray-500 dark:text-gray-400");
+    },
+  );
 
   it("adds dark mode classes for legacy icon colors", () => {
     expect(resolveNodeIconColorClass("text-gray-800")).toBe("text-gray-800 dark:text-gray-400");
