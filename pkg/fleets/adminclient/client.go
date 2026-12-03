@@ -9,16 +9,22 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 const maxResponseBytes = 4 << 20
 
+var organizationSlugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
 type Client struct {
-	baseURL    *url.URL
-	token      string
-	httpClient *http.Client
+	organizationID string
+	baseURL        *url.URL
+	token          string
+	httpClient     *http.Client
 }
 
 type HTTPError struct {
@@ -27,7 +33,7 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("admin API returned %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("fleet API returned %d: %s", e.StatusCode, e.Body)
 }
 
 func IsStatus(err error, status int) bool {
@@ -35,7 +41,7 @@ func IsStatus(err error, status int) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == status
 }
 
-func New(baseURL, installationAdminToken string, httpClient *http.Client) (*Client, error) {
+func New(baseURL, apiToken string, httpClient *http.Client) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse SuperPlane URL: %w", err)
@@ -46,9 +52,9 @@ func New(baseURL, installationAdminToken string, httpClient *http.Client) (*Clie
 	if parsed.Host == "" {
 		return nil, fmt.Errorf("SuperPlane URL must include a host")
 	}
-	token := strings.TrimSpace(installationAdminToken)
+	token := strings.TrimSpace(apiToken)
 	if token == "" {
-		return nil, fmt.Errorf("installation admin token is required")
+		return nil, fmt.Errorf("API token is required")
 	}
 	if httpClient == nil {
 		httpClient = http.DefaultClient
@@ -57,11 +63,52 @@ func New(baseURL, installationAdminToken string, httpClient *http.Client) (*Clie
 	return &Client{baseURL: parsed, token: token, httpClient: httpClient}, nil
 }
 
+// NewOrganization resolves a slug or UUID before restricting all fleet operations.
+func NewOrganization(ctx context.Context, baseURL, token, organization string, httpClient *http.Client) (*Client, error) {
+	organization = strings.TrimSpace(organization)
+	if id, err := uuid.Parse(organization); err == nil {
+		if id == uuid.Nil {
+			return nil, fmt.Errorf("organization must be a slug or nonzero UUID")
+		}
+		organization = id.String()
+	} else if !organizationSlugPattern.MatchString(organization) {
+		return nil, fmt.Errorf("organization must be a slug or UUID")
+	}
+	client, err := New(baseURL, token, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	client.organizationID = organization
+	var response struct {
+		Organization struct {
+			Metadata struct {
+				ID   string `json:"id"`
+				Slug string `json:"slug"`
+			} `json:"metadata"`
+		} `json:"organization"`
+	}
+	if err := client.do(ctx, http.MethodGet, "/api/v1/organizations/"+organization, nil, nil, &response); err != nil {
+		return nil, fmt.Errorf("resolve organization %q: %w", organization, err)
+	}
+	id, err := uuid.Parse(response.Organization.Metadata.ID)
+	if err != nil || id == uuid.Nil {
+		return nil, fmt.Errorf("organization response must include a nonzero UUID")
+	}
+	if organization != id.String() && organization != response.Organization.Metadata.Slug {
+		return nil, fmt.Errorf("configured organization %q does not match the token's organization", organization)
+	}
+	client.organizationID = id.String()
+	return client, nil
+}
+
+// OrganizationID returns the resolved organization UUID, or empty for installation fleets.
+func (c *Client) OrganizationID() string { return c.organizationID }
+
 func (c *Client) ListFleets(ctx context.Context) ([]Fleet, error) {
 	var response struct {
 		Fleets []Fleet `json:"fleets"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/admin/api/installation/fleets", nil, nil, &response); err != nil {
+	if err := c.do(ctx, http.MethodGet, c.fleetsPath(), nil, nil, &response); err != nil {
 		return nil, err
 	}
 	return response.Fleets, nil
@@ -71,7 +118,7 @@ func (c *Client) DescribeFleet(ctx context.Context, fleetID string) (Fleet, erro
 	var response struct {
 		Fleet Fleet `json:"fleet"`
 	}
-	err := c.do(ctx, http.MethodGet, fleetPath(fleetID), nil, nil, &response)
+	err := c.do(ctx, http.MethodGet, c.fleetPath(fleetID), nil, nil, &response)
 	return response.Fleet, err
 }
 
@@ -79,7 +126,7 @@ func (c *Client) CreateFleet(ctx context.Context, request CreateFleetRequest) (F
 	var response struct {
 		Fleet Fleet `json:"fleet"`
 	}
-	err := c.doWithRetry(ctx, http.MethodPost, "/admin/api/installation/fleets", request, &response)
+	err := c.doWithRetry(ctx, http.MethodPost, c.fleetsPath(), request, &response)
 	return response.Fleet, err
 }
 
@@ -87,7 +134,7 @@ func (c *Client) UpdateFleet(ctx context.Context, fleetID string, request Update
 	var response struct {
 		Fleet Fleet `json:"fleet"`
 	}
-	err := c.doWithRetry(ctx, http.MethodPatch, fleetPath(fleetID), request, &response)
+	err := c.doWithRetry(ctx, http.MethodPatch, c.fleetPath(fleetID), request, &response)
 	return response.Fleet, err
 }
 
@@ -104,7 +151,7 @@ func (c *Client) GetFleetCapacity(
 		query.Set("waitSeconds", strconv.Itoa(waitSeconds))
 	}
 	var response Capacity
-	err := c.do(ctx, http.MethodGet, fleetPath(fleetID)+"/capacity", query, nil, &response)
+	err := c.do(ctx, http.MethodGet, c.fleetPath(fleetID)+"/capacity", query, nil, &response)
 	return response, err
 }
 
@@ -113,10 +160,13 @@ func (c *Client) CreateRunner(
 	fleetID string,
 	request CreateRunnerRequest,
 ) (CreateRunnerResponse, error) {
+	if c.organizationID != "" {
+		request.FleetID = fleetID
+	}
 	var response CreateRunnerResponse
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		err = c.do(ctx, http.MethodPost, fleetPath(fleetID)+"/runners", nil, request, &response)
+		err = c.do(ctx, http.MethodPost, c.runnersPath(fleetID), nil, request, &response)
 		if err == nil || !retryable(err) || ctx.Err() != nil {
 			return response, err
 		}
@@ -139,12 +189,12 @@ func (c *Client) ListRunnersPage(
 	fleetID string,
 	request ListRunnersRequest,
 ) (RunnerListPage, error) {
-	query := listQuery(request.States, request.Limit)
+	query := c.runnerQuery(fleetID, listQuery(request.States, request.Limit))
 	if request.AfterID != "" {
 		query.Set("afterId", request.AfterID)
 	}
 	var response RunnerListPage
-	if err := c.do(ctx, http.MethodGet, fleetPath(fleetID)+"/runners", query, nil, &response); err != nil {
+	if err := c.do(ctx, http.MethodGet, c.runnersPath(fleetID), query, nil, &response); err != nil {
 		return RunnerListPage{}, err
 	}
 	return response, nil
@@ -154,16 +204,19 @@ func (c *Client) DescribeRunner(ctx context.Context, fleetID, runnerID string) (
 	var response struct {
 		Runner Runner `json:"runner"`
 	}
-	path := fleetPath(fleetID) + "/runners/" + url.PathEscape(strings.TrimSpace(runnerID))
-	err := c.do(ctx, http.MethodGet, path, nil, nil, &response)
+	path := c.runnersPath(fleetID) + "/" + url.PathEscape(strings.TrimSpace(runnerID))
+	err := c.do(ctx, http.MethodGet, path, c.runnerQuery(fleetID, nil), nil, &response)
 	return response.Runner, err
 }
 
 func (c *Client) MarkRunnerProviderDeleted(ctx context.Context, fleetID, runnerID string, request ProviderDeletionRequest) (Runner, error) {
+	if c.organizationID != "" {
+		request.FleetID = fleetID
+	}
 	var response struct {
 		Runner Runner `json:"runner"`
 	}
-	path := fleetPath(fleetID) + "/runners/" + url.PathEscape(strings.TrimSpace(runnerID)) + ":provider-deleted"
+	path := c.runnersPath(fleetID) + "/" + url.PathEscape(strings.TrimSpace(runnerID)) + ":provider-deleted"
 	err := c.do(ctx, http.MethodPost, path, nil, request, &response)
 	return response.Runner, err
 }
@@ -172,8 +225,8 @@ func (c *Client) DeleteRunner(ctx context.Context, fleetID, runnerID string, sta
 	var response struct {
 		Runner Runner `json:"runner"`
 	}
-	path := fleetPath(fleetID) + "/runners/" + url.PathEscape(strings.TrimSpace(runnerID))
-	query := listQuery(states, 0)
+	path := c.runnersPath(fleetID) + "/" + url.PathEscape(strings.TrimSpace(runnerID))
+	query := c.runnerQuery(fleetID, listQuery(states, 0))
 	err := c.do(ctx, http.MethodDelete, path, query, nil, &response)
 	return response.Runner, err
 }
@@ -189,7 +242,7 @@ func (c *Client) do(
 	if requestBody != nil {
 		encoded, err := json.Marshal(requestBody)
 		if err != nil {
-			return fmt.Errorf("encode admin API request: %w", err)
+			return fmt.Errorf("encode fleet API request: %w", err)
 		}
 		body = bytes.NewReader(encoded)
 	}
@@ -199,9 +252,12 @@ func (c *Client) do(
 	endpoint.RawQuery = query.Encode()
 	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 	if err != nil {
-		return fmt.Errorf("build admin API request: %w", err)
+		return fmt.Errorf("build fleet API request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
+	if c.organizationID != "" {
+		request.Header.Set("X-Organization-Id", c.organizationID)
+	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	if requestBody != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -209,16 +265,16 @@ func (c *Client) do(
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("call admin API: %w", err)
+		return fmt.Errorf("call fleet API: %w", err)
 	}
 	defer response.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("read admin API response: %w", err)
+		return fmt.Errorf("read fleet API response: %w", err)
 	}
 	if len(raw) > maxResponseBytes {
-		return fmt.Errorf("admin API response exceeds %d bytes", maxResponseBytes)
+		return fmt.Errorf("fleet API response exceeds %d bytes", maxResponseBytes)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return &HTTPError{
@@ -230,7 +286,7 @@ func (c *Client) do(
 		return nil
 	}
 	if err := json.Unmarshal(raw, responseBody); err != nil {
-		return fmt.Errorf("decode admin API response: %w", err)
+		return fmt.Errorf("decode fleet API response: %w", err)
 	}
 	return nil
 }
@@ -251,8 +307,33 @@ func (c *Client) doWithRetry(
 	return err
 }
 
-func fleetPath(fleetID string) string {
-	return "/admin/api/installation/fleets/" + url.PathEscape(strings.TrimSpace(fleetID))
+func (c *Client) fleetsPath() string {
+	if c.organizationID != "" {
+		return "/api/v1/organizations/" + c.organizationID + "/fleets"
+	}
+	return "/admin/api/installation/fleets"
+}
+
+func (c *Client) fleetPath(fleetID string) string {
+	return c.fleetsPath() + "/" + url.PathEscape(strings.TrimSpace(fleetID))
+}
+
+func (c *Client) runnersPath(fleetID string) string {
+	if c.organizationID != "" {
+		return "/api/v1/organizations/" + c.organizationID + "/runners"
+	}
+	return c.fleetPath(fleetID) + "/runners"
+}
+
+func (c *Client) runnerQuery(fleetID string, query url.Values) url.Values {
+	if c.organizationID == "" {
+		return query
+	}
+	if query == nil {
+		query = url.Values{}
+	}
+	query.Set("fleetId", fleetID)
+	return query
 }
 
 func listQuery(states []string, limit int) url.Values {

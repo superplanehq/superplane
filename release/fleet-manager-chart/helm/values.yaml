@@ -4,6 +4,10 @@ manager:
 superplane:
   url: https://superplane.example.com
 
+# Empty organization selects installation fleets.
+organization: ""
+apiToken: ""
+# Compatibility input for existing installation deployments.
 installationAdminToken: ""
 
 runner:
