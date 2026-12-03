@@ -1,10 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import type { SuperplaneComponentsNode } from "@/api-client";
-import { MergeConfidenceConfiguration } from "./MergeConfidenceConfiguration";
+import { renderSettings } from "./MergeConfidenceConfiguration.testHelpers";
 import type { PlanningReviewStep } from "./planningReviewMockup";
 import type { NodeConfigurationUpdate } from "./nodeConfigurationCanvas";
 
@@ -52,47 +50,53 @@ const legacyReview = [
   "",
 ].join("\n");
 
-function renderSettings(
-  savedSteps = steps,
-  onSave = vi.fn(),
-  onClose = vi.fn(),
-  publishing?: SuperplaneComponentsNode,
-  options: { configuration?: Record<string, unknown>; publicationNodes?: SuperplaneComponentsNode[] } = {},
-) {
-  const agent: SuperplaneComponentsNode = {
-    id: "assess-risk",
-    name: "Assess risk",
-    component: "runnerClaudeCode",
-    configuration: { model: "sonnet", executionTimeoutSeconds: 3600, steps: savedSteps, ...options.configuration },
-    concurrency: { max: 5, key: "pr" },
-  };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
-  const rendered = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <MergeConfidenceConfiguration
-          agent={agent}
-          publishing={publishing}
-          publicationNodes={options.publicationNodes}
-          organizationId="org"
-          factoryId="factory"
-          canvasId="automation"
-          onSave={onSave}
-          onClose={onClose}
-        />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-  return { onSave, onClose, unmount: rendered.unmount };
-}
-
 beforeEach(() => {
   loadDefaults.mockReset();
   checkPermissions.mockReset();
 });
 
 describe("Merge confidence configuration", () => {
+  it("saves workspace concurrency while YAML-owned settings remain locked", async () => {
+    const { onSave } = renderSettings(
+      steps,
+      vi.fn(),
+      vi.fn(),
+      {
+        id: "publish-merge-confidence",
+        component: "github.updatePullRequestBodySection",
+        configuration: { enabled: true },
+      },
+      { yamlManaged: true },
+    );
+    expect(screen.getByText("sonnet")).toBeVisible();
+    const security = screen.getByRole("switch", { name: "Security" });
+    expect(security).toBeChecked();
+    expect(security).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Publish results" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await userEvent.click(security);
+    expect(security).toBeChecked();
+    expect(onSave).not.toHaveBeenCalled();
+    const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
+    expect(concurrency).toBeEnabled();
+    fireEvent.change(concurrency, { target: { value: "3" } });
+    fireEvent.blur(concurrency);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          nodeId: "assess-risk",
+          concurrency: { max: 3, key: "pr" },
+          configuration: expect.objectContaining({ model: "sonnet", steps }),
+        }),
+        expect.objectContaining({
+          nodeId: "publish-merge-confidence",
+          configuration: expect.objectContaining({ enabled: true }),
+        }),
+      ]),
+    );
+  });
   it.each(["granted", "missing", "unavailable"])(
     "checks GitHub access before enabling PR checks: %s",
     async (access) => {
