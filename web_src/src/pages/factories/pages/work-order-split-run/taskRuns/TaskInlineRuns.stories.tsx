@@ -40,6 +40,29 @@ const VERIFY_FIXTURE: SplitRunFixture = {
   phases: SPLIT_RUN_RUNNING.phases.map((phase) => ({ ...phase, status: "passed" as const })),
 };
 
+const MIXED_BACKLOG_FIXTURE: SplitRunFixture = {
+  ...VERIFY_FIXTURE,
+  phases: [
+    ...VERIFY_FIXTURE.phases,
+    ...[
+      { id: "analysis-1", name: "Analyze refund retries", columnKey: "backlog", minutesAgo: 85 },
+      { id: "analysis-2", name: "Review the refund plan", columnKey: "backlog", minutesAgo: 80 },
+      { id: "merge-confidence", name: "Score merge confidence", columnKey: "verify", minutesAgo: 10 },
+    ].map(({ id, name, columnKey, minutesAgo }) => ({
+      id,
+      name,
+      componentName: columnKey === "backlog" ? "Backlog analysis" : name,
+      columnKey,
+      appId: `${columnKey}-agent-app`,
+      status: "passed" as const,
+      duration: "1m",
+      startedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+      stream: [],
+      artifacts: [],
+    })),
+  ],
+};
+
 type TaskRunsProps = {
   scene: TaskInlineRunsScene;
   phases: SplitRunFixture["phases"];
@@ -90,7 +113,7 @@ function PlanningChat({ scene }: { scene: TaskInlineRunsScene }) {
 }
 
 function TaskTimeline({ scene }: { scene: TaskInlineRunsScene }) {
-  const fixture = scene === 4 ? SPLIT_RUN_RUNNING : VERIFY_FIXTURE;
+  const fixture = scene === 4 ? SPLIT_RUN_RUNNING : scene === 5 ? MIXED_BACKLOG_FIXTURE : VERIFY_FIXTURE;
   return (
     <TaskRuns scene={scene} phases={fixture.phases}>
       {() => (
@@ -156,7 +179,7 @@ export const WebhookDuringImplementation: Story = {
 };
 
 export const PreviewDeployments: Story = {
-  name: "05 — Preview deployments under Verify",
+  name: "05 — Backlog summary and Verify deliveries",
   parameters: { msw: { handlers: taskInlineRunsHandlers(5) } },
   render: () => <TaskTimeline scene={5} />,
 };
