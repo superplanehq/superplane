@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { PRFeedbackSettingsFooter } from "./PRFeedbackSettingsChrome";
 import {
@@ -223,62 +223,63 @@ function PRFeedbackGeneralTab({
 
   return (
     <>
-      <FactoryConfigurationReadOnlyNotice />
-      <div inert={savePending || undefined} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-          <fieldset
-            disabled={configurationReadOnly || saveDisabled}
-            className="flex min-w-0 flex-col gap-6 border-0 p-0"
-          >
-            {agent?.isLoading ? (
-              <p role="status" className="text-sm text-muted-foreground">
-                Loading model settings...
-              </p>
-            ) : agentDraft?.components.length ? (
-              <PlanningReviewForm
-                draft={agentDraft}
-                onChange={onAgentChange}
-                organizationId={agent?.organizationId}
-                factoryId={agent?.factoryId}
-                appearance="fields"
-                view="pr-feedback"
-                showResources={false}
-                showConcurrency={false}
-                disabled={savePending}
-              />
-            ) : agent ? (
-              <p role="alert" className="text-sm text-destructive">
-                Could not load model settings.
-              </p>
-            ) : null}
-            {checks ? (
-              <PRFeedbackChecksFields
-                organizationId={organizationId}
-                githubIntegrationId={githubIntegrationId}
-                draft={draft}
-                onUpdate={onUpdate}
-              />
-            ) : (
-              <PRFeedbackDiscussionFields
-                organizationId={organizationId}
-                githubIntegrationId={githubIntegrationId}
-                vcsProvider={vcsProvider}
-                draft={draft}
-                onUpdate={onUpdate}
-              />
-            )}
-          </fieldset>
-          {checks ? (
-            <fieldset disabled={saveDisabled} className="border-0 p-0">
-              <PRFeedbackIntegrationsField
-                organizationId={organizationId}
-                value={draft.runnerIntegrationIds}
-                onChange={(value) => onUpdate("runnerIntegrationIds", value)}
-              />
+      <FactoryConfigurationReadOnlyTooltip>
+        <div inert={savePending || undefined} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+          <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+            <fieldset
+              disabled={configurationReadOnly || saveDisabled}
+              className="flex min-w-0 flex-col gap-6 border-0 p-0"
+            >
+              {agent?.isLoading ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Loading model settings...
+                </p>
+              ) : agentDraft?.components.length ? (
+                <PlanningReviewForm
+                  draft={agentDraft}
+                  onChange={onAgentChange}
+                  organizationId={agent?.organizationId}
+                  factoryId={agent?.factoryId}
+                  appearance="fields"
+                  view="pr-feedback"
+                  showResources={false}
+                  showConcurrency={false}
+                  disabled={savePending}
+                />
+              ) : agent ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Could not load model settings.
+                </p>
+              ) : null}
+              {checks ? (
+                <PRFeedbackChecksFields
+                  organizationId={organizationId}
+                  githubIntegrationId={githubIntegrationId}
+                  draft={draft}
+                  onUpdate={onUpdate}
+                />
+              ) : (
+                <PRFeedbackDiscussionFields
+                  organizationId={organizationId}
+                  githubIntegrationId={githubIntegrationId}
+                  vcsProvider={vcsProvider}
+                  draft={draft}
+                  onUpdate={onUpdate}
+                />
+              )}
             </fieldset>
-          ) : null}
+            {checks ? (
+              <fieldset disabled={saveDisabled} className="border-0 p-0">
+                <PRFeedbackIntegrationsField
+                  organizationId={organizationId}
+                  value={draft.runnerIntegrationIds}
+                  onChange={(value) => onUpdate("runnerIntegrationIds", value)}
+                />
+              </fieldset>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </FactoryConfigurationReadOnlyTooltip>
       <PRFeedbackSettingsFooter
         draft={draft}
         confirmDelete={confirmDelete}

@@ -42,7 +42,6 @@ import { PublicBadgeSettingsSection } from "./PublicBadgeSettingsSection";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { SettingsIdentityField } from "./settingsIdentityField";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../../components/FactoryConfigurationNotice";
 
 const MAX_NAME_LENGTH = 128;
 
@@ -226,7 +225,6 @@ function WorkspaceDetailsSection({
           helperText="This name appears in the sidebar and workspace switcher."
           onNameChange={onNameChange}
         />
-        <FactoryConfigurationReadOnlyNotice />
 
         <div className="space-y-2 scroll-mt-8" id="factory-settings-key">
           <Label htmlFor="factory-settings-slug">Slug</Label>

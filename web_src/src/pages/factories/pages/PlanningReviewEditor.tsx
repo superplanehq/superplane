@@ -13,7 +13,7 @@ import {
 import { Workflow } from "lucide-react";
 import { useState } from "react";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { RESTORE_DEFAULT_PROMPT_COPY } from "../lib/defaultAgentPrompt";
 import { PlanningReviewForm } from "./PlanningReviewForm";
@@ -113,59 +113,60 @@ export function PlanningReviewEditor({
   };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="planning-review-editor">
-      {isLoading ? (
-        <PopupBody className="bg-muted px-6 py-5">
-          <p className="px-1 py-6 text-sm text-muted-foreground" data-testid="planning-review-loading">
-            Loading agent…
-          </p>
-        </PopupBody>
-      ) : (
-        <PopupBody className="min-h-0 min-w-0 flex-1 bg-muted px-6 py-5">
-          <FactoryConfigurationReadOnlyNotice />
-          <PlanningReviewForm
-            draft={draft}
-            onChange={setDraft}
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            onRestoreDefaultPrompt={
-              !configurationReadOnly && restore.showRestore ? () => restore.setConfirmOpen(true) : undefined
-            }
-            restoreDefaultPromptDisabled={restore.isRestoring}
-            restoreError={restore.restoreError}
-            onRetryRestore={restore.restoreError ? restore.retryRestore : undefined}
-            restoreRetryDisabled={restore.isRestoring}
-          />
-        </PopupBody>
-      )}
-      <footer className="flex shrink-0 items-center gap-4 border-t border-border px-6 py-4">
-        {showAutomationNote ? (
-          <AutomationNote href={configurationReadOnly ? undefined : automationHref} />
+    <FactoryConfigurationReadOnlyTooltip>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="planning-review-editor">
+        {isLoading ? (
+          <PopupBody className="bg-muted px-6 py-5">
+            <p className="px-1 py-6 text-sm text-muted-foreground" data-testid="planning-review-loading">
+              Loading agent…
+            </p>
+          </PopupBody>
         ) : (
-          <span className="min-w-0 flex-1" />
+          <PopupBody className="min-h-0 min-w-0 flex-1 bg-muted px-6 py-5">
+            <PlanningReviewForm
+              draft={draft}
+              onChange={setDraft}
+              organizationId={organizationId}
+              factoryId={factoryId}
+              factoryKey={factoryKey}
+              onRestoreDefaultPrompt={
+                !configurationReadOnly && restore.showRestore ? () => restore.setConfirmOpen(true) : undefined
+              }
+              restoreDefaultPromptDisabled={restore.isRestoring}
+              restoreError={restore.restoreError}
+              onRetryRestore={restore.restoreError ? restore.retryRestore : undefined}
+              restoreRetryDisabled={restore.isRestoring}
+            />
+          </PopupBody>
         )}
-        {showCancel ? (
-          <Button type="button" variant="outline" className="shrink-0" onClick={onCancel} disabled={isSaving}>
-            Cancel
+        <footer className="flex shrink-0 items-center gap-4 border-t border-border px-6 py-4">
+          {showAutomationNote ? (
+            <AutomationNote href={configurationReadOnly ? undefined : automationHref} />
+          ) : (
+            <span className="min-w-0 flex-1" />
+          )}
+          {showCancel ? (
+            <Button type="button" variant="outline" className="shrink-0" onClick={onCancel} disabled={isSaving}>
+              Cancel
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            className="shrink-0"
+            onClick={() => void handleSave()}
+            disabled={saveDisabled}
+            data-testid="planning-review-save"
+          >
+            {isSaving ? "Saving…" : "Save Agent"}
           </Button>
-        ) : null}
-        <Button
-          type="button"
-          className="shrink-0"
-          onClick={() => void handleSave()}
-          disabled={saveDisabled}
-          data-testid="planning-review-save"
-        >
-          {isSaving ? "Saving…" : "Save Agent"}
-        </Button>
-      </footer>
-      <RestoreDefaultPromptDialog
-        open={restore.confirmOpen && !configurationReadOnly}
-        onOpenChange={restore.setConfirmOpen}
-        onConfirm={() => void restore.applyDefaultPrompt()}
-      />
-    </div>
+        </footer>
+        <RestoreDefaultPromptDialog
+          open={restore.confirmOpen && !configurationReadOnly}
+          onOpenChange={restore.setConfirmOpen}
+          onConfirm={() => void restore.applyDefaultPrompt()}
+        />
+      </div>
+    </FactoryConfigurationReadOnlyTooltip>
   );
 }
 

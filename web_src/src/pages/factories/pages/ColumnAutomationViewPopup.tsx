@@ -1,6 +1,5 @@
 import { ReviewRequestSettingsHost } from "./ReviewRequestSettingsPopup";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { REVIEW_REQUEST_TRIGGER_NODE_ID } from "./useReviewRequestSettingsDraft";
 import { ScheduledIntakeOwnerSettings } from "./ScheduledIntakeOwnerSettings";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -127,7 +126,6 @@ export function ColumnAutomationViewPopup({
             />
           ) : null}
         </PopupHeader>
-        <FactoryConfigurationReadOnlyNotice />
         <ColumnAutomationViewBody
           intakeSource={intakeSource}
           history={history}

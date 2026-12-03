@@ -1,6 +1,6 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { ColumnAutomationFooterAction } from "./columnAutomationFooterSlot";
 import { Switch } from "@/components/ui/switch";
@@ -158,52 +158,53 @@ function ImplementConfigurationView({
       invalid={durationInvalid}
       onChange={onDurationStateChange}
     >
-      <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <section
-          aria-label="Implement configuration"
-          inert={saving || undefined}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          <FactoryConfigurationReadOnlyNotice />
-          <fieldset
-            disabled={configurationReadOnly}
-            className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
+      <FactoryConfigurationReadOnlyTooltip>
+        <div className="flex min-h-0 flex-1 flex-col bg-background">
+          <section
+            aria-label="Implement configuration"
+            inert={saving || undefined}
+            className="min-h-0 flex-1 overflow-y-auto"
           >
-            <AgentRunnerSettings
-              key={agent.id}
-              node={agent}
-              draft={agentDraft}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              factoryKey={factoryKey}
-              onSave={() => undefined}
-              onDraftChange={onAgentDraftChange}
-              view="implementation"
-              disabled={saving}
-            />
-            {pullRequestDraft === undefined ? null : (
-              <PullRequestSettings
-                checked={pullRequestDraft}
+            <fieldset
+              disabled={configurationReadOnly}
+              className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
+            >
+              <AgentRunnerSettings
+                key={agent.id}
+                node={agent}
+                draft={agentDraft}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                onSave={() => undefined}
+                onDraftChange={onAgentDraftChange}
+                view="implementation"
                 disabled={saving}
-                onDraftChange={onPullRequestDraftChange}
               />
-            )}
-            <AgentAdditionalInstructions
-              draft={agentDraft}
-              disabled={saving}
-              onChange={onAgentDraftChange}
-              description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
-              placeholder="For example: Avoid new production dependencies unless the task requires them."
-            />
-          </fieldset>
-        </section>
-        <ImplementSettingsFooter
-          saving={saving}
-          saveError={saveError}
-          disabled={configurationReadOnly || saving || durationInvalid}
-          onSave={onSave}
-        />
-      </div>
+              {pullRequestDraft === undefined ? null : (
+                <PullRequestSettings
+                  checked={pullRequestDraft}
+                  disabled={saving}
+                  onDraftChange={onPullRequestDraftChange}
+                />
+              )}
+              <AgentAdditionalInstructions
+                draft={agentDraft}
+                disabled={saving}
+                onChange={onAgentDraftChange}
+                description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
+                placeholder="For example: Avoid new production dependencies unless the task requires them."
+              />
+            </fieldset>
+          </section>
+          <ImplementSettingsFooter
+            saving={saving}
+            saveError={saveError}
+            disabled={configurationReadOnly || saving || durationInvalid}
+            onSave={onSave}
+          />
+        </div>
+      </FactoryConfigurationReadOnlyTooltip>
     </ImplementDurationDraftProvider>
   );
 }
@@ -226,9 +227,11 @@ function ImplementSettingsFooter({
           {saveError}
         </p>
       ) : null}
-      <Button type="button" disabled={disabled} onClick={onSave} data-testid="implement-settings-save">
-        {saving ? "Saving" : "Save"}
-      </Button>
+      <FactoryConfigurationReadOnlyTooltip>
+        <Button type="button" disabled={disabled} onClick={onSave} data-testid="implement-settings-save">
+          {saving ? "Saving" : "Save"}
+        </Button>
+      </FactoryConfigurationReadOnlyTooltip>
     </ColumnAutomationFooterAction>
   );
 }

@@ -1,6 +1,6 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { IntakeAutomaticIntakeSetting } from "./IntakeAutomaticIntakeSetting";
 import { IntakeSettingsHeader } from "./IntakeSettingsHeader";
@@ -116,7 +116,6 @@ export function IntakeSourceSettingsPopup({
         hasAgent={Boolean(editableAgent)}
         onClose={onClose}
       />
-      <FactoryConfigurationReadOnlyNotice />
       {history.tab === "runs" ? (
         <FactoryAutomationHistory
           organizationId={history.organizationId}
@@ -357,27 +356,29 @@ function IntakeGeneralTab({
                 : "You do not have permission to change intake settings. Ask an organization admin for access."}
             </p>
           ) : null}
-          <div className="flex min-w-0 flex-col gap-6">
-            {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
-            {isGitHub && automaticIntakeSetting ? (
-              <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
-            ) : null}
-            {!ownerAtBottom ? ownerField : null}
-            <IntakeFilterFields
-              sourceId={sourceId}
-              draft={draft}
-              onDraftChange={onDraftChange}
-              organizationId={organizationId}
-              integrationId={integrationId}
-              resourceId={resourceId}
-              labelOptions={labelOptions}
-              labelOptionsLoading={labelOptionsLoading}
-              canEdit={canEdit}
-              linearFilterChoices={linearFilterChoices}
-              onLinearFilterChoicesChange={onLinearFilterChoicesChange}
-            />
-            {ownerAtBottom && organizationId ? <div className="border-t border-border pt-4">{ownerField}</div> : null}
-          </div>
+          <FactoryConfigurationReadOnlyTooltip>
+            <div className="flex min-w-0 flex-col gap-6">
+              {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
+              {isGitHub && automaticIntakeSetting ? (
+                <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
+              ) : null}
+              {!ownerAtBottom ? ownerField : null}
+              <IntakeFilterFields
+                sourceId={sourceId}
+                draft={draft}
+                onDraftChange={onDraftChange}
+                organizationId={organizationId}
+                integrationId={integrationId}
+                resourceId={resourceId}
+                labelOptions={labelOptions}
+                labelOptionsLoading={labelOptionsLoading}
+                canEdit={canEdit}
+                linearFilterChoices={linearFilterChoices}
+                onLinearFilterChoicesChange={onLinearFilterChoicesChange}
+              />
+              {ownerAtBottom && organizationId ? <div className="border-t border-border pt-4">{ownerField}</div> : null}
+            </div>
+          </FactoryConfigurationReadOnlyTooltip>
         </div>
       </div>
       <IntakeSourceSettingsFooter

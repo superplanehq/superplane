@@ -37,7 +37,7 @@ import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 import { factoryColumnAutomationViewPath } from "../lib/factoryPagePaths";
 import {
   FactoryConfigurationReadOnlyFields,
-  FactoryConfigurationReadOnlyNotice,
+  FactoryConfigurationNotice,
 } from "../components/FactoryConfigurationNotice";
 
 type CustomAutomationSetupModalProps = {
@@ -56,7 +56,7 @@ export function CustomAutomationSetupModal(props: CustomAutomationSetupModalProp
           <DialogHeader>
             <DialogTitle>Create automation</DialogTitle>
           </DialogHeader>
-          <FactoryConfigurationReadOnlyNotice />
+          <FactoryConfigurationNotice />
         </DialogContent>
       </Dialog>
     );
