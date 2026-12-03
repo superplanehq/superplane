@@ -1,5 +1,6 @@
 import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -371,6 +372,7 @@ function prFeedbackSetupHref(
 }
 
 export function LinesPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
@@ -475,7 +477,7 @@ export function LinesPage() {
   } = usePRFeedbackWorkOrderAttention(pullRequests, prFeedbackHandlers);
 
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const canUpdate = canAct("factories", "update");
+  const canUpdate = canAct("factories", "update") && !configurationReadOnly;
   const canUpdateWorkOrders = canAct("work_orders", "update");
   const canCreateWorkOrder = canAct("work_orders", "create");
   const visibleWorkOrders = useMemo(
@@ -815,7 +817,7 @@ export function LinesPage() {
           deletePending={deleteAutomation.isPending}
         />
       ) : null}
-      {customAutomationAutomationId !== undefined && canUpdate && selectedLine.id ? (
+      {customAutomationAutomationId !== undefined && canAct("factories", "update") && selectedLine.id ? (
         <CustomAutomationSetupModal
           key={customAutomationAutomationId ?? "new"}
           yamlEnabled
@@ -843,7 +845,7 @@ export function LinesPage() {
           vcsProvider={vcsProvider}
           repository={appRepository}
           lineId={selectedLine.id}
-          canUpdate={canUpdate}
+          canUpdate={canAct("factories", "update")}
           handlerId={prFeedbackHandlerId}
           initialTab={isPRFeedbackSettingsTab(prFeedbackSettingsTab) ? prFeedbackSettingsTab : "general"}
           onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
