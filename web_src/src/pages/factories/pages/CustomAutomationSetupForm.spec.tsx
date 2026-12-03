@@ -15,8 +15,8 @@ let automation: FactoriesFactoryCustomAutomation = {
     startMode: "START_MODE_MANUAL",
     agent: { component: "runnerClaudeCode" },
     steps: [
-      { name: "Lint", type: "TYPE_BASH", command: "make lint", workingDirectory: "repo", secrets: ["deploy"] },
-      { name: "Review", type: "TYPE_PROMPT", prompt: "Review the repository.", workingDirectory: "repo" },
+      { name: "Lint", type: "TYPE_BASH", command: "make lint", secrets: ["deploy"] },
+      { name: "Review", type: "TYPE_PROMPT", prompt: "Review the repository." },
     ],
   },
 };
@@ -292,10 +292,10 @@ it("removes the sole Manual trigger, requires a replacement, and reopens the sav
 
 it("previews non-adjacent moves, preserves selection and step contents, and reopens the saved order", async () => {
   const originalSteps = [
-    { name: "Lint", type: "TYPE_BASH" as const, command: "make lint", workingDirectory: "repo", secrets: ["deploy"] },
-    { name: "Review", type: "TYPE_PROMPT" as const, prompt: "Review the repository.", workingDirectory: "repo" },
-    { name: "Lint", type: "TYPE_BASH" as const, command: "make build", workingDirectory: "build", secrets: ["build"] },
-    { name: "Publish", type: "TYPE_PROMPT" as const, prompt: "Publish the report.", workingDirectory: "reports" },
+    { name: "Lint", type: "TYPE_BASH" as const, command: "make lint", secrets: ["deploy"] },
+    { name: "Review", type: "TYPE_PROMPT" as const, prompt: "Review the repository." },
+    { name: "Lint", type: "TYPE_BASH" as const, command: "make build", secrets: ["build"] },
+    { name: "Publish", type: "TYPE_PROMPT" as const, prompt: "Publish the report." },
   ];
   automation = {
     automation: { id: "automation", name: "Repository review" },

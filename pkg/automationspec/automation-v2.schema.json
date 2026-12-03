@@ -96,7 +96,6 @@
       "properties": {
         "name": { "$ref": "#/$defs/nonblank" },
         "bash": { "$ref": "#/$defs/nonblank" },
-        "working_directory": { "$ref": "#/$defs/nonblank" },
         "prompt": { "$ref": "#/$defs/nonblank" },
         "secrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/nonblank" } }
       },
