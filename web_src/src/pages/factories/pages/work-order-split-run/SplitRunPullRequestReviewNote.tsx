@@ -9,6 +9,9 @@ import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 
 import { PullRequestConfidence } from "./redesign/consoleCheckRows";
+import { ReviewLinkButton, ReviewNoteCopy } from "./pullRequestReviewParts";
+import { reviewNoteBoxClassName } from "./splitRunNoteActionStyle";
+import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 import { ContinueFixesButton, MultiPullRequestReviewNote } from "./SplitRunMultiPullRequestReview";
 import { SplitRunPullRequestStatus } from "./SplitRunPullRequestStatus";
 import type { SplitRunDecisionTone, SplitRunFooterAction, SplitRunFooterNote } from "./splitRunFooter";
@@ -180,20 +183,16 @@ function CompactPullRequestReviewNote({
   continueFixes?: () => void;
   actionBusy: boolean;
 }) {
+  const stageBoard = useStageBoardLayout();
   return (
     <div
-      className={
-        stacked
-          ? undefined
-          : "rounded-lg border border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)] p-4"
-      }
+      className={reviewNoteBoxClassName(stacked, stageBoard)}
       data-testid="split-run-attention-note"
       data-variant="pull-request"
     >
       <div className="min-w-0">
-        <h3 className="text-[14px] font-semibold leading-5 text-foreground">{copy.headline}</h3>
-        <p className="mt-1 text-[12px] leading-4 text-foreground/70">{copy.closing}</p>
-        <PullRequestConfidence repository={trackedPullRequest?.repository} className="mt-3" />
+        <ReviewNoteCopy copy={copy} stageBoard={stageBoard} />
+        {stageBoard ? null : <PullRequestConfidence repository={trackedPullRequest?.repository} className="mt-3" />}
         <div className="mt-3">
           <ReviewCallToAction
             ctaLabel={ctaLabel}
@@ -229,12 +228,7 @@ function ReviewCallToAction({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button asChild size="sm" className="bg-emerald-600 font-semibold text-white shadow-sm hover:bg-emerald-700">
-        <a href={pullRequest.href} target="_blank" rel="noreferrer" data-testid="split-run-pull-request-cta">
-          {ctaLabel}
-          <ExternalLink className="size-3.5" aria-hidden />
-        </a>
-      </Button>
+      <ReviewLinkButton href={pullRequest.href} label={ctaLabel} />
       <ContinueFixesButton onContinue={continueFixes} disabled={actionBusy} />
       <SplitRunPullRequestStatus
         organizationId={organizationId}

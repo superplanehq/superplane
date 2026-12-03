@@ -47,6 +47,9 @@ type FactoryStageRunFilters struct {
 	Search       string
 	Cursor       string
 	Limit        int
+	// WorkOrderID lists automation runs for one task. Line steps and planning
+	// sessions are excluded because the task already shows them as agent runs.
+	WorkOrderID uuid.UUID
 }
 
 type FactoryStageActiveRun struct {
@@ -351,6 +354,12 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 	}
 	if filters.AutomationID != "" {
 		query = query.Where("workflow_id = ?", filters.AutomationID)
+	}
+	if filters.WorkOrderID != uuid.Nil {
+		query = query.
+			Where("(factory_context->>'workOrderId' = ? OR EXISTS (SELECT 1 FROM factory_work_order_attached_runs a WHERE a.run_id = workflow_runs.id AND a.work_order_id = ?))", filters.WorkOrderID.String(), filters.WorkOrderID).
+			Where("NOT EXISTS (SELECT 1 FROM factory_work_order_executions e WHERE e.run_id = workflow_runs.id)").
+			Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)")
 	}
 	if filters.Search != "" {
 		term := "%" + strings.ToLower(filters.Search) + "%"
