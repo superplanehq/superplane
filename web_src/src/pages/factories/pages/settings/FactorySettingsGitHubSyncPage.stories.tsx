@@ -24,7 +24,7 @@ const source: FactoriesFactoryConfigurationSource = {
 };
 
 const meta = {
-  title: "Pages/Factories/Agent/GitHub sync",
+  title: "Pages/Factories/Agent/Repository sync",
   component: GitHubSyncSettings,
   decorators: [
     (Story) => (
@@ -63,10 +63,13 @@ const meta = {
   },
   render: function Interactive(args) {
     const [current, setCurrent] = useState(args.source);
+    const [provider, setProvider] = useState(args.provider ?? "github");
     return (
       <GitHubSyncSettings
         {...args}
         source={current}
+        provider={provider}
+        onProviderChange={setProvider}
         onConfigure={async (selection) => {
           await args.onConfigure(selection);
           setCurrent({
@@ -76,10 +79,14 @@ const meta = {
             webhookStatus: "pending",
             source: {
               ...current?.source,
+              provider: selection.provider ?? "github",
               repositoryId: String(selection.repositoryId),
-              repository: args.repositories.find(
-                (repository) => repository.repositoryId === String(selection.repositoryId),
-              )?.fullName,
+              repositoryExternalId: args.repositories.find((repository) => repository.fullName === selection.repository)
+                ?.externalId,
+              repository:
+                selection.repository ??
+                args.repositories.find((repository) => repository.repositoryId === String(selection.repositoryId))
+                  ?.fullName,
               branch: selection.branch,
               manifestPath: selection.manifestPath,
             },
@@ -178,4 +185,23 @@ export const AutomaticSyncFailedAfterManualSuccess: Story = {
 };
 export const AutomaticSyncRetry: Story = {
   args: { source: { ...source, webhookStatus: "pending", webhookError: "GitHub denied repository webhook setup." } },
+};
+
+export const BitbucketSource: Story = {
+  args: {
+    provider: "bitbucket",
+    repositories: [
+      { externalId: "22222222-2222-2222-2222-222222222222", fullName: "acme/workspace-config", defaultBranch: "main" },
+    ],
+    source: {
+      ...source,
+      source: {
+        ...source.source,
+        provider: "bitbucket",
+        repositoryId: "0",
+        repositoryExternalId: "22222222-2222-2222-2222-222222222222",
+      },
+      successfulSource: { ...source.source, provider: "bitbucket" },
+    },
+  },
 };
