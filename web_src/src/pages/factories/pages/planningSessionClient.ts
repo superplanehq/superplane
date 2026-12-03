@@ -33,16 +33,20 @@ export async function findPlanningSessionByWorkOrder(
   organizationId: string,
   factoryId: string,
   workOrderId: string,
+  assistant = false,
 ): Promise<PlanningSessionPayload | null> {
   const headers = withOrganizationHeader({
     organizationId,
     headers: { Accept: "application/json" },
   }).headers as Record<string, string>;
-  const response = await fetch(`/api/v1/factories/${factoryId}/work-orders/${workOrderId}/planning-session`, {
-    method: "GET",
-    headers,
-    credentials: "include",
-  });
+  const response = await fetch(
+    `/api/v1/factories/${factoryId}/work-orders/${workOrderId}/planning-session${assistant ? "?kind=PLANNING_SESSION_KIND_TASK_ASSISTANT" : ""}`,
+    {
+      method: "GET",
+      headers,
+      credentials: "include",
+    },
+  );
   if (response.status === 404) {
     return null;
   }
@@ -78,4 +82,11 @@ export function answerPlanningSessionSurvey(
       body: JSON.stringify({ text }),
     },
   );
+}
+
+export function openTaskAssistant(organizationId: string, factoryId: string, workOrderId: string) {
+  return planningSessionRequest(organizationId, `/api/v1/factories/${factoryId}/work-orders/${workOrderId}/assistant`, {
+    method: "POST",
+    body: "{}",
+  });
 }

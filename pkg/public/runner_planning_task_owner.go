@@ -191,7 +191,7 @@ func assignTaskOwner(db *gorm.DB, order *models.FactoryWorkOrder, assignment mod
 // token outlives the session, so an ended session or a closed task cannot
 // change owners.
 func (s *Server) loadPlanningTaskOwnerTarget(r *http.Request, scope *runneraction.PlanningSessionScope) (*taskOwnerTarget, error) {
-	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
+	session, err := s.loadConversationForRunner(r, scope)
 	if err != nil {
 		return &taskOwnerTarget{session: session}, err
 	}

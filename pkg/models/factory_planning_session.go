@@ -16,6 +16,7 @@ const (
 	PlanningSessionStateRunning = "running"
 	PlanningSessionStateEnded   = "ended"
 
+	PlanningSessionKindTaskAssistant     = "task_assistant"
 	PlanningSessionKindTaskCreation      = "task_creation"
 	PlanningSessionKindWorkOrderAnalysis = "work_order_analysis"
 
@@ -316,7 +317,7 @@ func (s *FactoryPlanningSession) IsAnalysisSession() bool {
 }
 
 func (s *FactoryPlanningSession) NeedsAnalysisRestart(tx *gorm.DB) bool {
-	if !s.IsAnalysisSession() {
+	if !s.IsAnalysisSession() && !s.IsTaskAssistant() {
 		return false
 	}
 	if s.State == PlanningSessionStateEnded {

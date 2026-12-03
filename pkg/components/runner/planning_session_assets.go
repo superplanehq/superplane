@@ -142,10 +142,15 @@ func PlanningSessionContinuationFile(ctx core.ExecutionContext) *TaskFile {
 	}
 	db := database.DB(context.Background())
 	session, err := models.FindPlanningSessionByRun(db, ctx.RunID)
-	if err != nil || !session.IsAnalysisSession() {
+	if err != nil || (!session.IsAnalysisSession() && !session.IsTaskAssistant()) {
 		return nil
 	}
-	text, err := models.AnalysisContinuationText(db, session)
+	var text string
+	if session.IsTaskAssistant() {
+		text, err = models.TaskAssistantContinuationText(db, session)
+	} else {
+		text, err = models.AnalysisContinuationText(db, session)
+	}
 	if err != nil || strings.TrimSpace(text) == "" {
 		return nil
 	}

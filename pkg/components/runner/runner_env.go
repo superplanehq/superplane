@@ -119,6 +119,13 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
+	if HasTaskAssistantToken(environment) {
+		session, sessionErr := models.FindPlanningSessionByRun(db, ctx.RunID)
+		if sessionErr != nil || !session.IsTaskAssistant() {
+			return nil, nil, fmt.Errorf("task assistant session does not match")
+		}
+		scope.Scopes = append(ScopesForFlow(RunnerFlowTask), ScopeAutomationsRead, ScopeAutomationsRun)
+	}
 	if scope.Flow == RunnerFlowTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)
