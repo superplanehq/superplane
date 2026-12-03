@@ -7,6 +7,7 @@ import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecove
 
 const mocks = vi.hoisted(() => ({
   subscription: true,
+  rotation: false,
   yamlManaged: false,
   ownerId: "",
   members: [] as Array<{ userId: string; eligible: boolean }>,
@@ -18,7 +19,7 @@ vi.mock("../layout/factoriesLayoutContext", () => ({
     organizationId: "org",
     factoryId: "factory",
     factory: {
-      onboarding: { codexSubscription: mocks.subscription },
+      onboarding: { codexSubscription: mocks.subscription, codexAssignmentMode: mocks.rotation ? "round_robin" : "" },
       configurationSource: { enabled: mocks.yamlManaged },
     },
   }),
@@ -83,6 +84,7 @@ vi.mock("../codex/CodexConnectionSetupDialog", () => ({
 
 beforeEach(() => {
   mocks.subscription = true;
+  mocks.rotation = false;
   mocks.yamlManaged = false;
   mocks.ownerId = "";
   mocks.members = [{ userId: "alice", eligible: true }];
@@ -115,6 +117,12 @@ describe("Subscription intake owner recovery", () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
+  });
+  it("does not replace saved intake owners while rotation is active", () => {
+    mocks.rotation = true;
+    showRecovery();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(mocks.save).not.toHaveBeenCalled();
   });
   it("connects in a modal and returns to owner setup with the caller selected", async () => {
     mocks.members = [];
