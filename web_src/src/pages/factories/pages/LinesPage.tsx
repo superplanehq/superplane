@@ -33,6 +33,7 @@ import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/us
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { getOrgUserDisplayFromUser } from "@/lib/orgUserDisplay";
+import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -849,6 +850,7 @@ export function LinesPage() {
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
+            routeSegment={routeSegment}
             workOrders={workOrders}
             factory={factory}
             state={listState}
@@ -994,6 +996,7 @@ export function LinesPage() {
 
 function LineDetailHeader({
   organizationId,
+  routeSegment,
   workOrders,
   factory,
   state,
@@ -1007,6 +1010,7 @@ function LineDetailHeader({
   onEditStages,
 }: {
   organizationId: string;
+  routeSegment: string;
   workOrders: FactoriesWorkOrder[];
   factory: FactoriesFactory | null;
   state: WorkOrderListState;
@@ -1054,8 +1058,10 @@ function LineDetailHeader({
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge variant="outline" tabIndex={0} className="font-normal">
-                      ChatGPT Subscription
+                    <Badge asChild variant="outline" className="font-normal">
+                      <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
+                        ChatGPT Subscription
+                      </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
