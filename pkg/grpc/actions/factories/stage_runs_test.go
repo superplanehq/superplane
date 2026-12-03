@@ -106,16 +106,13 @@ func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
 
 	// Admit feedback before taskless runs so it would take preview slots if counted.
 	var feedbackIDs []uuid.UUID
-	for _, templateID := range []string{prFeedbackDiscussionTemplateID, prFeedbackChecksTemplateID} {
-		feedback := createCanvas("verify", templateID)
+	for _, source := range []string{models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion, models.FactoryPRFeedbackHandlerSourcePullRequestChecks} {
+		feedback := createCanvas("verify", "")
+		_, err := factory.CreatePRFeedbackHandler(db, feedback.ID, models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest, source)
+		require.NoError(t, err)
 		event := support.EmitCanvasEventForNode(t, feedback.ID, "trigger", "default", nil)
 		feedbackIDs = append(feedbackIDs, event.RunID)
 	}
-	customHandler := createCanvas("phase-0", "")
-	_, err = factory.CreatePRFeedbackHandler(db, customHandler.ID, models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest, models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion)
-	require.NoError(t, err)
-	customFeedback := support.EmitCanvasEventForNode(t, customHandler.ID, "trigger", "default", nil).RunID
-	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", customFeedback).Update("state", models.CanvasRunStateCancelling).Error)
 
 	pullRequest, err := task.CreatePullRequest(db, models.FactoryPullRequestParams{
 		Provider:   models.FactoryPullRequestProviderGitHub,
@@ -128,11 +125,15 @@ func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
 	linked := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	support.CreateCanvasNodeExecution(t, canvas.ID, "trigger", linked.ID, linked.ID)
 	require.NoError(t, pullRequest.LinkRun(db, linked.RunID, "Address feedback"))
-	feedbackIDs = append(feedbackIDs, customFeedback, linked.RunID)
+	feedbackIDs = append(feedbackIDs, linked.RunID)
+	refinementRun := emit(map[string]any{"type": "manual.run"})
+	require.NoError(t, task.RecordRefinementRun(db, refinementRun))
 
+	// A template alone does not tie a run to a task.
+	standalone := createCanvas("verify", prFeedbackDiscussionTemplateID)
+	standaloneRun := support.EmitCanvasEventForNode(t, standalone.ID, "trigger", "default", nil).RunID
 	manual := emit(map[string]any{"type": "manual.run"})
 	foreignTask := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": uuid.NewString()}}})
-	thirdTaskless := emit(map[string]any{"type": "manual.run"})
 	emit(map[string]any{"type": "manual.run"})
 	taskRun := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": task.ID.String()}}})
 	snakeTaskRun := emit(map[string]any{"data": map[string]any{"work_order": map[string]any{"id": task.ID.String()}}})
@@ -156,7 +157,7 @@ func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
 	for _, run := range summary.Stages[0].Runs {
 		ids = append(ids, run.Run.Id)
 	}
-	require.Equal(t, []string{manual.String(), foreignTask.String(), thirdTaskless.String()}, ids)
+	require.Equal(t, []string{standaloneRun.String(), manual.String(), foreignTask.String()}, ids)
 
 	history, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String()})
 	require.NoError(t, err)

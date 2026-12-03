@@ -256,8 +256,8 @@ func ListFactoryStageActiveRuns(tx *gorm.DB, factoryID uuid.UUID, lineID string)
 	query := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID, LineID: lineID, Status: "active"}).
 		Where("COALESCE(factory_context->>'workOrderId', '') = ''").
 		Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)").
-		// Template and handler identity cover feedback before it links itself to a pull request.
-		Where("COALESCE(factory_context->>'templateId', '') NOT IN ?", []string{FactoryAppTemplatePRDiscussionID, FactoryAppTemplatePRChecksID}).
+		Where("NOT EXISTS (SELECT 1 FROM factory_work_order_refinement_runs r WHERE r.run_id = workflow_runs.id)").
+		// Discussion handlers resolve the task after the root event starts the run.
 		Where(`NOT EXISTS (
 			SELECT 1 FROM factory_pr_feedback_handlers h
 			WHERE h.canvas_id = workflow_runs.workflow_id AND h.factory_id = ?

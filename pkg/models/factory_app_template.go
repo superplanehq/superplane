@@ -14,8 +14,6 @@ const (
 	FactoryAppTemplateBacklogID          = "backlog"
 	FactoryAppTemplateCustomAutomationID = "custom-verification"
 	FactoryAppTemplateVisualEvidenceID   = "visual-evidence"
-	FactoryAppTemplatePRDiscussionID     = "pr-feedback:discussion"
-	FactoryAppTemplatePRChecksID         = "pr-feedback:checks"
 	FactoryAppBacklogTriggerID           = "trigger"
 )
 

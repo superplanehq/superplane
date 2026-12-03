@@ -54,8 +54,8 @@ Do not post a separate visual evidence comment.`
 
 	bitbucketPRCommentAcknowledgement = `Sure, looking into this. Follow along: [{{ $["Find Pull Request"].data.workOrder.key }}]({{ $["Find Pull Request"].data.workOrder.url }})`
 
-	prFeedbackDiscussionTemplateID = models.FactoryAppTemplatePRDiscussionID
-	prFeedbackChecksTemplateID     = models.FactoryAppTemplatePRChecksID
+	prFeedbackDiscussionTemplateID = "pr-feedback:discussion"
+	prFeedbackChecksTemplateID     = "pr-feedback:checks"
 
 	prFeedbackCommentFlowY = 80
 	prFeedbackReviewFlowY  = 360
