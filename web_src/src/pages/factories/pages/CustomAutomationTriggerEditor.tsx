@@ -1,3 +1,4 @@
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -77,7 +78,7 @@ export function TriggerEditor({
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-8 py-10">
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Automation</h3>
-        <div className="flex flex-col gap-2">
+        <FactoryConfigurationReadOnlyFields className="flex flex-col gap-2">
           <Label htmlFor="automation-name">Automation name</Label>
           <div className="flex items-center gap-2">
             <AutomationIconPicker icon={icon} onChange={onIconChange} />
@@ -89,7 +90,7 @@ export function TriggerEditor({
               className="min-w-0 flex-1 shadow-none"
             />
           </div>
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
@@ -117,26 +118,30 @@ export function TriggerEditor({
             factoryKey={factoryKey}
           />
         ))}
-        <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        <FactoryConfigurationReadOnlyFields>
+          <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Agent</h3>
-        <PlanningReviewForm
-          draft={draft}
-          onChange={onDraftChange}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          factoryKey={factoryKey}
-          appearance="fields"
-          view="implementation"
-          showConcurrency={false}
-          showResources={false}
-          showSteps={false}
-          modelOnly
-          applyModelDefault={false}
-          showModel={showModel}
-          modelDescription="The model used for this automation."
-        />
+        <FactoryConfigurationReadOnlyFields>
+          <PlanningReviewForm
+            draft={draft}
+            onChange={onDraftChange}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={factoryKey}
+            appearance="fields"
+            view="implementation"
+            showConcurrency={false}
+            showResources={false}
+            showSteps={false}
+            modelOnly
+            applyModelDefault={false}
+            showModel={showModel}
+            modelDescription="The model used for this automation."
+          />
+        </FactoryConfigurationReadOnlyFields>
       </section>
     </div>
   );
@@ -229,22 +234,26 @@ function TriggerCard({
             <TriggerOption mode={trigger.mode} columnKey={columnKey} />
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground hover:text-destructive"
-          aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
-          onClick={onRemove}
-        >
-          <Trash2 className="size-4" aria-hidden />
-        </Button>
+        <FactoryConfigurationReadOnlyFields>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
+            onClick={onRemove}
+          >
+            <Trash2 className="size-4" aria-hidden />
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
       {trigger.mode === "manual" ? (
-        <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        <FactoryConfigurationReadOnlyFields>
+          <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        </FactoryConfigurationReadOnlyFields>
       ) : null}
       {configurable && expanded ? (
-        <div className="border-t border-border px-4 py-4">
+        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
           {trigger.mode === "webhook" ? (
             <CustomAutomationWebhookFields
               idPrefix={trigger.id}
@@ -270,7 +279,7 @@ function TriggerCard({
               onChange={onScheduleChange}
             />
           )}
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       ) : null}
     </div>
   );

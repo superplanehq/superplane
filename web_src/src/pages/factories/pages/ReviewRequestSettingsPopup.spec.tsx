@@ -1,7 +1,11 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
+import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
+import { ReviewRequestSettingsPopup } from "./ReviewRequestSettingsPopup";
 import { renderSettings, waitForPopupDismissal } from "./ReviewRequestSettingsPopup.testHelpers";
 
 beforeAll(() => {
@@ -14,6 +18,58 @@ beforeAll(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Review request production settings", () => {
+  it("retries failed settings loads while YAML-managed settings remain read-only", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <FactoriesLayoutContext.Provider
+            value={{
+              organizationId: "org-1",
+              factoryId: "factory-1",
+              factoryKey: "RF",
+              factories: [],
+              factory: { configurationSource: { enabled: true } },
+              openCreateWorkOrder: vi.fn(),
+            }}
+          >
+            <ReviewRequestSettingsPopup
+              organizationId="org-1"
+              factoryId="factory-1"
+              canvasId="review-request-app"
+              graph={{ nodes: [], edges: [] }}
+              error
+              reviewers={[]}
+              onRetry={onRetry}
+              onSaveNode={vi.fn(async () => {})}
+              onClose={vi.fn()}
+            />
+          </FactoriesLayoutContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("review-request-settings-save")).toBeDisabled();
+  });
+
+  it("keeps reviewer lookup retries available while YAML manages the saved fallback", async () => {
+    const user = userEvent.setup();
+    const settings = renderSettings({ yamlManaged: true, failReviewers: true });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("combobox", { name: "Fallback reviewer" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
+    for (const control of screen.getAllByRole("switch")) expect(control).toBeDisabled();
+    expect(screen.getByTestId("review-request-settings-save")).toBeDisabled();
+    const requests = settings.reviewerRequests.length;
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    await waitFor(() => expect(settings.reviewerRequests.length).toBeGreaterThan(requests));
+  });
+
   it("keeps legacy settings editable and explains the canvas upgrade before enabling checks", async () => {
     const user = userEvent.setup();
     const settings = renderSettings({ legacy: true });
