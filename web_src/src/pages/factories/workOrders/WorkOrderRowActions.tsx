@@ -2,6 +2,7 @@ import type { FactoriesFactoryLine } from "@/api-client";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
+import { cn } from "@/lib/utils";
 import { Forward } from "lucide-react";
 import { DispatchWorkOrderPopover } from "../DispatchWorkOrderPopover";
 import { OrgUserReference, EmptyOwnerMark } from "../OrgUserReference";
@@ -14,12 +15,26 @@ export interface WorkOrderRowCallbacks {
   onAssigneesSave: (orderId: string, assigneeIds: string[]) => Promise<void>;
 }
 
+const OWNER_AVATAR_TONES = [
+  "[&_[data-slot=avatar]]:bg-[#555e75]",
+  "[&_[data-slot=avatar]]:bg-[#745749]",
+  "[&_[data-slot=avatar]]:bg-[#485e51]",
+];
+
+/** Stable fill per person, so the same owner keeps one color across cards. */
+function ownerAvatarTone(ownerId: string) {
+  let sum = 0;
+  for (const char of ownerId) sum += char.charCodeAt(0);
+  return OWNER_AVATAR_TONES[sum % OWNER_AVATAR_TONES.length];
+}
+
 interface CardOwnerMarkProps {
   entry: WorkOrderListEntry;
   organizationId: string;
   canAssign: boolean;
   isAssigneesSaving: boolean;
   onAssigneesSave: (orderId: string, assigneeIds: string[]) => Promise<void>;
+  stageRunDesign?: boolean;
 }
 
 /**
@@ -32,6 +47,7 @@ export function CardOwnerMark({
   canAssign,
   isAssigneesSaving,
   onAssigneesSave,
+  stageRunDesign = false,
 }: CardOwnerMarkProps) {
   const { resolveUser } = useOrgUserLookup(organizationId);
   const owner = entry.order.assignees?.[0] as
@@ -60,7 +76,11 @@ export function CardOwnerMark({
   if (!ownerName || !display) {
     return null;
   }
-  const shown = owner.avatarUrl && !display.avatarUrl ? { ...display, avatarUrl: owner.avatarUrl } : display;
+  const shown = {
+    ...display,
+    avatarUrl: display.avatarUrl || owner.avatarUrl,
+    initials: stageRunDesign ? display.initials?.slice(0, 1) : display.initials,
+  };
 
   const mark = (
     <span
@@ -68,7 +88,16 @@ export function CardOwnerMark({
       data-testid={`work-order-row-assignees-${entry.id}`}
       title={ownerName}
     >
-      <OrgUserReference display={shown} size="xs" showName={false} className="rounded-full leading-none" />
+      <OrgUserReference
+        display={shown}
+        size="xs"
+        showName={false}
+        className={cn(
+          "rounded-full leading-none",
+          stageRunDesign && "[&_[data-slot=avatar]]:text-[#eff4f0] [&_[data-slot=avatar]]:outline-none",
+          stageRunDesign && ownerAvatarTone(owner.id),
+        )}
+      />
     </span>
   );
 

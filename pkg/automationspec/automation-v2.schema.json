@@ -141,12 +141,8 @@
       "additionalProperties": false,
       "required": ["source"],
       "properties": {
-        "source": { "enum": ["integration", "subscription", "hosted"] },
-        "name": { "$ref": "#/$defs/nonblank" }
-      },
-      "if": { "properties": { "source": { "const": "integration" } } },
-      "then": { "required": ["name"] },
-      "else": { "properties": { "name": false } }
+        "source": { "enum": ["subscription", "hosted"] }
+      }
     }
   }
 }

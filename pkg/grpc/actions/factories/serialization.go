@@ -389,7 +389,8 @@ func serializeFactoryPRFeedbackHandler(tx *gorm.DB, orgID uuid.UUID, handler *mo
 	settings := prFeedbackSettingsFromGraph(graph, spec)
 	if settings.Repository == "" && tx != nil {
 		if factory, err := models.FindFactory(tx, orgID, handler.FactoryID); err == nil {
-			settings = settings.withPrimaryRepository(factory)
+			saved, _ := factoryConfigurationSavedBinding(tx, &models.Canvas{ID: handler.CanvasID})
+			settings = settings.withRepositoryDefaults(factory, saved)
 		}
 	}
 	if handler.MaximumAttempts != nil {
