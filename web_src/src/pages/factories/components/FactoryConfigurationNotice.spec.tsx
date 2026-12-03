@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import { FactoryConfigurationNotice, FactoryConfigurationReadOnlyTooltip } from "./FactoryConfigurationNotice";
@@ -77,10 +77,17 @@ describe("FactoryConfigurationNotice", () => {
 
     await user.hover(screen.getByText("Automation name"));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    await user.hover(screen.getByTestId("settings-space"));
+    const space = screen.getByTestId("settings-space");
+    const name = screen.getByLabelText("Automation name");
+    const measureName = spyOn(name, "getBoundingClientRect");
+    await user.hover(space);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    await user.hover(screen.getByLabelText("Automation name"));
+    expect(measureName).not.toHaveBeenCalled();
+    await user.hover(name);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    measureName.mockClear();
+    fireEvent.pointerMove(name, { clientX: 10, clientY: 5 });
+    expect(measureName).not.toHaveBeenCalled();
     await user.hover(screen.getByRole("switch", { name: "Enabled" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
     await user.hover(screen.getByRole("button", { name: "Try again" }));

@@ -106,37 +106,10 @@ describe("PlanningSettingsPopup", () => {
     expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
     const autoStart = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
     expect(autoStart).toBeEnabled();
-    const modelBounds = vi.spyOn(model, "getBoundingClientRect").mockReturnValue({
-      x: 20,
-      y: 20,
-      left: 20,
-      top: 20,
-      right: 120,
-      bottom: 52,
-      width: 100,
-      height: 32,
-      toJSON: () => ({}),
-    });
-    try {
-      fireEvent.pointerMove(screen.getByText("Maximum simultaneous runs"), { clientX: 150, clientY: 100 });
-      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-      fireEvent.pointerMove(screen.getByRole("region", { name: "Planning configuration" }), {
-        clientX: 300,
-        clientY: 300,
-      });
-      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-      fireEvent.pointerMove(screen.getByRole("region", { name: "Planning configuration" }), {
-        clientX: 40,
-        clientY: 40,
-      });
-      expect(await screen.findByRole("tooltip")).toHaveTextContent(
-        "YAML manages these settings. Edit the YAML file in GitHub to change them.",
-      );
-      fireEvent.pointerMove(autoStart, { clientX: 210, clientY: 210 });
-      await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
-    } finally {
-      modelBounds.mockRestore();
-    }
+    await user.hover(model);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    await user.hover(autoStart);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     await user.click(autoStart);
     await user.click(screen.getByTestId("planning-settings-save"));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));

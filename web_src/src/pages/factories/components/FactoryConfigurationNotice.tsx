@@ -7,8 +7,7 @@ import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { cn } from "@/lib/utils";
-import { Slot } from "@radix-ui/react-slot";
-import { useState, type ComponentProps, type FocusEvent, type PointerEvent, type ReactElement } from "react";
+import { useState, type ComponentProps, type PointerEvent, type ReactElement, type SyntheticEvent } from "react";
 
 const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
 
@@ -37,89 +36,63 @@ export function FactoryConfigurationReadOnlyFields({
 
 export function FactoryConfigurationReadOnlyTooltip({ children }: { children: ReactElement }) {
   const readOnly = useFactoryConfigurationReadOnly();
-  const [open, setOpen] = useState(false);
-  const [anchor, setAnchor] = useState({ x: 0, y: 0 });
+  const [anchor, setAnchor] = useState<{ control: HTMLElement; x: number; y: number } | null>(null);
   if (!readOnly) return children;
 
-  const showControl = (root: HTMLElement, control: HTMLElement | null) => {
-    if (!control) {
-      setOpen(false);
+  const showControl = (event: SyntheticEvent<HTMLElement>) => {
+    const control =
+      !event.defaultPrevented && event.target instanceof Element
+        ? event.target.closest<HTMLElement>(LOCKED_CONTROLS)
+        : null;
+    event.preventDefault();
+    if (!control || !event.currentTarget.contains(control)) {
+      if (anchor) setAnchor(null);
       return;
     }
-    const bounds = root.getBoundingClientRect();
-    const target = (control.closest(".planning-review-code-editor") ?? control).getBoundingClientRect();
-    setAnchor({ x: target.left - bounds.left, y: target.top - bounds.top });
-    setOpen(true);
+    const target = control.closest<HTMLElement>(".planning-review-code-editor") ?? control;
+    if (anchor?.control === target) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const targetBounds = target.getBoundingClientRect();
+    setAnchor({ control: target, x: targetBounds.left - bounds.left, y: targetBounds.top - bounds.top });
   };
+
   return (
-    <Tooltip open={open} onOpenChange={setOpen} disableHoverableContent>
-      <TooltipTrigger asChild>
-        <Slot
-          className="disabled:!pointer-events-auto"
-          onPointerLeave={() => setOpen(false)}
-          onBlur={() => setOpen(false)}
-          onPointerMove={(event: PointerEvent<HTMLElement>) => {
-            if (event.defaultPrevented) {
-              setOpen(false);
-              return;
-            }
-            event.preventDefault();
-            showControl(event.currentTarget, lockedControlAtPointer(event));
-          }}
-          onFocus={(event: FocusEvent<HTMLElement>) => {
-            if (event.defaultPrevented) {
-              setOpen(false);
-              return;
-            }
-            event.preventDefault();
-            const target = event.target.closest<HTMLElement>(LOCKED_CONTROLS);
-            showControl(event.currentTarget, target);
-          }}
-        >
-          {children}
-        </Slot>
-      </TooltipTrigger>
-      <TooltipContent
-        className="max-w-xs [&>svg]:hidden"
-        side="top"
-        align="start"
-        alignOffset={anchor.x}
-        sideOffset={8 - anchor.y}
+    <Tooltip
+      open={Boolean(anchor)}
+      onOpenChange={(open: boolean) => {
+        if (!open) setAnchor(null);
+      }}
+      disableHoverableContent
+    >
+      <TooltipTrigger
+        asChild
+        className="disabled:!pointer-events-auto [&_:disabled]:!pointer-events-auto"
+        onPointerOver={(event: PointerEvent<HTMLElement>) => {
+          if (event.pointerType !== "touch") showControl(event);
+        }}
+        // Radix would otherwise open the tooltip anywhere inside the trigger.
+        onPointerMove={(event: PointerEvent<HTMLElement>) => event.preventDefault()}
+        onFocus={showControl}
+        onScrollCapture={() => {
+          if (anchor) setAnchor(null);
+        }}
       >
-        {READ_ONLY_MESSAGE}
-      </TooltipContent>
+        {children}
+      </TooltipTrigger>
+      {anchor && (
+        <TooltipContent
+          className="max-w-xs [&>svg]:hidden"
+          side="top"
+          align="start"
+          alignOffset={anchor.x}
+          sideOffset={8 - anchor.y}
+        >
+          {READ_ONLY_MESSAGE}
+        </TooltipContent>
+      )}
     </Tooltip>
   );
-}
-
-function lockedControlAtPointer(event: PointerEvent<HTMLElement>): HTMLElement | null {
-  const target = event.target instanceof Element ? event.target.closest<HTMLElement>(LOCKED_CONTROLS) : null;
-  if (target) return target;
-  // Disabled controls can ignore pointer events, so use their visible bounds.
-  const controls = event.currentTarget.querySelectorAll<HTMLElement>(LOCKED_CONTROLS);
-  return (
-    Array.from(controls).find((control) => {
-      const bounds = control.getBoundingClientRect();
-      const containsPointer =
-        bounds.width > 0 &&
-        bounds.height > 0 &&
-        event.clientX >= bounds.left &&
-        event.clientX <= bounds.right &&
-        event.clientY >= bounds.top &&
-        event.clientY <= bounds.bottom;
-      return containsPointer && visibleThroughAncestors(control, event.clientX, event.clientY);
-    }) ?? null
-  );
-}
-
-function visibleThroughAncestors(control: HTMLElement, x: number, y: number): boolean {
-  for (let parent = control.parentElement; parent; parent = parent.parentElement) {
-    const style = getComputedStyle(parent);
-    const bounds = parent.getBoundingClientRect();
-    if (/(auto|scroll|hidden|clip)/.test(style.overflowX) && (x < bounds.left || x > bounds.right)) return false;
-    if (/(auto|scroll|hidden|clip)/.test(style.overflowY) && (y < bounds.top || y > bounds.bottom)) return false;
-  }
-  return true;
 }
 
 export function FactoryConfigurationNotice({
