@@ -7,9 +7,11 @@ import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 export function AutomationModalProviders({
   children,
   queryClient,
+  yamlManaged = false,
 }: {
   children: ReactNode;
   queryClient?: QueryClient;
+  yamlManaged?: boolean;
 }) {
   const [client] = useState(() => queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
@@ -19,6 +21,7 @@ export function AutomationModalProviders({
         factoryId: "factory",
         factoryKey: "sp",
         factory: null,
+        configurationSource: { enabled: yamlManaged },
         factories: [],
         openCreateWorkOrder: vi.fn(),
       }}

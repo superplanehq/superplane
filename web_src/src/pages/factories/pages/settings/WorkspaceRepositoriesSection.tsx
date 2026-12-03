@@ -227,13 +227,12 @@ export function WorkspaceRepositoriesCard({
   const choices = useWorkspaceRepositoryChoices(organizationId, factory);
 
   const added = (contextRepos.data ?? []).map(contextRepoName).filter(Boolean);
-  const mainRepository = factory?.onboarding?.appRepository;
-  const primaryRepository = mainRepository?.trim() ?? "";
+  const primaryRepository = factory?.onboarding?.appRepository?.trim() ?? "";
   const otherRepos = (contextRepos.data ?? []).filter(
-    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), mainRepository),
+    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), primaryRepository),
   );
   const available = choices.repositories.filter(
-    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, mainRepository),
+    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, primaryRepository),
   );
   const isSaving = createResource.isPending || edits.isSaving;
 
@@ -317,7 +316,7 @@ export function WorkspaceRepositoriesCard({
         choices={choices}
         catalog={available}
         added={added}
-        mainRepository={mainRepository}
+        mainRepository={primaryRepository}
         disabled={!canUpdate || createResource.isPending}
         onAdd={create}
       />

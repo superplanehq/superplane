@@ -10,6 +10,7 @@ import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../__fixtures__/factory
 import { factoryAgentPath } from "../lib/factoryPagePaths";
 import { disabledAgentResourceIds } from "./disabledAgentResourceIds";
 import { PlanningReviewResourcesCard } from "./PlanningReviewResourcesCard";
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 
 const useFactoryAgentResources = vi.hoisted(() => vi.fn());
 const useFactoryAgentResourceTools = vi.hoisted(() => vi.fn());
@@ -28,24 +29,51 @@ function renderCard(
   props: Partial<Parameters<typeof PlanningReviewResourcesCard>[0]> & {
     onDisabledIdsChange?: (ids: string[]) => void;
   } = {},
+  yamlManaged = false,
 ) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <PlanningReviewResourcesCard
-          organizationId="org-1"
-          factoryId={PRIMARY_FACTORY_ID}
-          factoryKey={PRIMARY_FACTORY_KEY}
-          disabledIds={[]}
-          onDisabledIdsChange={props.onDisabledIdsChange ?? vi.fn()}
-          {...props}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org-1",
+            factoryId: PRIMARY_FACTORY_ID,
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PlanningReviewResourcesCard
+            organizationId="org-1"
+            factoryId={PRIMARY_FACTORY_ID}
+            factoryKey={PRIMARY_FACTORY_KEY}
+            disabledIds={[]}
+            onDisabledIdsChange={props.onDisabledIdsChange ?? vi.fn()}
+            {...props}
+          />
+        </FactorySettingsLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
 describe("PlanningReviewResourcesCard", () => {
+  it("allows inspecting tools while YAML owns automation resource choices", async () => {
+    const user = userEvent.setup();
+    const onDisabledIdsChange = vi.fn();
+    useFactoryAgentResourceTools.mockReturnValue({
+      data: [{ name: "search", readOnly: true }],
+      isLoading: false,
+      isError: false,
+    });
+    renderCard({ onDisabledIdsChange }, true);
+    const resource = screen.getByTestId(`planning-review-resource-${HEADER_MCP_RESOURCE.id}`);
+    expect(resource).toBeChecked();
+    expect(resource).toBeDisabled();
+    expect(screen.getByTestId(`planning-review-resource-${INLINE_SKILL.id}`)).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Tools" }));
+    expect(screen.getByTestId("mcp-tool-enabled-search")).toBeDisabled();
+    await user.click(resource);
+    expect(onDisabledIdsChange).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     useExperimentalFeature.mockReturnValue({
       has: (feature: string) => feature === FEATURE_WORKSPACE_SKILLS,
