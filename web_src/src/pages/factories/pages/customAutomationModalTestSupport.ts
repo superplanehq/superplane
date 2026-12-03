@@ -1,6 +1,7 @@
 import { vi } from "bun:test";
 import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
 import type { PlanningReviewForm } from "./PlanningReviewForm";
+import type { CustomAutomationColumn } from "../lib/customAutomation";
 import {
   automationDefinitionYaml,
   parseAutomationForCanvas,
@@ -98,7 +99,7 @@ export const timeoutEdits = [
 ] as const;
 
 export function automationWithTimeouts(location: (typeof timeoutEdits)[number][0], top: string, nested: string) {
-  const stage = location === "agent-only" ? "custom-qa" : "backlog";
+  const stage: CustomAutomationColumn = location === "agent-only" ? "custom-qa" : "backlog";
   const yaml =
     location === "absent"
       ? savedYaml.replace(/^agent:\n(?: {2}.*\n)+/m, "")
