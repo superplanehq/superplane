@@ -56,7 +56,7 @@ function renderCard(
 }
 
 describe("PlanningReviewResourcesCard", () => {
-  it("allows inspecting tools while YAML owns automation resource choices", async () => {
+  it("saves resource and tool choices while YAML sync is enabled", async () => {
     const user = userEvent.setup();
     const onDisabledIdsChange = vi.fn();
     useFactoryAgentResourceTools.mockReturnValue({
@@ -64,15 +64,18 @@ describe("PlanningReviewResourcesCard", () => {
       isLoading: false,
       isError: false,
     });
-    renderCard({ onDisabledIdsChange }, true);
+    const onDisabledToolsChange = vi.fn();
+    renderCard({ onDisabledIdsChange, onDisabledToolsChange }, true);
     const resource = screen.getByTestId(`planning-review-resource-${HEADER_MCP_RESOURCE.id}`);
     expect(resource).toBeChecked();
-    expect(resource).toBeDisabled();
-    expect(screen.getByTestId(`planning-review-resource-${INLINE_SKILL.id}`)).toBeDisabled();
+    expect(resource).toBeEnabled();
+    await user.click(screen.getByTestId(`planning-review-resource-${INLINE_SKILL.id}`));
+    expect(onDisabledIdsChange).toHaveBeenCalledWith([INLINE_SKILL.id]);
     await user.click(screen.getByRole("button", { name: "Tools" }));
-    expect(screen.getByTestId("mcp-tool-enabled-search")).toBeDisabled();
+    await user.click(screen.getByTestId("mcp-tool-enabled-search"));
+    expect(onDisabledToolsChange).toHaveBeenCalledWith({ [HEADER_MCP_RESOURCE.id!]: ["search"] });
     await user.click(resource);
-    expect(onDisabledIdsChange).not.toHaveBeenCalled();
+    expect(onDisabledIdsChange).toHaveBeenLastCalledWith([HEADER_MCP_RESOURCE.id]);
   });
   beforeEach(() => {
     useExperimentalFeature.mockReturnValue({

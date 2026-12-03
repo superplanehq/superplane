@@ -1,6 +1,5 @@
 import { SystemSkillBadge } from "./settings/SystemSkillBadge";
 import type { FactoriesFactoryAgentResource } from "@/api-client";
-import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -179,7 +178,6 @@ function MCPAutomationRow({
   flat: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const id = resource.id ?? "";
   const name = resource.name?.trim() || AGENT_RESOURCES_COPY.unnamedResource;
   const workspaceOff = resource.enabled === false;
@@ -222,7 +220,7 @@ function MCPAutomationRow({
         ) : null}
         <Switch
           checked={checked}
-          disabled={configurationReadOnly || workspaceOff || !id}
+          disabled={workspaceOff || !id}
           onCheckedChange={(next) => onDisabledIdsChange(nextDisabledIds(disabledIds, id, next))}
           aria-label={PLANNING_REVIEW_RESOURCES_COPY.enableLabel(name)}
           data-testid={`planning-review-resource-${id}`}
@@ -235,7 +233,7 @@ function MCPAutomationRow({
             isLoading={toolsQuery.isLoading}
             isError={toolsQuery.isError}
             disabledTools={effectiveDisabled}
-            canUpdate={!configurationReadOnly}
+            canUpdate
             onToggleTool={(toolName, enabled) => {
               if (workspaceDisabled.includes(toolName)) {
                 onEnabledToolsChange(
@@ -321,7 +319,6 @@ function SkillAutomationRow({
   onDisabledIdsChange: (ids: string[]) => void;
   flat: boolean;
 }) {
-  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const id = resource.id ?? "";
   const name = skillDisplayTitle(resource) || AGENT_RESOURCES_COPY.unnamedSkill;
   const description = skillListDescription(resource);
@@ -345,7 +342,7 @@ function SkillAutomationRow({
       </div>
       <Switch
         checked={checked}
-        disabled={configurationReadOnly || systemSkill || workspaceOff || !id}
+        disabled={systemSkill || workspaceOff || !id}
         onCheckedChange={(next) => onDisabledIdsChange(nextDisabledIds(disabledIds, id, next))}
         aria-label={PLANNING_REVIEW_RESOURCES_COPY.enableLabel(name)}
         data-testid={`planning-review-resource-${id}`}

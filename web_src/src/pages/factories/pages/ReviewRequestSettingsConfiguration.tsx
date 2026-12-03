@@ -80,7 +80,7 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
         showResources={false}
         showConcurrency={false}
         showSteps={false}
-        disabled={disabled}
+        disabled={editor.saving}
       />
       <ReviewFindingsField
         findings={editor.findings}

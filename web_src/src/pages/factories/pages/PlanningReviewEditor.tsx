@@ -90,11 +90,10 @@ export function PlanningReviewEditor({
     factoryId,
     automationId,
   });
-  const saveDisabled =
-    configurationReadOnly || isLoading || isSaving || restore.isRestoring || draft.components.length === 0;
+  const saveDisabled = isLoading || isSaving || restore.isRestoring || draft.components.length === 0;
 
   const handleSave = async () => {
-    if (configurationReadOnly || restore.isRestoring) {
+    if (restore.isRestoring) {
       return;
     }
     if (!onSave) {

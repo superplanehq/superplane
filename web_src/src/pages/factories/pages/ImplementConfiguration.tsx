@@ -165,10 +165,7 @@ function ImplementConfigurationView({
             inert={saving || undefined}
             className="min-h-0 flex-1 overflow-y-auto"
           >
-            <fieldset
-              disabled={configurationReadOnly}
-              className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
-            >
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
               <AgentRunnerSettings
                 key={agent.id}
                 node={agent}
@@ -184,7 +181,7 @@ function ImplementConfigurationView({
               {pullRequestDraft === undefined ? null : (
                 <PullRequestSettings
                   checked={pullRequestDraft}
-                  disabled={saving}
+                  disabled={configurationReadOnly || saving}
                   onDraftChange={onPullRequestDraftChange}
                 />
               )}
@@ -195,12 +192,12 @@ function ImplementConfigurationView({
                 description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
                 placeholder="For example: Avoid new production dependencies unless the task requires them."
               />
-            </fieldset>
+            </div>
           </section>
           <ImplementSettingsFooter
             saving={saving}
             saveError={saveError}
-            disabled={configurationReadOnly || saving || durationInvalid}
+            disabled={saving || durationInvalid}
             onSave={onSave}
           />
         </div>

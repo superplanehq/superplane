@@ -98,7 +98,7 @@ export function ReviewRequestSettingsPopup(props: ReviewRequestSettingsPopupProp
           <PlanningSettingsFooter
             error={editor.saveError}
             saving={editor.saving}
-            disabled={configurationReadOnly || editor.saving || editor.unavailable || editor.findingsMissingDestination}
+            disabled={editor.saving || editor.unavailable || editor.findingsMissingDestination}
             onSave={() => void editor.save()}
             testId="review-request-settings-save"
           />

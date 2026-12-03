@@ -61,10 +61,7 @@ function MergeConfidenceConfigurationView({
             className="min-h-0 flex-1 overflow-y-auto"
             data-testid="merge-confidence-settings"
           >
-            <fieldset
-              disabled={configurationReadOnly}
-              className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10"
-            >
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
               <AgentRunnerSettings
                 node={draft.agentBase}
                 draft={draft.agentDraft}
@@ -77,7 +74,7 @@ function MergeConfidenceConfigurationView({
                 modelDescription="The model used for each run."
                 disabled={saving}
               />
-              <section className="space-y-3">
+              <fieldset disabled={configurationReadOnly} className="space-y-3">
                 <header>
                   <h2 className="text-[15px] font-semibold text-foreground">
                     {MERGE_CONFIDENCE_SETTINGS_COPY.checksLabel}
@@ -92,9 +89,11 @@ function MergeConfidenceConfigurationView({
                   idPrefix="merge-confidence-check"
                   disabled={saving}
                 />
-              </section>
-              <MergeConfidencePublicationSettings settings={settings} />
-            </fieldset>
+              </fieldset>
+              <fieldset disabled={configurationReadOnly} className="flex min-w-0 flex-col gap-8 border-0 p-0">
+                <MergeConfidencePublicationSettings settings={settings} />
+              </fieldset>
+            </div>
           </section>
           <ColumnAutomationFooterAction>
             {saveError ? (
@@ -105,13 +104,7 @@ function MergeConfidenceConfigurationView({
             <FactoryConfigurationReadOnlyTooltip>
               <Button
                 type="button"
-                disabled={
-                  configurationReadOnly ||
-                  saving ||
-                  settings.checkingPRCheck ||
-                  draft.durationInvalid ||
-                  missingDestination
-                }
+                disabled={saving || settings.checkingPRCheck || draft.durationInvalid || missingDestination}
                 onClick={() => void settings.save(onSave, onClose)}
                 data-testid="merge-confidence-settings-save"
               >

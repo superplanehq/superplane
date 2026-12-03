@@ -173,12 +173,14 @@ export function renderAgentSettingsPopup(
     initialTab = "general",
     withAgent = true,
     agentLoading = false,
+    yamlManaged = false,
     probe,
   }: {
     initialPath?: string;
     initialTab?: PRFeedbackSettingsTab;
     withAgent?: boolean;
     agentLoading?: boolean;
+    yamlManaged?: boolean;
     probe?: ReactNode;
   } = {},
 ) {
@@ -188,24 +190,32 @@ export function renderAgentSettingsPopup(
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[initialPath]}>
-        <PRFeedbackSettingsPopup
-          settings={settings}
-          automationGraph={automationGraph}
-          agent={
-            withAgent
-              ? {
-                  draft: agentLoading ? undefined : PLANNING_REVIEW_DRAFT,
-                  isLoading: agentLoading,
-                  organizationId: "org-1",
-                  onSave: onAgentSave,
-                }
-              : undefined
-          }
-          onSave={onSave}
-          onClose={onClose}
-          initialTab={initialTab}
-          fixed={false}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org-1",
+            factoryId: "factory-1",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PRFeedbackSettingsPopup
+            settings={settings}
+            automationGraph={automationGraph}
+            agent={
+              withAgent
+                ? {
+                    draft: agentLoading ? undefined : PLANNING_REVIEW_DRAFT,
+                    isLoading: agentLoading,
+                    organizationId: "org-1",
+                    onSave: onAgentSave,
+                  }
+                : undefined
+            }
+            onSave={onSave}
+            onClose={onClose}
+            initialTab={initialTab}
+            fixed={false}
+          />
+        </FactorySettingsLayoutContext.Provider>
         {probe}
       </MemoryRouter>
     </QueryClientProvider>,
