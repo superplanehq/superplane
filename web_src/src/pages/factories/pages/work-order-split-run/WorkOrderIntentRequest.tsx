@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
 
 import type { FilesFile } from "@/api-client";
@@ -46,6 +46,9 @@ import { ChatMessageTimestamp } from "./ChatMessageTimestamp";
 import { WorkOrderIntentTranscript } from "./WorkOrderIntentTranscript";
 import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 import { useStageRunDesign } from "@/hooks/useStageRunDesign";
+import { TaskRunAcknowledgment } from "./taskRuns/TaskRunAcknowledgment";
+import { TaskRunRows } from "./taskRuns/TaskRunRow";
+import { useTaskRunsContext } from "./taskRuns/taskRunsContext";
 
 export type { IntentAnalysisChat };
 
@@ -159,6 +162,7 @@ function AnalysisRequestChat({
               hasSession={analysis.planningSessionExists}
             />
             <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
+            <ChatTaskRuns />
             {state.showSurvey && analysis.view.survey ? (
               <WorkOrderIntentSurvey
                 survey={analysis.view.survey}
@@ -465,19 +469,39 @@ function RequestMessage({
     );
   }
 
+  return <ChatRequestMessage body={body} source={source} />;
+}
+
+/** The task-runs layout puts the source and its acknowledgment above the request bubble. */
+function ChatRequestMessage({ body, source }: { body: ReactNode; source?: SplitRunSource }) {
+  const sourceAboveBubble = Boolean(useTaskRunsContext());
+  const sourceLine = source ? (
+    <div className="mb-2">
+      <WorkOrderSplitRunSource source={source} compact />
+    </div>
+  ) : null;
   return (
-    <div className="mb-2 flex w-full justify-end" data-testid="split-run-description">
-      <div className={cn(REQUEST_CARD_CLASSNAME, "max-w-[85%]")}>
-        {source ? (
-          <div className="mb-2">
-            <WorkOrderSplitRunSource source={source} compact />
-          </div>
-        ) : null}
-        {body}
-        {source?.run ? <RequestSourceRun source={source} /> : null}
+    <div className="mb-2 flex w-full flex-col">
+      {sourceAboveBubble ? sourceLine : null}
+      <TaskRunAcknowledgment />
+      <div className="flex w-full justify-end" data-testid="split-run-description">
+        <div className={cn(REQUEST_CARD_CLASSNAME, "max-w-[85%]")}>
+          {sourceAboveBubble ? null : sourceLine}
+          {body}
+          {source?.run ? <RequestSourceRun source={source} /> : null}
+        </div>
       </div>
     </div>
   );
+}
+
+/** Runs keep their arrival order below the plan. The acknowledgment has its own line. */
+function ChatTaskRuns() {
+  const taskRuns = useTaskRunsContext();
+  if (!taskRuns) return null;
+  const acknowledgmentId = taskRuns.acknowledgment?.run?.id;
+  const runs = taskRuns.runs.filter((run) => run.run?.id !== acknowledgmentId);
+  return <TaskRunRows runs={runs} variant="chat" />;
 }
 
 function RequestSourceRun({ source }: { source: SplitRunSource }) {

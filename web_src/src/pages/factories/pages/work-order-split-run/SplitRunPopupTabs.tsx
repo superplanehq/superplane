@@ -1,8 +1,9 @@
 import { useMemo, type ReactNode } from "react";
 
-import type { FilesFile } from "@/api-client";
+import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { useWorkOrder } from "@/hooks/useFactoryData";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
 import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
@@ -18,6 +19,9 @@ import type { SplitRunFooterActions } from "./useSplitRunFooterActions";
 import type { useSplitRunPopupData } from "./useSplitRunPopupData";
 import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
+import { phasesWithoutTaskRuns } from "./taskRuns/taskRuns";
+import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
+import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
 type SplitRunPopupTabsProps = {
   fixture: SplitRunFixture;
@@ -111,7 +115,27 @@ function SplitRunPopupOverview({
  * summary panel carries status, owner, spend, outputs, and the decision
  * actions. A draft with Planning on keeps the refinement view instead.
  */
-export function SplitRunPopupTabs({
+export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
+  const { organizationId, factoryId, factoryKey, orderId, orderNumber, lineId, canUpdate, fixture } = props;
+  const stageRunDesign = useStageRunDesign(organizationId);
+  return (
+    <TaskRunsProvider
+      enabled={stageRunDesign}
+      organizationId={organizationId}
+      factoryId={factoryId}
+      factoryKey={factoryKey}
+      orderId={orderId}
+      orderNumber={orderNumber}
+      lineId={lineId}
+      phases={fixture.phases}
+      canRetry={canUpdate}
+    >
+      {(taskRuns) => <SplitRunPopupTabsContent {...props} taskRuns={taskRuns} />}
+    </TaskRunsProvider>
+  );
+}
+
+function SplitRunPopupTabsContent({
   fixture,
   edits,
   popupData,
@@ -132,14 +156,16 @@ export function SplitRunPopupTabs({
   sessionLookupError,
   panelReview,
   header,
-}: SplitRunPopupTabsProps) {
+  taskRuns,
+}: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
   const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
   const consoleFixture = useMemo(() => {
-    const phases = phasesWithRunArtifacts(fixture.phases, artifactIndex);
+    const withArtifacts = phasesWithRunArtifacts(fixture.phases, artifactIndex);
+    const phases = taskRuns.length ? phasesWithoutTaskRuns(withArtifacts, taskRuns) : withArtifacts;
     return phases === fixture.phases ? fixture : { ...fixture, phases };
-  }, [artifactIndex, fixture]);
+  }, [artifactIndex, fixture, taskRuns]);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
   const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);
@@ -150,6 +176,7 @@ export function SplitRunPopupTabs({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {lookupErrorNote}
           {historyErrorNote}
+          <TaskRunsLoadError />
           <SplitRunPopupOverview
             fixture={fixture}
             edits={edits}
@@ -189,6 +216,7 @@ export function SplitRunPopupTabs({
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
         {lookupErrorNote}
         {historyErrorNote}
+        <TaskRunsLoadError />
         <AutomationsConsoleVariant
           fixture={consoleFixture}
           organizationId={organizationId}
