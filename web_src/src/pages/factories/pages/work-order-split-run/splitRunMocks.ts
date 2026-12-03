@@ -176,6 +176,8 @@ export interface SplitRunPhase {
   stepIndex?: number;
   /** Run from an earlier dispatch. Console run history; hidden in the classic tabs. */
   historyRun?: boolean;
+  /** Run with no task that attached to the task while it waited in the run's stage. */
+  attachedRun?: boolean;
   /** Ledger cost for this phase, in USD cents. Hidden when zero. */
   costCents?: string;
   /** Ledger token count for this phase. Hidden when zero. */
@@ -873,6 +875,7 @@ function attachedRunPhases(order: FactoriesWorkOrder, apiChecks?: FactoriesWorkO
   return runs.map((execution) => ({
     ...executionToPhase(order, execution, apiChecks, false, runs),
     stepIndex: undefined,
+    attachedRun: true,
   }));
 }
 

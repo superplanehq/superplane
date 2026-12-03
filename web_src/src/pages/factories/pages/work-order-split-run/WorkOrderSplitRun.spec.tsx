@@ -910,6 +910,8 @@ describe("WorkOrderSplitRunPopup", () => {
     if (!within(verify).queryByRole("button", { name: "Toggle Address new review comment" })) {
       await user.click(within(verify).getByRole("button", { name: "Toggle Address PR feedback details" }));
     }
+    const showDetails = within(verify).queryByRole("button", { name: "Show run details" });
+    if (showDetails) await user.click(showDetails);
     // The runs list is the card's only page, so it renders without a tab bar.
     expect(within(verify).queryByRole("tab")).not.toBeInTheDocument();
     expect(within(verify).getByRole("button", { name: "Toggle Address new review comment" })).toBeInTheDocument();
@@ -1360,13 +1362,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByText("Factory Lines")).not.toBeInTheDocument();
   });
 
-  it("shows Intake with the original task before Backlog", () => {
+  it("shows Intake as one line before Backlog and opens the original task", async () => {
+    const user = userEvent.setup();
     renderSplitRun();
 
     const intake = screen.getByTestId("redesign-console-column-intake");
     expect(within(intake).getByText("Intake")).toBeInTheDocument();
-    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("GitHub");
+    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("Completed");
     const description = within(intake).getByTestId("redesign-console-task-description");
+    expect(description).not.toHaveTextContent("Users see duplicate refund entries");
+    await user.click(within(intake).getByRole("button", { name: "Toggle task description" }));
     expect(description).toHaveTextContent("Users see duplicate refund entries");
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveTextContent("acme/payments-service#103");
     expect(within(description).getByTestId("redesign-console-intake-added-by")).toHaveTextContent(
@@ -1393,6 +1398,7 @@ describe("WorkOrderSplitRunPopup", () => {
     const card = screen
       .getByRole("button", { name: "Toggle Implementation details" })
       .closest("[data-testid^='redesign-console-automation-']") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Show run details" }));
     const logTab = within(card).getByRole("tab", { name: "Agent runs 1" });
     expect(logTab).toHaveAttribute("aria-selected", "true");
     expect(within(card).queryByRole("link", { name: /feature\/refund-retry/ })).not.toBeInTheDocument();
@@ -1460,6 +1466,9 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("split-run-header-actions")).not.toBeInTheDocument();
 
     // The tab shows the check count. The page lists every score.
+    for (const button of screen.getAllByRole("button", { name: "Show run details" })) {
+      await user.click(button);
+    }
     await user.click(screen.getByRole("tab", { name: "Checks 2" }));
     const summary = screen.getByTestId("redesign-console-summary");
     const onChecksPage = screen.getAllByText(/Moderate risk: retry policy/).filter((node) => !summary.contains(node));
@@ -2063,9 +2072,11 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByRole("button", { name: "Refine" })).toBeNull();
   });
 
-  it("shows the console with a Start note on a Planning-off draft", () => {
+  it("shows the console with a Start note on a Planning-off draft", async () => {
+    const user = userEvent.setup();
     factoryPlanning.current = { enabled: false, clarity: true, confidence: true };
     renderPopup({ fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER) });
+    await user.click(screen.getByRole("button", { name: "Toggle task description" }));
 
     expect(screen.queryByRole("tablist", { name: "Task views" })).not.toBeInTheDocument();
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
