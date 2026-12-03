@@ -256,6 +256,17 @@ func ListFactoryStageActiveRuns(tx *gorm.DB, factoryID uuid.UUID, lineID string)
 	query := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID, LineID: lineID, Status: "active"}).
 		Where("COALESCE(factory_context->>'workOrderId', '') = ''").
 		Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)").
+		Where("NOT EXISTS (SELECT 1 FROM factory_work_order_refinement_runs r WHERE r.run_id = workflow_runs.id)").
+		// Discussion handlers resolve the task after the root event starts the run.
+		Where(`NOT EXISTS (
+			SELECT 1 FROM factory_pr_feedback_handlers h
+			WHERE h.canvas_id = workflow_runs.workflow_id AND h.factory_id = ?
+		)`, factoryID).
+		Where(`NOT EXISTS (
+			SELECT 1 FROM factory_pull_request_runs r
+			JOIN factory_pull_requests p ON p.id = r.pull_request_id
+			WHERE r.run_id = workflow_runs.id AND p.factory_id = ?
+		)`, factoryID).
 		Select("workflow_runs.*, COUNT(*) OVER (PARTITION BY factory_context->>'stageKey') AS active_count, ROW_NUMBER() OVER (PARTITION BY factory_context->>'stageKey' ORDER BY created_at, id) AS position")
 	var runs []FactoryStageActiveRun
 	err := tx.Table("(?) AS active", query).Where("position <= 3").Order("created_at, id").Scan(&runs).Error
