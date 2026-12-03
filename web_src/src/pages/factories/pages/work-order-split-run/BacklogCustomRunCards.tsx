@@ -124,7 +124,7 @@ function StageAutomationsSection({ count, children }: SectionProps) {
           <ChevronRight
             aria-hidden
             className={cn(
-              "ml-auto size-3.5 text-muted-foreground transition-transform group-hover:text-foreground",
+              "size-4 text-muted-foreground transition-transform group-hover:text-foreground",
               open && "rotate-90",
             )}
           />
