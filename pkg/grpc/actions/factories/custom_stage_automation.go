@@ -194,6 +194,16 @@ func editLegacyCustomStageGraph(version *models.CanvasVersion, settings *customA
 // environment entries and secret sources, stay.
 func editCustomStageRunner(node *models.Node, baseID string, settings *customAutomationSettings) {
 	node.Configuration = maps.Clone(node.Configuration)
+	if !settings.keepExistingRunLimits && (settings.MaxSimultaneousRuns > 0 || node.Concurrency != nil) {
+		limit := &models.ConcurrencySpec{}
+		if node.Concurrency != nil {
+			limit.Key = node.Concurrency.Key
+		}
+		if settings.MaxSimultaneousRuns > 0 {
+			limit.Max = &settings.MaxSimultaneousRuns
+		}
+		node.Concurrency = limit
+	}
 	if node.ComponentName() != settings.Agent.component() {
 		node.ID = baseID + "-" + strings.ToLower(strings.ReplaceAll(settings.Agent.component(), ".", "-"))
 	}
@@ -206,7 +216,7 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	delete(node.Configuration, "llmProvider")
 	settings.Agent.applyLLMProvider(node.Configuration)
 	addCustomStageStepSecrets(node.Configuration, settings.Steps)
-	node.Configuration["steps"] = customAutomationStepConfiguration(settings.Steps)
+	setCustomAutomationSteps(node.Configuration, settings.Steps)
 	node.Configuration["executionTimeoutSeconds"] = settings.ExecutionTimeoutSeconds
 	node.Configuration["machineType"] = settings.fleetID()
 	if settings.model() != "" {

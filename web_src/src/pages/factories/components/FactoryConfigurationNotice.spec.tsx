@@ -3,11 +3,33 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, spyOn } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
+import type { FactoriesFactory } from "@/api-client";
+import { FactoriesLayoutContext, type FactoriesLayoutContextValue } from "../layout/factoriesLayoutContext";
 import { FactoryConfigurationNotice, FactoryConfigurationReadOnlyTooltip } from "./FactoryConfigurationNotice";
-import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
+
+const syncedFactory: FactoriesFactory = {
+  key: "TEAM",
+  urlId: "k7m2xqab",
+  configurationSource: {
+    enabled: true,
+    source: { repository: "acme/workspace", branch: "main" },
+  },
+};
+
+const layoutContext: FactoriesLayoutContextValue = {
+  organizationId: "context-org",
+  factoryId: "context-factory",
+  factoryKey: "CONTEXT",
+  routeSegment: "context-p8n3yrbc",
+  factory: syncedFactory,
+  configurationSource: syncedFactory.configurationSource,
+  factories: [syncedFactory],
+  openCreateWorkOrder: () => {},
+};
 
 describe("FactoryConfigurationNotice", () => {
   it("shows the sync source on hover and opens sync settings on click", async () => {
@@ -15,22 +37,7 @@ describe("FactoryConfigurationNotice", () => {
     render(
       <MemoryRouter>
         <Routes>
-          <Route
-            path="/"
-            element={
-              <FactoryConfigurationNotice
-                organizationId="org"
-                factory={{
-                  key: "TEAM",
-                  urlId: "k7m2xqab",
-                  configurationSource: {
-                    enabled: true,
-                    source: { repository: "acme/workspace", branch: "main" },
-                  },
-                }}
-              />
-            }
-          />
+          <Route path="/" element={<FactoryConfigurationNotice organizationId="org" factory={syncedFactory} />} />
           <Route path="/org/workspaces/team-k7m2xqab/agent" element={<p>Sync settings</p>} />
         </Routes>
       </MemoryRouter>,
@@ -48,6 +55,64 @@ describe("FactoryConfigurationNotice", () => {
 
     await user.click(badge);
     expect(await screen.findByText("Sync settings")).toBeVisible();
+  });
+
+  it.each<{
+    name: string;
+    organizationId?: string;
+    factory?: FactoriesFactory;
+    context: FactoriesLayoutContextValue | null;
+    expectedUrl: string;
+  }>([
+    {
+      name: "uses the layout organization and route with context only",
+      context: layoutContext,
+      expectedUrl: "/context-org/workspaces/context-p8n3yrbc/agent#github-sync",
+    },
+    {
+      name: "prefers the explicit organization and layout route when inputs conflict",
+      organizationId: "explicit-org",
+      factory: syncedFactory,
+      context: layoutContext,
+      expectedUrl: "/explicit-org/workspaces/context-p8n3yrbc/agent#github-sync",
+    },
+    {
+      name: "preserves an explicit empty organization instead of using context",
+      organizationId: "",
+      context: layoutContext,
+      expectedUrl: "//workspaces/context-p8n3yrbc/agent#github-sync",
+    },
+    {
+      name: "falls back to an empty organization and the workspace route without context",
+      factory: syncedFactory,
+      context: null,
+      expectedUrl: "//workspaces/team-k7m2xqab/agent#github-sync",
+    },
+  ])("$name", ({ organizationId, factory, context, expectedUrl }) => {
+    render(
+      <MemoryRouter>
+        <FactoriesLayoutContext.Provider value={context}>
+          <FactoryConfigurationNotice organizationId={organizationId} factory={factory} />
+        </FactoriesLayoutContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("link", { name: "GitHub sync" })).toHaveAttribute("href", expectedUrl);
+  });
+
+  it.each([
+    { name: "without context", context: null },
+    { name: "with enabled context sync", context: layoutContext },
+  ])("hides disabled explicit sync $name", ({ context }) => {
+    render(
+      <MemoryRouter>
+        <FactoriesLayoutContext.Provider value={context}>
+          <FactoryConfigurationNotice factory={{ ...syncedFactory, configurationSource: { enabled: false } }} />
+        </FactoriesLayoutContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("link", { name: "GitHub sync" })).not.toBeInTheDocument();
   });
 
   it("explains locked controls without showing a message over labels, whitespace, or enabled actions", async () => {
@@ -69,6 +134,18 @@ describe("FactoryConfigurationNotice", () => {
             <label htmlFor="locked-name">Automation name</label>
             <Input id="locked-name" value="Implement" disabled />
             <Switch aria-label="Enabled" checked disabled />
+            <fieldset disabled>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button>
+                    <span>Choose option</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <DropdownMenuItem>Option one</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </fieldset>
             <Button>Try again</Button>
           </section>
         </FactoryConfigurationReadOnlyTooltip>
@@ -90,6 +167,11 @@ describe("FactoryConfigurationNotice", () => {
     expect(measureName).not.toHaveBeenCalled();
     await user.hover(screen.getByRole("switch", { name: "Enabled" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    const option = screen.getByText("Choose option");
+    await user.hover(option);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    fireEvent.pointerDown(option, { button: 0, ctrlKey: false });
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
     await user.hover(screen.getByRole("button", { name: "Try again" }));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });

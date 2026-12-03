@@ -3,6 +3,8 @@ package factories
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automations"
@@ -53,7 +55,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 			return nil, document.Diagnostic("name", "Use a unique automation name in this workspace.")
 		}
 	}
-	changed, err := factoryConfigurationCustomChanged(current, document)
+	changed, err := factoryConfigurationCustomChanged(current, document.Definition)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +102,33 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	return document, nil
 }
 
-func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired *automationspec.Document) (bool, error) {
-	if current == nil {
+type publishedStepDirectory struct {
+	step      int
+	directory string
+}
+
+func publishedCustomStepDirectories(nodes []models.Node) []publishedStepDirectory {
+	var overrides []publishedStepDirectory
+	for _, node := range nodes {
+		if !isFactoryAgentHarness(node.ComponentName()) {
+			continue
+		}
+		steps, _ := node.Configuration["steps"].([]any)
+		for i, value := range steps {
+			step, _ := value.(map[string]any)
+			directory := strings.TrimSpace(configString(step, "workingDirectory"))
+			override := publishedStepDirectory{i, directory}
+			// Several triggers can publish a copy of the same steps.
+			if directory != "" && !slices.Contains(overrides, override) {
+				overrides = append(overrides, override)
+			}
+		}
+	}
+	return overrides
+}
+
+func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
+	if current == nil || len(current.stepDirectories) > 0 {
 		return true, nil
 	}
 	previous, err := automationspec.Parse(current.source)
@@ -109,7 +136,7 @@ func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTa
 		return false, err
 	}
 	previous.Definition.Name = desired.Name
-	return !equalCanvasJSON(previous.Definition, desired.Definition), nil
+	return !equalCanvasJSON(previous.Definition, desired), nil
 }
 
 func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) uuid.UUID {

@@ -52,8 +52,8 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 				Agent:                   &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6"},
 				ExecutionTimeoutSeconds: 7200,
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo", Secrets: []string{"deploy-credentials"}},
-					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", WorkingDirectory: "repo", Secrets: []string{"figma-api-key", "deploy-credentials"}},
+					{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", Secrets: []string{"deploy-credentials"}},
+					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", Secrets: []string{"figma-api-key", "deploy-credentials"}},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, orgID, &pb.CreateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), Name: "Scheduled review", Settings: settings})
@@ -387,7 +387,7 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 			CredentialIntegrationName: integrationName(t, r.Organization.ID, claudeID),
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task.", WorkingDirectory: "repo"},
+			{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task."},
 			{Name: "Check", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true"},
 		},
 	}
@@ -576,7 +576,7 @@ func TestBacklogScheduledCustomAutomationCreatesATask(t *testing.T) {
 		Schedule:  &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1},
 		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -656,7 +656,7 @@ func TestCustomAutomationMultipleTriggers(t *testing.T) {
 	settings := &pb.FactoryCustomAutomation_Settings{
 		Agent: &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task.", WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task."},
 		},
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
 			{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}},
@@ -884,7 +884,7 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 			StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo"},
+				{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"},
 			},
 		},
 	})
@@ -947,13 +947,12 @@ func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 				},
 				ExecutionTimeoutSeconds: 7200,
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "repo"},
+					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 					{
-						Name:             "Test",
-						Type:             pb.FactoryCustomAutomation_Step_TYPE_BASH,
-						Command:          command,
-						WorkingDirectory: "repo",
-						Secrets:          []string{"deploy-credentials"},
+						Name:    "Test",
+						Type:    pb.FactoryCustomAutomation_Step_TYPE_BASH,
+						Command: command,
+						Secrets: []string{"deploy-credentials"},
 					},
 				},
 			})
@@ -974,7 +973,10 @@ func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 			assert.Equal(t, "runnerClaudeCode", agent.Component)
 			assert.Equal(t, "claude-sonnet-4-6", agent.Configuration["model"])
 			assert.Equal(t, 7200, agent.Configuration["executionTimeoutSeconds"])
-			assert.Equal(t, customAutomationStepConfiguration(settings.Steps), agent.Configuration["steps"])
+			assert.Equal(t, []any{
+				map[string]any{"name": "Review", "type": runner.AgentStepPrompt, "prompt": prompt},
+				map[string]any{"name": "Test", "type": runner.AgentStepBash, "command": command, "secrets": []any{"deploy-credentials"}},
+			}, agent.Configuration["steps"])
 			environmentFrom := agent.Configuration["environmentFrom"].([]any)
 			require.Len(t, environmentFrom, 2)
 			secretSource := environmentFrom[1].(map[string]any)
@@ -1005,7 +1007,7 @@ func TestBitbucketCustomAutomationListensOnEveryRepositoryWithMultiRepoTasks(t *
 		StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo"},
+			{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"},
 		},
 	})
 	require.NoError(t, err)
@@ -1165,7 +1167,7 @@ func TestCustomAutomationUsesTheWorkspaceAgentWhenTheHarnessDiffers(t *testing.T
 			CredentialIntegrationName: claude.InstallationName,
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task.", WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task."},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -1220,7 +1222,7 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 			CredentialSource: runner.CredentialsSourceHosted,
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Deploy", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true", WorkingDirectory: "repo"},
+			{Name: "Deploy", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true"},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, organizationID, &pb.CreateFactoryCustomAutomationRequest{
@@ -1291,7 +1293,7 @@ func TestCustomAutomationKeepsAUserStepNamedWriteTaskResult(t *testing.T) {
 				Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 				Steps: []*pb.FactoryCustomAutomation_Step{
 					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Write the task result in the pull request."},
-					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "cat /tmp/proposal.json", WorkingDirectory: "repo"},
+					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "cat /tmp/proposal.json"},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, orgID, &pb.CreateFactoryCustomAutomationRequest{
@@ -1364,7 +1366,7 @@ func TestImplementAndDoneCustomAutomationsStartFromTheTask(t *testing.T) {
 				StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
 				Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task.", WorkingDirectory: "repo"},
+					{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task."},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -1505,7 +1507,7 @@ func TestColumnLeaveAutomationListensForTheTaskOnEveryColumn(t *testing.T) {
 					StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
 					Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 					Steps: []*pb.FactoryCustomAutomation_Step{
-						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Note the task.", WorkingDirectory: "repo"},
+						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Note the task."},
 					},
 				},
 			})
@@ -1542,7 +1544,7 @@ func TestColumnLeaveAutomationStartsWhenTheTaskLeavesBacklog(t *testing.T) {
 			StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog.", WorkingDirectory: "repo"},
+				{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog."},
 			},
 		},
 	})

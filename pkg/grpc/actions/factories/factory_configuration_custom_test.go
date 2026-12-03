@@ -256,6 +256,63 @@ func TestFactoryConfigurationExportDisambiguatesCustomFilenames(t *testing.T) {
 	require.Empty(t, plan.Changes)
 }
 
+func TestFactoryConfigurationRemovesPublishedStepDirectory(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "inspect", "Inspect")
+	bundle.Files[1].Content += "  - name: Print\n    bash: pwd\n"
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, "Inspect")
+	require.NoError(t, err)
+	published := resetTestLiveVersion(t, canvas)
+	agent := selectCustomAutomationAgent(published.Nodes)
+	delete(agent.Configuration, "workingDirectory")
+	steps := agent.Configuration["steps"].([]any)
+	steps[0].(map[string]any)["workingDirectory"] = "repo/web"
+	steps[1].(map[string]any)["workingDirectory"] = ""
+	require.NoError(t, canvases.PublishGeneratedCanvasNodes(f.ctx, db, canvas, f.r.User, "Publish historical steps",
+		published.Nodes, published.Edges, intakePublisherOptions(testIntakeDependencies(f.r), f.factory.OrganizationID)))
+	published = resetTestLiveVersion(t, canvas)
+	authored, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, canvas.ID.String())
+	require.NoError(t, err)
+	authored.ArtifactRevision = published.ID.String()
+	authored.Source = "# Check the workspace\n" + strings.Replace(authored.Source, "    prompt:", "    working_directory: repo/web\n    prompt:", 1)
+	require.NoError(t, authored.Save(db))
+
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.Key})
+	require.NoError(t, err)
+	file := exported.Bundle.Files[1]
+	require.Contains(t, file.Content, "# Check the workspace")
+	require.NotContains(t, file.Content, "working_directory")
+	plan = f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Len(t, plan.Changes, 1)
+	require.Contains(t, plan.Changes[0].FieldPath, "steps[0].working_directory")
+	require.Equal(t, "repo/web", plan.Changes[0].PreviousValue)
+	require.Equal(t, "null", plan.Changes[0].RequestedValue)
+	applied, err := f.apply(exported.Bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.True(t, applied.Changed)
+	current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, published.ID, current.ID)
+	agent = selectCustomAutomationAgent(current.Nodes)
+	require.Equal(t, ".", agent.Configuration["workingDirectory"])
+	step := agent.Configuration["steps"].([]any)[0]
+	require.NotContains(t, step, "workingDirectory")
+	original, err := models.FindCanvasVersionInTransaction(db, canvas.ID, published.ID)
+	require.NoError(t, err)
+	originalStep := selectCustomAutomationAgent(original.Nodes).Configuration["steps"].([]any)[0]
+	require.Equal(t, "repo/web", originalStep.(map[string]any)["workingDirectory"])
+	plan = f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+}
+
 func exportFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string) (string, error) {
 	authored, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil {
