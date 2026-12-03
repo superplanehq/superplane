@@ -16,6 +16,8 @@ import {
   customAutomationColumn,
   customAutomationCredentials,
   customAutomationDraft,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSettingsForTriggers,
   customAutomationTriggers,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
@@ -101,10 +103,11 @@ export function useCustomAutomationSetupPage(args: {
       return;
     }
     setSaveError("");
-    const input = {
-      name: name.trim(),
-      settings: customAutomationSettingsForTriggers(triggers, draft, icon),
-    };
+    const settings = customAutomationSettingsForTriggers(triggers, draft, icon);
+    if (draft.components[0]?.concurrency.max === (editorAutomation?.settings?.maxSimultaneousRuns?.toString() ?? "")) {
+      delete settings.maxSimultaneousRuns;
+    }
+    const input = { name: name.trim(), settings };
     try {
       if (args.automationId) {
         await update.mutateAsync({ ...input, expectedLiveVersionId: args.expectedLiveVersionId });
@@ -176,6 +179,8 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
   if (!name.trim()) {
     return "Enter an automation name.";
   }
+  const limit = draft.components[0]?.concurrency.max;
+  if (limit && !validAutomationRunLimit(Number(limit))) return RUN_LIMIT_ERROR;
   const rawSteps = draft.components[0]?.configuration.steps;
   const steps = Array.isArray(rawSteps) ? (rawSteps as PlanningReviewStep[]) : [];
   if (steps.length === 0) {

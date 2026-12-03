@@ -21,6 +21,7 @@
       ]
     },
     "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
+    "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
     "agent": { "$ref": "#/$defs/agent" },
     "triggers": {

@@ -103,8 +103,7 @@ describe("PlanningSettingsPopup", () => {
     const model = screen.getByRole("combobox");
     expect(model).toBeDisabled();
     const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
-    expect(concurrency).toBeEnabled();
-    fireEvent.change(concurrency, { target: { value: "3" } });
+    expect(concurrency).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
     const autoStart = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
     expect(autoStart).toBeEnabled();
@@ -115,16 +114,7 @@ describe("PlanningSettingsPopup", () => {
     await user.click(autoStart);
     await user.click(screen.getByTestId("planning-settings-save"));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));
-    expect(saveAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        components: [
-          expect.objectContaining({
-            concurrency: { ...PLANNING_REVIEW_DRAFT.components[0].concurrency, max: "3" },
-            configuration: PLANNING_REVIEW_DRAFT.components[0].configuration,
-          }),
-        ],
-      }),
-    );
+    expect(saveAgent).not.toHaveBeenCalled();
   });
   beforeEach(() => {
     vi.mocked(useExperimentalFeature).mockReturnValue({

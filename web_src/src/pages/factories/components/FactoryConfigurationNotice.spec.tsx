@@ -9,6 +9,7 @@ import { FactoryConfigurationNotice, FactoryConfigurationReadOnlyTooltip } from 
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 
 const syncedFactory: FactoriesFactory = {
   key: "TEAM",
@@ -133,6 +134,18 @@ describe("FactoryConfigurationNotice", () => {
             <label htmlFor="locked-name">Automation name</label>
             <Input id="locked-name" value="Implement" disabled />
             <Switch aria-label="Enabled" checked disabled />
+            <fieldset disabled>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button>
+                    <span>Choose option</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <DropdownMenuItem>Option one</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </fieldset>
             <Button>Try again</Button>
           </section>
         </FactoryConfigurationReadOnlyTooltip>
@@ -154,6 +167,11 @@ describe("FactoryConfigurationNotice", () => {
     expect(measureName).not.toHaveBeenCalled();
     await user.hover(screen.getByRole("switch", { name: "Enabled" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    const option = screen.getByText("Choose option");
+    await user.hover(option);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    fireEvent.pointerDown(option, { button: 0, ctrlKey: false });
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
     await user.hover(screen.getByRole("button", { name: "Try again" }));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -522,30 +522,13 @@ describe("PRFeedbackSettingsPopup model settings", () => {
 
 describe("YAML-managed PR agent settings", () => {
   it.each([checksDraft({ checkNames: ["lint"] }), discussionDraft()])(
-    "saves the workspace fleet for $source feedback",
+    "locks the runner fleet for $source feedback",
     async (settings) => {
       showFleets = true;
-      const user = userEvent.setup();
-      const { onAgentSave, onSave } = renderAgentSettingsPopup(settings, { yamlManaged: true });
-      const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
-      expect(skipSetup).toBeDisabled();
-      const fleet = await screen.findByRole("combobox", { name: "Runner fleet" });
-      expect(fleet).toBeEnabled();
-      await user.click(fleet);
-      await user.click(screen.getByRole("option", { name: "custom-fleet" }));
-      await user.click(screen.getByTestId("pr-feedback-settings-save"));
-      await waitFor(() =>
-        expect(onAgentSave).toHaveBeenCalledWith(
-          expect.objectContaining({
-            components: [
-              expect.objectContaining({
-                configuration: expect.objectContaining({ machineType: "custom-fleet" }),
-              }),
-            ],
-          }),
-        ),
-      );
-      if (settings.source === "discussion") expect(onSave).not.toHaveBeenCalled();
+      renderAgentSettingsPopup(settings, { yamlManaged: true });
+      expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
+      expect(await screen.findByRole("combobox", { name: "Runner fleet" })).toBeDisabled();
+      if (settings.source === "discussion") expect(screen.getByTestId("pr-feedback-settings-save")).toBeDisabled();
     },
   );
 });

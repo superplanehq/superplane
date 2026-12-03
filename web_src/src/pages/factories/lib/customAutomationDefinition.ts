@@ -5,6 +5,8 @@ import type { PlanningReviewStep } from "../pages/planningReviewMockup";
 import {
   AUTOMATION_ICONS,
   customAutomationDraft,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSchedule,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
@@ -43,6 +45,7 @@ export type AutomationDefinition = {
   icon?: string;
   timeout?: string;
   fleet?: string;
+  max_simultaneous_runs?: number;
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -87,6 +90,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "icon",
     "timeout",
     "fleet",
+    "max_simultaneous_runs",
     "agent",
     "triggers",
     "steps",
@@ -98,6 +102,8 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
   if (icon !== undefined && !AUTOMATION_ICONS.some((key) => key === icon)) {
     problem("icon", "Choose an icon from the automation icon picker.");
   }
+  const limit = document.max_simultaneous_runs;
+  if (limit !== undefined && !validAutomationRunLimit(limit)) problem("max_simultaneous_runs", RUN_LIMIT_ERROR);
   const timeout = optionalText(document.timeout, "timeout");
   automationTimeoutSeconds(timeout, "timeout");
   const triggers = nonemptyList(document.triggers, "triggers").map((trigger, index) =>
@@ -121,6 +127,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     icon,
     timeout,
     fleet: optionalText(document.fleet, "fleet"),
+    max_simultaneous_runs: limit,
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -395,6 +402,7 @@ export function automationDefinitionCanvas(
       settings: {
         agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
         fleetId: definition.fleet,
+        maxSimultaneousRuns: definition.max_simultaneous_runs,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),
         skipSetupCommands: definition.agent?.skip_setup_commands,
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,

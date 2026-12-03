@@ -63,7 +63,7 @@ describe("Review request production settings", () => {
     expect(screen.getByRole("combobox", { name: "Fallback reviewer" })).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
     for (const control of screen.getAllByRole("switch")) expect(control).toBeDisabled();
-    expect(screen.getByTestId("review-request-settings-save")).toBeEnabled();
+    expect(screen.getByTestId("review-request-settings-save")).toBeDisabled();
     const requests = settings.reviewerRequests.length;
     expect(retry).toBeEnabled();
     await user.click(retry);
