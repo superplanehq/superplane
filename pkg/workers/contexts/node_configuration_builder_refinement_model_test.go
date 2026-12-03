@@ -39,7 +39,7 @@ func TestBuildRefinementModel(t *testing.T) {
 			if tc.source == "subscription" {
 				connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 				require.NoError(t, err)
-				require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: tc.override}, {Model: tc.stored}}, time.Now()))
+				require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: tc.override, SupportsFastMode: true}, {Model: tc.stored}}, time.Now()))
 				require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 			}
 			canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
@@ -51,6 +51,7 @@ func TestBuildRefinementModel(t *testing.T) {
 			canvas.FactoryID = &f.ID
 			order, err := f.CreateWorkOrder(db, "Refine this", "", &r.User, []uuid.UUID{r.User}, nil)
 			require.NoError(t, err)
+			require.NoError(t, order.SetFastMode(db, true))
 			for _, model := range []string{tc.override, "", tc.excluded} {
 				t.Run(model, func(t *testing.T) {
 					var override *string
@@ -85,6 +86,9 @@ func TestBuildRefinementModel(t *testing.T) {
 						expected = model
 					}
 					assert.Equal(t, expected, resolved["model"])
+					if tc.source == "subscription" {
+						assert.Equal(t, model == tc.override, resolved["fastMode"])
+					}
 					assert.Equal(t, "low", resolved["thinkingLevel"])
 					assert.Equal(t, tc.stored, configuration["model"])
 					started, err := NewNodeConfigurationBuilder(db, canvas.ID).WithRunID(run.ID).WithNodeID("start").WithRootEvent(&event.ID).Build(configuration)
