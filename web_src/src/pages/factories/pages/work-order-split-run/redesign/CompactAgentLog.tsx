@@ -5,9 +5,18 @@ const COMPACT_LOG_LINES = 4;
 
 type CompactLogLine = { id: string; text: string; at?: string };
 
-/** The step the agent works on now, or the last step of a finished run. */
+/**
+ * The step that tells what happens: the running step, else the failed step,
+ * else the last agent prompt, else the last step.
+ */
 function compactLogStep(steps: AgentStep[]): AgentStep | undefined {
-  return [...steps].reverse().find((step) => step.type === "prompt") ?? steps[steps.length - 1];
+  const latestFirst = [...steps].reverse();
+  return (
+    latestFirst.find((step) => step.status === "running") ??
+    latestFirst.find((step) => step.status === "failed") ??
+    latestFirst.find((step) => step.type === "prompt") ??
+    latestFirst[0]
+  );
 }
 
 function compactLogLines(step: AgentStep): CompactLogLine[] {
