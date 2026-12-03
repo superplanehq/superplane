@@ -51,14 +51,14 @@ describe("Task fast mode", () => {
     const checkbox = screen.getByRole("menuitemcheckbox", { name: /Fast mode/ });
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
-    expect(update).toHaveBeenCalledWith({ orderId: "task", fastMode: true }, expect.anything());
+    expect(update).toHaveBeenCalledWith({ orderId: "task", fastMode: true });
 
     savedFastMode = true;
     rerender(view());
     await user.click(screen.getByTestId("split-run-draft-model"));
     expect(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ })).toBeChecked();
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ }));
-    expect(update).toHaveBeenLastCalledWith({ orderId: "task", fastMode: false }, expect.anything());
+    expect(update).toHaveBeenLastCalledWith({ orderId: "task", fastMode: false });
 
     supportsFastMode = false;
     rerender(view());

@@ -19,6 +19,9 @@ vi.mock("@/api-client", () => ({
   factoriesUpdateWorkOrder,
 }));
 
+const showErrorToast = vi.fn();
+vi.mock("@/lib/toast", () => ({ showErrorToast }));
+
 import { factoryQueryKeys, useDispatchWorkOrder, useUpdateWorkOrder } from "./useFactoryData";
 
 const ORGANIZATION_ID = "org-1";
@@ -137,6 +140,40 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
       expect(await outcome).toEqual(new Error("save failed"));
     });
     expect(factoriesDispatchWorkOrder).not.toHaveBeenCalled();
+    expect(showErrorToast).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks later starts after a failed save until Fast mode saves successfully", async () => {
+    factoriesUpdateWorkOrder.mockRejectedValueOnce(new Error("save failed"));
+    factoriesDispatchWorkOrder.mockResolvedValue({ data: { order: draftOrder() } });
+    const queryClient = seedClient([draftOrder()]);
+    const wrapper = createWrapper(queryClient);
+    const menu = renderHook(() => useUpdateWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    const start = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    act(() => menu.result.current.mutate({ orderId: "wo-1", fastMode: false }));
+    await waitFor(() => expect(menu.result.current.isError).toBe(true));
+    menu.unmount();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => {
+        await expect(start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" })).rejects.toThrow(
+          "save failed",
+        );
+      });
+    }
+    expect(factoriesDispatchWorkOrder).not.toHaveBeenCalled();
+
+    const reopened = renderHook(() => useUpdateWorkOrder(ORGANIZATION_ID, FACTORY_ID), { wrapper });
+    factoriesUpdateWorkOrder.mockResolvedValue({ data: { order: draftOrder() } });
+    await act(async () => {
+      await reopened.result.current.mutateAsync({ orderId: "wo-1", title: "Updated title" });
+      await expect(start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" })).rejects.toThrow(
+        "save failed",
+      );
+      await reopened.result.current.mutateAsync({ orderId: "wo-1", fastMode: false });
+      await start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" });
+    });
+    expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
   });
 
   it("moves the card to the first phase column before the dispatch request resolves", async () => {

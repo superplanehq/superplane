@@ -1,6 +1,4 @@
 import { useUpdateWorkOrder, useWorkOrder } from "@/hooks/useFactoryData";
-import { getApiErrorMessage } from "@/lib/errors";
-import { showErrorToast } from "@/lib/toast";
 import { DropdownMenuCheckboxItem, DropdownMenuSeparator } from "@/ui/dropdownMenu";
 import { useFactoryTaskIdentity } from "./factoryTaskContext";
 
@@ -28,12 +26,7 @@ function SavedFastMode({
       <DropdownMenuCheckboxItem
         checked={order.data?.fastMode === true}
         disabled={!order.data || update.isPending}
-        onCheckedChange={(fastMode) =>
-          update.mutate(
-            { orderId, fastMode },
-            { onError: (error) => showErrorToast(getApiErrorMessage(error, "Could not update fast mode.")) },
-          )
-        }
+        onCheckedChange={(fastMode) => update.mutate({ orderId, fastMode })}
       >
         <span>
           Fast mode

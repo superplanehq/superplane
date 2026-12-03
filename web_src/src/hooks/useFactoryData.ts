@@ -1,3 +1,5 @@
+import { getApiErrorMessage } from "@/lib/errors";
+import { showErrorToast } from "@/lib/toast";
 import { useCodexActionGuard } from "@/pages/factories/codex/codexActionContext";
 import {
   factoriesAddWorkOrderComment,
@@ -657,6 +659,8 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    // Keep failed preferences available after the menu unmounts, until a successful retry.
+    gcTime: Infinity,
     mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
     mutationFn: async (input: {
       orderId: string;
@@ -681,6 +685,11 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
         throw new Error("Failed to update task");
       }
       return response.data.order;
+    },
+    onError: (error, variables) => {
+      if (variables.fastMode !== undefined) {
+        showErrorToast(getApiErrorMessage(error, "Could not update fast mode. Try again before starting the task."));
+      }
     },
     onSuccess: (order, variables) => {
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
@@ -752,9 +761,8 @@ function waitForFastModeSave(
   orderId: string,
 ) {
   const cache = queryClient.getMutationCache();
-  const pending = cache.findAll({
+  const saves = cache.findAll({
     mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
-    status: "pending",
     predicate: ({ state: { variables } }) =>
       typeof variables === "object" &&
       variables !== null &&
@@ -762,21 +770,25 @@ function waitForFastModeSave(
       variables.orderId === orderId &&
       "fastMode" in variables,
   });
+  const latest = saves.at(-1);
+  if (latest?.state.status === "error") return Promise.reject(latest.state.error);
   return Promise.all(
-    pending.map(
-      (mutation) =>
-        new Promise<void>((resolve, reject) => {
-          const unsubscribe = cache.subscribe(() => {
-            if (mutation.state.status === "pending") return;
-            unsubscribe();
-            if (mutation.state.status === "error") {
-              reject(mutation.state.error);
-              return;
-            }
-            resolve();
-          });
-        }),
-    ),
+    saves
+      .filter((mutation) => mutation.state.status === "pending")
+      .map(
+        (mutation) =>
+          new Promise<void>((resolve, reject) => {
+            const unsubscribe = cache.subscribe(() => {
+              if (mutation.state.status === "pending") return;
+              unsubscribe();
+              if (mutation.state.status === "error") {
+                reject(mutation.state.error);
+                return;
+              }
+              resolve();
+            });
+          }),
+      ),
   );
 }
 

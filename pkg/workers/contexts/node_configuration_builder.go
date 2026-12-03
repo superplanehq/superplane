@@ -2476,7 +2476,7 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 		if err != nil {
 			return nil, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
+		ownerID, order, err := models.RequireSubscriptionRunOwnerAndWorkOrder(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
 		if err != nil {
 			return nil, err
 		}
@@ -2486,7 +2486,7 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 			return nil, err
 		}
 		resolved["model"] = model
-		return b.applyTaskFastMode(resolved, canvas, runID, ownerID)
+		return b.applyTaskFastMode(resolved, canvas, order, ownerID)
 	}
 	model, err := models.ResolveBYOKRunnerModel(b.tx, canvas.OrganizationID, canvas.FactoryID, node.ComponentName(), resolved)
 	if err != nil {
@@ -2496,19 +2496,13 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	return resolved, nil
 }
 
-func (b *NodeConfigurationBuilder) applyTaskFastMode(resolved map[string]any, canvas *models.Canvas, runID, ownerID uuid.UUID) (map[string]any, error) {
+func (b *NodeConfigurationBuilder) applyTaskFastMode(resolved map[string]any, canvas *models.Canvas, order *models.FactoryWorkOrder, ownerID uuid.UUID) (map[string]any, error) {
 	// Task preferences never change workspace automation defaults.
 	resolved["fastMode"] = false
-	order, err := models.FindSubscriptionWorkOrderForRun(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
-	if errors.Is(err, models.ErrSubscriptionTaskAssociation) {
+	if order == nil || !order.FastMode {
 		return resolved, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !order.FastMode {
-		return resolved, nil
-	}
+
 	connection, err := models.FindCodexConnection(b.tx, canvas.OrganizationID, ownerID)
 	if err != nil {
 		return nil, err

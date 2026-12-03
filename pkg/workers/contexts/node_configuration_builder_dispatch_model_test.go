@@ -1,7 +1,9 @@
 package contexts
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +17,21 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+type taskAssociationQueryCounter struct {
+	logger.Interface
+	count int
+}
+
+func (l *taskAssociationQueryCounter) Trace(ctx context.Context, begin time.Time, query func() (string, int64), err error) {
+	sql, _ := query()
+	if strings.Contains(sql, "source_ancestors AS") {
+		l.count++
+	}
+	l.Interface.Trace(ctx, begin, query, err)
+}
 
 func Test__Build__OverlaysLineDispatchModelOnMatchingRunner(t *testing.T) {
 	r := support.Setup(t)
@@ -110,7 +126,9 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, db.Model(dispatch).Update("model", tc.model).Error)
 			require.NoError(t, order.SetFastMode(db, tc.fastMode))
-			resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).
+			queries := &taskAssociationQueryCounter{Interface: db.Logger}
+			measured := db.Session(&gorm.Session{Logger: queries})
+			resolved, err := NewNodeConfigurationBuilder(measured, canvas.ID).
 				WithNodeID("agent").WithRootEvent(&rootEvent.ID).
 				Build(map[string]any{"model": "gpt-5-codex", "credentials": map[string]any{"source": tc.source}})
 			if tc.source == "subscription" && tc.model == "gpt-4.1" {
@@ -124,6 +142,12 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, resolved["model"])
 			assert.Equal(t, tc.wantFastMode, resolved["fastMode"])
+			// An explicit dispatch model also validates its owner before admission.
+			expectedQueries := 1
+			if tc.model != "" {
+				expectedQueries++
+			}
+			assert.Equal(t, expectedQueries, queries.count, "Fast mode must reuse admission's task association")
 		})
 	}
 

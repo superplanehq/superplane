@@ -306,31 +306,43 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 }
 
 func requireSubscriptionRunOwner(tx *gorm.DB, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
+	ownerID, _, err := requireSubscriptionRunOwnerAndWorkOrder(tx, orgID, factoryID, runID, leaseOwnerID)
+	return ownerID, err
+}
+
+// RequireSubscriptionRunOwnerAndWorkOrder reuses the authorized task association.
+// The task is nil for intake and workspace automation runs.
+func RequireSubscriptionRunOwnerAndWorkOrder(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (uuid.UUID, *FactoryWorkOrder, error) {
+	return requireSubscriptionRunOwnerAndWorkOrder(tx, orgID, factoryID, runID, uuid.Nil)
+}
+
+func requireSubscriptionRunOwnerAndWorkOrder(tx *gorm.DB, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, *FactoryWorkOrder, error) {
 	orders, err := subscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, nil, err
 	}
 	if len(orders) > 1 {
-		return uuid.Nil, ErrSubscriptionTaskAssociation
+		return uuid.Nil, nil, ErrSubscriptionTaskAssociation
 	}
 	if len(orders) == 1 {
-		return orders[0].RequireSubscriptionOwner(tx, true)
+		ownerID, err := orders[0].RequireSubscriptionOwner(tx, true)
+		return ownerID, &orders[0], err
 	}
 	ownerID, err := FindSubscriptionIntakeOwnerForRun(tx, orgID, factoryID, runID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		ownerID, err = subscriptionAutomationOwnerForRun(tx, orgID, factoryID, runID, leaseOwnerID)
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, nil, err
 	}
 	connected, err := SubscriptionOwnerEligible(tx, orgID, factoryID, ownerID)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, nil, err
 	}
 	if !connected {
-		return uuid.Nil, ErrSubscriptionOwnerInvalid
+		return uuid.Nil, nil, ErrSubscriptionOwnerInvalid
 	}
-	return ownerID, nil
+	return ownerID, nil, nil
 }
 
 func subscriptionAutomationOwnerForRun(tx *gorm.DB, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
