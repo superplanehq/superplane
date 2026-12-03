@@ -2,6 +2,8 @@ import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+
+import { StageCaution } from "../stageRuns/StageRunSymbols";
 import { SPLIT_RUN_CHAT_COLUMN_CLASSNAME } from "./splitRunPopupModel";
 import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
@@ -22,13 +24,11 @@ export function PlanningImplementationControls({
       <div className={cn(SPLIT_RUN_CHAT_COLUMN_CLASSNAME, "flex flex-wrap items-center justify-between gap-2")}>
         {startDiscouraged ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:min-w-52">
-            <TriangleAlert
-              aria-hidden
-              className={cn(
-                "shrink-0",
-                stageBoard ? "size-3.5 text-muted-foreground" : "size-4 text-amber-700 dark:text-amber-400",
-              )}
-            />
+            {stageBoard ? (
+              <StageCaution aria-hidden strokeWidth={1.75} className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <TriangleAlert aria-hidden className="size-4 shrink-0 text-amber-700 dark:text-amber-400" />
+            )}
             <p className={stageBoard ? "text-[13px] text-muted-foreground" : "text-sm text-foreground/80"}>
               Review the plan before you start
             </p>
