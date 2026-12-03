@@ -11,7 +11,6 @@ import {
 } from "@/hooks/useCustomAutomationSource";
 import { useDeleteFactoryAutomation } from "@/hooks/useFactoryData";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
-import { ColumnAutomationViewHost } from "./ColumnAutomationViewPopup";
 import { useProtectCustomAutomationDraft } from "@/hooks/useProtectCustomAutomationDraft";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
@@ -36,7 +35,10 @@ import { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourc
 import { useAutomationRunNavigation } from "./useAutomationRunNavigation";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 import { factoryColumnAutomationViewPath } from "../lib/factoryPagePaths";
-import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
+import {
+  FactoryConfigurationReadOnlyFields,
+  FactoryConfigurationReadOnlyNotice,
+} from "../components/FactoryConfigurationNotice";
 
 type CustomAutomationSetupModalProps = {
   automationId?: string;
@@ -47,20 +49,7 @@ type CustomAutomationSetupModalProps = {
 
 export function CustomAutomationSetupModal(props: CustomAutomationSetupModalProps) {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
-  const layout = useFactoriesLayout();
-  if (configurationReadOnly && props.automationId) {
-    return (
-      <ColumnAutomationViewHost
-        organizationId={layout.organizationId}
-        factoryId={layout.factoryId}
-        factoryKey={layout.routeSegment}
-        canvasId={props.automationId}
-        title="Automation"
-        onClose={props.onClose}
-      />
-    );
-  }
-  if (configurationReadOnly) {
+  if (configurationReadOnly && !props.automationId) {
     return (
       <Dialog open onOpenChange={(open) => !open && props.onClose()}>
         <DialogContent>
@@ -87,6 +76,7 @@ function LegacyAutomationModal({
   expectedLiveVersionId,
 }: CustomAutomationSetupModalProps & { expectedLiveVersionId?: string }) {
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const model = useCustomAutomationSetupPage({
     organizationId,
     factoryId,
@@ -99,7 +89,7 @@ function LegacyAutomationModal({
   const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
   const deleting = deleteAutomation.isPending;
   const handleDelete = async () => {
-    if (!automationId) {
+    if (!automationId || configurationReadOnly) {
       return;
     }
     try {
@@ -147,7 +137,10 @@ function LegacyAutomationModal({
           onIconChange={model.setIcon}
           onTriggersChange={model.setTriggers}
           onDraftChange={model.setDraft}
-          onSave={() => void model.save().then((saved) => saved && onClose())}
+          onSave={() => {
+            if (configurationReadOnly) return;
+            void model.save().then((saved) => saved && onClose());
+          }}
           onDelete={automationId ? () => void handleDelete() : undefined}
           onClose={onClose}
         />
@@ -157,6 +150,7 @@ function LegacyAutomationModal({
 }
 
 function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { automationId, columnKey = "verify", onClose } = props;
   const [formVersion, setFormVersion] = useState<string>();
   const { organizationId, factoryId, routeSegment } = useFactoriesLayout();
@@ -186,11 +180,11 @@ function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
   if (formVersion) return <LegacyAutomationModal {...props} expectedLiveVersionId={formVersion} />;
 
   const handleSave = () => {
-    if (busy) return;
+    if (busy || configurationReadOnly) return;
     save.mutate({ stage: draft.stage, yaml: draft.source, expectedRevision: draft.revision }, { onSuccess: onClose });
   };
   const handleDelete = () => {
-    if (busy) return;
+    if (busy || configurationReadOnly) return;
     remove.mutate(undefined, {
       onSuccess: () => {
         showSuccessToast("Automation deleted.");
@@ -208,15 +202,17 @@ function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
         onClose={requestClose}
         editorAction={
           !awaitingSource && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
-            >
-              {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
-            </Button>
+            <FactoryConfigurationReadOnlyFields className="flex">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
+              >
+                {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
+              </Button>
+            </FactoryConfigurationReadOnlyFields>
           )
         }
       >
