@@ -61,7 +61,7 @@ func TestFactoryConfigurationInstallsMissingBuiltIns(t *testing.T) {
 	exported := f.export(t)
 	require.Contains(t, exported.Files[0].Content, "id: issues")
 	exportedIntake := configurationManifestAutomation(t, exported, "backlog", "issues")
-	require.Equal(t, &factoryConfigurationBinding{IntegrationName: integrationName(t, f.r.Organization.ID, f.factory.OnboardingConfigValue().VCSIntegrationID)}, exportedIntake.Binding)
+	require.Nil(t, exportedIntake.Binding)
 	renamed := proto.Clone(exported).(*pb.FactoryConfigurationBundle)
 	renamed.Files[0].Content = strings.Replace(renamed.Files[0].Content, "Issues from YAML", "Renamed issues", 1)
 	plan = f.plan(t, renamed)
@@ -113,6 +113,19 @@ func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
 	result, err := f.apply(bundle, plan.BaseStateToken)
 	require.NoError(t, err)
 	require.True(t, result.Changed)
+	for _, name := range []string{"Issues from YAML", "Scheduled intake"} {
+		canvas := configurationCanvasByName(t, f, name)
+		createNode := intakeCreateNodeID
+		if name == "Scheduled intake" {
+			createNode = "create-task"
+		}
+		require.Equal(t, owner, findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, createNode).Configuration["defaultOwnerId"])
+	}
+	exported := f.export(t)
+	require.NotContains(t, exported.Files[0].Content, "default_owner_id")
+	require.NotContains(t, exported.Files[0].Content, "default_owner_email")
+	require.NotContains(t, exported.Files[0].Content, owner)
+	require.NotContains(t, exported.Files[0].Content, f.r.UserModel.GetEmail())
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
@@ -121,7 +134,7 @@ func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
 	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReconnectRequired).Error)
 	rejected := f.plan(t, bundle)
 	require.Len(t, rejected.Diagnostics, 1)
-	require.Equal(t, "stages[0].automations[0].with.intake.default_owner_id", rejected.Diagnostics[0].Field)
+	require.Equal(t, "stages[0].automations[0].uses", rejected.Diagnostics[0].Field)
 	require.Empty(t, rejected.BaseStateToken)
 	_, err = f.apply(bundle, plan.BaseStateToken)
 	require.ErrorContains(t, err, "Select a default task owner with Codex connected")

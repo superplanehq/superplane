@@ -1,4 +1,6 @@
 import { cn } from "@/lib/utils";
+import { StageTasksHeading } from "../pages/stageRuns/StageRunSections";
+import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useEffect, useRef, type ReactNode } from "react";
 import { ClickToRename } from "../layout/ClickToRename";
 import { shouldRedirectWheelToHorizontalScroll } from "./kanbanBoardWheel";
@@ -32,6 +34,7 @@ interface WorkOrderKanbanBoardProps {
 /** One horizontal row of lanes. Extra columns grow right and scroll on x. */
 export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
+  const stageRuns = useStageRuns();
 
   useEffect(() => {
     const board = boardRef.current;
@@ -52,7 +55,10 @@ export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardP
   return (
     <div
       ref={boardRef}
-      className="workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]"
+      className={cn(
+        "workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]",
+        stageRuns && "stage-runs-board",
+      )}
       data-testid={testId}
     >
       {children}
@@ -150,7 +156,7 @@ export function WorkOrderBoardLane({
     <section
       aria-label={label ?? title}
       className={cn(
-        "flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
+        "stage-board-lane flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
         groupedHeader ? "p-0" : "p-2",
         workOrderKanbanLaneSizeClassName,
         surfaceClassName ?? LANE_TONE_CLASSNAME[tone],
@@ -188,6 +194,7 @@ export function WorkOrderBoardLane({
         </div>
         <LaneSubheader ownSpacing={subheaderOwnSpacing}>{subheader}</LaneSubheader>
       </header>
+      <StageTasksHeading count={count} />
 
       <div className={cn("flex min-h-0 flex-1 flex-col", groupedHeader && "p-2")}>
         {banner}

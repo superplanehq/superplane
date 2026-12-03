@@ -100,6 +100,8 @@ import {
 import { BacklogColumn, type BacklogIntakePanel } from "./BacklogColumn";
 import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { StageRunsProvider } from "./stageRuns/StageRunsProvider";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { cardMove, savedCardStage, supportsCard, type AutomationMove } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
@@ -2146,6 +2148,7 @@ function PhaseBoard({
           factoryKey={factoryKey}
           lineId={lineId}
           column={column}
+          stageKey={stage.key}
           title={stageName(stage.key, column.stepName)}
           parallelism={parallelismByStep[column.stepIndex] ?? column.maxParallelism}
           onSaveParallelism={(value) => void saveParallelism(column.stepIndex, value)}
@@ -2332,85 +2335,95 @@ function PhaseBoard({
           />
         </>
       ) : null}
-      <AutomationRowContext.Provider
-        value={{
-          ...scheduleRun,
-          onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
-          move:
-            editingStages && showColumnAutomations
-              ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
-              : undefined,
-        }}
+      <StageRunsProvider
+        key={`${factoryId}:${lineId}`}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        factoryKey={factoryKey}
+        lineId={lineId}
+        stages={visibleStages}
+        onOpenWorkOrder={onOpenWorkOrder}
       >
-        <WorkOrderKanbanBoard testId="lines-phase-board">
-          {visibleStages.map((stage) => (
-            <div
-              key={stage.id}
-              ref={(element) => {
-                if (element) stageElements.current.set(stage.id, element);
-                else stageElements.current.delete(stage.id);
-              }}
-              data-testid={`lines-stage-shell-${stage.key}`}
-              className={cn(
-                "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
-                draggingStageId === stage.id && "z-10 opacity-60",
-                draggingCard &&
-                  supportsCard(stage, draggingCard) &&
-                  !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
-                  "ring-2 ring-primary/50",
-                workOrderKanbanLaneSizeClassName,
-              )}
-              onDragEnter={() => {
-                if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
-              }}
-              onDragOver={(event) => {
-                if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
-              }}
-              onDrop={(event) => {
-                if (!draggingCard) return;
-                event.preventDefault();
-                moveCard(draggingCard, stage);
-                setDraggingCard(null);
-              }}
-            >
-              {draftStages ? (
-                <LineStageEditStrip
-                  stage={stage}
-                  onDragStart={(event) => startStageDrag(event, stage)}
-                  onDragEnd={finishStageDrag}
-                  onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
-                  onDelete={() => requestDeleteStage(stage)}
-                  onAutoAdvanceChange={(autoAdvance) =>
-                    setDraftStages(
-                      baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)),
-                    )
-                  }
-                />
-              ) : null}
-              {stage.stepIndex !== undefined ? (
-                <span
-                  className={cn(
-                    "absolute left-full z-[1] h-px w-3 bg-border",
-                    draftStages ? "top-[69px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {(stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined) ||
-              stage.kind === "STAGE_KIND_DONE" ? (
-                <span
-                  className={cn(
-                    "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
-                    draftStages ? "top-[69px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {renderStage(stage)}
-            </div>
-          ))}
-        </WorkOrderKanbanBoard>
-      </AutomationRowContext.Provider>
+        <AutomationRowContext.Provider
+          value={{
+            ...scheduleRun,
+            onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
+            move:
+              editingStages && showColumnAutomations
+                ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
+                : undefined,
+          }}
+        >
+          <WorkOrderKanbanBoard testId="lines-phase-board">
+            {visibleStages.map((stage) => (
+              <div
+                key={stage.id}
+                ref={(element) => {
+                  if (element) stageElements.current.set(stage.id, element);
+                  else stageElements.current.delete(stage.id);
+                }}
+                data-testid={`lines-stage-shell-${stage.key}`}
+                className={cn(
+                  "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
+                  draggingStageId === stage.id && "z-10 opacity-60",
+                  draggingCard &&
+                    supportsCard(stage, draggingCard) &&
+                    !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
+                    "ring-2 ring-primary/50",
+                  workOrderKanbanLaneSizeClassName,
+                )}
+                onDragEnter={() => {
+                  if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
+                }}
+                onDragOver={(event) => {
+                  if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  if (!draggingCard) return;
+                  event.preventDefault();
+                  moveCard(draggingCard, stage);
+                  setDraggingCard(null);
+                }}
+              >
+                {draftStages ? (
+                  <LineStageEditStrip
+                    stage={stage}
+                    onDragStart={(event) => startStageDrag(event, stage)}
+                    onDragEnd={finishStageDrag}
+                    onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
+                    onDelete={() => requestDeleteStage(stage)}
+                    onAutoAdvanceChange={(autoAdvance) =>
+                      setDraftStages(
+                        baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)),
+                      )
+                    }
+                  />
+                ) : null}
+                {stage.stepIndex !== undefined ? (
+                  <span
+                    className={cn(
+                      "absolute left-full z-[1] h-px w-3 bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {(stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined) ||
+                stage.kind === "STAGE_KIND_DONE" ? (
+                  <span
+                    className={cn(
+                      "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {renderStage(stage)}
+              </div>
+            ))}
+          </WorkOrderKanbanBoard>
+        </AutomationRowContext.Provider>
+      </StageRunsProvider>
     </>
   );
 }
@@ -2456,6 +2469,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2495,6 +2509,8 @@ function CustomStageColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: stage.key,
+        stageRuns,
         disclosure,
         title: stage.name,
         automations,
@@ -2562,6 +2578,7 @@ function VerifyColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2620,6 +2637,8 @@ function VerifyColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "verify",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2696,6 +2715,7 @@ function DoneColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2740,6 +2760,8 @@ function DoneColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "done",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2791,6 +2813,7 @@ function PhaseColumn({
   factoryKey,
   lineId,
   column,
+  stageKey,
   title,
   parallelism,
   onSaveParallelism,
@@ -2814,6 +2837,7 @@ function PhaseColumn({
   factoryKey: string;
   lineId?: string;
   column: LinePhaseColumn;
+  stageKey: string;
   title: string;
   parallelism: number;
   onSaveParallelism: (value: number) => void;
@@ -2834,6 +2858,7 @@ function PhaseColumn({
   cardsPending: boolean;
 }) {
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(
     lineId ? factoryBoardLaneScrollKey(factoryKey, lineId, `step-${column.stepIndex}`) : undefined,
     !cardsPending,
@@ -2871,6 +2896,8 @@ function PhaseColumn({
         testId={`lines-phase-column-${column.stepIndex}`}
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey,
+          stageRuns,
           disclosure,
           title,
           automations,

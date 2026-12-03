@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import type { ReactNode } from "react";
+
+mock.module("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => false }));
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrderCheck } from "@/api-client";
 

@@ -132,50 +132,13 @@ function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
   const [formVersion, setFormVersion] = useState<string>();
   const { organizationId, factoryId, routeSegment } = useFactoriesLayout();
   const source = useCustomAutomationSource(organizationId, factoryId, automationId);
-  if (formVersion) return <LegacyAutomationModal {...props} expectedLiveVersionId={formVersion} />;
   const safeFormVersion = source.error instanceof AutomationSourceError ? source.error.formVersion : undefined;
-
-  if (automationId && (!source.data || !source.isFetchedAfterMount)) {
-    return (
-      <AutomationDialog automationId={automationId} onClose={onClose}>
-        <AutomationLoadState
-          loading={!source.isError || source.isFetching}
-          error={source.error}
-          onClose={onClose}
-          onRetry={() => void source.refetch()}
-          onEditInForm={safeFormVersion ? () => setFormVersion(safeFormVersion) : undefined}
-          canvasHref={factoryColumnAutomationViewPath(organizationId, routeSegment, automationId)}
-        />
-      </AutomationDialog>
-    );
-  }
-
-  return (
-    <AutomationSourceDraftModal
-      automationId={automationId}
-      stage={source.data?.stage ?? columnKey}
-      initial={source.data?.yaml ?? automationDefinitionYaml(newAutomationDefinition(columnKey))}
-      revision={source.data?.revision}
-      onClose={onClose}
-    />
+  const awaitingSource = Boolean(automationId && (!source.data || !source.isFetchedAfterMount));
+  const draft = useCustomAutomationSourceDraft(
+    source.data?.yaml ?? automationDefinitionYaml(newAutomationDefinition(columnKey)),
+    source.data?.stage ?? columnKey,
+    source.data?.revision,
   );
-}
-
-function AutomationSourceDraftModal({
-  automationId,
-  stage,
-  initial,
-  revision,
-  onClose,
-}: {
-  automationId?: string;
-  stage: CustomAutomationColumn;
-  initial: string;
-  revision?: number;
-  onClose: () => void;
-}) {
-  const { organizationId, factoryId } = useFactoriesLayout();
-  const draft = useCustomAutomationSourceDraft(initial, stage, revision);
   const save = useSaveCustomAutomationSource(organizationId, factoryId, automationId);
   const remove = useDeleteCustomAutomationSource(organizationId, factoryId, automationId);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -190,6 +153,8 @@ function AutomationSourceDraftModal({
   };
 
   useProtectCustomAutomationDraft(draft.dirty);
+
+  if (formVersion) return <LegacyAutomationModal {...props} expectedLiveVersionId={formVersion} />;
 
   const handleSave = () => {
     if (busy) return;
@@ -213,35 +178,50 @@ function AutomationSourceDraftModal({
         busy={busy}
         onClose={requestClose}
         editorAction={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
-          >
-            {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
-          </Button>
+          !awaitingSource && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
+            >
+              {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
+            </Button>
+          )
         }
       >
-        <CustomAutomationSourceEditor
-          key={`${draft.stage}:${draft.revision ?? "new"}`}
-          automationId={automationId}
-          model={draft}
-          stage={draft.stage}
-          saving={save.isPending}
-          deleting={remove.isPending}
-          error={
-            save.error && save.variables?.yaml === draft.source
-              ? save.error.message
-              : draft.hasNewerRevision
-                ? "This automation changed. Your draft is kept. Copy your changes, then reopen the automation to use the current revision."
-                : ""
-          }
-          onSave={handleSave}
-          onDelete={automationId ? handleDelete : undefined}
-          onClose={requestClose}
-        />
+        {awaitingSource ? (
+          <AutomationLoadState
+            loading={!source.isError || source.isFetching}
+            error={source.error}
+            onClose={onClose}
+            onRetry={() => void source.refetch()}
+            onEditInForm={safeFormVersion ? () => setFormVersion(safeFormVersion) : undefined}
+            canvasHref={
+              automationId ? factoryColumnAutomationViewPath(organizationId, routeSegment, automationId) : undefined
+            }
+          />
+        ) : (
+          <CustomAutomationSourceEditor
+            key={`${draft.stage}:${draft.revision ?? "new"}`}
+            automationId={automationId}
+            model={draft}
+            stage={draft.stage}
+            saving={save.isPending}
+            deleting={remove.isPending}
+            error={
+              save.error && save.variables?.yaml === draft.source
+                ? save.error.message
+                : draft.hasNewerRevision
+                  ? "This automation changed. Your draft is kept. Copy your changes, then reopen the automation to use the current revision."
+                  : ""
+            }
+            onSave={handleSave}
+            onDelete={automationId ? handleDelete : undefined}
+            onClose={requestClose}
+          />
+        )}
       </AutomationDialog>
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
         <AlertDialogContent>

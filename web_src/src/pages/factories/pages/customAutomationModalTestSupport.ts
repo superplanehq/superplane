@@ -59,7 +59,6 @@ name: Preview
 agent:
   harness: codex
   model: gpt-5
-  credentials: {source: integration, name: code-review}
   skip_setup_commands: true
   skip_repository_checkout: true
 triggers:
