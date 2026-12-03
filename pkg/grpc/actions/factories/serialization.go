@@ -31,6 +31,7 @@ func serializeFactory(factory *models.Factory) *pb.Factory {
 	if factory.PublicBadgeToken != nil {
 		serialized.PublicBadgeToken = *factory.PublicBadgeToken
 	}
+	serialized.ConfigurationSource = &pb.FactoryConfigurationSource{Status: models.FactoryConfigurationSyncStatusDisabled}
 	serialized.VcsCapabilities = serializeFactoryVCSCapabilities(factory.OnboardingConfigValue().EffectiveVCSProvider())
 	return serialized
 }
@@ -110,14 +111,17 @@ func serializeFactoryWithLineMetrics(
 	factory *models.Factory,
 	lines []models.FactoryLine,
 ) (*pb.Factory, error) {
-	if len(lines) == 0 {
-		return serializeFactoryWithLines(factory, lines, nil), nil
+	var metricsByLine map[uuid.UUID]*pb.FactoryLineMetrics
+	var err error
+	if len(lines) > 0 {
+		metricsByLine, err = loadFactoryLineMetrics(tx, factory.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	metricsByLine, err := loadFactoryLineMetrics(tx, factory.ID)
-	if err != nil {
-		return nil, err
-	}
-	return serializeFactoryWithLines(factory, lines, metricsByLine), nil
+	serialized := serializeFactoryWithLines(factory, lines, metricsByLine)
+	serialized.ConfigurationSource, err = loadFactoryConfigurationSourceSummary(tx, factory, false)
+	return serialized, err
 }
 
 func serializeFactoryOnboarding(factory *models.Factory) *pb.FactoryOnboarding {
@@ -383,7 +387,8 @@ func serializeFactoryPRFeedbackHandler(tx *gorm.DB, orgID uuid.UUID, handler *mo
 	settings := prFeedbackSettingsFromGraph(graph, spec)
 	if settings.Repository == "" && tx != nil {
 		if factory, err := models.FindFactory(tx, orgID, handler.FactoryID); err == nil {
-			settings = settings.withPrimaryRepository(factory)
+			saved, _ := factoryConfigurationSavedBinding(tx, &models.Canvas{ID: handler.CanvasID})
+			settings = settings.withRepositoryDefaults(factory, saved)
 		}
 	}
 	if handler.MaximumAttempts != nil {

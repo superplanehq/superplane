@@ -27,6 +27,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({ useComponent: () => ({}) }));
 vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
 vi.mock("@/hooks/useByokRunnerModelDefault", () => ({ useByokRunnerModelDefault: () => undefined }));
@@ -56,7 +57,6 @@ function Editor({ columnKey = "backlog" }: { columnKey?: CustomAutomationColumn 
           name={model.name}
           icon={model.icon}
           triggers={model.triggers}
-          runsOnTask={model.runsOnTask}
           columnKey={columnKey}
           draft={model.draft}
           organizationId="org"
@@ -68,7 +68,6 @@ function Editor({ columnKey = "backlog" }: { columnKey?: CustomAutomationColumn 
           onNameChange={model.setName}
           onIconChange={model.setIcon}
           onTriggersChange={model.setTriggers}
-          onRunsOnTaskChange={(runsOnTask) => model.setRunsOnTask(runsOnTask ?? true)}
           onDraftChange={model.setDraft}
           onSave={() => void model.save()}
           onClose={() => {}}
@@ -90,10 +89,6 @@ it("saves a Backlog webhook trigger with the selected webhook", async () => {
   saveAutomation.mockResolvedValueOnce({});
   render(<Editor />);
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  expect(screen.queryByRole("menuitem", { name: /Webhook/ })).not.toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
-  await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Webhook/ }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Select a webhook for each webhook trigger.")).toBeInTheDocument();
@@ -106,10 +101,10 @@ it("saves a Backlog webhook trigger with the selected webhook", async () => {
   await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
   const saved = saveAutomation.mock.calls.at(-1)![0];
   expect(saved.settings.triggers).toEqual([
-    { startMode: "START_MODE_MANUAL" },
-    { startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1" },
+    { startMode: "START_MODE_MANUAL", runContext: ["task"] },
+    { startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1", runContext: ["workspace"] },
   ]);
-  expect(saved.settings.runsOnTask).toBe(false);
+  expect(saved.settings.runsOnTask).toBeUndefined();
 });
 
 it("saves a webhook next to the line trigger on a custom stage", async () => {
@@ -130,8 +125,8 @@ it("saves a webhook next to the line trigger on a custom stage", async () => {
   await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
   const saved = saveAutomation.mock.calls.at(-1)![0];
   expect(saved.settings.triggers).toEqual([
-    { startMode: "START_MODE_AUTOMATIC" },
-    { startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1" },
+    { startMode: "START_MODE_AUTOMATIC", runContext: ["task"] },
+    { startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1", runContext: ["workspace"] },
   ]);
   expect(saved.settings.runsOnTask).toBeUndefined();
 });
@@ -152,7 +147,9 @@ it("saves a custom stage automation that only a webhook starts", async () => {
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
   const saved = saveAutomation.mock.calls.at(-1)![0];
-  expect(saved.settings.triggers).toEqual([{ startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1" }]);
+  expect(saved.settings.triggers).toEqual([
+    { startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1", runContext: ["workspace"] },
+  ]);
   expect(saved.settings.runsOnTask).toBeUndefined();
 });
 
@@ -164,7 +161,7 @@ it("saves the line trigger on a task after the webhook is removed from a custom 
       ...automation.settings,
       startMode: "START_MODE_WEBHOOK",
       runsOnTask: false,
-      triggers: [{ startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1" }],
+      triggers: [{ startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1", runContext: ["workspace"] }],
     },
   };
   saveAutomation.mockClear();
@@ -176,29 +173,39 @@ it("saves the line trigger on a task after the webhook is removed from a custom 
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
   const saved = saveAutomation.mock.calls.at(-1)![0];
-  expect(saved.settings).toMatchObject({ startMode: "START_MODE_AUTOMATIC", runsOnTask: true });
+  expect(saved.settings.triggers).toEqual([{ startMode: "START_MODE_AUTOMATIC", runContext: ["task"] }]);
   expect(saved.settings.triggers ?? []).not.toContainEqual(
     expect.objectContaining({ startMode: "START_MODE_WEBHOOK" }),
   );
 });
 
-it("previews Runs on a task above the trigger list without saving the switch", async () => {
+it("supports task-only, board-only, and dual manual launches without hiding other triggers", async () => {
   current = automation;
   const user = userEvent.setup();
   saveAutomation.mockClear();
-  saveAutomation.mockResolvedValueOnce({});
+  saveAutomation.mockResolvedValue({});
   render(<Editor columnKey="backlog" />);
-  expect(screen.getByRole("tab", { name: "on a task" })).toHaveAttribute("aria-selected", "true");
-  await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: /Schedule/ })).not.toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
+  const fromTask = () => screen.getByRole("checkbox", { name: "From a task" });
+  const fromBoard = () => screen.getByRole("checkbox", { name: "From the board" });
+  expect(fromTask()).toBeChecked();
+  expect(fromTask()).toBeDisabled();
+  expect(fromBoard()).not.toBeChecked();
+  await user.click(fromBoard());
+  expect(fromTask()).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(1));
+  expect(saveAutomation.mock.calls[0]![0].settings.triggers).toEqual([
+    { startMode: "START_MODE_MANUAL", runContext: ["task", "workspace"] },
+  ]);
+  await user.click(fromTask());
+  expect(fromBoard()).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   expect(screen.getByRole("menuitem", { name: /Schedule/ })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: /When a task enters Backlog/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeInTheDocument();
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
-  expect(saveAutomation.mock.calls.at(-1)![0].settings.runsOnTask).toBe(false);
+  await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(2));
+  expect(saveAutomation.mock.calls[1]![0].settings.triggers).toEqual([
+    { startMode: "START_MODE_MANUAL", runContext: ["workspace"] },
+  ]);
 });

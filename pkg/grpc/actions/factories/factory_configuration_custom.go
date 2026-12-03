@@ -24,7 +24,7 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 	if authored == nil || authored.FactoryID != factory.ID || authored.ArtifactRevision != version.ID.String() {
 		return source, nil
 	}
-	document, err := automationspec.Parse(authored.Source)
+	document, public, err := automationspec.ParseStored(authored.Source)
 	if err != nil {
 		return automationspec.RestoreStoredAgentSelection(source, authored.Source)
 	}
@@ -32,7 +32,7 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 		return source, nil
 	}
 	// The matching revision preserves authored inheritance and comments.
-	return authored.Source, nil
+	return public, nil
 }
 
 func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, current *factoryConfigurationAutomationTarget, placement, source string) (*automationspec.Document, error) {
@@ -62,7 +62,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	}
 	// Configuration requests check feature access before loading their read inputs.
 	if factoryAutomationReads(tx, factory) == nil {
-		feature := features.FeatureFactoryAsCode
+		feature := features.FeatureFactories
 		enabled, err := models.OrganizationHasExperimentalFeatures(tx, factory.OrganizationID, feature)
 		if err != nil {
 			return nil, err
@@ -79,11 +79,23 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	if current != nil {
 		version = current.version
 	}
-	_, _, err = (CanvasAutomationBackend{Deps: deps}).compile(tx, automations.Placement{
+	nodes, _, err := (CanvasAutomationBackend{Deps: deps}).compile(tx, automations.Placement{
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
 	}, document, version, versionOwnerID(ctx))
 	if err != nil {
 		return nil, err
+	}
+	// A new custom automation can inherit a different organization connection
+	// between plan and apply without changing the workspace configuration.
+	if current == nil && target.reads != nil {
+		if agent := intakeAgentFromCanvasNodes(nodes); agent != nil {
+			state := configurationCustomAgentState{Agent: agent}
+			ref, _ := agent.Credentials["integration"].(map[string]any)
+			if installation := target.reads.integrationsByName[configString(ref, "name")]; installation != nil {
+				state.ConnectionID = installation.ID
+			}
+			target.newCustomAgents = append(target.newCustomAgents, state)
+		}
 	}
 	return document, nil
 }

@@ -2,9 +2,11 @@ import { MarkdownContent } from "@/pages/app/Markdown";
 import { cn } from "@/lib/utils";
 
 import {
+  STAGE_RUN_ATTENTION_CHIP_CLASSNAME,
   WORK_ORDER_ATTENTION_CHIP_CLASSNAME,
   WORK_ORDER_ATTENTION_ICON,
   WORK_ORDER_ATTENTION_LABEL,
+  workOrderChipStyle,
   type WorkOrderAttentionReason,
 } from "../lib/workOrderAttention";
 
@@ -15,32 +17,31 @@ export function WorkOrderAttentionChip({
   reason,
   label,
   className,
+  stageRunDesign = false,
 }: {
   reason: WorkOrderAttentionReason;
   label?: string;
   className?: string;
+  stageRunDesign?: boolean;
 }) {
   const Icon = WORK_ORDER_ATTENTION_ICON[reason];
   const text = label?.trim() || WORK_ORDER_ATTENTION_LABEL[reason];
+  const inProgress = reason === "feedback" || reason === "checks";
+  const tone = stageRunDesign ? STAGE_RUN_ATTENTION_CHIP_CLASSNAME : WORK_ORDER_ATTENTION_CHIP_CLASSNAME;
   return (
-    <span
-      className={cn(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-        WORK_ORDER_ATTENTION_CHIP_CLASSNAME[reason],
-        className,
-      )}
-      title={plainChipLabel(text)}
-    >
-      <Icon
-        className={cn("size-3 shrink-0", (reason === "feedback" || reason === "checks") && "animate-spin")}
-        aria-hidden
-      />
+    <span className={cn(workOrderChipStyle(stageRunDesign).base, tone[reason], className)} title={plainChipLabel(text)}>
+      {inProgress || !stageRunDesign ? (
+        <Icon className={cn("size-3 shrink-0", inProgress && "animate-spin")} aria-hidden />
+      ) : null}
       <MarkdownContent
         content={text}
         variant="workspace"
         openLinksInNewTab
         linkClassName={CHIP_MARKDOWN_LINK}
-        className="min-w-0 truncate text-[10px] leading-none text-current [&_p]:m-0 [&_p]:inline"
+        className={cn(
+          "min-w-0 truncate text-current [&_p]:m-0 [&_p]:inline",
+          stageRunDesign ? "text-xs leading-5" : "text-[10px] leading-none",
+        )}
       />
     </span>
   );

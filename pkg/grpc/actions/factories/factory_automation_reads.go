@@ -15,6 +15,7 @@ import (
 // Publication and row locking still read through their existing model paths.
 type factoryAutomationReadInputs struct {
 	connection          gorm.ConnPool
+	readOnly            bool
 	factory             *models.Factory
 	canvases            []models.Canvas
 	versions            map[uuid.UUID]*models.CanvasVersion

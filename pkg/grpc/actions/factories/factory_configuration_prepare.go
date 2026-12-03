@@ -13,26 +13,25 @@ import (
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
 
 type preparedFactoryConfigurationBuiltIn struct {
-	TemplateID       string
-	Nodes            []models.Node
-	Edges            []models.Edge
-	Defaults         *models.CanvasVersion
-	Settings         map[string]any
-	Binding          factoryConfigurationBinding
-	DefaultBinding   factoryConfigurationBinding
-	IntakeSource     string
-	PRFeedbackSource string
-	MaximumAttempts  int
-	Paused           bool
-	Description      string
-	ExplicitBinding  *factoryConfigurationBinding
-	State            any
+	TemplateID             string
+	Nodes                  []models.Node
+	Edges                  []models.Edge
+	Settings               map[string]any
+	Binding                factoryConfigurationBinding
+	IntakeSource           string
+	PRFeedbackSource       string
+	MaximumAttempts        int
+	Paused                 bool
+	Description            string
+	RunnerIntegrationNames []string
+	State                  any
 }
 
 type configurationIntegrationState struct {
@@ -76,17 +75,7 @@ func configurationBuiltInTemplateID(alias string) (string, bool) {
 }
 
 // Preparation shares the install builders but never runs Setup or creates records.
-func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, automation factoryConfigurationAutomation) (result *preparedFactoryConfigurationBuiltIn, err error) {
-	namedConnection := automation.Binding != nil && automation.Binding.IntegrationName != ""
-	defer func() {
-		if setting, ok := err.(*factoryConfigurationSettingError); namedConnection && ok && setting.Field == "binding.integration_id" {
-			setting.Field = "binding.integration_name"
-		}
-	}()
-	automation.Binding, err = resolveConfigurationBindingName(tx, target.factory.OrganizationID, automation.Binding)
-	if err != nil {
-		return nil, err
-	}
+func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, automation factoryConfigurationAutomation) (*preparedFactoryConfigurationBuiltIn, error) {
 	templateID, exists := configurationBuiltInTemplateID(automation.Uses)
 	if !exists {
 		return nil, configurationPreparationError("uses", "This built-in automation is not supported.")
@@ -101,8 +90,8 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	if err := validateFactoryConfigurationBuiltInSettingSections(templateID, automation.With); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
-	if templateID == intakeTemplateID(models.FactoryIntakeSourceWebhook) && automation.current != nil {
-		return prepareInstalledConfigurationWebhookIntake(tx, deps, target.factory, automation)
+	if current := automation.current; current != nil && strings.HasPrefix(templateID, "intake:") && (current.binding.IntegrationID == "" || templateID == intakeTemplateID(models.FactoryIntakeSourceWebhook)) {
+		return prepareInstalledIntakeWithoutConnection(tx, deps, target.factory, automation)
 	}
 	if factoryVCSProviderOrDefault(target.factory) == models.ProviderBitbucket && templateID == "risk-score" {
 		section, err := configurationSettingsSection(automation.With, "template")
@@ -115,46 +104,55 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			}
 		}
 	}
-	prepared := &preparedFactoryConfigurationBuiltIn{TemplateID: templateID, ExplicitBinding: automation.Binding}
-	// An export can display a resolved connection without requesting a pin.
-	if automation.current != nil && configurationBindingIntentEqual(automation.current, automation.Binding) {
-		prepared.ExplicitBinding = automation.current.explicitBinding
+	prepared := &preparedFactoryConfigurationBuiltIn{TemplateID: templateID}
+	current := automation.current
+	defaults := configurationBuiltInDefaultBinding(target.factory, templateID)
+	if current != nil {
+		defaults.IntegrationID = current.binding.IntegrationID
+		if !workspaceconfig.AllowsResourceBinding(automation.Uses) {
+			defaults.ResourceID = current.binding.ResourceID
+		}
+		if templateID == prFeedbackChecksTemplateID {
+			spec := models.LiveCanvasSpec{Nodes: current.version.Nodes, Edges: current.version.Edges}
+			prepared.RunnerIntegrationNames = prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).RunnerIntegrationNames
+		}
+	}
+	if defaults.IntegrationID == "" && strings.HasPrefix(templateID, "intake:") {
+		return nil, configurationPreparationError("uses", "Select a connection in intake settings. For a new intake, choose Add intake in Backlog, then export the workspace again.")
 	}
 	selection, selectionField, err := configurationBuiltInSettingsBinding(templateID, automation)
 	if err != nil {
 		return nil, err
 	}
-	binding, integration, err := resolveConfigurationBuiltInBinding(tx, target.factory, templateID, selection)
+	binding, integration, err := resolveConfigurationBuiltInBinding(tx, target.factory, templateID, defaults, selection)
 	if err != nil {
-		if setting, ok := err.(*factoryConfigurationSettingError); ok && setting.Field == "binding.resource_id" && selectionField != "" {
-			setting.Field = selectionField
+		if setting, ok := err.(*factoryConfigurationSettingError); ok {
+			switch {
+			case setting.Field == "binding.integration_id":
+				setting.Field = "uses"
+				setting.Message += " Check the connection in workspace or automation settings."
+			case setting.Field == "binding.resource_id" && !workspaceconfig.AllowsResourceBinding(automation.Uses):
+				setting.Field = "uses"
+				setting.Message += " Check the repository in workspace settings."
+			case setting.Field == "binding.resource_id" && selectionField != "":
+				setting.Field = selectionField
+			}
 		}
 		return nil, err
-	}
-	// Intakes and PR feedback already accept resource bindings through their APIs.
-	supportsResourceBinding := strings.HasPrefix(templateID, "intake:") || slices.Contains([]string{models.FactoryAppTemplateBacklogID, prFeedbackChecksTemplateID, prFeedbackDiscussionTemplateID}, templateID)
-	if !supportsResourceBinding {
-		defaults := configurationBuiltInDefaultBinding(target.factory, templateID)
-		if !sameRepository(binding.ResourceID, defaults.ResourceID) {
-			return nil, configurationPreparationError("binding.resource_id", "Use the workspace repository. Per-automation repository selection is not supported.")
-		}
 	}
 	prepared.Binding = binding
-	prepared.DefaultBinding = configurationBuiltInDefaultBinding(target.factory, templateID)
-	agent := resolveIntakeAgent(tx, target.factory)
+	agent := configurationBuiltInAgent(tx, target.factory, current)
 	if configurationBuiltInNeedsAgent(templateID) && agent == nil {
 		return nil, configurationPreparationError("with.agent", "Connect a ready workspace agent before you install this automation.")
-	}
-	baseline, err := buildConfigurationBuiltInGraph(tx, target.factory, automation.Name, templateID, binding, integration, agent, nil, nil)
-	if err != nil {
-		return nil, err
 	}
 	document, err := buildConfigurationBuiltInGraph(tx, target.factory, automation.Name, templateID, binding, integration, agent, automation.With, prepared)
 	if err != nil {
 		return nil, err
 	}
 	prepared.Description = document.Metadata.Description
-	prepared.Defaults = &models.CanvasVersion{Nodes: baseline.Nodes(), Edges: baseline.Edges()}
+	if current != nil && templateID == prFeedbackDiscussionTemplateID {
+		preserveDiscussionAgentConnections(current.version, document)
+	}
 	version := &models.CanvasVersion{Nodes: document.Nodes(), Edges: document.Edges()}
 	prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(version, version, templateID, automation.With)
 	if err != nil {
@@ -164,9 +162,8 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
-	configurationPreparedRecordSettings(prepared, automation.With, generated)
-	current := automation.current
-	keepInstalled := current != nil && current.binding == binding && configurationBindingIntentEqual(current, automation.Binding) && configurationPublicSectionsEqual(current.settings, generated)
+	configurationPreparedRecordSettings(prepared, generated)
+	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
 		if err != nil {
@@ -175,6 +172,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	}
 	if current != nil {
 		prepared.Nodes, prepared.Edges = alignConfigurationIntakeTrigger(current.version, prepared.IntakeSource, prepared.Nodes, prepared.Edges)
+		preserveConfigurationRepositoryScope(current.version, prepared.Nodes)
 	}
 	if err := validateFactoryConfigurationBuiltInNodes(tx, deps, target.factory, prepared.Nodes); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
@@ -201,11 +199,11 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 		}
 		for _, node := range prepared.Nodes {
 			if node.ErrorMessage != nil {
-				field := "with"
+				message := fmt.Sprintf("%s: %s", node.Name, *node.ErrorMessage)
 				if strings.Contains(*node.ErrorMessage, "is not enabled for integration") {
-					field = "binding.integration_id"
+					return nil, configurationPreparationError("uses", message+" Check capabilities in integration settings.")
 				}
-				return nil, configurationPreparationError(field, fmt.Sprintf("%s: %s", node.Name, *node.ErrorMessage))
+				return nil, configurationPreparationError("with", message)
 			}
 		}
 	}
@@ -217,46 +215,56 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
-	configurationPreparedRecordSettings(prepared, automation.With, prepared.Settings)
-	if prepared.PRFeedbackSource == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
-		section, _ := configurationSettingsSection(automation.With, "pr_feedback")
-		feedback, err := parseFactoryConfigurationPRFeedbackSettings(prepared.PRFeedbackSource, section)
-		if err != nil {
-			return nil, prefixConfigurationPreparationSettings(err)
+	configurationPreparedRecordSettings(prepared, prepared.Settings)
+	for _, name := range prepared.RunnerIntegrationNames {
+		installation, err := factoryAutomationIntegrationByName(tx, target.factory.OrganizationID, name)
+		if err != nil || installation.State != models.IntegrationStateReady {
+			return nil, configurationPreparationError("uses", "Select a ready runner integration in PR checks settings.")
 		}
-		public, _ := prepared.Settings["pr_feedback"].(map[string]any)
-		public["maximum_attempts"] = prepared.MaximumAttempts
-		ids := make([]string, 0, len(feedback.RunnerIntegrationIDs))
-		for _, raw := range feedback.RunnerIntegrationIDs {
-			id, _ := uuid.Parse(raw)
-			installation, err := factoryAutomationIntegrationByID(tx, target.factory.OrganizationID, id)
-			if err != nil {
-				return nil, configurationPreparationError("with.pr_feedback.runner_integration_ids", "Runner integrations must belong to this organization.")
-			}
-			if installation.State != models.IntegrationStateReady {
-				return nil, configurationPreparationError("with.pr_feedback.runner_integration_ids", "Runner integrations must be ready.")
-			}
-			state.RunnerIntegrations = append(state.RunnerIntegrations, configurationIntegrationSnapshot(installation))
-			ids = append(ids, id.String())
-		}
-		public["runner_integration_ids"] = ids
+		state.RunnerIntegrations = append(state.RunnerIntegrations, configurationIntegrationSnapshot(installation))
 	}
 	prepared.State = state
 	return prepared, nil
 }
 
-// Workspace webhooks have no integration. Keep their installed trigger and
-// field paths while applying the settings supported by workspace YAML.
-func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, automation factoryConfigurationAutomation) (*preparedFactoryConfigurationBuiltIn, error) {
+// Template rebuilds must retain both static repositories and workspace expressions.
+func preserveConfigurationRepositoryScope(installed *models.CanvasVersion, nodes []models.Node) {
+	for i := range nodes {
+		node := &nodes[i]
+		if _, exists := node.Configuration["repository"]; !exists {
+			continue
+		}
+		previous := findIntakeNode(installed.Nodes, node.ID)
+		if previous == nil || previous.ComponentName() != node.ComponentName() {
+			continue
+		}
+		if repository, ok := previous.Configuration["repository"].(string); ok && repository != "" {
+			node.Configuration["repository"] = repository
+		}
+	}
+}
+
+// Webhooks and intakes that have not been connected use their installed graphs.
+func prepareInstalledIntakeWithoutConnection(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, automation factoryConfigurationAutomation) (*preparedFactoryConfigurationBuiltIn, error) {
 	current := automation.current
-	if !equalCanvasJSON(current.exportedBinding, automation.Binding) {
-		return nil, configurationPreparationError("binding", "Keep the existing workspace webhook binding.")
+	source := strings.TrimPrefix(current.templateID, "intake:")
+	selection, field, err := configurationBuiltInSettingsBinding(current.templateID, automation)
+	if err != nil {
+		return nil, err
+	}
+	if !equalCanvasJSON(current.exportedBinding, selection) {
+		if source == models.FactoryIntakeSourceWebhook {
+			return nil, configurationPreparationError("binding", "Keep the existing workspace webhook binding.")
+		}
+		if field == "" {
+			field = "binding"
+		}
+		return nil, configurationPreparationError(field, "Select a connection in intake settings before changing the monitored resource.")
 	}
 	section, err := configurationSettingsSection(automation.With, "intake")
 	if err != nil {
 		return nil, err
 	}
-	source := models.FactoryIntakeSourceWebhook
 	settings, err := parseFactoryConfigurationIntakeSettings(source, section)
 	if err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
@@ -266,17 +274,26 @@ func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependen
 			settings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 		}
 	}
-	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID); err != nil {
-		return nil, configurationPreparationError("with.intake.default_owner_id", err.Error())
+	if err := validateConfigurationIntakeOwner(tx, factory, source, settings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+		return nil, err
 	}
 	nodes, edges, err := copyFactoryConfigurationBuiltIn(current.version, current.defaults, current.templateID, automation.With)
 	if err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
 	spec := models.LiveCanvasSpec{Nodes: nodes, Edges: edges}
-	nodes, edges, err = applyIntakeSettingsToGraph(source, resolveIntakeGraph(source, spec), spec, &pb.FactoryIntake_Settings{
-		ConfidencePct: int32(settings.ConfidencePct), DefaultOwnerId: proto.String(settings.DefaultOwnerID),
-	}, nodes, edges)
+	requested := serializeIntakeSettings(source, settings)
+	if source == models.FactoryIntakeSourceWebhook {
+		// The field paths are configured in webhook settings.
+		requested = &pb.FactoryIntake_Settings{ConfidencePct: int32(settings.ConfidencePct), DefaultOwnerId: proto.String(settings.DefaultOwnerID)}
+	}
+	if source == models.FactoryIntakeSourceGitHubIssues && requested.AuthorsWithAccess {
+		if _, explicit := section["authors_with_access"]; explicit {
+			return nil, configurationPreparationError("with.intake.authors_with_access", "Select a repository in workspace settings before enabling the access check.")
+		}
+		requested.AuthorsWithAccess = false
+	}
+	nodes, edges, err = writeIntakeSettingsToGraph(source, resolveIntakeGraph(source, spec), spec, requested, nodes, edges, false)
 	if err != nil {
 		return nil, configurationPreparationError("with.intake", err.Error())
 	}
@@ -288,11 +305,11 @@ func prepareInstalledConfigurationWebhookIntake(tx *gorm.DB, deps IntakeDependen
 		return nil, err
 	}
 	prepared := &preparedFactoryConfigurationBuiltIn{
-		TemplateID: current.templateID, Nodes: nodes, Edges: edges, Defaults: current.defaults,
-		Settings: public, Binding: current.binding, ExplicitBinding: automation.Binding,
-		IntakeSource: source, Description: current.canvas.Description,
+		TemplateID: current.templateID, Nodes: nodes, Edges: edges,
+		Settings: public, Binding: current.binding,
+		IntakeSource: source, Paused: settings.Paused, Description: current.canvas.Description,
 	}
-	configurationPreparedRecordSettings(prepared, automation.With, prepared.Settings)
+	configurationPreparedRecordSettings(prepared, prepared.Settings)
 	return prepared, nil
 }
 
@@ -364,12 +381,8 @@ func configurationBuiltInDefaultBinding(factory *models.Factory, templateID stri
 	return binding
 }
 
-func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, templateID string, requested *factoryConfigurationBinding) (factoryConfigurationBinding, *models.Integration, error) {
-	binding := configurationBuiltInDefaultBinding(factory, templateID)
+func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, templateID string, binding factoryConfigurationBinding, requested *factoryConfigurationBinding) (factoryConfigurationBinding, *models.Integration, error) {
 	if requested != nil {
-		if requested.IntegrationID != "" {
-			binding.IntegrationID = requested.IntegrationID
-		}
 		if requested.ResourceID != "" {
 			binding.ResourceID = requested.ResourceID
 		}
@@ -394,11 +407,11 @@ func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, te
 		}
 	}
 	if binding.IntegrationID == "" {
-		return binding, nil, configurationPreparationError("binding.integration_id", "Select an existing integration for this automation.")
+		return binding, nil, configurationPreparationError("binding.integration_id", "This automation needs a connection.")
 	}
 	integrationID, err := uuid.Parse(binding.IntegrationID)
 	if err != nil {
-		return binding, nil, configurationPreparationError("binding.integration_id", "Use an existing integration ID.")
+		return binding, nil, configurationPreparationError("binding.integration_id", "The saved connection is invalid.")
 	}
 	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, integrationID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -469,7 +482,7 @@ func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, te
 				if !slices.ContainsFunc(repositories, func(repository models.VCSProviderRepository) bool {
 					return sameRepository(repository.FullName, binding.ResourceID)
 				}) {
-					return binding, nil, configurationPreparationError("binding.resource_id", "Use a repository already available to this connection. Change repositories in workspace settings and export again.")
+					return binding, nil, configurationPreparationError("binding.resource_id", "The selected repository is unavailable to this connection.")
 				}
 			}
 			return binding, integration, nil
@@ -558,8 +571,10 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 				intakeSettings.DefaultOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
 			}
 		}
-		if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID); prepared != nil && err != nil {
-			return nil, configurationPreparationError("with.intake.default_owner_id", err.Error())
+		if prepared != nil {
+			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID, "with.intake.default_owner_id"); err != nil {
+				return nil, err
+			}
 		}
 		resolved := configurationIntakeBinding(binding, integration, source)
 		if source == models.FactoryIntakeSourceLinearIssues {
@@ -595,7 +610,7 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 	if templateID == prFeedbackDiscussionTemplateID || templateID == prFeedbackChecksTemplateID {
 		return buildConfigurationPRFeedback(tx, factory, name, templateID, binding, integration, agent, settings, prepared)
 	}
-	document, err := buildConfigurationFactoryTemplate(tx, factory, name, templateID, binding, integration, agent, settings)
+	document, err := buildConfigurationFactoryTemplate(tx, factory, name, templateID, binding, integration, agent, settings, prepared != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -639,17 +654,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 			return nil, configurationPreparationError("with.pr_feedback.check_names", err.Error())
 		}
 	}
-	names, err := factoryAutomationPolicy(tx, factory, "configuration-pr-feedback-runner-names", []any{feedback.RunnerIntegrationIDs}, func() ([]string, error) {
-		resolved := feedback
-		if err := resolveRunnerIntegrationNames(tx, factory.OrganizationID, &resolved); err != nil {
-			return nil, err
-		}
-		return resolved.RunnerIntegrationNames, nil
-	})
-	if err != nil {
-		return nil, configurationPreparationError("with.pr_feedback.runner_integration_ids", err.Error())
+	if prepared != nil {
+		feedback.RunnerIntegrationNames = prepared.RunnerIntegrationNames
 	}
-	feedback.RunnerIntegrationNames = names
 	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
 	document := buildDiscussionPRFeedbackCanvas(request)
 	trigger := prFeedbackCommentTriggerNodeID
@@ -666,7 +673,7 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	return document, nil
 }
 
-func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, name, templateID string, binding factoryConfigurationBinding, integration *models.Integration, agent *intakeAgent, settings map[string]any) (*yaml.Canvas, error) {
+func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, name, templateID string, binding factoryConfigurationBinding, integration *models.Integration, agent *intakeAgent, settings map[string]any, validateOwner bool) (*yaml.Canvas, error) {
 	config := factory.OnboardingConfigValue()
 	input := factoryTemplateInput{appID: factoryCanvasIDPlaceholder, appName: name, installParams: map[string]string{"appRepository": binding.ResourceID, "backlogRepository": config.BacklogRepository, "defaultBranch": config.DefaultBranch, "githubHost": githubHostForVCSIntegration(tx, factory.OrganizationID, integration.ID.String()), "mergeConfidenceAppId": "__FACTORY_MERGE_CONFIDENCE__"}, integrations: map[string]factoryTemplateIntegration{integration.AppName: {id: integration.ID.String(), name: integration.InstallationName}}, agent: factoryTemplateAgentFromIntake(agent)}
 	if templateID == "issue-intake" {
@@ -682,10 +689,10 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
-	if templateID == scheduledIntakeTemplateID {
+	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]
-		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner); err != nil {
-			return nil, configurationPreparationError("with.template.default_owner_id", err.Error())
+		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner, "with.template.default_owner_id"); err != nil {
+			return nil, err
 		}
 	}
 	result, err := materializeFactoryTemplate(templateID, factoryVCSProviderOrDefault(factory), input)
@@ -808,7 +815,25 @@ type configurationHostedProviderState struct {
 
 // Export compares public settings with a new installation. Reset defaults
 // intentionally retain installed settings and cannot serve as this baseline.
-func buildFreshFactoryConfigurationBuiltInDefaults(tx *gorm.DB, factory *models.Factory, templateID string, binding factoryConfigurationBinding) (*models.CanvasVersion, error) {
+// Build defaults for the installed credential source so an omitted model can
+// never copy a workspace model onto an incompatible runner.
+func configurationBuiltInAgent(tx *gorm.DB, factory *models.Factory, current *factoryConfigurationAutomationTarget) *intakeAgent {
+	workspace := resolveIntakeAgent(tx, factory)
+	if current == nil {
+		return workspace
+	}
+	installed := intakeAgentFromCanvasNodes(current.version.Nodes)
+	if installed == nil {
+		return workspace
+	}
+	if workspace != nil && workspace.Component == installed.Component && equalCanvasJSON(workspace.Credentials, installed.Credentials) {
+		installed.Model = workspace.Model
+	}
+	return installed
+}
+
+func buildFreshFactoryConfigurationBuiltInDefaults(tx *gorm.DB, factory *models.Factory, current *factoryConfigurationAutomationTarget) (*models.CanvasVersion, error) {
+	templateID, binding := current.templateID, current.binding
 	defaults := configurationBuiltInDefaultBinding(factory, templateID)
 	if binding.IntegrationID != "" {
 		defaults.IntegrationID = binding.IntegrationID
@@ -830,7 +855,7 @@ func buildFreshFactoryConfigurationBuiltInDefaults(tx *gorm.DB, factory *models.
 			integration = existing
 		}
 	}
-	document, err := buildConfigurationBuiltInGraph(tx, factory, "Defaults", templateID, defaults, integration, resolveIntakeAgent(tx, factory), nil, nil)
+	document, err := buildConfigurationBuiltInGraph(tx, factory, "Defaults", templateID, defaults, integration, configurationBuiltInAgent(tx, factory, current), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -970,7 +995,7 @@ func configurationBuiltInSettingsBinding(templateID string, automation factoryCo
 	return &binding, path, nil
 }
 
-func configurationPreparedRecordSettings(prepared *preparedFactoryConfigurationBuiltIn, requested, settings map[string]any) {
+func configurationPreparedRecordSettings(prepared *preparedFactoryConfigurationBuiltIn, settings map[string]any) {
 	if prepared.IntakeSource != "" {
 		section, _ := settings["intake"].(map[string]any)
 		section["paused"] = prepared.Paused
@@ -978,12 +1003,6 @@ func configurationPreparedRecordSettings(prepared *preparedFactoryConfigurationB
 	if prepared.PRFeedbackSource == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		section, _ := settings["pr_feedback"].(map[string]any)
 		section["maximum_attempts"] = prepared.MaximumAttempts
-		ids := []string{}
-		requestedSection, _ := requested["pr_feedback"].(map[string]any)
-		if raw, present := requestedSection["runner_integration_ids"]; present {
-			ids, _ = configurationStringList(raw)
-		}
-		section["runner_integration_ids"] = ids
 	}
 }
 
@@ -1003,10 +1022,13 @@ func configurationPublicSectionsEqual(current, requested map[string]any) bool {
 	return true
 }
 
-func validateConfigurationIntakeOwner(tx *gorm.DB, factory *models.Factory, source, owner string) error {
+func validateConfigurationIntakeOwner(tx *gorm.DB, factory *models.Factory, source, owner, field string) error {
 	_, err := factoryAutomationPolicy(tx, factory, "configuration-intake-owner", []any{source, owner, factory.OnboardingConfigValue().CodexSubscription}, func() (bool, error) {
 		err := validateIntakeDefaultOwner(tx, factory, source, "", &pb.FactoryIntake_Settings{DefaultOwnerId: &owner})
 		return err == nil, err
 	})
+	if errors.Is(err, errInvalidArgument) {
+		return configurationPreparationError(field, joinedErrorMessage(err, err.Error()))
+	}
 	return err
 }

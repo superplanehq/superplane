@@ -22,7 +22,7 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAutomationAPIUsesFactoryPermissionsAndFactoryAsCode(t *testing.T) {
+func TestAutomationAPIUsesFactoryPermissionsWithoutEnrollment(t *testing.T) {
 	resources := support.Setup(t)
 	server, token := automationAPITestServer(t, resources)
 	orgID := resources.Organization.ID
@@ -38,10 +38,14 @@ func TestAutomationAPIUsesFactoryPermissionsAndFactoryAsCode(t *testing.T) {
 	}
 	require.Equal(t, http.StatusUnauthorized, execRequest(server, requestParams{method: http.MethodGet, path: endpoint}).Code)
 
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureFactories))
+	require.Equal(t, http.StatusForbidden, list(factory.ID))
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
-	require.Equal(t, http.StatusNotFound, list(factory.ID))
+
+	require.Equal(t, http.StatusOK, list(factory.ID))
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactoryAsCode))
 	require.Equal(t, http.StatusOK, list(factory.ID))
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureFactoryAsCode))
 	require.Equal(t, http.StatusNotFound, list(uuid.New()))
 
 	input, err := json.Marshal(automationWriteRequest{
@@ -94,12 +98,7 @@ func TestAutomationAPIPublishesInTheSelectedStage(t *testing.T) {
 
 	db := database.DB(t.Context())
 	orgID := resources.Organization.ID
-	for _, feature := range []string{
-		features.FeatureFactories,
-		features.FeatureFactoryAsCode,
-	} {
-		require.NoError(t, models.EnableExperimentalFeature(orgID, feature))
-	}
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
 	support.AssignOpenSystemTrial(t, orgID)
 	provider, model := models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"
 	const pinnedModel = "anthropic/claude-opus-5-5::revision"
@@ -155,11 +154,11 @@ func TestAutomationAPIPublishesInTheSelectedStage(t *testing.T) {
 apiVersion: v2
 kind: Automation
 name: Print a marker
-run_context: task
 agent:
   harness: superplane
 triggers:
   - uses: manual
+    run_context: [task]
 steps:
   - name: Marker
     bash: echo first
@@ -200,6 +199,24 @@ steps:
 	require.Equal(t, source, second.YAML)
 	require.EqualValues(t, 2, second.Revision)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, first.ID)
+	require.NoError(t, err)
+	stale := &automationWriteRequest{
+		YAML: strings.Replace(source, "echo second", "echo stale", 1), ExpectedRevision: &first.Revision,
+	}
+	call(http.MethodPut, path, stale, http.StatusConflict)
+	var unchanged automations.Automation
+	require.NoError(t, json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK).Body.Bytes(), &unchanged))
+	require.Equal(t, second, unchanged)
+	afterConflict, err := models.FindLiveCanvasVersionInTransaction(db, first.ID)
+	require.NoError(t, err)
+	require.Equal(t, live.ID, afterConflict.ID, "a stale draft must not publish an automation revision")
+
+	source += "# Save after loading the current revision.\n"
+	fresh := call(http.MethodPut, path, &automationWriteRequest{YAML: source, ExpectedRevision: &second.Revision}, http.StatusOK)
+	require.NoError(t, json.Unmarshal(fresh.Body.Bytes(), &second))
+	require.EqualValues(t, 3, second.Revision)
+	require.Equal(t, source, second.YAML)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, first.ID)
 	require.NoError(t, err)
 	require.Len(t, live.Edges, 1)
 	require.Len(t, live.Nodes, 2)
@@ -281,7 +298,7 @@ func automationAPITestServer(t *testing.T, resources *support.ResourceRegistry) 
 	signer := jwt.NewSigner("test-automation-api")
 	oidcProvider := support.NewOIDCProvider()
 	server, err := NewServer(resources.Encryptor, resources.Registry, signer, oidcProvider,
-		"", "http://localhost", "http://localhost", "test", "/app/templates", resources.AuthService, false)
+		"", "http://localhost", "http://localhost", "test", "/app/templates", resources.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, resources.AuthService, resources.Registry, resources.Encryptor, oidcProvider)
 	server.RegisterWebRoutes("")

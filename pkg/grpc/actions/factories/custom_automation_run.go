@@ -9,6 +9,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -31,6 +32,16 @@ func RunFactoryCustomAutomation(
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
 	db := database.DB(ctx)
+	if userID, ok := authentication.GetUserIdFromMetadata(ctx); ok {
+		users, err := models.FindUsersByIDsInOrganization(db, organizationID, []string{userID})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to record run initiator")
+		}
+		if len(users) == 1 {
+			db = db.WithContext(models.WithFactoryRunInitiator(db.Statement.Context, users[0]))
+		}
+	}
+
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
@@ -106,8 +117,7 @@ func StartAutomaticCustomAutomations(
 		if err != nil || models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID {
 			continue
 		}
-		mode, err := customAutomationCanvasModeFromVersion(version)
-		if err != nil || mode != pb.FactoryCustomAutomation_START_MODE_AUTOMATIC {
+		if taskCustomAutomationEntryID(version, "automatic") == "" {
 			continue
 		}
 		events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, true)
@@ -220,13 +230,11 @@ func columnStartTriggerID(version *models.CanvasVersion) string {
 			continue
 		}
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-		if template["runsOnTask"] != false || !triggerMetadataHasMode(template, "manual") {
+		if !triggerMetadataHasMode(template, "manual") {
 			continue
 		}
-		for _, edge := range version.Edges {
-			if edge.SourceID == node.ID {
-				return node.ID
-			}
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
+			return node.ID
 		}
 	}
 	return ""
@@ -257,9 +265,19 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	}, nil
 }
 
-func taskCustomAutomationTriggerID(version *models.CanvasVersion) string {
+func taskCustomAutomationEntryID(version *models.CanvasVersion, mode string) string {
+	if version == nil {
+		return ""
+	}
 	for _, node := range version.Nodes {
-		if node.Type == models.NodeTypeTrigger && node.ComponentName() != "schedule" && node.ComponentName() != factorycomponent.OnWebhookTriggerName {
+		if node.Type != models.NodeTypeTrigger || (node.ComponentName() != "github.onPullRequest" && node.ComponentName() != "bitbucket.onPullRequest") {
+			continue
+		}
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if mode != "" && !triggerMetadataHasMode(template, mode) {
+			continue
+		}
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
 			return node.ID
 		}
 	}
@@ -267,12 +285,11 @@ func taskCustomAutomationTriggerID(version *models.CanvasVersion) string {
 }
 
 func scheduledCustomAutomationTriggerID(version *models.CanvasVersion) string {
-	connected := map[string]bool{}
-	for _, edge := range version.Edges {
-		connected[edge.SourceID] = true
+	if version == nil {
+		return ""
 	}
 	for _, node := range version.Nodes {
-		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "schedule" && connected[node.ID] {
+		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "schedule" && models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
 			return node.ID
 		}
 	}
@@ -329,7 +346,15 @@ func startCustomAutomation(
 	if err != nil {
 		return nil, err
 	}
-	trigger, err := models.FindCanvasNode(db, canvas.ID, taskCustomAutomationTriggerID(version))
+	mode := "manual"
+	if automatic {
+		mode = "automatic"
+	}
+	triggerID := taskCustomAutomationEntryID(version, mode)
+	if triggerID == "" {
+		return nil, grpcFailedPrecondition("The automation has no matching task trigger.")
+	}
+	trigger, err := models.FindCanvasNode(db, canvas.ID, triggerID)
 	if err != nil {
 		return nil, err
 	}
@@ -603,21 +628,20 @@ func customAutomationAllowsManualStart(version *models.CanvasVersion) bool {
 	if version == nil {
 		return false
 	}
-	sawManual := false
 	for i := range version.Nodes {
 		node := version.Nodes[i]
-		if node.Type != models.NodeTypeTrigger {
+		if node.Type != models.NodeTypeTrigger || node.ComponentName() == "start" || node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName {
 			continue
 		}
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-		if runsOnTask, ok := template["runsOnTask"].(bool); ok && !runsOnTask {
-			return false
+		if !triggerMetadataHasMode(template, "manual") {
+			continue
 		}
-		if triggerMetadataHasMode(template, "manual") {
-			sawManual = true
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
+			return true
 		}
 	}
-	return sawManual
+	return false
 }
 
 func triggerMetadataHasMode(template map[string]any, mode string) bool {

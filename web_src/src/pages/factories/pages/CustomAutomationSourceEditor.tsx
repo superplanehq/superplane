@@ -6,12 +6,7 @@ import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationDa
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
-import {
-  customAutomationRunContext,
-  customAutomationTriggersForRun,
-  type CustomAutomationColumn,
-  type CustomAutomationTrigger,
-} from "../lib/customAutomation";
+import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import {
   automationDefinitionCanvas,
   automationTimeout,
@@ -101,15 +96,10 @@ export function CustomAutomationSourceEditor({
   const visual = automationDefinitionCanvas(definition, agent, customProvider, hosted);
   const triggers = formTriggers ?? visual.triggers;
 
-  const editTriggers = (next: CustomAutomationTrigger[], selected?: boolean) => {
-    // Keep hidden triggers in the form draft when switching between task and column runs.
+  const editTriggers = (next: CustomAutomationTrigger[]) => {
     setFormTriggers(next);
-    const runsOnTask = customAutomationRunContext(stage, next, selected);
-    const active = customAutomationTriggersForRun(next, runsOnTask);
-    model.editCanvas({
-      run_context: runsOnTask === undefined ? undefined : runsOnTask ? "task" : "workspace",
-      triggers: automationDefinitionTriggers(active, stage),
-    });
+    const original = new Map(triggers.map((trigger, index) => [trigger.id, definition.triggers[index]!]));
+    model.editCanvas({ triggers: automationDefinitionTriggers(next, stage, original) });
   };
   return (
     <CustomAutomationSetupForm
@@ -125,8 +115,7 @@ export function CustomAutomationSourceEditor({
       error={saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
-      onTriggersChange={(next) => editTriggers(next, visual.runsOnTask)}
-      onRunsOnTaskChange={(runsOnTask) => editTriggers(triggers, runsOnTask)}
+      onTriggersChange={editTriggers}
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
@@ -142,6 +131,9 @@ function settingsEdit(
   const after = next.components[0]?.configuration;
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
+  if (after.machineType !== before.machineType && typeof after.machineType === "string") {
+    patch.fleet = after.machineType;
+  }
   const agent = { ...definition.agent };
   let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {
