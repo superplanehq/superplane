@@ -59,7 +59,7 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 				return assignment.Create(tx)
 			}
 		}
-		ownerID, err = current.NextSubscriptionAssignee(tx)
+		ownerID, err = current.NextSubscriptionAssignee(tx, nonblocking)
 		return err
 	})
 	return ownerID, err
@@ -119,7 +119,7 @@ func pinSubscriptionRunOwner(tx *gorm.DB, factory *Factory, rootID, leaseOwnerID
 		}
 	}
 	if ownerID == uuid.Nil {
-		ownerID, err = factory.NextSubscriptionAssignee(tx)
+		ownerID, err = factory.NextSubscriptionAssignee(tx, true)
 		if err != nil {
 			return uuid.Nil, err
 		}

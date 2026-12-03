@@ -466,7 +466,9 @@ func factoryOnboardingPatchFromRequest(req *pb.UpdateFactoryOnboardingRequest) (
 		}
 		patch.CodexAssignmentMode = &mode
 	}
-	if req.CodexAssignmentMemberIds != nil {
+	// Supplying the mode replaces the full rotation settings because protobuf
+	// repeated fields do not retain presence for an empty member list.
+	if req.CodexAssignmentMode != nil || req.CodexAssignmentMemberIds != nil {
 		members := slices.Clone(req.CodexAssignmentMemberIds)
 		patch.CodexAssignmentMemberIDs = &members
 	}

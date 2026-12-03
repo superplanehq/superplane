@@ -1171,7 +1171,7 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	members := []string{otherOwner.ID.String(), r.User.String()}
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		_, err := factory.NextSubscriptionAssignee(tx)
+		_, err := factory.NextSubscriptionAssignee(tx, false)
 		return err
 	}))
 	inherit := false

@@ -186,3 +186,49 @@ func createRoundRobinAutomationRun(t *testing.T, db *gorm.DB, factory *models.Fa
 	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, canvas.ID, "trigger", execution.ID, "task_id", runnerTaskID.String()))
 	return run
 }
+
+func TestRoundRobinWorkersRetryLockedWorkspaceWithoutConsumingTurn(t *testing.T) {
+	for _, operation := range []string{"create intake", "reserve taskless run"} {
+		t.Run(operation, func(t *testing.T) {
+			db, factory, connections, task := roundRobinRunFixture(t)
+			run := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, task.ID)
+			locked := db.Begin()
+			require.NoError(t, locked.Error)
+			defer locked.Rollback()
+			require.NoError(t, factory.LockForUpdate(locked))
+			attempt := func(tx *gorm.DB) error {
+				if operation == "create intake" {
+					_, err := factory.CreateIntakeWorkOrder(tx, "Created task", "", run.ID, nil)
+					return err
+				}
+				_, err := models.ReserveFactoryCodexConnection(tx, factory.OrganizationID, factory.ID, run.ID, task.ID, time.Now(), crypto.NewNoOpEncryptor())
+				return err
+			}
+			err := db.Transaction(func(tx *gorm.DB) error {
+				// A blocking lock fails with a database timeout instead of a retryable busy error.
+				if err := tx.Exec("SET LOCAL lock_timeout = '100ms'").Error; err != nil {
+					return err
+				}
+				return attempt(tx)
+			})
+			var busy *models.CodexConnectionBusyError
+			require.ErrorAs(t, err, &busy)
+			require.NoError(t, locked.Rollback().Error)
+			require.NoError(t, db.Transaction(attempt))
+			if operation == "create intake" {
+				orders, err := models.ListWorkOrdersBySourceRunIDs(db, factory.ID, []uuid.UUID{run.ID})
+				require.NoError(t, err)
+				require.Len(t, orders, 1)
+				order := orders[run.ID]
+				owners, err := order.ListAssignees(db)
+				require.NoError(t, err)
+				require.Len(t, owners, 1)
+				assert.Equal(t, connections[0].OwnerUserID, owners[0].UserID)
+				return
+			}
+			owner, err := models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, run.ID)
+			require.NoError(t, err)
+			assert.Equal(t, connections[0].OwnerUserID, owner)
+		})
+	}
+}

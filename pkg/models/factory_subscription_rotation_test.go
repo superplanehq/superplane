@@ -26,26 +26,35 @@ func TestRoundRobinConcurrentIntakesAssignEveryTurnOnce(t *testing.T) {
 		require.NoError(t, err)
 		runs[i] = run.ID
 	}
-	errors := make(chan error, count)
+	results := make(chan error, count)
 	var workers sync.WaitGroup
 	for i, runID := range runs {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			errors <- db.Transaction(func(tx *gorm.DB) error {
-				// Every delivery reloads the workspace, as a separate worker does.
-				current, err := models.FindFactory(tx, factory.OrganizationID, factory.ID)
-				if err != nil {
+			var err error
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+				err = db.Transaction(func(tx *gorm.DB) error {
+					// Every delivery reloads the workspace, as a separate worker does.
+					current, err := models.FindFactory(tx, factory.OrganizationID, factory.ID)
+					if err != nil {
+						return err
+					}
+					_, err = current.CreateIntakeWorkOrder(tx, fmt.Sprintf("Intake %d", i), "", runID, nil)
 					return err
+				})
+				var busy *models.CodexConnectionBusyError
+				if !errors.As(err, &busy) {
+					break
 				}
-				_, err = current.CreateIntakeWorkOrder(tx, fmt.Sprintf("Intake %d", i), "", runID, nil)
-				return err
-			})
+				time.Sleep(10 * time.Millisecond)
+			}
+			results <- err
 		}()
 	}
 	workers.Wait()
-	close(errors)
-	for err := range errors {
+	close(results)
+	for err := range results {
 		require.NoError(t, err)
 	}
 	orders, err := models.ListWorkOrdersBySourceRunIDs(db, factory.ID, runs)

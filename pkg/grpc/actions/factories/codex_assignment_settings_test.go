@@ -13,6 +13,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 )
 
@@ -38,9 +39,11 @@ func TestCodexAssignmentSettingsRoundTrip(t *testing.T) {
 
 	// An unrelated patch and disabling rotation preserve the saved member order.
 	for _, next := range []*string{nil, new(string)} {
-		response, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
-			Id: factory.ID.String(), CodexAssignmentMode: next,
-		})
+		request := &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String(), CodexAssignmentMode: next}
+		if next != nil {
+			request.CodexAssignmentMemberIds = members
+		}
+		response, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), request)
 		require.NoError(t, err)
 		assert.Equal(t, members, response.Factory.Onboarding.CodexAssignmentMemberIds)
 		assert.Equal(t, owner, response.Factory.Onboarding.CodexDefaultOwnerId)
@@ -49,6 +52,19 @@ func TestCodexAssignmentSettingsRoundTrip(t *testing.T) {
 	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
 	require.NoError(t, err)
 	assert.Zero(t, rotation.Cursor)
+
+	// Empty repeated fields lose presence during protobuf JSON decoding.
+	request := &pb.UpdateFactoryOnboardingRequest{}
+	require.NoError(t, protojson.Unmarshal([]byte(`{"id":"`+factory.ID.String()+`","codexAssignmentMode":"","codexAssignmentMemberIds":[]}`), request))
+	response, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Empty(t, response.Factory.Onboarding.CodexAssignmentMemberIds)
+	reloaded, err := models.FindFactory(db, factory.OrganizationID, factory.ID)
+	require.NoError(t, err)
+	assert.Empty(t, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
+	rotation, err = models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.Empty(t, rotation.MemberIDs)
 }
 
 func TestCodexAssignmentSettingsRejectInvalidPool(t *testing.T) {

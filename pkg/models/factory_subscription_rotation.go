@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -24,10 +25,19 @@ func (f *Factory) UsesCodexRoundRobin() bool {
 
 // NextSubscriptionAssignee advances the shared workspace rotation. The caller
 // must create the task or persist the run owner in the same transaction.
-func (f *Factory) NextSubscriptionAssignee(tx *gorm.DB) (uuid.UUID, error) {
+// Workers holding execution locks use nonblocking mode and retry a busy workspace.
+func (f *Factory) NextSubscriptionAssignee(tx *gorm.DB, nonblocking bool) (uuid.UUID, error) {
 	var ownerID uuid.UUID
 	err := tx.Transaction(func(tx *gorm.DB) error {
-		if err := f.LockForUpdate(tx); err != nil {
+		locking := clause.Locking{Strength: "UPDATE"}
+		if nonblocking {
+			locking.Options = "SKIP LOCKED"
+		}
+		err := tx.Clauses(locking).Where("id = ? AND organization_id = ?", f.ID, f.OrganizationID).First(f).Error
+		if nonblocking && errors.Is(err, gorm.ErrRecordNotFound) {
+			return &CodexConnectionBusyError{}
+		}
+		if err != nil {
 			return err
 		}
 		if !f.UsesCodexRoundRobin() {
