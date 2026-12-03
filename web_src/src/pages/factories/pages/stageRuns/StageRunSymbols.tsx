@@ -7,6 +7,7 @@ export const AutomationSparkle = createLucideIcon("AutomationSparkle", [
   ["path", { d: "M12 3l2.1 6.3L21 12l-6.9 2.4L12 21l-2.4-6.6L3 12l6.6-2.7z", key: "sparkle" }],
 ]);
 export const AutomationPlay = createLucideIcon("AutomationPlay", [["path", { d: "M7 4l13 8-13 8z", key: "play" }]]);
+export const StageCaution = createLucideIcon("StageCaution", [["path", { d: "M12 4l9 16H3z", key: "caution" }]]);
 export const AutomationSettings = createLucideIcon("AutomationSettings", [
   ["path", { d: "M3 7h7m4 0h7M3 17h12m4 0h2M10 4v6m5 4v6", key: "settings" }],
 ]);

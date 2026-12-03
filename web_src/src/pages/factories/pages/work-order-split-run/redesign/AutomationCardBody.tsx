@@ -22,6 +22,8 @@ import type { AutomationStage, ConsoleAutomation } from "./automationsViewModel"
 import { AgentRunsPage } from "./consoleAgentRuns";
 import { ActionsPage } from "./consoleActionRuns";
 import { ArtifactsPage } from "./consoleArtifactRows";
+import { CompactRunBody, RunDetailsToggle } from "./consoleCompactRunBody";
+import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 import { runFooterLine, runFooterSpendLabel } from "./consoleCardText";
 import { artifactsPageCount, consolePages, type ConsolePageId } from "./consolePages";
 import { stepActionRuns, type StepActionRow } from "./consoleStepActions";
@@ -137,13 +139,26 @@ function AutomationCardBodyView({
   const cardPhases = phases ?? (phase ? [phase] : []);
   const pages = consolePages(latest, phase, runs, actionRows.length, actionsFailed);
   const [chosen, setChosen] = useState<ConsolePageId>();
+  const compactLog = useCompactLog(pages);
   const active = chosen && pages.includes(chosen) ? chosen : pages[0];
   if (compactQueuedRun(queued, runs.length, automation, pages)) {
     return <CompactQueuedRun actionBusy={actionBusy} onStop={onStop} />;
   }
+  if (compactLog.shown) {
+    return (
+      <CompactRunBody
+        automation={automation}
+        phase={phase}
+        organizationId={organizationId}
+        onShowDetails={compactLog.toggle}
+        actions={<CardFooterActions actionBusy={actionBusy} onRetry={onRetry} onStop={onStop} queued={queued} />}
+      />
+    );
+  }
   return (
     <PhaseAgentUsageProvider>
       <div className="space-y-3">
+        {compactLog.available ? <RunDetailsToggle expanded onToggle={compactLog.toggle} /> : null}
         <QueuedRunNote show={queuedNoteWithoutAgentPage(queued, pages)} />
         {pages.includes("agent") ? null : <StageDescription stage={latest} />}
         <CardPageTabs
@@ -190,6 +205,17 @@ function AutomationCardBodyView({
       </div>
     </PhaseAgentUsageProvider>
   );
+}
+
+/** The task-runs layout opens an agent card on its short log. Other cards keep the tabs. */
+function useCompactLog(pages: ConsolePageId[]) {
+  const [showDetails, setShowDetails] = useState(false);
+  const available = Boolean(useTaskRunsContext()) && pages.includes("agent");
+  return {
+    available,
+    shown: available && !showDetails,
+    toggle: () => setShowDetails((current) => !current),
+  };
 }
 
 function compactQueuedRun(

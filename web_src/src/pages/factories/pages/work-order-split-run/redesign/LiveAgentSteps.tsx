@@ -17,6 +17,7 @@ import { activitiesFromLiveLogSections, isRunnerComponent, notesForLiveStream } 
 import { useSplitRunLiveCanvas } from "../useSplitRunLiveCanvas";
 import { activityFromTranscript } from "./activityFromAgentStep";
 import { AgentStepMarkers } from "./AgentStepList";
+import { CompactAgentLog } from "./CompactAgentLog";
 import { agentStepsFromNotes, settleStoppedSteps, type AutomationStage } from "./automationsViewModel";
 import { FailedNodeAlerts } from "./failedNodeAlerts";
 import { failedNodeErrors, type FailedNodeError } from "./failedNodeErrors";
@@ -41,12 +42,15 @@ export function LiveAgentSteps({
   emptyNote,
   reportUsage = true,
   runHref,
+  compact = false,
 }: {
   stage: AutomationStage;
   phase?: SplitRunPhase;
   organizationId?: string;
   /** Open every step's detail, for the full-log view. */
   expandSteps?: boolean;
+  /** Show only the current step and its latest agent notes. */
+  compact?: boolean;
   /** Shown when a finished run has no transcript to replay. */
   emptyNote?: string;
   /** When false, skip the usage chart. The card footer only charts the latest run. */
@@ -64,6 +68,7 @@ export function LiveAgentSteps({
         showLogSkeleton={run.showLogSkeleton}
         stoppedStatus={run.stoppedStatus}
         note={note}
+        compact={compact}
       />
     );
   }
@@ -93,6 +98,7 @@ export function LiveAgentSteps({
         note={note}
         runHref={runHref}
         failedNodes={run.failedNodes}
+        compact={compact}
       />
     </>
   );
@@ -104,18 +110,21 @@ function SettledRunBody({
   showLogSkeleton,
   stoppedStatus,
   note,
+  compact,
 }: {
   stage: AutomationStage;
   expandSteps: boolean;
   showLogSkeleton: boolean;
   stoppedStatus: SplitRunPhaseStatus | undefined;
   note: ReactNode;
+  compact: boolean;
 }) {
   if (showLogSkeleton) {
     return <AgentLogSkeleton />;
   }
   const settled = { ...stage, agentSteps: settleStoppedSteps(stage.agentSteps, stoppedStatus) };
-  return settled.agentSteps.length > 0 ? <AgentStepMarkers stage={settled} expandSteps={expandSteps} /> : note;
+  if (settled.agentSteps.length === 0) return note;
+  return compact ? <CompactAgentLog stage={settled} /> : <AgentStepMarkers stage={settled} expandSteps={expandSteps} />;
 }
 
 function useLiveAgentRun(stage: AutomationStage, phase: SplitRunPhase | undefined, organizationId?: string) {
@@ -220,6 +229,7 @@ function AgentRunBody({
   note,
   runHref,
   failedNodes,
+  compact,
 }: {
   stageId: string;
   shown: AutomationStage;
@@ -232,6 +242,7 @@ function AgentRunBody({
   note: ReactNode;
   runHref?: string | null;
   failedNodes: FailedNodeError[];
+  compact: boolean;
 }) {
   if (showLogSkeleton) {
     return <AgentLogSkeleton />;
@@ -239,8 +250,9 @@ function AgentRunBody({
   const steps =
     shown.agentSteps.length > 0 ? (
       <div className={cn(revealSteps && LOADING_REVEAL_CLASSNAME)}>
-        <AgentStepMarkers
+        <AgentStepsView
           stage={shown}
+          compact={compact}
           expandSteps={expandSteps}
           liveActivity={running ? liveActivity : undefined}
           liveActive={running}
@@ -276,6 +288,10 @@ function AgentRunBody({
     return note;
   }
   return liveView;
+}
+
+function AgentStepsView({ compact, ...markers }: { compact: boolean } & Parameters<typeof AgentStepMarkers>[0]) {
+  return compact ? <CompactAgentLog stage={markers.stage} /> : <AgentStepMarkers {...markers} />;
 }
 
 function RunnerNotes({
