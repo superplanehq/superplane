@@ -1577,8 +1577,7 @@ message FactoryCustomAutomation {
     Type type = 2;
     string prompt = 3;
     string command = 4;
-    string working_directory = 5;
-    repeated string secrets = 6;
+    repeated string secrets = 5;
   }
 
   message Schedule {
