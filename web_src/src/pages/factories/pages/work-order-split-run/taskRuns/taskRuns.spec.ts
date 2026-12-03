@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 
 import type { FactoriesFactoryStageRun } from "@/api-client";
 
-import { chatRunPlacement } from "./taskRuns";
+import type { SplitRunPhase } from "../splitRunMocks";
+import { chatRunPlacement, phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns";
 
 const start = Date.now() - 60 * 60 * 1000;
 
@@ -44,5 +45,23 @@ describe("chatRunPlacement", () => {
     const placement = chatRunPlacement([{ run: { id: "unknown" } }], messages);
 
     expect(runIds(placement.trailing)).toEqual(["unknown"]);
+  });
+});
+
+describe("placedTaskRuns", () => {
+  it("keeps the card of a run whose stage is no longer on the line", () => {
+    const runs: FactoriesFactoryStageRun[] = [
+      { stageKey: "review", run: { id: "current" } },
+      { stageKey: "removed-stage", run: { id: "earlier" } },
+    ];
+    const phases = [
+      { id: "attached-current", runId: "current", attachedRun: true },
+      { id: "attached-earlier", runId: "earlier", attachedRun: true },
+    ] as SplitRunPhase[];
+
+    const placed = placedTaskRuns(runs, ["backlog", "review", "done"]);
+
+    expect(runIds(placed)).toEqual(["current"]);
+    expect(phasesWithoutTaskRuns(phases, placed).map((phase) => phase.id)).toEqual(["attached-earlier"]);
   });
 });

@@ -38,6 +38,7 @@ import {
   type ConsoleAutomation,
   type ConsoleColumnId,
 } from "./automationsViewModel";
+import { consoleColumnList } from "./consoleColumns";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
 import { CLASSIC_COLUMN_LAYOUT, STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
 import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
@@ -177,13 +178,6 @@ export function AutomationsConsoleVariant({
   );
 }
 
-const CONSOLE_COLUMNS = [
-  { id: "backlog", title: "Backlog" },
-  { id: "implement", title: "Implement" },
-  { id: "verify", title: "Verify" },
-  { id: "done", title: "Done" },
-] as const;
-
 interface ConsoleColumn {
   id: ConsoleColumnId;
   title: string;
@@ -215,7 +209,7 @@ function consoleColumns(
   stageColumns?: Array<{ id: string; title: string }>,
   taskRuns: FactoriesFactoryStageRun[] = [],
 ): ConsoleColumn[] {
-  const orderedColumns = stageColumns?.length ? stageColumns : [...CONSOLE_COLUMNS];
+  const orderedColumns = consoleColumnList(stageColumns);
   const byColumn = stagesByConsoleColumn(
     groups,
     closerAppId,

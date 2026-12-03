@@ -19,7 +19,8 @@ import type { SplitRunFooterActions } from "./useSplitRunFooterActions";
 import type { useSplitRunPopupData } from "./useSplitRunPopupData";
 import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
-import { phasesWithoutTaskRuns } from "./taskRuns/taskRuns";
+import { consoleColumnList } from "./redesign/consoleColumns";
+import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
@@ -135,6 +136,24 @@ export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
   );
 }
 
+/** Phases with their stream artifacts. A run row replaces the card of a run that has a column. */
+function useConsoleFixture(
+  fixture: SplitRunFixture,
+  taskRuns: FactoriesFactoryStageRun[],
+  organizationId?: string,
+  factoryId?: string,
+  orderId?: string,
+) {
+  const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
+  return useMemo(() => {
+    const withArtifacts = phasesWithRunArtifacts(fixture.phases, artifactIndex);
+    const columnIds = consoleColumnList(fixture.stageColumns).map((column) => column.id);
+    const placed = placedTaskRuns(taskRuns, columnIds);
+    const phases = placed.length ? phasesWithoutTaskRuns(withArtifacts, placed) : withArtifacts;
+    return phases === fixture.phases ? fixture : { ...fixture, phases };
+  }, [artifactIndex, fixture, taskRuns]);
+}
+
 function SplitRunPopupTabsContent({
   fixture,
   edits,
@@ -160,12 +179,7 @@ function SplitRunPopupTabsContent({
 }: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
-  const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
-  const consoleFixture = useMemo(() => {
-    const withArtifacts = phasesWithRunArtifacts(fixture.phases, artifactIndex);
-    const phases = taskRuns.length ? phasesWithoutTaskRuns(withArtifacts, taskRuns) : withArtifacts;
-    return phases === fixture.phases ? fixture : { ...fixture, phases };
-  }, [artifactIndex, fixture, taskRuns]);
+  const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
   const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);

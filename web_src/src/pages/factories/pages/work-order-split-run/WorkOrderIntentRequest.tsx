@@ -453,7 +453,7 @@ function PinnedChatSurvey({
       className={cn(
         SPLIT_RUN_CHAT_COLUMN_CLASSNAME,
         SPLIT_RUN_CHAT_SCROLLBAR_GUTTER_CLASSNAME,
-        "shrink-0",
+        "max-h-[50vh] shrink-0 overflow-y-auto",
         chatSolo ? "pb-4" : "pb-2",
       )}
       data-testid="split-run-intent-survey-slot"

@@ -57,6 +57,11 @@ export function taskRunsForColumn(runs: FactoriesFactoryStageRun[], columnId: st
   return runs.filter((run) => taskRunColumnId(run.stageKey, columnIds) === columnId);
 }
 
+/** Runs that get a row in one of the columns. Other runs keep their phase card. */
+export function placedTaskRuns(runs: FactoriesFactoryStageRun[], columnIds: string[]) {
+  return runs.filter((run) => taskRunColumnId(run.stageKey, columnIds) !== undefined);
+}
+
 function taskRunColumnId(stageKey: string | undefined, columnIds: string[]) {
   if (!stageKey) return undefined;
   if (columnIds.includes(stageKey)) return stageKey;
