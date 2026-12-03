@@ -268,7 +268,11 @@ export function workspaceAgentFromOnboarding(
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
-  if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
+  if (onboarding.codexSubscription) {
+    // The workspace runs agents on one member subscription: Claude Code for Claude, Codex for ChatGPT.
+    const component = onboarding.subscriptionProvider === "claude" ? "runnerClaudeCode" : "runnerCodex";
+    return { component, credentialSource: "subscription" };
+  }
   const hosted = { component: "runnerSuperPlane" };
   if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;

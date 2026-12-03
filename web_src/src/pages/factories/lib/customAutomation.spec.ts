@@ -161,6 +161,17 @@ describe("custom automation settings", () => {
     expect(customAutomationSettings("manual", draft).agent?.component).toBe("runnerClaudeCode");
   });
 
+  it("runs workspace automations on the member subscription of the workspace", () => {
+    expect(workspaceAgentFromOnboarding({ codexSubscription: true, subscriptionProvider: "claude" })).toEqual({
+      component: "runnerClaudeCode",
+      credentialSource: "subscription",
+    });
+    expect(workspaceAgentFromOnboarding({ codexSubscription: true })).toEqual({
+      component: "runnerCodex",
+      credentialSource: "subscription",
+    });
+  });
+
   it("uses provider priority when the saved agent integration is unavailable", () => {
     const connections = [
       { metadata: { id: "openai", name: "Codex", integrationName: "openai" }, status: { state: "ready" } },

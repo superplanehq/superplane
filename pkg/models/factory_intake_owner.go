@@ -8,6 +8,16 @@ import (
 	"gorm.io/gorm"
 )
 
+// scheduledIntakeAgentComponent is the scheduled intake agent that runs on the
+// member subscription of the workspace. Another agent cannot use the owner's
+// connection.
+func scheduledIntakeAgentComponent(provider SubscriptionProvider) string {
+	if provider == SubscriptionProviderClaude {
+		return "runnerClaudeCode"
+	}
+	return "runnerCodex"
+}
+
 // FindSubscriptionIntakeOwnerForRun reads ownership from the run's persisted
 // version. Event input and agent-supplied owner IDs cannot authorize intake.
 // An unrelated automation returns gorm.ErrRecordNotFound.
@@ -42,6 +52,11 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
 			return uuid.Nil, ErrSubscriptionTaskAssociation
 		}
+		factory, err := FindFactory(tx, organizationID, factoryID)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		agentComponent := scheduledIntakeAgentComponent(factory.SubscriptionProvider())
 		var schedules, agents, markers int
 		for _, node := range version.Nodes {
 			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
@@ -53,7 +68,7 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 			if node.ID == "schedule" && node.ComponentName() == "schedule" {
 				schedules++
 			}
-			if node.ID == "scheduled-agent" && node.ComponentName() == "runnerCodex" {
+			if node.ID == "scheduled-agent" && node.ComponentName() == agentComponent {
 				agents++
 			}
 		}
@@ -144,12 +159,12 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 			return nil
 		}
 	}
-	eligible, err := SubscriptionOwnerEligible(tx, canvas.OrganizationID, *canvas.FactoryID, ownerID)
+	eligible, err := SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), canvas.OrganizationID, *canvas.FactoryID, ownerID)
 	if err != nil {
 		return err
 	}
 	if !eligible {
-		return ErrSubscriptionOwnerInvalid
+		return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 	}
 	return nil
 }

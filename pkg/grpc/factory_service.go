@@ -116,6 +116,11 @@ func (s *FactoryService) SwitchFactoryModelSource(ctx context.Context, req *pb.S
 	return actions.SwitchFactoryModelSource(ctx, s.registry, organizationID, req)
 }
 
+func (s *FactoryService) ListFactoryClaudeUsage(ctx context.Context, req *pb.ListFactoryClaudeUsageRequest) (*pb.ListFactoryClaudeUsageResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryClaudeUsage(ctx, s.intakeDeps.Encryptor, organizationID, req)
+}
+
 func (s *FactoryService) ListFactoryCodexUsage(ctx context.Context, req *pb.ListFactoryCodexUsageRequest) (*pb.ListFactoryCodexUsageResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListFactoryCodexUsage(ctx, organizationID, req)

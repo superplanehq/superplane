@@ -8,6 +8,17 @@ import {
   omitFactorySettingsBillingItem,
 } from "./settingsNavItems";
 
+describe("subscription settings icons", () => {
+  it("gives Claude Code its own icon instead of reusing the Codex one", () => {
+    const items = FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
+    const codex = items.find((item) => item.id === "account-codex-usage");
+    const claude = items.find((item) => item.id === "account-claude-code");
+    expect(codex?.Icon).toBeDefined();
+    expect(claude?.Icon).toBeDefined();
+    expect(claude?.Icon).not.toBe(codex?.Icon);
+  });
+});
+
 describe("factorySettingsRouteFromPathname", () => {
   it("reads a canonical scoped settings route", () => {
     expect(factorySettingsRouteFromPathname("/org/workspaces/RF/settings/account/profile")?.id).toBe("account-profile");
@@ -51,6 +62,7 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Account",
       "Notifications",
       "Codex",
+      "Claude Code",
       "General",
       "Models",
       "MCP Server",

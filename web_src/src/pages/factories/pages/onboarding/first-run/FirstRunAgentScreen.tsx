@@ -6,6 +6,7 @@ import { WIZARD_STEPS, type IntegrationId } from "../onboardingFixtures";
 import {
   agentFinishReady,
   isAgentProviderConnected,
+  subscriptionProviderForChoice,
   type AgentProviderId,
   type OnboardingAgentCredentialChoice,
 } from "../onboardingAgentReadiness";
@@ -18,10 +19,12 @@ import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 
 const AGENT_STEP: { id: "agent"; label: string; purpose: string } = WIZARD_STEPS[3];
 
+/** ready and connect belong to the ChatGPT subscription for Codex. */
 export type OnboardingSubscriptionChoice = {
   offered: boolean;
   ready: boolean;
   connect: () => void;
+  claude: { ready: boolean; connect: () => void };
 };
 
 type AgentModelSource = {
@@ -32,6 +35,7 @@ type AgentModelSource = {
 
 function agentScreenBody(modelSource: AgentModelSource, customProvider: boolean): string {
   if (modelSource.choice === "subscription") return "Connect your ChatGPT subscription to use Codex.";
+  if (modelSource.choice === "claude-subscription") return "Connect your Claude subscription to use Claude Code.";
   if (modelSource.choice === "own-key") {
     return customProvider ? FIRST_RUN_COPY.agent.ownKeyBodyWithCustom : FIRST_RUN_COPY.agent.ownKeyBody;
   }
@@ -72,6 +76,7 @@ function AgentConnectionChoices({
   onRequestConnect: (id: IntegrationId) => void;
 }) {
   if (subscription.offered) {
+    const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
       <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
         <FirstRunPanel>
@@ -86,13 +91,23 @@ function AgentConnectionChoices({
               onSelect={() => modelSource.onSelect("subscription")}
               onConnect={subscription.connect}
             />
+            <ConnectOptionRow
+              icon={<IntegrationChoiceIcon name="claude" />}
+              title="Claude Code subscription"
+              detail="Use your Claude subscription for Claude Code agent runs."
+              connectLabel="Claude"
+              selected={modelSource.choice === "claude-subscription"}
+              connected={subscription.claude.ready}
+              onSelect={() => modelSource.onSelect("claude-subscription")}
+              onConnect={subscription.claude.connect}
+            />
             <AgentStep
               organizationId={organizationId}
               setup={setup}
               showHostedCredit={false}
               showCustomProvider={showCustomProvider}
-              modelPicker={modelSource.choice === "subscription" ? undefined : modelPicker}
-              selectedProvider={modelSource.choice === "subscription" ? undefined : selectedProvider}
+              modelPicker={subscriptionSelected ? undefined : modelPicker}
+              selectedProvider={subscriptionSelected ? undefined : selectedProvider}
               onSelectProvider={() => modelSource.onSelect("own-key")}
               onRequestConnect={onRequestConnect}
             />
@@ -172,10 +187,11 @@ export function FirstRunAgentScreen({
     agentReady: setup.agentReady,
     hostedAgentReady,
     subscriptionReady: subscription.ready,
+    claudeSubscriptionReady: subscription.claude.ready,
   });
   const showProviders =
     providerKeysOffered &&
-    modelSource.choice !== "subscription" &&
+    !subscriptionProviderForChoice(modelSource.choice) &&
     (!modelSource.offered || modelSource.choice === "own-key");
   return (
     <FirstRunShell

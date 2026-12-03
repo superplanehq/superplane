@@ -59,5 +59,6 @@ export const ORGANIZATION_LLM_MODELS_COPY = {
 
 export function modelSourceSwitchLabel(source: string): string {
   if (source === "subscription") return "Codex subscription";
+  if (source === "claude-subscription") return "Claude subscription";
   return source === "hosted" ? "SuperPlane" : byokProviderProductName(source);
 }

@@ -206,8 +206,12 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 		}
 	}
 	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
+		component := "runnerCodex"
+		if agent.Component == "runnerClaudeCode" {
+			component = "runnerClaudeCode"
+		}
 		return &factoryTemplateAgent{
-			component:        "runnerCodex",
+			component:        component,
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
 	}
@@ -485,9 +489,20 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		if node.Configuration == nil {
 			node.Configuration = map[string]any{}
 		}
-		node.Component = "runnerCodex"
+		// A ChatGPT subscription runs every agent on Codex. Only Claude Code
+		// runs on a Claude subscription.
+		component := "runnerCodex"
+		if agent.component == "runnerClaudeCode" {
+			component = "runnerClaudeCode"
+		}
+		model := claudeSubscriptionNodeModel(node, agent, component)
+		node.Component = component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
-		delete(node.Configuration, "model")
+		if model == "" {
+			delete(node.Configuration, "model")
+		} else {
+			node.Configuration["model"] = model
+		}
 		delete(node.Configuration, "maxTurns")
 		delete(node.Configuration, "llmProvider")
 		return
@@ -766,8 +781,8 @@ func deriveFactoryInstallParams(nodes []models.Node) map[string]string {
 }
 
 func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *factoryTemplateAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: "subscription"}
+	if agent := subscriptionFactoryTemplateAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return &factoryTemplateAgent{
@@ -778,6 +793,65 @@ func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []mod
 	return deriveFactoryAgent(nodes)
 }
 
+// subscriptionFactoryTemplateAgent runs template agents on the member
+// subscription of the workspace. It is nil when the workspace uses none.
+func subscriptionFactoryTemplateAgent(factory *models.Factory) *factoryTemplateAgent {
+	if factory == nil {
+		return nil
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		return &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: runner.CredentialsSourceSubscription}
+	case models.SubscriptionProviderCodex:
+		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: runner.CredentialsSourceSubscription}
+	default:
+		return nil
+	}
+}
+
+// subscriptionIntakeAgent is the intake agent for the member subscription of
+// the workspace. It is nil when the workspace uses none.
+func subscriptionIntakeAgent(factory *models.Factory) *intakeAgent {
+	if factory == nil {
+		return nil
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		return &intakeAgent{
+			Component:   "runnerClaudeCode",
+			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
+			Model:       models.DefaultClaudeSubscriptionModel,
+		}
+	case models.SubscriptionProviderCodex:
+		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": runner.CredentialsSourceSubscription}}
+	default:
+		return nil
+	}
+}
+
+// claudeSubscriptionNodeModel picks the model of a template node that runs
+// Claude Code on a Claude subscription: the requested model, then the Claude
+// model of the template node, then the default. A ChatGPT subscription uses
+// the owner's catalog, so other components get no model.
+func claudeSubscriptionNodeModel(node *yaml.Node, agent *factoryTemplateAgent, component string) string {
+	if component != "runnerClaudeCode" {
+		return ""
+	}
+	requested := agent.model
+	if (node.ID == "planning-agent" || node.ID == planningAgentNodeID) && agent.planningModel != "" {
+		requested = agent.planningModel
+	}
+	if requested = strings.TrimSpace(requested); requested != "" && models.IsClaudeSubscriptionModel(requested) {
+		return requested
+	}
+	if node.Component == "runnerClaudeCode" {
+		if current := strings.TrimSpace(configString(node.Configuration, "model")); current != "" {
+			return current
+		}
+	}
+	return models.DefaultClaudeSubscriptionModel
+}
+
 func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	if tx == nil || factory == nil {
 		return nil
@@ -786,8 +860,8 @@ func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 }
 
 func resetFactoryIntakeAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *intakeAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": "subscription"}}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return agent

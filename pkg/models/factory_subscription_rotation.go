@@ -20,7 +20,8 @@ var (
 
 func (f *Factory) UsesCodexRoundRobin() bool {
 	config := f.OnboardingConfigValue()
-	return config.CodexSubscription && config.CodexAssignmentMode == FactoryCodexAssignmentModeRoundRobin
+	// The rotation reads ChatGPT connections, so Claude workspaces keep one owner.
+	return config.SubscriptionProvider() == SubscriptionProviderCodex && config.CodexAssignmentMode == FactoryCodexAssignmentModeRoundRobin
 }
 
 // NextSubscriptionAssignee advances the shared workspace rotation. The caller

@@ -110,8 +110,8 @@ func (creator pullRequestImportCreator) assignees(tx *gorm.DB, factory *models.F
 		return nil, err
 	}
 	assignees, err := factory.DefaultSubscriptionAssignees(tx, creator.actor)
-	if err == nil && factory.OnboardingConfigValue().CodexSubscription && len(assignees) == 0 {
-		return nil, errCodexConnectionRequired
+	if provider := factory.SubscriptionProvider(); err == nil && provider != "" && len(assignees) == 0 {
+		return nil, subscriptionConnectionRequired(provider)
 	}
 	return assignees, err
 }

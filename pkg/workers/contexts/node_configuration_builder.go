@@ -2468,6 +2468,26 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	if err != nil {
 		return nil, err
 	}
+	if source != "subscription" && b.followsWorkspaceSubscription(node, canvas) {
+		// The Backlog planner follows the workspace model source. A planner that
+		// kept API-key credentials (for example an integration that was later
+		// removed) would fail with "resolve integration: record not found".
+		resolved["credentials"] = map[string]any{"source": "subscription"}
+		if node.ComponentName() == "runnerClaudeCode" {
+			if model, _ := resolved["model"].(string); !models.IsClaudeSubscriptionModel(model) {
+				resolved["model"] = models.DefaultClaudeSubscriptionModel
+			}
+		} else {
+			// A ChatGPT subscription uses the task owner's catalog.
+			delete(resolved, "model")
+		}
+		source = "subscription"
+	}
+	if source == "subscription" && node.ComponentName() == "runnerClaudeCode" {
+		// A member Claude subscription runs any Claude model. Workspace model
+		// lists apply to API keys, not to member subscriptions.
+		return resolved, nil
+	}
 	if source == "subscription" {
 		if node.ComponentName() != "runnerCodex" || canvas.FactoryID == nil {
 			return nil, models.ErrSubscriptionTaskAssociation
@@ -2657,11 +2677,46 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 		if err != nil {
 			return false, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, workflow.OrganizationID, *workflow.FactoryID, runID)
+		provider := models.SubscriptionProviderCodex
+		if node.ComponentName() == "runnerClaudeCode" {
+			provider = models.SubscriptionProviderClaude
+		}
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, workflow.OrganizationID, *workflow.FactoryID, runID)
 		if err != nil {
 			return false, err
 		}
 		return models.RunnerAcceptsModel(b.tx, workflow.OrganizationID, workflow.FactoryID, node.ComponentName(), resolved, model, ownerID)
 	}
 	return models.RunnerAcceptsModel(b.tx, workflow.OrganizationID, workflow.FactoryID, node.ComponentName(), resolved, model)
+}
+
+// followsWorkspaceSubscription reports whether an agent node of a Backlog
+// automation runs the component of the member subscription that the
+// workspace uses (Claude Code for Claude, Codex for ChatGPT).
+func (b *NodeConfigurationBuilder) followsWorkspaceSubscription(node *models.CanvasNode, canvas *models.Canvas) bool {
+	if canvas.FactoryID == nil {
+		return false
+	}
+	factory, err := models.FindFactory(b.tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return false
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		if node.ComponentName() != "runnerClaudeCode" {
+			return false
+		}
+	case models.SubscriptionProviderCodex:
+		if node.ComponentName() != "runnerCodex" {
+			return false
+		}
+	default:
+		return false
+	}
+	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(b.tx, []uuid.UUID{canvas.ID})
+	if err != nil {
+		return false
+	}
+	spec, ok := specs[canvas.ID]
+	return ok && models.IsBacklogFactoryApp(spec.Nodes, spec.Edges)
 }

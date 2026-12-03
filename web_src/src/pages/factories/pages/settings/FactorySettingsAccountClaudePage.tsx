@@ -1,0 +1,148 @@
+import type { MeClaudeConnection } from "@/api-client";
+import { LoadingButton } from "@/components/ui/loading-button";
+import { usePermissions } from "@/contexts/usePermissions";
+import { useState } from "react";
+import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
+import { claudeConnectLabel, claudeStatusText } from "../../claude/claudeConnectionState";
+import { useClaudeConnection, type ClaudeConnection } from "../../claude/useClaudeConnection";
+import { claudeModelLabel } from "./claudeModelLabel";
+import { ClaudeQuotaWindow } from "./ClaudeQuotaWindow";
+import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
+import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
+
+/** A stored token, usable or rejected, can be removed. */
+function claudeCanDisconnect(connection: MeClaudeConnection | undefined): boolean {
+  return connection?.status === "ready" || connection?.status === "reconnect_required";
+}
+
+/** Usage only exists for a stored token, usable or rejected. */
+function claudeConnected(connection: MeClaudeConnection | undefined): boolean {
+  return claudeCanDisconnect(connection);
+}
+
+function ClaudeConnectionNotices({ claude }: { claude: ClaudeConnection }) {
+  const connection = claude.query.data;
+  return (
+    <>
+      {connection?.eligible === false ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          Your account cannot connect Claude in this organization.
+        </p>
+      ) : null}
+      {connection?.error && connection.status !== "pending" ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {connection.error}
+        </p>
+      ) : null}
+      {claude.query.isError ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          Unable to load your Claude connection. Reload the page to try again.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function ClaudeConnectionRow({
+  claude,
+  disabled,
+  onConnect,
+}: {
+  claude: ClaudeConnection;
+  disabled: boolean;
+  onConnect: () => void;
+}) {
+  const connection = claude.query.data;
+  return (
+    <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <p className="break-words text-[13px] font-medium [overflow-wrap:anywhere]">
+          {connection?.accountLabel || "Your Claude subscription"}
+        </p>
+        <p role="status" className="mt-0.5 text-xs text-muted-foreground" data-testid="claude-connection-status">
+          {claudeStatusText(claude.query.isLoading, connection)}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <LoadingButton type="button" variant="outline" size="sm" disabled={disabled} onClick={onConnect}>
+          {claudeConnectLabel(connection)}
+        </LoadingButton>
+        {claudeCanDisconnect(connection) ? (
+          <LoadingButton
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            loading={claude.disconnect.isPending}
+            onClick={() => claude.disconnect.mutate()}
+          >
+            Disconnect Claude
+          </LoadingButton>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection }) {
+  const windows = connection.usage ?? [];
+  const models = connection.availableModels ?? [];
+  return (
+    <FactorySettingsCard
+      title={connection.accountLabel || "Claude subscription"}
+      description={
+        connection.usageObservedAt ? `Last updated ${new Date(connection.usageObservedAt).toLocaleString()}` : undefined
+      }
+    >
+      <div className="space-y-4 text-[13px]">
+        {connection.status === "reconnect_required" ? (
+          <p>Connect your Claude subscription again to update usage.</p>
+        ) : null}
+        {windows.length > 0 ? (
+          windows.map((window) => <ClaudeQuotaWindow key={window.id} window={window} />)
+        ) : (
+          <p>Usage unavailable. SuperPlane could not read the limits of your Claude subscription yet.</p>
+        )}
+        {models.length > 0 ? (
+          <div className="space-y-1">
+            <p className="font-medium">Available models</p>
+            <p className="text-muted-foreground">{models.map(claudeModelLabel).join(", ")}</p>
+          </div>
+        ) : null}
+        <p className="text-[12px] text-muted-foreground">
+          SuperPlane reads usage from your Claude subscription when you open this page.
+        </p>
+      </div>
+    </FactorySettingsCard>
+  );
+}
+
+export function FactorySettingsAccountClaudePage() {
+  const { organizationId } = useFactorySettingsLayout();
+  const { isLoading } = usePermissions();
+  const claude = useClaudeConnection(organizationId);
+  const [open, setOpen] = useState(false);
+  const disabled = isLoading || claude.query.isLoading || claude.query.data?.eligible === false;
+
+  return (
+    <FactorySettingsPageFrame title="Claude Code">
+      <FactorySettingsCard
+        title="Your Claude Code connection"
+        description="Connect once to use Claude Code across this organization’s workspaces."
+      >
+        <div className="space-y-2">
+          <ClaudeConnectionRow claude={claude} disabled={disabled} onConnect={() => setOpen(true)} />
+          <ClaudeConnectionNotices claude={claude} />
+          <p className="text-xs text-muted-foreground">
+            Run Claude Code nodes with the Claude subscription credentials use the connection of the task owner.
+          </p>
+        </div>
+      </FactorySettingsCard>
+      {claude.query.isPending ? <p role="status">Loading Claude usage…</p> : null}
+      {claudeConnected(claude.query.data) && claude.query.data ? (
+        <ClaudeUsageCard connection={claude.query.data} />
+      ) : null}
+      <ClaudeConnectionDialog claude={claude} open={open} onOpenChange={setOpen} />
+    </FactorySettingsPageFrame>
+  );
+}

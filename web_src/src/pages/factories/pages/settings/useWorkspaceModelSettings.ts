@@ -9,10 +9,10 @@ import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import type { LLMModelsSwitchProvider, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { workspaceModelSource } from "./workspaceModelSource";
-import { useModelSourceSwitch } from "./useModelSourceSwitch";
+import { isSubscriptionTarget, useModelSourceSwitch, type SubscriptionSwitchTarget } from "./useModelSourceSwitch";
 
 type BYOKQuery = ReturnType<typeof useBYOKLLMModels>;
-type SwitchTarget = LLMModelsSwitchTarget | "subscription";
+type SwitchTarget = LLMModelsSwitchTarget | SubscriptionSwitchTarget;
 const NAMED_BYOK_PROVIDERS: LLMModelsSwitchProvider[] = ["anthropic", "openai", "openrouter"];
 
 function useModelProviderConnections(organizationId: string, factoryId: string, canRead: boolean) {
@@ -35,7 +35,7 @@ function byokProviders(allowed: boolean, customAllowed: boolean) {
 }
 
 function sourceForTarget(target: SwitchTarget) {
-  if (target === "hosted" || target === "subscription") return target;
+  if (target === "hosted" || isSubscriptionTarget(target)) return target;
   return "own-key" as const;
 }
 
@@ -43,10 +43,15 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
   const baseline = JSON.stringify(factory.onboarding);
   const [committed, setCommitted] = useState<{ baseline: string; target: SwitchTarget } | null>(null);
   const target = committed?.baseline === baseline ? committed.target : null;
-  const subscriptionSelected = target ? target === "subscription" : factory.onboarding?.codexSubscription === true;
+  const subscriptionSelected = target ? isSubscriptionTarget(target) : factory.onboarding?.codexSubscription === true;
   const source = target
     ? sourceForTarget(target)
-    : workspaceModelSource(factory.onboarding?.agentHarness, providers.connected.length > 0, subscriptionSelected);
+    : workspaceModelSource(
+        factory.onboarding?.agentHarness,
+        providers.connected.length > 0,
+        subscriptionSelected,
+        factory.onboarding?.subscriptionProvider,
+      );
   const currentProvider =
     target && sourceForTarget(target) === "own-key"
       ? (target as LLMModelsSwitchProvider)
@@ -77,8 +82,8 @@ export function useWorkspaceModelSettings() {
   );
   const chooseSource = (target: string) => {
     if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
-    if (target === "subscription") {
-      switcher.setDialog({ step: "subscription" });
+    if (target === "subscription" || target === "claude-subscription") {
+      switcher.openDialog(target);
       return;
     }
     if (target === "hosted") {

@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -29,6 +30,11 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 	}
 	credentials, _ := configuration["credentials"].(map[string]any)
 	source, _ := credentials["source"].(string)
+	if strings.TrimSpace(source) == "subscription" && component == "runnerClaudeCode" {
+		// The task owner's Claude subscription runs any Claude model. Workspace
+		// model lists apply to API keys, not to member subscriptions.
+		return factoryID != nil && *factoryID != uuid.Nil && IsClaudeSubscriptionModel(model), nil
+	}
 	if strings.TrimSpace(source) == "subscription" {
 		if component != "runnerCodex" || factoryID == nil || *factoryID == uuid.Nil {
 			return false, nil
@@ -152,4 +158,24 @@ func runnerLLMProvider(component string, configuration map[string]any) (string, 
 	default:
 		return "", false
 	}
+}
+
+var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|opusplan|claude-[a-z0-9][a-z0-9.-]*)(\[1m\])?$`)
+
+// IsClaudeSubscriptionModel accepts Claude Code model aliases and Claude model IDs.
+func IsClaudeSubscriptionModel(model string) bool {
+	return claudeSubscriptionModelPattern.MatchString(strings.ToLower(strings.TrimSpace(model)))
+}
+
+// DefaultClaudeSubscriptionModel runs workspace agents on a Claude
+// subscription. All Claude plans that include Claude Code include Sonnet.
+// Claude Code aliases resolve to the newest model of each family, so
+// workspaces follow new releases without a change here.
+const DefaultClaudeSubscriptionModel = "sonnet"
+
+// ClaudeSubscriptionModels lists the Claude models that a workspace offers
+// for a Claude subscription. The default model is first. A run accepts any
+// Claude model; see IsClaudeSubscriptionModel.
+func ClaudeSubscriptionModels() []string {
+	return []string{DefaultClaudeSubscriptionModel, "opus", "haiku"}
 }

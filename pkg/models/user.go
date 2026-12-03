@@ -102,6 +102,10 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 			return err
 		}
 
+		if err := DeleteUserClaudeConnections(tx, u.ID); err != nil {
+			return err
+		}
+
 		return tx.Where("user_id = ?", u.ID).Delete(&UserAPIToken{}).Error
 	})
 }
