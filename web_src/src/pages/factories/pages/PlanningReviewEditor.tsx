@@ -139,27 +139,15 @@ export function PlanningReviewEditor({
             />
           </PopupBody>
         )}
-        <footer className="flex shrink-0 items-center gap-4 border-t border-border px-6 py-4">
-          {showAutomationNote ? (
-            <AutomationNote href={configurationReadOnly ? undefined : automationHref} />
-          ) : (
-            <span className="min-w-0 flex-1" />
-          )}
-          {showCancel ? (
-            <Button type="button" variant="outline" className="shrink-0" onClick={onCancel} disabled={isSaving}>
-              Cancel
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            className="shrink-0"
-            onClick={() => void handleSave()}
-            disabled={saveDisabled}
-            data-testid="planning-review-save"
-          >
-            {isSaving ? "Saving…" : "Save Agent"}
-          </Button>
-        </footer>
+        <PlanningReviewFooter
+          showAutomationNote={showAutomationNote}
+          automationHref={configurationReadOnly ? undefined : automationHref}
+          showCancel={showCancel}
+          onCancel={onCancel}
+          isSaving={isSaving}
+          saveDisabled={saveDisabled}
+          onSave={() => void handleSave()}
+        />
         <RestoreDefaultPromptDialog
           open={restore.confirmOpen && !configurationReadOnly}
           onOpenChange={restore.setConfirmOpen}
@@ -167,6 +155,44 @@ export function PlanningReviewEditor({
         />
       </div>
     </FactoryConfigurationReadOnlyTooltip>
+  );
+}
+
+function PlanningReviewFooter({
+  showAutomationNote,
+  automationHref,
+  showCancel,
+  onCancel,
+  isSaving,
+  saveDisabled,
+  onSave,
+}: {
+  showAutomationNote: boolean;
+  automationHref?: string;
+  showCancel: boolean;
+  onCancel?: () => void;
+  isSaving: boolean;
+  saveDisabled: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <footer className="flex shrink-0 items-center gap-4 border-t border-border px-6 py-4">
+      {showAutomationNote ? <AutomationNote href={automationHref} /> : <span className="min-w-0 flex-1" />}
+      {showCancel ? (
+        <Button type="button" variant="outline" className="shrink-0" onClick={onCancel} disabled={isSaving}>
+          Cancel
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        className="shrink-0"
+        onClick={onSave}
+        disabled={saveDisabled}
+        data-testid="planning-review-save"
+      >
+        {isSaving ? "Saving…" : "Save Agent"}
+      </Button>
+    </footer>
   );
 }
 
