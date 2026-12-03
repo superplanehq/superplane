@@ -9,38 +9,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type configurationManifestConnection struct {
-	IntegrationID   *string `yaml:"integration_id"`
-	IntegrationName *string `yaml:"integration_name"`
-}
-
-type configurationManifestRepository struct {
-	Repository string `yaml:"repository"`
-	Ref        string `yaml:"ref"`
-}
-
-type configurationManifestRepositories struct {
-	Binding           *configurationManifestConnection `yaml:"binding"`
-	Primary           *configurationManifestRepository `yaml:"primary"`
-	BacklogRepository string                           `yaml:"backlog_repository"`
-	Additional        []struct {
-		Repository string `yaml:"repository"`
-		Ref        string `yaml:"ref"`
-		Access     string `yaml:"access"`
-		Enabled    *bool  `yaml:"enabled"`
-		Provider   string `yaml:"provider"`
-	} `yaml:"additional"`
-}
-
 // ManifestReferences validates bundle structure and returns unique automation files.
 // Live stage kinds, built-in aliases, and settings are validated by the plan engine.
 func ManifestReferences(content, manifestPath string) ([]string, error) {
 	var manifest struct {
-		APIVersion   string                             `yaml:"apiVersion"`
-		Kind         string                             `yaml:"kind"`
-		Name         string                             `yaml:"name"`
-		Repositories *configurationManifestRepositories `yaml:"repositories"`
-		Stages       []struct {
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string `yaml:"kind"`
+		Name       string `yaml:"name"`
+		Stages     []struct {
 			ID          string `yaml:"id"`
 			Name        string `yaml:"name"`
 			Run         string `yaml:"run"`
@@ -50,14 +26,24 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 				Name    string `yaml:"name"`
 				Uses    string `yaml:"uses"`
 				Binding *struct {
-					IntegrationID   *string `yaml:"integration_id"`
-					IntegrationName *string `yaml:"integration_name"`
-					ResourceID      string  `yaml:"resource_id"`
-					TeamID          string  `yaml:"team_id"`
+					ResourceID string `yaml:"resource_id"`
+					TeamID     string `yaml:"team_id"`
 				} `yaml:"binding"`
 				With map[string]any `yaml:"with"`
 			} `yaml:"automations"`
 		} `yaml:"stages"`
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
+		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
+	}
+	if configurationYAMLHasAliasOrMerge(&document) {
+		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases, anchors, and merge keys are not supported")
+	}
+	if len(document.Content) == 1 {
+		if field := RestrictedSettingsField(document.Content[0]); field != nil {
+			return nil, field
+		}
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(content))
 	decoder.KnownFields(true)
@@ -68,31 +54,8 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("invalid Factory manifest: expected one YAML document")
 	}
-	var document yaml.Node
-	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
-		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
-	}
-	if configurationYAMLHasAlias(&document) {
-		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases are not supported")
-	}
 	if manifest.APIVersion != "v2" || manifest.Kind != "Factory" || strings.TrimSpace(manifest.Name) == "" || len(manifest.Stages) == 0 {
 		return nil, fmt.Errorf("invalid Factory manifest: expected a named v2 Factory with stages")
-	}
-	if repositories := manifest.Repositories; repositories != nil {
-		if repositories.Binding == nil || repositories.Binding.IntegrationID == nil && repositories.Binding.IntegrationName == nil {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.binding requires an integration_name or integration_id")
-		}
-		if err := validateConfigurationConnection(repositories.Binding.IntegrationID, repositories.Binding.IntegrationName); err != nil {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.binding: %w", err)
-		}
-		if repositories.Primary == nil || strings.TrimSpace(repositories.Primary.Repository) == "" {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.primary.repository is required")
-		}
-		for index, repository := range repositories.Additional {
-			if strings.TrimSpace(repository.Repository) == "" || repository.Access != "read" && repository.Access != "write" {
-				return nil, fmt.Errorf("invalid Factory manifest: repositories.additional[%d] requires a repository and access of read or write", index)
-			}
-		}
 	}
 	var references []string
 	seenReferences := map[string]bool{}
@@ -109,11 +72,6 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 				return nil, fmt.Errorf("invalid Factory manifest: automations require unique IDs and uses")
 			}
 			seenAutomations[automation.ID] = true
-			if binding := automation.Binding; binding != nil {
-				if err := validateConfigurationConnection(binding.IntegrationID, binding.IntegrationName); err != nil {
-					return nil, fmt.Errorf("invalid Factory manifest: automation %q binding: %w", automation.ID, err)
-				}
-			}
 			if strings.HasPrefix(automation.Uses, "@superplane/") {
 				continue
 			}
@@ -159,22 +117,12 @@ func invalidManifestYAMLError(err error) error {
 	return fmt.Errorf("Invalid workspace YAML:\n%s", strings.Join(messages, "\n"))
 }
 
-func validateConfigurationConnection(id, name *string) error {
-	if id != nil && name != nil {
-		return fmt.Errorf("use either integration_name or integration_id")
-	}
-	if id != nil && strings.TrimSpace(*id) == "" || name != nil && strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("use a nonempty integration_name or integration_id")
-	}
-	return nil
-}
-
-func configurationYAMLHasAlias(node *yaml.Node) bool {
-	if node.Kind == yaml.AliasNode || node.Anchor != "" {
+func configurationYAMLHasAliasOrMerge(node *yaml.Node) bool {
+	if node.Kind == yaml.AliasNode || node.Anchor != "" || node.ShortTag() == "!!merge" {
 		return true
 	}
 	for _, child := range node.Content {
-		if configurationYAMLHasAlias(child) {
+		if configurationYAMLHasAliasOrMerge(child) {
 			return true
 		}
 	}

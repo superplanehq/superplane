@@ -47,7 +47,7 @@ func TestStoredAgentSelectionSurvivesFormatChange(t *testing.T) {
 		want        automationspec.Agent
 	}{
 		{"model equal to workspace default", "{model: workspace-default}", automationspec.Agent{Model: "workspace-default"}},
-		{"explicit credential source", "{harness: codex, model: chosen, credentials: {source: integration, name: team}}", automationspec.Agent{Harness: automationspec.Codex, Model: "chosen", Credentials: &automationspec.Credentials{Source: automationspec.Integration, Name: "team"}}},
+		{"explicit credential source", "{harness: codex, model: chosen, credentials: {source: integration, name: team}}", automationspec.Agent{Harness: automationspec.Codex, Model: "chosen"}},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			stored := definitionHeader + "agent: " + selection.agent + "\ntriggers: [{use: manual}]\n" + bashStep

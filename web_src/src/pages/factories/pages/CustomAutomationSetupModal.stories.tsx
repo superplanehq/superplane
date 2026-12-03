@@ -70,7 +70,15 @@ function customAutomationHandlers({
   ];
 }
 
-function CustomAutomationPreview({ isNew = false, runs = false }: { isNew?: boolean; runs?: boolean }) {
+function CustomAutomationPreview({
+  isNew = false,
+  runs = false,
+  yamlEnabled = false,
+}: {
+  isNew?: boolean;
+  runs?: boolean;
+  yamlEnabled?: boolean;
+}) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
     <QueryClientProvider client={client}>
@@ -88,7 +96,7 @@ function CustomAutomationPreview({ isNew = false, runs = false }: { isNew?: bool
           }}
         >
           <CustomAutomationSetupModal
-            lineId="line"
+            yamlEnabled={yamlEnabled}
             automationId={isNew ? undefined : automationId}
             onClose={() => console.log("Close automation")}
           />
@@ -108,6 +116,38 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const SavedConfiguration: Story = { args: {} };
+export const DelayedSourceConfiguration: Story = {
+  args: { yamlEnabled: true },
+  parameters: {
+    msw: {
+      handlers: [
+        http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/fleets/available`, () =>
+          HttpResponse.json({ fleets: [] }),
+        ),
+        http.get(`/api/v2/automations/${automationId}`, async () => {
+          await delay(1500);
+          return HttpResponse.json({
+            id: automationId,
+            factory_id: factoryHistoryStoryFactory,
+            stage: "verify",
+            name: "Deploy preview",
+            revision: 1,
+            yaml: `apiVersion: v2
+kind: Automation
+name: Deploy preview
+triggers:
+  - uses: manual
+steps:
+  - name: Run checks
+    bash: npm test
+`,
+          });
+        }),
+        ...customAutomationHandlers(),
+      ],
+    },
+  },
+};
 export const SavedHistory: Story = {
   args: { runs: true },
   play: async ({ canvasElement }) => {

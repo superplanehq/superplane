@@ -10,34 +10,48 @@ import type { CustomAutomationMode } from "@/pages/factories/lib/customAutomatio
 const mutateAsync = vi.fn();
 const showErrorToast = vi.fn();
 const settings = vi.fn();
+const stageRunDesign = { current: true };
 vi.mock("./useFactoryCustomAutomationData", () => ({ useRunFactoryCustomAutomation: () => ({ mutateAsync }) }));
+vi.mock("./useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
 vi.mock("@/lib/toast", () => ({ showErrorToast }));
 beforeEach(() => {
+  stageRunDesign.current = true;
   mutateAsync.mockReset();
   showErrorToast.mockReset();
   settings.mockReset();
 });
 
-function Board({ runsOnTask = false, modes = ["manual"] }: { runsOnTask?: boolean; modes?: CustomAutomationMode[] }) {
+function Board({
+  runsOnTask = false,
+  modes = ["manual"],
+  names = ["Inspect repository"],
+}: {
+  runsOnTask?: boolean;
+  modes?: CustomAutomationMode[];
+  names?: string[];
+}) {
   const run = useColumnAutomationRun("org", "factory", "workspace", "line");
   const location = useLocation();
-  const automation = customAutomationColumnAutomation(
-    {
-      id: "verify-manual",
-      name: "Inspect repository",
-      columnKey: "verify",
-      customAutomationRunsOnTask: runsOnTask,
-      customAutomationMode: modes[0],
-      customAutomationTriggers: modes.map((mode) => ({ mode })),
-    },
-    [],
-    () => 0,
-  )!;
+  const automations = names.map(
+    (name, index) =>
+      customAutomationColumnAutomation(
+        {
+          id: index === 0 ? "verify-manual" : `verify-manual-${index}`,
+          name,
+          columnKey: "verify",
+          customAutomationRunsOnTask: runsOnTask,
+          customAutomationMode: modes[0],
+          customAutomationTriggers: modes.map((mode) => ({ mode })),
+        },
+        [],
+        () => 0,
+      )!,
+  );
   return (
     <AutomationRowContext.Provider value={run}>
       <ColumnAutomationRows
         title="Verify"
-        automations={[automation]}
+        automations={automations}
         rowCount={1}
         testId="verify"
         onRowAction={settings}
@@ -48,7 +62,7 @@ function Board({ runsOnTask = false, modes = ["manual"] }: { runsOnTask?: boolea
 }
 
 describe("column manual run", () => {
-  it("runs a mixed no-task Verify automation once and opens its Verify history", async () => {
+  it("starts a mixed no-task Verify automation once and stays on the board", async () => {
     let finish!: (value: { runId: string }) => void;
     mutateAsync.mockImplementation(
       () =>
@@ -70,9 +84,38 @@ describe("column manual run", () => {
     expect(settings).not.toHaveBeenCalled();
     await act(async () => finish({ runId: "run-1" }));
     const params = new URLSearchParams(screen.getByTestId("location").textContent!);
-    expect(params.get("automationColumn")).toBe("verify");
-    expect(params.get("automationRun")).toBe("run-1");
-    expect(params.get("automationTab")).toBe("runs");
+    expect(params.toString()).toBe("");
+    expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("run-1");
+  });
+
+  it("opens the run page when stage runs are off", async () => {
+    stageRunDesign.current = false;
+    mutateAsync.mockResolvedValueOnce({ runId: "run-1" });
+    render(
+      <MemoryRouter>
+        <Board />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
+    await waitFor(() =>
+      expect(new URLSearchParams(screen.getByTestId("location").textContent!).get("automationRun")).toBe("run-1"),
+    );
+  });
+
+  it.each([
+    { stageRuns: true, otherEnabled: true },
+    { stageRuns: false, otherEnabled: false },
+  ])("blocks other automations during a start only when stage runs are off", ({ stageRuns, otherEnabled }) => {
+    stageRunDesign.current = stageRuns;
+    mutateAsync.mockImplementation(() => new Promise(() => {}));
+    render(
+      <MemoryRouter>
+        <Board names={["Inspect repository", "Check links"]} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
+    expect(screen.getByRole("button", { name: "Run Inspect repository" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Run Check links" }).hasAttribute("disabled")).toBe(!otherEnabled);
   });
 
   it("reports failure and permits retry", async () => {
@@ -87,7 +130,9 @@ describe("column manual run", () => {
     await waitFor(() => expect(showErrorToast).toHaveBeenCalledTimes(1));
     expect(play).toBeEnabled();
     fireEvent.click(play);
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("automationRun=retry"));
+    await waitFor(() =>
+      expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("retry"),
+    );
   });
 
   it.each([
