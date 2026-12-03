@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
 import type { MouseEvent, MutableRefObject, ReactNode } from "react";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
 import {
   customAutomationTriggerContexts,
@@ -86,10 +87,12 @@ export function AutomationFlow({
           </div>
         ))}
         <FlowConnector />
-        <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
-          <Plus className="size-3.5" aria-hidden />
-          Add step
-        </Button>
+        <FactoryConfigurationReadOnlyFields className="flex">
+          <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
+            <Plus className="size-3.5" aria-hidden />
+            Add step
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
     </aside>
   );
@@ -158,7 +161,7 @@ function StepCardActions({
   onRemove: () => void;
 }) {
   return (
-    <>
+    <FactoryConfigurationReadOnlyFields className="flex items-center">
       {stepCount > 1 ? (
         <Button
           type="button"
@@ -182,7 +185,7 @@ function StepCardActions({
       >
         <Trash2 className="size-3.5" aria-hidden />
       </Button>
-    </>
+    </FactoryConfigurationReadOnlyFields>
   );
 }
 

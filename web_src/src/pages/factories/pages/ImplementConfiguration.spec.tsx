@@ -4,18 +4,37 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "bun:test";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
+import { MergeConfidenceConfiguration } from "./MergeConfidenceConfiguration";
 import { ImplementConfiguration } from "./ImplementConfiguration";
 import { AgentRunnerSettings } from "./AgentRunnerSettings";
 import { implementConfigGraph } from "./MergeConfidenceConfigModal.spec.fixtures";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
 
-function renderSettings(agent: SuperplaneComponentsNode, onSave: (update: NodeConfigurationSave) => void) {
+function renderSettings(
+  agent: SuperplaneComponentsNode,
+  onSave: (update: NodeConfigurationSave) => void,
+  yamlManaged = false,
+  kind: "implement" | "merge-confidence" = "implement",
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
   const settings = (node: SuperplaneComponentsNode) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ImplementConfiguration agent={node} nodes={[node]} onSave={onSave} />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org",
+            factoryId: "factory",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          {kind === "implement" ? (
+            <ImplementConfiguration agent={node} nodes={[node]} onSave={onSave} />
+          ) : (
+            <MergeConfidenceConfiguration agent={node} onSave={onSave} onClose={() => undefined} />
+          )}
+        </FactorySettingsLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -24,6 +43,30 @@ function renderSettings(agent: SuperplaneComponentsNode, onSave: (update: NodeCo
 }
 
 describe("ImplementConfiguration", () => {
+  it.each(["implement", "merge-confidence"] as const)(
+    "saves workspace concurrency for %s while YAML-owned fields stay locked",
+    async (kind) => {
+      const onSave = vi.fn();
+      const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])
+        .specNodes![1];
+      renderSettings(agent, onSave, true, kind);
+      expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
+      expect(screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" })).toBeDisabled();
+      const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
+      expect(concurrency).toBeEnabled();
+      fireEvent.change(concurrency, { target: { value: "3" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            concurrency: expect.objectContaining({ max: 3 }),
+            configuration: agent.configuration,
+          }),
+        ),
+      );
+    },
+  );
+
   it("saves skip setup with other agent settings and reopens the saved choice", async () => {
     const onSave = vi.fn();
     const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])

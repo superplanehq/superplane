@@ -487,6 +487,11 @@ describe("LinesPage custom Backlog runs", () => {
   it("explains unavailable custom history and retries without hiding cached runs", async () => {
     const [order] = REVIEW_CANDIDATE_WORK_ORDERS;
     const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockRejectedValue(new Error("History unavailable"));
+    const listStageRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRunSummaries").mockResolvedValue({
+      data: { stages: [] },
+      request: new Request("http://localhost/stage-runs/summary"),
+      response: new Response(),
+    });
     try {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: { ...order, checks: [] } });
@@ -520,6 +525,7 @@ describe("LinesPage custom Backlog runs", () => {
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
+      listStageRuns.mockRestore();
     }
   });
 });
@@ -527,6 +533,47 @@ describe("LinesPage custom Backlog runs", () => {
 describe("LinesPage board", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
+  });
+
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -2757,10 +2804,10 @@ describe("LinesPage board editing", () => {
     expect(screen.queryByTestId("lines-backlog-menu-edit-automation")).not.toBeInTheDocument();
   });
 
-  it("opens Set parallelism and saves a new cap", async () => {
+  it.each([false, true])("saves a new parallelism cap with YAML management set to %s", async (yamlManaged) => {
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     const user = userEvent.setup();
-    renderLinesBoard();
+    renderLinesBoard(undefined, undefined, { ...REFUND_FACTORY, configurationSource: { enabled: yamlManaged } });
 
     await user.click(screen.getByTestId("lines-phase-menu-0"));
     expect(screen.getByTestId("lines-phase-menu-0-parallelism")).toHaveTextContent("Set parallelism (10)");

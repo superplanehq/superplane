@@ -1,6 +1,7 @@
 package workspaceconfig
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,5 +32,21 @@ func TestManifestReferencesExplainsUnknownFields(t *testing.T) {
 			require.Nil(t, references)
 			require.EqualError(t, err, tc.message)
 		})
+	}
+}
+
+func TestManifestReferencesRejectsOwnerSettings(t *testing.T) {
+	for _, section := range []string{"intake", "template"} {
+		for _, field := range []string{"default_owner_id", "default_owner_email"} {
+			for _, value := range []string{"\"\"", "selected-owner"} {
+				t.Run(section+"/"+field+"/"+value, func(t *testing.T) {
+					content := fmt.Sprintf("apiVersion: v2\nkind: Factory\nname: Example\nstages:\n- id: backlog\n  name: Backlog\n  automations:\n  - id: intake\n    uses: '@superplane/scheduled-intake'\n    with:\n      %s:\n        %s: %s\n", section, field, value)
+					references, err := ManifestReferences(content, ManifestPath)
+					require.Nil(t, references)
+					require.ErrorContains(t, err, "stages[0].automations[0].with."+section+"."+field)
+					require.ErrorContains(t, err, "settings")
+				})
+			}
+		}
 	}
 }

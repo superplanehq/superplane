@@ -28,6 +28,17 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc ListFactoryStageRuns(ListFactoryStageRunsRequest) returns (ListFactoryStageRunsResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs" };
+  }
+  rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
+  }
+  // The gateway matches the last registered route first. Keep the literal after the run wildcard.
+  rpc ListFactoryStageRunSummaries(ListFactoryStageRunSummariesRequest) returns (ListFactoryStageRunSummariesResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/summary" };
+  }
+
   rpc DescribeFactoryConfigurationSource(DescribeFactoryConfigurationSourceRequest) returns (DescribeFactoryConfigurationSourceResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source" };
   }
@@ -3962,6 +3973,71 @@ message ApplyFactoryConfigurationResponse {
   bool changed = 1;
   repeated FactoryConfigurationChange changes = 2;
   string coverage = 3;
+}
+
+// Factory stage history keeps invocation identity separate from task results.
+message FactoryStageRunTask {
+  string id = 1;
+  string key = 2;
+  string title = 3;
+  string stage_key = 4;
+  google.protobuf.Timestamp created_at = 5;
+  int64 number = 6;
+}
+message FactoryStageRun {
+  Superplane.Canvases.CanvasRun run = 1;
+  string automation_name = 2;
+  string stage_key = 3;
+  string stage_name = 4;
+  string trigger = 5;
+  string initiator_id = 6;
+  string initiator_name = 7;
+  repeated FactoryStageRunTask created_tasks = 8;
+  // created, no-task, or unknown. Absence of a task is not no-task evidence.
+  string task_outcome = 9;
+  string outcome_summary = 10;
+  string status = 11;
+  string template_id = 12;
+}
+message ListFactoryStageRunSummariesRequest {
+  string factory_id = 1;
+  string line_id = 2;
+}
+message FactoryStageRunSummary {
+  string stage_key = 1;
+  uint32 active_count = 2;
+  repeated FactoryStageRun runs = 3;
+}
+message ListFactoryStageRunSummariesResponse {
+  repeated FactoryStageRunSummary stages = 1;
+}
+message ListFactoryStageRunsRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  string stage_key = 3;
+  string automation_id = 4;
+  string status = 5;
+  string search = 6;
+  uint32 limit = 7;
+  string cursor = 8;
+}
+message ListFactoryStageRunsResponse {
+  repeated FactoryStageRun runs = 1;
+  uint32 total_count = 2;
+  string next_cursor = 3;
+  repeated FactoryStageRunAutomation automations = 4;
+}
+message DescribeFactoryStageRunRequest {
+  string factory_id = 1;
+  string run_id = 2;
+}
+message DescribeFactoryStageRunResponse {
+  FactoryStageRun run = 1;
+}
+
+message FactoryStageRunAutomation {
+  string id = 1;
+  string name = 2;
 }
 
 // Source identity captured independently for each attempt.

@@ -70,7 +70,7 @@ func (e *CanvasEvent) BeforeCreate(tx *gorm.DB) error {
 	}
 
 	e.RunID = run.ID
-	return nil
+	return run.CaptureFactoryEventContext(tx, e.Data)
 }
 
 // CreateDeduplicatedRootEvent creates one root event for a stable external

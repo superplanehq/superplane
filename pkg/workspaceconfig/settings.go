@@ -45,6 +45,13 @@ func RestrictedSettingsField(root *yaml.Node) *SettingsFieldError {
 		}
 		for j, automation := range automations.Content {
 			path := fmt.Sprintf("stages[%d].automations[%d]", i, j)
+			for _, section := range []string{"intake", "template"} {
+				for _, key := range []string{"default_owner_id", "default_owner_email"} {
+					if node := manifestField(automation, "with", section, key); node != nil {
+						return &SettingsFieldError{path + ".with." + section + "." + key, "Select the default task owner in automation settings in Backlog.", node}
+					}
+				}
+			}
 			binding := manifestField(automation, "binding")
 			uses := manifestField(automation, "uses")
 			providerResource := uses != nil && AllowsResourceBinding(uses.Value)

@@ -129,42 +129,13 @@ function MCPConnectionContent({
           </FactorySettingsCard>
         ) : null}
 
-        <FactorySettingsCard
-          title={AGENT_RESOURCES_COPY.mcpConnectionSettingsTitle}
-          action={
-            <PermissionTooltip allowed={page.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
-              <Button type="button" size="sm" variant="outline" onClick={page.openEdit} disabled={!page.canUpdate}>
-                {AGENT_RESOURCES_COPY.edit}
-              </Button>
-            </PermissionTooltip>
-          }
-          data-testid="mcp-connection-settings"
-        >
-          <dl className="grid gap-2 text-[13px]">
-            <div>
-              <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">URL</dt>
-              <dd className="mt-0.5 break-all text-foreground">{url || "—"}</dd>
-            </div>
-            <div>
-              <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">Auth</dt>
-              <dd className="mt-0.5 text-foreground">{connectionAuthLabel(resource.auth)}</dd>
-            </div>
-          </dl>
-          {resource.auth === "AUTH_OAUTH" && resource.oauthStatus === "OAUTH_STATUS_CONNECTED" ? (
-            <PermissionTooltip allowed={page.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="mt-4"
-                onClick={page.disconnect}
-                disabled={!page.canUpdate}
-              >
-                {AGENT_RESOURCES_COPY.disconnect}
-              </Button>
-            </PermissionTooltip>
-          ) : null}
-        </FactorySettingsCard>
+        <MCPConnectionSettingsCard
+          resource={resource}
+          url={url}
+          canUpdate={page.canUpdate}
+          onEdit={page.openEdit}
+          onDisconnect={page.disconnect}
+        />
 
         <FactorySettingsCard title="Danger zone">
           <PermissionTooltip allowed={page.canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
@@ -209,5 +180,58 @@ function MCPConnectionContent({
         onConfirm={page.confirmDelete}
       />
     </>
+  );
+}
+
+function MCPConnectionSettingsCard({
+  resource,
+  url,
+  canUpdate,
+  onEdit,
+  onDisconnect,
+}: {
+  resource: NonNullable<ReturnType<typeof useMCPConnectionPage>["resource"]>;
+  url: string;
+  canUpdate: boolean;
+  onEdit: () => void;
+  onDisconnect: () => void;
+}) {
+  return (
+    <FactorySettingsCard
+      title={AGENT_RESOURCES_COPY.mcpConnectionSettingsTitle}
+      action={
+        <PermissionTooltip allowed={canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
+          <Button type="button" size="sm" variant="outline" onClick={onEdit} disabled={!canUpdate}>
+            {AGENT_RESOURCES_COPY.edit}
+          </Button>
+        </PermissionTooltip>
+      }
+      data-testid="mcp-connection-settings"
+    >
+      <dl className="grid gap-2 text-[13px]">
+        <div>
+          <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">URL</dt>
+          <dd className="mt-0.5 break-all text-foreground">{url || "—"}</dd>
+        </div>
+        <div>
+          <dt className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">Auth</dt>
+          <dd className="mt-0.5 text-foreground">{connectionAuthLabel(resource.auth)}</dd>
+        </div>
+      </dl>
+      {resource.auth === "AUTH_OAUTH" && resource.oauthStatus === "OAUTH_STATUS_CONNECTED" ? (
+        <PermissionTooltip allowed={canUpdate} message={AGENT_RESOURCES_COPY.noUpdatePermission}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="mt-4"
+            onClick={onDisconnect}
+            disabled={!canUpdate}
+          >
+            {AGENT_RESOURCES_COPY.disconnect}
+          </Button>
+        </PermissionTooltip>
+      ) : null}
+    </FactorySettingsCard>
   );
 }
