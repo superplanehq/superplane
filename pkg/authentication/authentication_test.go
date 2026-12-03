@@ -23,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
 )
 
 type authConfigResponse struct {
@@ -780,6 +781,101 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 		assert.Equal(t, identityAccount.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
 	})
+}
+
+func TestHandler_IdentityFlowsRequireCurrentSession(t *testing.T) {
+	for _, intent := range []string{authLinkIntent, authConnectIntent} {
+		for _, session := range []string{"over age", "missing session start", "current"} {
+			t.Run(intent+"/"+session, func(t *testing.T) {
+				handler, _ := setupAuthHandler(t, false)
+				t.Setenv("GITHUB_CLIENT_ID", "client-id")
+				t.Setenv("GITHUB_CLIENT_SECRET", "client-secret")
+				handler.InitializeProviders(map[string]ProviderConfig{
+					models.ProviderGitHub: {
+						Key:         "client-id",
+						Secret:      "client-secret",
+						CallbackURL: "https://app.example/auth/github/callback",
+					},
+				})
+				account, err := models.CreateAccount("Session Fixture", "session-fixture@example.com")
+				require.NoError(t, err)
+				providerUser := goth.User{
+					Provider: models.ProviderGitHub,
+					UserID:   "424242",
+					NickName: "session-fixture",
+					Name:     "Session Fixture",
+					Email:    account.Email,
+				}
+				now := time.Now()
+				currentToken := mintAccountToken(t, handler.jwtSigner, account.ID.String(), now, now, time.Hour)
+				token := currentToken
+				switch session {
+				case "over age":
+					token = mintAccountToken(t, handler.jwtSigner, account.ID.String(), now,
+						now.Add(-AccountSessionMaxAge()-time.Hour), time.Hour)
+				case "missing session start":
+					token, err = handler.jwtSigner.Generate(account.ID.String(), time.Hour)
+					require.NoError(t, err)
+				}
+				request := func(target, accountToken string) *http.Request {
+					req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, target, nil),
+						map[string]string{"provider": models.ProviderGitHub})
+					req.AddCookie(&http.Cookie{Name: "account_token", Value: accountToken})
+					return req
+				}
+				startURL := "/auth/github?intent=" + intent + "&redirect=/settings/account/profile"
+				if session != "current" {
+					t.Run("rejects start before provider authorization", func(t *testing.T) {
+						recorder := httptest.NewRecorder()
+						handler.handleAuth(recorder, request(startURL, token))
+						assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+						assert.Empty(t, recorder.Header().Get("Location"))
+					})
+				}
+
+				// Complete with valid state from a successful start, even if the session has since expired.
+				start := httptest.NewRecorder()
+				handler.handleAuth(start, request(startURL, currentToken))
+				require.Equal(t, http.StatusTemporaryRedirect, start.Code)
+				authorizeURL, err := url.Parse(start.Header().Get("Location"))
+				require.NoError(t, err)
+				state := authorizeURL.Query().Get("state")
+				require.NotEmpty(t, state)
+				callback := request("/auth/github/callback?state="+url.QueryEscape(state), token)
+				recorder := httptest.NewRecorder()
+
+				handler.completeProviderAuth(recorder, callback, providerUser)
+
+				assert.Equal(t, http.StatusSeeOther, recorder.Code)
+				assert.Empty(t, cookieValue(recorder, "account_token"))
+				tx := database.DB(t.Context())
+				providers, err := account.GetAccountProviders(tx)
+				require.NoError(t, err)
+				linked, err := models.ListAccountLinkedAccounts(tx, account.ID)
+				require.NoError(t, err)
+				if session != "current" {
+					assert.Equal(t, "/login?redirect="+url.QueryEscape("/settings/account/profile"), recorder.Header().Get("Location"))
+					assert.Empty(t, providers)
+					assert.Empty(t, linked)
+					_, err = models.FindAccountByProvider(tx, providerUser.Provider, providerUser.UserID)
+					assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+					return
+				}
+				if intent == authLinkIntent {
+					assert.Equal(t, "/settings/account/profile?auth_link_result=connected&provider=github", recorder.Header().Get("Location"))
+					require.Len(t, providers, 1)
+					assert.Equal(t, providerUser.UserID, providers[0].ProviderID)
+					assert.Empty(t, linked)
+					return
+				}
+				assert.Equal(t, "/settings/account/profile?linked_account=linked&provider=github", recorder.Header().Get("Location"))
+				assert.Empty(t, providers)
+				require.Len(t, linked, 1)
+				assert.Equal(t, providerUser.UserID, linked[0].ProviderID)
+				assert.Equal(t, providerUser.NickName, linked[0].Username)
+			})
+		}
+	}
 }
 
 func TestLinkProviderToAccountUpdatesIdentityProfile(t *testing.T) {
