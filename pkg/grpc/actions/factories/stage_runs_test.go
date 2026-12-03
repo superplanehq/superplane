@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 )
 
 func TestStageRuns_PreservesOriginAndAllCreatedTasks(t *testing.T) {
@@ -87,16 +88,52 @@ func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "TASK")
 	require.NoError(t, err)
-	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
-	require.NoError(t, db.Model(canvas).Updates(map[string]any{"factory_id": factory.ID, "column_key": "backlog"}).Error)
+	createCanvas := func(stage, templateID string) *models.Canvas {
+		node := models.CanvasNode{NodeID: "trigger", Type: models.NodeTypeTrigger}
+		if templateID != "" {
+			node.Metadata = datatypes.NewJSONType(models.FactoryAppTemplateMetadata(templateID, 1))
+		}
+		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{node}, nil)
+		require.NoError(t, db.Model(canvas).Updates(map[string]any{"factory_id": factory.ID, "display_column_key": stage}).Error)
+		return canvas
+	}
+	canvas := createCanvas("verify", "")
 	task, err := factory.CreateWorkOrder(db, "Existing task", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	emit := func(data map[string]any) uuid.UUID {
 		return support.EmitCanvasEventForNodeWithData(t, canvas.ID, "trigger", "default", nil, data).RunID
 	}
 
+	// Admit feedback before taskless runs so it would take preview slots if counted.
+	var feedbackIDs []uuid.UUID
+	for _, templateID := range []string{prFeedbackDiscussionTemplateID, prFeedbackChecksTemplateID} {
+		feedback := createCanvas("verify", templateID)
+		event := support.EmitCanvasEventForNode(t, feedback.ID, "trigger", "default", nil)
+		feedbackIDs = append(feedbackIDs, event.RunID)
+	}
+	customHandler := createCanvas("phase-0", "")
+	_, err = factory.CreatePRFeedbackHandler(db, customHandler.ID, models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest, models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion)
+	require.NoError(t, err)
+	customFeedback := support.EmitCanvasEventForNode(t, customHandler.ID, "trigger", "default", nil).RunID
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", customFeedback).Update("state", models.CanvasRunStateCancelling).Error)
+
+	pullRequest, err := task.CreatePullRequest(db, models.FactoryPullRequestParams{
+		Provider:   models.FactoryPullRequestProviderGitHub,
+		Repository: "acme/app",
+		Number:     42,
+		URL:        "https://github.com/acme/app/pull/42",
+		State:      models.FactoryPullRequestStateOpen,
+	})
+	require.NoError(t, err)
+	linked := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
+	support.CreateCanvasNodeExecution(t, canvas.ID, "trigger", linked.ID, linked.ID)
+	require.NoError(t, pullRequest.LinkRun(db, linked.RunID, "Address feedback"))
+	feedbackIDs = append(feedbackIDs, customFeedback, linked.RunID)
+
 	manual := emit(map[string]any{"type": "manual.run"})
 	foreignTask := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": uuid.NewString()}}})
+	thirdTaskless := emit(map[string]any{"type": "manual.run"})
+	emit(map[string]any{"type": "manual.run"})
 	taskRun := emit(map[string]any{"data": map[string]any{"workOrder": map[string]any{"id": task.ID.String()}}})
 	snakeTaskRun := emit(map[string]any{"data": map[string]any{"work_order": map[string]any{"id": task.ID.String()}}})
 	planningRun := emit(map[string]any{"type": "manual.run"})
@@ -113,14 +150,25 @@ func TestStageRuns_ActiveSummaryShowsOnlyTasklessRuns(t *testing.T) {
 	summary, err := ListFactoryStageRunSummaries(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunSummariesRequest{FactoryId: factory.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, summary.Stages, 1)
-	require.EqualValues(t, 2, summary.Stages[0].ActiveCount)
+	require.Equal(t, "verify", summary.Stages[0].StageKey)
+	require.EqualValues(t, 4, summary.Stages[0].ActiveCount)
 	ids := []string{}
 	for _, run := range summary.Stages[0].Runs {
 		ids = append(ids, run.Run.Id)
 	}
-	require.ElementsMatch(t, []string{manual.String(), foreignTask.String()}, ids)
+	require.Equal(t, []string{manual.String(), foreignTask.String(), thirdTaskless.String()}, ids)
 
-	history, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), StageKey: "backlog"})
+	history, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String()})
 	require.NoError(t, err)
-	require.EqualValues(t, 5, history.TotalCount)
+	require.EqualValues(t, 11, history.TotalCount)
+	historyIDs := make([]string, 0, len(history.Runs))
+	for _, run := range history.Runs {
+		historyIDs = append(historyIDs, run.Run.Id)
+	}
+	for _, id := range feedbackIDs {
+		require.Contains(t, historyIDs, id.String())
+	}
+	detail, err := DescribeFactoryStageRun(context.Background(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: linked.RunID.String()})
+	require.NoError(t, err)
+	require.Equal(t, linked.RunID.String(), detail.Run.Run.Id)
 }
