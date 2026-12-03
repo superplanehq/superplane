@@ -137,6 +137,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
 		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
+		Fleet: settings.GetFleetId(),
 	}
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
 	if err != nil {
@@ -187,26 +188,19 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 
 	// Rebuild the supported graph and compare all execution settings and edges.
 	// Ignore presentation and metadata written by trigger setup.
-	agentSettings, err := automationAgentSettings(tx, factory, document)
-	if err != nil {
-		var diagnostic *automationspec.Diagnostic
-		if errors.As(err, &diagnostic) {
-			return "", unrepresentableAutomationCanvas()
-		}
-		return "", err
-	}
-	agent, err = customAutomationAgent(tx, factory, agentSettings)
-	if err != nil || agent == nil {
-		return "", unrepresentableAutomationCanvas()
-	}
-	if credentials := definition.Agent.Credentials; credentials != nil && credentials.Source == automationspec.Integration {
-		connection, err := factoryAutomationIntegrationByName(tx, factory.OrganizationID, credentials.Name)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if definition.Agent.Harness == automationspec.SuperPlane && definition.Agent.Model != "" {
+		settings.Agent.Model, err = resolveAutomationHostedModel(tx, factory, document, "")
+		if err != nil {
+			var diagnostic *automationspec.Diagnostic
+			if errors.As(err, &diagnostic) {
+				return "", unrepresentableAutomationCanvas()
+			}
 			return "", err
 		}
-		if connection != nil && connection.AppName == models.CustomLLMAppName && agent.Component == "runnerOpenRouter" {
-			agent.LLMProvider = models.UsageProviderCustom
-		}
+	}
+	agent, err = customAutomationAgent(tx, factory, settings.Agent)
+	if err != nil || agent == nil {
+		return "", unrepresentableAutomationCanvas()
 	}
 	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent)
 	if err != nil {

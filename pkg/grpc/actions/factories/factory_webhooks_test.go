@@ -92,6 +92,7 @@ func TestFactoryWebhookLifecycle(t *testing.T) {
 func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "team-builds")
 	factory := seedHandOffFactory(t, r, db)
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
@@ -105,6 +106,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	runsOnTask := false
 	prompt := "Create a task for the Jira issue."
 	settings := &pb.FactoryCustomAutomation_Settings{
+		FleetId:    "team-builds",
 		StartMode:  pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
 		RunsOnTask: &runsOnTask,
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
@@ -266,6 +268,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))

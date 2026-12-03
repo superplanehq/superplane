@@ -25,6 +25,7 @@ type Definition struct {
 	Name           string    `yaml:"name" json:"name"`
 	Icon           string    `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Timeout        string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Fleet          string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
 	Agent          *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
 	Triggers       []Trigger `yaml:"triggers" json:"triggers"`
 	Steps          []Step    `yaml:"steps" json:"steps"`
@@ -109,13 +110,11 @@ const (
 
 type Credentials struct {
 	Source CredentialSource `yaml:"source" json:"source"`
-	Name   string           `yaml:"name,omitempty" json:"name,omitempty"`
 }
 
 type CredentialSource string
 
 const (
-	Integration  CredentialSource = "integration"
 	Subscription CredentialSource = "subscription"
 	Hosted       CredentialSource = "hosted"
 )
@@ -240,7 +239,7 @@ func RestoreStoredAgentSelection(generatedSource, storedSource string) (string, 
 	if mappingProperty(field.value, "model").value != nil {
 		document.Agent.Model = authored.Model
 	}
-	if mappingProperty(field.value, "credentials").value != nil {
+	if authored.Credentials != nil && authored.Credentials.Source != "integration" {
 		document.Agent.Credentials = authored.Credentials
 	}
 	return Encode(document.Definition)

@@ -5,6 +5,7 @@ import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEdito
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import {
@@ -39,6 +40,7 @@ export function CustomAutomationSourceEditor({
   onDelete?: () => void;
   onClose: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const yamlId = useId();
   const definition = model.definition;
@@ -78,11 +80,12 @@ export function CustomAutomationSourceEditor({
             id={yamlId}
             value={model.source}
             onChange={(event) => {
+              if (configurationReadOnly) return;
               setFormTriggers(undefined);
               setSaveError("");
               model.editYaml(event.target.value);
             }}
-            readOnly={saving || deleting}
+            readOnly={configurationReadOnly || saving || deleting}
             spellCheck={false}
             data-global-shortcuts="ignore"
             className="min-h-0 flex-1 resize-none font-mono"
@@ -131,6 +134,9 @@ function settingsEdit(
   const after = next.components[0]?.configuration;
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
+  if (after.machineType !== before.machineType && typeof after.machineType === "string") {
+    patch.fleet = after.machineType;
+  }
   const agent = { ...definition.agent };
   let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {

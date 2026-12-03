@@ -4,6 +4,7 @@ import type { CanvasesCanvasNodeExecution, CanvasesCanvasRun } from "@/api-clien
 import { Button } from "@/components/ui/button";
 import { useCanvasVersion, useDescribeRun, useEventExecutions, useInfiniteCanvasRuns } from "@/hooks/useCanvasData";
 import { useCanvasRuntimeWebsocket } from "@/hooks/useCanvasWebsocket";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import { AutomationRunHistory } from "@/ui/AutomationRunHistory/AutomationRunHistory";
 import { AutomationRunDetails } from "@/ui/AutomationRunHistory/AutomationRunDetails";
 import { RunnerLogsTerminal } from "@/ui/Runs/RunInspectorRunnerLogs";
@@ -124,6 +125,7 @@ function LoadedFactoryAutomationRunDetails({
 }) {
   const executions = executionsQuery.data?.executions ?? [];
   const nodes = versionQuery.data?.spec?.nodes ?? [];
+  const stageRunDesign = useStageRunDesign(organizationId);
   const mappedRun = useMemo(() => toAutomationRun(run, [], Date.now(), intakeSource), [run, intakeSource]);
   const { factoryKey, lineId } = useParams();
   const [params, setParams] = useSearchParams();
@@ -135,7 +137,7 @@ function LoadedFactoryAutomationRunDetails({
       url: factoryKey && taskNumber ? workOrderDetailPath(organizationId, factoryKey, taskNumber, lineId) : undefined,
     },
     duration: runDuration(run, now),
-    activities: toRunActivities(run, executions, nodes),
+    activities: toRunActivities(run, executions, nodes, stageRunDesign),
   };
   return (
     <>

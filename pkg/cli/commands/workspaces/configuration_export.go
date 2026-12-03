@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -25,8 +26,8 @@ type configurationExportCommand struct {
 func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
 	command := &configurationExportCommand{}
 	cmd := &cobra.Command{
-		Use: "export", Short: "Export repositories, stages, and automations",
-		Long: "Export workspace repositories, stages, and automations. Repository settings are informational. Change repositories in workspace settings and export again.", Args: cobra.NoArgs,
+		Use: "export", Short: "Export the workspace name, stages, and automations",
+		Long: "Export the workspace name, stages, and automations. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
 	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for the .superplane folder")
@@ -88,7 +89,7 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	if !exists {
 		return nil, fmt.Errorf("invalid export response: missing manifest content")
 	}
-	references, err := configurationManifestReferences(manifest.GetContent(), configurationManifestPath)
+	references, err := workspaceconfig.ManifestReferences(manifest.GetContent(), configurationManifestPath)
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +101,9 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 		file, exists := byPath[reference]
 		if !exists {
 			return nil, fmt.Errorf("invalid export response: missing custom automation %q", reference)
+		}
+		if _, err := automationspec.Parse(file.GetContent()); err != nil {
+			return nil, fmt.Errorf("invalid export response: %s: %w", reference, err)
 		}
 		files = append(files, file)
 	}

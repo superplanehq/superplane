@@ -14,10 +14,17 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 
-const ownerMode = vi.hoisted(() => ({ subscription: false }));
+const ownerMode = vi.hoisted(() => ({ subscription: false, rotation: false }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
   useOptionalFactoriesLayout: () =>
-    ownerMode.subscription ? { factoryId: "factory", factory: { onboarding: { codexSubscription: true } } } : null,
+    ownerMode.subscription
+      ? {
+          factoryId: "factory",
+          factory: {
+            onboarding: { codexSubscription: true, codexAssignmentMode: ownerMode.rotation ? "round_robin" : "" },
+          },
+        }
+      : null,
 }));
 vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
   useFactoryOwnerEligibility: () => ({
@@ -28,6 +35,7 @@ vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
 }));
 beforeEach(() => {
   ownerMode.subscription = false;
+  ownerMode.rotation = false;
 });
 
 vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ currentUserId: "alice" }) }));
@@ -73,6 +81,19 @@ async function pickLabel(name: string) {
 }
 
 describe("IntakeSourceSettingsPopup draft", () => {
+  it.each(["alice", ""])(
+    "keeps the saved owner %s while rotation controls intake assignment",
+    async (defaultOwnerId) => {
+      ownerMode.subscription = true;
+      ownerMode.rotation = true;
+      const onSave = vi.fn();
+      render(popup({ ...DEFAULT_GITHUB_INTAKE_SETTINGS, defaultOwnerId }, [], onSave, "org-owner"));
+      expect(screen.queryByRole("combobox", { name: /Default task owner/ })).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("Workspace round robin controls task assignment.");
+      await userEvent.setup().click(screen.getByTestId("intake-source-settings-save"));
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ defaultOwnerId })));
+    },
+  );
   it("does not offer a default owner for other intake sources", () => {
     render(popup(DEFAULT_GITHUB_INTAKE_SETTINGS, [], vi.fn(), "org-owner", "dependabot-alerts"));
     expect(screen.queryByRole("button", { name: "Default task owner" })).not.toBeInTheDocument();

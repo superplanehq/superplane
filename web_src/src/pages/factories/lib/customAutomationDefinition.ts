@@ -13,7 +13,7 @@ import {
 } from "./customAutomation";
 
 type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
-type AutomationCredentials = { source: "integration"; name: string } | { source: "subscription" | "hosted" };
+type AutomationCredentials = { source: "subscription" | "hosted" };
 type AutomationAgent = {
   harness?: AutomationHarness;
   model?: string;
@@ -42,6 +42,7 @@ export type AutomationDefinition = {
   name: string;
   icon?: string;
   timeout?: string;
+  fleet?: string;
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -85,6 +86,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "name",
     "icon",
     "timeout",
+    "fleet",
     "agent",
     "triggers",
     "steps",
@@ -118,6 +120,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     name,
     icon,
     timeout,
+    fleet: optionalText(document.fleet, "fleet"),
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -274,10 +277,6 @@ function parseAgent(value: unknown): AutomationAgent {
   ) {
     problem("agent.harness", "Choose a supported agent.");
   }
-  if (entry.credentials !== undefined && harness === undefined)
-    problem("agent.harness", "Select a harness for explicit credentials.");
-  if (entry.credentials !== undefined && harness === "superplane")
-    problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (entry.additional_instructions !== undefined && typeof entry.additional_instructions !== "string")
     problem("agent.additional_instructions", "Enter a string.");
   const timeout = optionalText(entry.timeout, "agent.timeout");
@@ -285,7 +284,7 @@ function parseAgent(value: unknown): AutomationAgent {
   return {
     harness,
     model: optionalText(entry.model, "agent.model"),
-    credentials: entry.credentials === undefined ? undefined : parseAgentCredentials(entry.credentials, harness!),
+    credentials: entry.credentials === undefined ? undefined : parseAgentCredentials(entry.credentials, harness),
     additional_instructions: entry.additional_instructions,
     thinking_level: optionalText(entry.thinking_level, "agent.thinking_level"),
     timeout,
@@ -294,21 +293,22 @@ function parseAgent(value: unknown): AutomationAgent {
   };
 }
 
-function parseAgentCredentials(value: unknown, harness: AutomationHarness): AutomationCredentials {
+function parseAgentCredentials(value: unknown, harness?: AutomationHarness): AutomationCredentials {
   const credentials = mapping(value, "agent.credentials", ["source", "name"]);
   if (credentials.source === "integration") {
-    return { source: "integration", name: singleLine(credentials.name, "agent.credentials.name") };
+    problem("agent.credentials.source", "Open Models in workspace settings to change the model source.");
   }
+  if (credentials.name !== undefined) {
+    problem("agent.credentials.name", "Open Models in workspace settings to change the model source.");
+  }
+  if (harness === undefined) problem("agent.harness", "Select a harness for explicit credentials.");
+  if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
     if (harness !== "codex") problem("agent.credentials.source", "A ChatGPT subscription requires Codex.");
-    if (credentials.name !== undefined) problem("agent.credentials.name", "Remove the subscription name.");
     return { source: "subscription" };
   }
-  if (credentials.source === "hosted") {
-    if (credentials.name !== undefined) problem("agent.credentials.name", "Remove the hosted connection name.");
-    return { source: "hosted" };
-  }
-  return problem("agent.credentials.source", "Use integration, hosted, or subscription.");
+  if (credentials.source === "hosted") return { source: "hosted" };
+  return problem("agent.credentials.source", "Use hosted or subscription.");
 }
 
 function parseStep(value: unknown, index: number): AutomationStep {
@@ -394,6 +394,7 @@ export function automationDefinitionCanvas(
     {
       settings: {
         agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
+        fleetId: definition.fleet,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),
         skipSetupCommands: definition.agent?.skip_setup_commands,
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,

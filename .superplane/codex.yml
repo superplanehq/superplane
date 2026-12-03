@@ -1,12 +1,6 @@
 apiVersion: v2
 kind: Factory
 name: codex
-repositories:
-  binding:
-    integration_name: github-superplanehq (1)
-  primary:
-    repository: superplanehq/superplane
-    ref: main
 stages:
   - id: backlog
     name: Backlog
@@ -22,13 +16,20 @@ stages:
       - id: github-issues
         name: GitHub issues
         uses: '@superplane/intake/github-issues'
-        binding:
-          integration_name: github-superplanehq (1)
         with:
           intake:
             labels:
               - sp-codex
             superplane_label_added: true
+      - id: cloudflare-security-audit
+        name: CloudFlare security audit
+        uses: automations/cloudflare-security-audit.yaml
+      - id: e2e-pruner
+        name: E2E Pruner
+        uses: automations/e2e-pruner.yaml
+      - id: eslint-autofix
+        name: ESLint AutoFix
+        uses: automations/eslint-autofix.yaml
   - id: implement
     name: Implement
     run: implement
@@ -64,9 +65,6 @@ stages:
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
-            runner_integration_ids:
-              - 3e8fbd20-d522-4ce9-a57a-c7f88f4cc41f
-              - 3688ceb6-1613-495e-b9b6-427bc8eac8f3
       - id: merge-confidence
         name: Merge confidence
         uses: '@superplane/merge-confidence'

@@ -168,21 +168,5 @@ function SyncDiagnostic({
 function SyncOutcomeNotes({ source, status }: SyncStatusProps & { status: string }) {
   const noConfigurationChanges =
     status === "successful" && source?.latestAttempt?.outcome === "successful" && !source.latestAttempt.changes?.length;
-  return (
-    <>
-      {noConfigurationChanges ? <p>No configuration changes were needed.</p> : null}
-      {status === "successful" ? (
-        <p className="text-muted-foreground">
-          The last checked commit succeeded. Select Sync now to check the source again. New pushes trigger a check when
-          automatic sync is ready.
-        </p>
-      ) : null}
-      {source?.enabled ? (
-        <p className="text-muted-foreground">
-          Configuration can apply before external provisioning finishes. Check automation provisioning errors if setup
-          remains incomplete.
-        </p>
-      ) : null}
-    </>
-  );
+  return noConfigurationChanges ? <p>No configuration changes were needed.</p> : null;
 }

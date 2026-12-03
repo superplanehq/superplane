@@ -381,6 +381,18 @@ function applyFactoryPut(factory: FactoriesFactory, body: Record<string, unknown
 function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   return [
     {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/summary"),
+      resolve: () => ({ json: { stages: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs"),
+      resolve: () => ({ json: { runs: [], totalCount: 0, automations: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/([^/]+)"),
+      resolve: () => ({ status: 404, json: { message: "No stage context was recorded for this fixture run." } }),
+    },
+    {
       pattern: re("/api/v1/factories/([^/]+)"),
       resolve: (match, method, body) => {
         const factoryId = match[1];
@@ -501,6 +513,7 @@ function mergedOnboarding(
   if (request.vcsIntegrationId) next.vcsIntegrationId = request.vcsIntegrationId;
   if (request.agentIntegrationId != null) next.agentIntegrationId = request.agentIntegrationId;
   if (request.codexSubscription != null) next.codexSubscription = request.codexSubscription;
+  applyAssignmentOnboarding(next, request);
   if (request.appRepository) next.appRepository = request.appRepository;
   if (request.appRepositoryId) next.appRepositoryId = request.appRepositoryId;
   if (request.backlogRepository) next.backlogRepository = request.backlogRepository;
@@ -512,6 +525,11 @@ function mergedOnboarding(
   if (request.provisionedLineId) next.provisionedLineId = request.provisionedLineId;
   if (request.complete) next.completedAt = new Date().toISOString();
   return next;
+}
+
+function applyAssignmentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
+  if (request.codexAssignmentMode != null) next.codexAssignmentMode = request.codexAssignmentMode;
+  if (request.codexAssignmentMemberIds != null) next.codexAssignmentMemberIds = request.codexAssignmentMemberIds;
 }
 
 function ensureAgentResources(fixture: FactoriesFixture, factoryId: string): FactoriesFactoryAgentResource[] {

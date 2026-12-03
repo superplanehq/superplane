@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,31 +22,42 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func configurationSourceRequest(t *testing.T, f configurationFixture) *pb.ConfigureFactoryConfigurationSourceRequest {
 	t.Helper()
 	saveInstallationGitHubApp(t)
 	db := database.DB(t.Context())
-	previous := http.DefaultTransport
-	http.DefaultTransport = &configurationSourceGitHubTransport{writeAccess: true}
-	t.Cleanup(func() { http.DefaultTransport = previous })
-	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(f.r.Account.ID, models.ProviderGitHub, "42", "writer", "Writer", "")))
 	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 303, AccountLogin: "config"}))
 	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "config/workspaces", DefaultBranch: "main"}}))
-	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 42, ProviderLogin: "writer"}}))
 	return &pb.ConfigureFactoryConfigurationSourceRequest{FactoryId: f.factory.ID.String(), RepositoryId: 404, Branch: "main"}
+}
+
+func grantCloudConfigurationSourceAccess(t *testing.T, f configurationFixture) {
+	t.Helper()
+	t.Setenv("GITHUB_CLIENT_ID", "cloud-client")
+	t.Setenv("GITHUB_CLIENT_SECRET", "cloud-secret")
+	db := database.DB(t.Context())
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(f.r.Account.ID, models.ProviderGitHub, "42", "writer", "Writer", "")))
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 42, ProviderLogin: "writer"}}))
 }
 
 func TestFactoryConfigurationSourceControls(t *testing.T) {
 	f := newConfigurationFixture(t)
 	req := configurationSourceRequest(t, f)
+	grantCloudConfigurationSourceAccess(t, f)
+	previous := http.DefaultTransport
+	github := &configurationSourceGitHubTransport{}
+	http.DefaultTransport = github
+	t.Cleanup(func() { http.DefaultTransport = previous })
 	db := database.DB(t.Context())
 	deps := testIntakeDependencies(f.r)
 	before := configurationRevisionCount(t, f.canvas)
 	taskConnection := f.factory.OnboardingConfigValue().VCSIntegrationID
 	enabled, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
 	require.NoError(t, err)
+	require.Zero(t, github.requests)
 	require.True(t, enabled.Source.Enabled)
 	require.Equal(t, "pending", enabled.Source.Status)
 	require.Equal(t, models.WebhookStatePending, enabled.Source.WebhookStatus)
@@ -222,23 +234,56 @@ func TestSwitchFactoryModelSourceReturnsConfigurationSourceSummary(t *testing.T)
 		"switching models must return the saved GitHub sync summary")
 }
 
-func TestFactoryConfigurationSourceRequiresVerifiedWriteAccessOnSelfHost(t *testing.T) {
+func TestFactoryConfigurationSourceWithoutLinkedAccountOnSelfHost(t *testing.T) {
 	f := newConfigurationFixture(t)
 	req := configurationSourceRequest(t, f)
-	db := database.DB(t.Context())
-	// The catalog still grants write access after GitHub revokes it.
-	http.DefaultTransport.(*configurationSourceGitHubTransport).writeAccess = false
-	_, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), req)
-	require.Error(t, err)
-	_, err = models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+	_, err := models.FindAccountLinkedAccount(database.DB(t.Context()), f.r.Account.ID, models.ProviderGitHub)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	enabled, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.Equal(t, "config/workspaces", enabled.Source.Source.Repository)
 }
 
-func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testing.T) {
-	for _, change := range []string{"none", "disable", "claim", "complete", "revoke account", "disable feature", "suspend installation", "move repository"} {
+func TestFactoryConfigurationSourceRejectsInaccessibleRepository(t *testing.T) {
+	for _, change := range []string{"missing access", "other linked account", "suspended installation", "forged repository ID"} {
 		t.Run(change, func(t *testing.T) {
 			f := newConfigurationFixture(t)
 			req := configurationSourceRequest(t, f)
+			grantCloudConfigurationSourceAccess(t, f)
+			db := database.DB(t.Context())
+			deps := testIntakeDependencies(f.r)
+			_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+			require.NoError(t, err)
+			before, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+			require.NoError(t, err)
+
+			switch change {
+			case "missing access":
+				require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, req.RepositoryId, nil))
+			case "other linked account":
+				require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(f.r.Account.ID, models.ProviderGitHub, "99", "other", "Other", "")))
+			case "suspended installation":
+				require.NoError(t, db.Model(&models.VCSProviderInstallation{}).Where("installation_id = ?", 303).Update("suspended_at", time.Now()).Error)
+			case "forged repository ID":
+				req.RepositoryId = 999
+			}
+			req.Branch = "release"
+			_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
+			require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+			require.Equal(t, "Repository is not accessible.", grpcerrors.StatusMessage(err))
+			after, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
+func TestFactoryConfigurationSourceRechecksChangesWhileWaitingForLocks(t *testing.T) {
+	for _, change := range []string{"disable", "claim", "complete", "disable feature", "switch account", "revoke access", "revoke access under repository lock", "suspend installation", "move repository", "rename repository"} {
+		t.Run(change, func(t *testing.T) {
+			f := newConfigurationFixture(t)
+			req := configurationSourceRequest(t, f)
+			grantCloudConfigurationSourceAccess(t, f)
 			deps := testIntakeDependencies(f.r)
 			_, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
 			require.NoError(t, err)
@@ -252,63 +297,90 @@ func TestFactoryConfigurationSourceVerificationDoesNotHoldWorkspaceLock(t *testi
 				require.NoError(t, err)
 				require.NotNil(t, running)
 			}
-			pages := 0
-			http.DefaultTransport.(*configurationSourceGitHubTransport).onCollaborators = func(request *http.Request) error {
-				pages++
-				// A separate transaction must acquire the workspace even during later pages.
-				if err := db.Transaction(func(tx *gorm.DB) error {
-					return tx.Exec("SELECT id FROM factories WHERE id = ? FOR UPDATE NOWAIT", f.factory.ID).Error
-				}); err != nil {
-					return err
-				}
-				if request.URL.Query().Get("page") != "2" {
-					return nil
-				}
-				switch change {
-				case "disable":
-					return before.Disable(db, time.Now())
-				case "claim":
-					claim, err := models.ClaimFactoryConfigurationSync(db, time.Now(), 5*time.Minute)
-					require.NoError(t, err)
-					require.NotNil(t, claim)
-				case "complete":
-					return running.Complete(db, "verified-commit", datatypes.JSON(`[]`), datatypes.JSON(`[]`), time.Now())
-				case "revoke account":
-					return db.Model(&models.AccountLinkedAccount{}).Where("account_id = ? AND provider = ?", f.r.Account.ID, models.ProviderGitHub).Update("provider_id", "99").Error
-				case "disable feature":
-					return models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactories)
-				case "suspend installation":
-					return db.Model(&models.VCSProviderInstallation{}).Where("installation_id = ?", 303).Update("suspended_at", time.Now()).Error
-				case "move repository":
-					if err := models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 304, AccountLogin: "other"}); err != nil {
-						return err
-					}
-					return db.Model(&models.VCSProviderRepository{}).Where("repository_id = ?", 404).Update("installation_id", 304).Error
-				}
-				return nil
+
+			locked := db.Begin()
+			require.NoError(t, locked.Error)
+			defer locked.Rollback()
+			if change == "revoke access under repository lock" || change == "rename repository" {
+				_, err = models.FindVCSProviderRepository(locked.Clauses(clause.Locking{Strength: "UPDATE"}), models.ProviderGitHub, req.RepositoryId)
+			} else {
+				err = f.factory.LockForUpdate(locked)
 			}
-			_, err = ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
-			if change == "none" {
+			require.NoError(t, err)
+			var pid int
+			require.NoError(t, locked.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+			req.Branch = "release"
+			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+			finished := make(chan struct{})
+			var saveErr error
+			go func() {
+				defer close(finished)
+				_, saveErr = ConfigureFactoryConfigurationSource(ctx, deps, f.r.Organization.ID.String(), req)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				locked.Rollback()
+				<-finished
+			})
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting).Error
+				return err == nil && waiting
+			}, 2*time.Second, 10*time.Millisecond)
+
+			code := codes.FailedPrecondition
+			switch change {
+			case "disable":
+				require.NoError(t, before.Disable(locked, time.Now()))
+			case "claim":
+				claim, err := models.ClaimFactoryConfigurationSync(locked, time.Now(), 5*time.Minute)
 				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-				code := codes.FailedPrecondition
-				if change == "revoke account" {
-					code = codes.PermissionDenied
-				}
-				require.Equal(t, code, grpcerrors.Code(err))
+				require.NotNil(t, claim)
+			case "complete":
+				require.NoError(t, running.Complete(locked, "verified-commit", datatypes.JSON(`[]`), datatypes.JSON(`[]`), time.Now()))
+			case "disable feature":
+				require.NoError(t, models.DisableExperimentalFeatureInTransaction(locked, f.r.Organization.ID, features.FeatureFactories))
+			case "switch account":
+				require.NoError(t, models.SaveAccountLinkedAccount(locked, models.NewAccountLinkedAccount(f.r.Account.ID, models.ProviderGitHub, "99", "other", "Other", "")))
+				code = codes.PermissionDenied
+			case "revoke access", "revoke access under repository lock":
+				require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(locked, models.ProviderGitHub, req.RepositoryId, nil))
+				code = codes.PermissionDenied
+			case "suspend installation":
+				require.NoError(t, locked.Model(&models.VCSProviderInstallation{}).Where("installation_id = ?", 303).Update("suspended_at", time.Now()).Error)
+				code = codes.PermissionDenied
+			case "move repository":
+				require.NoError(t, models.UpsertVCSProviderInstallation(locked, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 304, AccountLogin: "other"}))
+				require.NoError(t, locked.Model(&models.VCSProviderRepository{}).Where("repository_id = ?", req.RepositoryId).Update("installation_id", 304).Error)
+			case "rename repository":
+				require.NoError(t, locked.Model(&models.VCSProviderRepository{}).Where("repository_id = ?", req.RepositoryId).Update("full_name", "config/renamed").Error)
+				code = codes.OK
 			}
-			require.Equal(t, 2, pages)
-			current, loadErr := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
-			require.NoError(t, loadErr)
-			if change == "none" || change == "disable" {
+			require.NoError(t, locked.Commit().Error)
+			select {
+			case <-finished:
+			case <-ctx.Done():
+				t.Fatal("save did not finish after the lock was released")
+			}
+			require.Equal(t, code, grpcerrors.Code(saveErr), "%v", saveErr)
+			if code == codes.PermissionDenied {
+				require.Equal(t, "Repository is not accessible.", grpcerrors.StatusMessage(saveErr))
+			}
+			current, err := models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+			require.NoError(t, err)
+			if change == "rename repository" {
+				require.Equal(t, "config/renamed", current.Repository)
+				require.Equal(t, "release", current.Branch)
 				require.Equal(t, generation+1, current.Generation)
-			} else {
-				require.Equal(t, generation, current.Generation)
+				return
 			}
+			require.Equal(t, "main", current.Branch)
 			if change == "disable" {
 				require.False(t, current.Enabled)
+				require.Equal(t, generation+1, current.Generation)
+				return
 			}
+			require.Equal(t, generation, current.Generation)
 			if change == "claim" {
 				require.NotNil(t, current.ClaimExpiresAt)
 				require.Equal(t, models.FactoryConfigurationSyncStatusSyncing, current.Status)
@@ -402,14 +474,14 @@ func TestFactoryConfigurationSourceKeepsManualAPIKeyApplyAvailable(t *testing.T)
 	require.Equal(t, "Manual CLI instructions", findIntakeNode(resetTestLiveVersion(t, f.canvas).Nodes, implementationAgentNodeID).Configuration["additionalInstructions"])
 }
 
+// An eligible cloud user has cached access even when the live collaborator list is empty.
 type configurationSourceGitHubTransport struct {
-	writeAccess     bool
-	onCollaborators func(*http.Request) error
+	requests int
 }
 
 func (t *configurationSourceGitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.requests++
 	var body string
-	header := http.Header{"Content-Type": []string{"application/json"}}
 	status := http.StatusOK
 	switch request.URL.Path {
 	case "/app/installations/303/access_tokens":
@@ -417,23 +489,12 @@ func (t *configurationSourceGitHubTransport) RoundTrip(request *http.Request) (*
 		body = fmt.Sprintf(`{"token":"source-metadata-token","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	case "/repositories/404":
 		body = `{"id":404,"full_name":"config/workspaces"}`
-	case "/repositories/405":
-		body = `{"id":405,"full_name":"config/other"}`
-	case "/repos/config/workspaces/collaborators", "/repos/config/other/collaborators":
-		if t.onCollaborators != nil {
-			if err := t.onCollaborators(request); err != nil {
-				return nil, err
-			}
-		}
-		body = fmt.Sprintf(`[{"id":42,"login":"writer","permissions":{"push":%t}}]`, t.writeAccess)
-		if t.onCollaborators != nil && request.URL.Query().Get("page") != "2" {
-			body = `[]`
-			header.Set("Link", `<https://api.github.com/repos/config/workspaces/collaborators?page=2>; rel="next"`)
-		}
+	case "/repos/config/workspaces/collaborators":
+		body = `[]`
 	default:
 		return nil, fmt.Errorf("unexpected GitHub source request: %s", request.URL)
 	}
-	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
 
 func TestFactoryConfigurationSourceRetainsDiagnosticAttemptDuringRetry(t *testing.T) {

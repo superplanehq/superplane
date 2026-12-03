@@ -249,6 +249,10 @@ func UpdateFactoryCustomAutomation(
 		}
 		// The legacy form cannot edit these YAML options, so keep their live values.
 		if agent := selectCustomAutomationAgent(live.Nodes); agent != nil {
+			// Older clients omit fleet selection. Preserve the saved fleet in that case.
+			if settings.FleetID == "" {
+				settings.FleetID = configString(agent.Configuration, "machineType")
+			}
 			if instructions, ok := agent.Configuration["additionalInstructions"].(string); ok {
 				settings.AdditionalInstructions = &instructions
 			}
@@ -325,6 +329,7 @@ type customAutomationTrigger struct {
 }
 
 type customAutomationSettings struct {
+	FleetID                 string
 	AdditionalInstructions  *string
 	ThinkingLevel           string
 	ColumnKey               string
@@ -338,6 +343,13 @@ type customAutomationSettings struct {
 	RunsOnTask              *bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
+}
+
+func (settings *customAutomationSettings) fleetID() string {
+	if settings.FleetID != "" {
+		return settings.FleetID
+	}
+	return runner.MachineTypeE1LargeAMD64
 }
 
 func (settings *customAutomationSettings) runsWithoutTask() bool {
@@ -387,6 +399,10 @@ func customAutomationSettingsForSave(
 	if err != nil {
 		return nil, err
 	}
+	if err := validateCustomAutomationFleet(tx, factory.OrganizationID, settings.FleetID); err != nil {
+		return nil, err
+	}
+
 	agent := settings.Agent
 	if strings.TrimSpace(input.GetAgent().GetModel()) == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
 		return settings, nil
@@ -399,6 +415,17 @@ func customAutomationSettingsForSave(
 		return nil, invalidArgument("Select a model available for this agent in the factory.")
 	}
 	return settings, nil
+}
+
+func validateCustomAutomationFleet(tx *gorm.DB, organizationID uuid.UUID, fleetID string) error {
+	if fleetID == "" {
+		return nil
+	}
+	_, err := models.FindEnabledRunnerFleetForOrganization(tx, organizationID, fleetID)
+	if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
+		return grpcerrors.InvalidArgument(err, "Select an enabled fleet available to this organization.")
+	}
+	return err
 }
 
 func parseCustomAutomationSettings(
@@ -456,6 +483,7 @@ func parseCustomAutomationSettings(
 		timeout = prFeedbackTimeoutSeconds
 	}
 	return &customAutomationSettings{
+		FleetID:                 strings.TrimSpace(input.GetFleetId()),
 		StartMode:               startMode,
 		Schedule:                scheduleSettings,
 		Triggers:                triggers,
@@ -1194,7 +1222,7 @@ func customAutomationRunnerConfiguration(
 		})
 	}
 	configuration := map[string]any{
-		"machineType":             runner.MachineTypeE1LargeAMD64,
+		"machineType":             settings.fleetID(),
 		"executionTimeoutSeconds": settings.ExecutionTimeoutSeconds,
 		"steps":                   customAutomationStepConfiguration(settings.Steps),
 		"environmentFrom":         environmentFrom,
@@ -1789,6 +1817,7 @@ func readCustomAutomationVersion(
 		}
 	}
 	settings := &pb.FactoryCustomAutomation_Settings{
+		FleetId: configString(agent.Configuration, "machineType"),
 		Agent: &pb.FactoryAppTemplateAgent{
 			Component: agent.ComponentName(),
 			Model:     configString(agent.Configuration, "model"),

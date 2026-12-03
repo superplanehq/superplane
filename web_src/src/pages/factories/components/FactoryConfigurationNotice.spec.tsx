@@ -1,11 +1,14 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import type { FactoriesFactory } from "@/api-client";
 import { FactoriesLayoutContext, type FactoriesLayoutContextValue } from "../layout/factoriesLayoutContext";
-import { FactoryConfigurationNotice } from "./FactoryConfigurationNotice";
+import { FactoryConfigurationNotice, FactoryConfigurationReadOnlyTooltip } from "./FactoryConfigurationNotice";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 
 const syncedFactory: FactoriesFactory = {
   key: "TEAM",
@@ -44,6 +47,9 @@ describe("FactoryConfigurationNotice", () => {
     await user.hover(badge);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "This workspace is synced with acme/workspace - main.",
+    );
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "YAML manages these settings. Edit the YAML file in GitHub to change them.",
     );
 
     await user.click(badge);
@@ -106,5 +112,49 @@ describe("FactoryConfigurationNotice", () => {
     );
 
     expect(screen.queryByRole("link", { name: "GitHub sync" })).not.toBeInTheDocument();
+  });
+
+  it("explains locked controls without showing a message over labels, whitespace, or enabled actions", async () => {
+    const user = userEvent.setup();
+    render(
+      <FactoriesLayoutContext.Provider
+        value={{
+          organizationId: "org",
+          factoryId: "factory",
+          factoryKey: "team",
+          factory: null,
+          factories: [],
+          configurationSource: { enabled: true },
+          openCreateWorkOrder: () => {},
+        }}
+      >
+        <FactoryConfigurationReadOnlyTooltip>
+          <section aria-label="Automation settings" data-testid="settings-space">
+            <label htmlFor="locked-name">Automation name</label>
+            <Input id="locked-name" value="Implement" disabled />
+            <Switch aria-label="Enabled" checked disabled />
+            <Button>Try again</Button>
+          </section>
+        </FactoryConfigurationReadOnlyTooltip>
+      </FactoriesLayoutContext.Provider>,
+    );
+
+    await user.hover(screen.getByText("Automation name"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    const space = screen.getByTestId("settings-space");
+    const name = screen.getByLabelText("Automation name");
+    const measureName = spyOn(name, "getBoundingClientRect");
+    await user.hover(space);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(measureName).not.toHaveBeenCalled();
+    await user.hover(name);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    measureName.mockClear();
+    fireEvent.pointerMove(name, { clientX: 10, clientY: 5 });
+    expect(measureName).not.toHaveBeenCalled();
+    await user.hover(screen.getByRole("switch", { name: "Enabled" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    await user.hover(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 });

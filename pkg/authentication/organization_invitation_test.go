@@ -1,6 +1,7 @@
 package authentication
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,7 +21,7 @@ import (
 )
 
 func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
-	for _, method := range []string{"password", "magic code", "provider"} {
+	for _, method := range []string{"password", "password with SMTP", "magic code", "provider"} {
 		for _, scenario := range []struct {
 			name       string
 			state      string
@@ -29,6 +30,8 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 			sharedLink bool
 			replaced   bool
 			allowed    bool
+			missing    bool
+			unknown    bool
 		}{
 			{name: "invited email", state: models.InvitationStatePending, allowed: true},
 			{name: "different email", state: models.InvitationStatePending, wrongEmail: true},
@@ -38,11 +41,19 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 			{name: "accepted invitation", state: models.InvitationStateAccepted},
 			{name: "shared invite link", sharedLink: true},
 			{name: "replaced invitation", state: models.InvitationStatePending, replaced: true},
+			{name: "missing invitation", missing: true},
+			{name: "unknown invitation", unknown: true},
 		} {
 			t.Run(method+"/"+scenario.name, func(t *testing.T) {
 				handler, registry := setupAuthHandler(t, true)
+				t.Setenv("OWNER_SETUP_ENABLED", "yes")
+				require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
 				handler.passwordLoginEnabled = true
 				handler.magicCodeEnabled = method == "magic code"
+				if method == "password with SMTP" {
+					require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{Provider: models.EmailProviderSMTP, SMTPHost: "unreachable.example.com", SMTPPort: 587}))
+					t.Cleanup(func() { require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP)) })
+				}
 				email := "invited@example.com"
 				token := uuid.NewString()
 				redirect := "/invitations/" + token
@@ -50,7 +61,7 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 					link := support.SeedHistoricalInviteLink(t, registry.Organization.ID, true)
 					token = link.Token.String()
 					redirect = "/invite/" + token
-				} else {
+				} else if !scenario.missing && !scenario.unknown {
 					expiresAt := time.Now().Add(time.Hour)
 					if scenario.expired {
 						expiresAt = time.Now().Add(-time.Hour)
@@ -74,15 +85,19 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 						require.NoError(t, invitation.Save(database.Conn()))
 					}
 				}
+				if scenario.missing {
+					token = ""
+					redirect = "/"
+				}
 				if scenario.wrongEmail {
 					email = "someone-else@example.com"
 				}
 
 				recorder := httptest.NewRecorder()
 				switch method {
-				case "password":
+				case "password", "password with SMTP":
 					form := url.Values{"name": {"Invited person"}, "email": {strings.ToUpper(email)}, "password": {"password123"}, "invite_token": {token}}
-					if scenario.allowed {
+					if scenario.allowed && method == "password with SMTP" {
 						code := "654321"
 						_, err := models.CreateAccountMagicCode(email, crypto.HashToken(code), time.Now().Add(time.Hour))
 						require.NoError(t, err)
@@ -94,6 +109,13 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 						require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 						require.Empty(t, cookieValue(denied, "account_token"))
 						require.NotEqual(t, http.StatusSeeOther, denied.Code)
+						form.Set("email_code", "000000")
+						invalid := httptest.NewRecorder()
+						request = httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
+						request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+						handler.handlePasswordSignup(invalid, request)
+						require.Equal(t, http.StatusUnauthorized, invalid.Code)
+						require.Empty(t, cookieValue(invalid, "account_token"))
 						form.Set("email_code", code)
 					}
 					request := httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
@@ -135,5 +157,89 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 				require.Equal(t, redirect, location.Path)
 			})
 		}
+	}
+}
+
+func TestInvitationPasswordSignupEmailSettings(t *testing.T) {
+	for _, scenario := range []string{"closed installation", "hosted", "lookup failure", "SMTP changes", "existing account"} {
+		t.Run(scenario, func(t *testing.T) {
+			handler, registry := setupAuthHandler(t, true)
+			handler.passwordLoginEnabled = true
+			t.Setenv("OWNER_SETUP_ENABLED", "yes")
+			db := database.Conn()
+			require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+			t.Cleanup(func() { require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP)) })
+			if scenario == "closed installation" {
+				handler.blockSignup = false
+				require.NoError(t, models.ApplyInstallationMetadata(db, func(metadata *models.InstallationMetadata) { metadata.SignupsEnabled = false }))
+			}
+			if scenario == "hosted" {
+				t.Setenv("OWNER_SETUP_ENABLED", "no")
+			}
+			if scenario == "lookup failure" {
+				callback := "test:email_settings_failure"
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "email_settings" {
+						tx.AddError(errors.New("email settings unavailable"))
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+			}
+			email := "invited@example.com"
+			token := uuid.NewString()
+			hash := crypto.HashToken(token)
+			invitation := models.OrganizationInvitation{OrganizationID: registry.Organization.ID, Email: email, Role: models.RoleOrgOperator, InvitedBy: registry.User, TokenHash: &hash, State: models.InvitationStatePending, SentAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+			require.NoError(t, invitation.Save(db))
+			if scenario == "existing account" {
+				_, err := models.CreateAccount("Existing person", email)
+				require.NoError(t, err)
+			}
+			signup := func() *httptest.ResponseRecorder {
+				form := url.Values{"name": {"Invited person"}, "email": {strings.ToUpper(email)}, "password": {"password123"}, "invite_token": {token}}
+				request := httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape("/invitations/"+token), strings.NewReader(form.Encode()))
+				request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				recorder := httptest.NewRecorder()
+				handler.handlePasswordSignup(recorder, request)
+				return recorder
+			}
+			if scenario == "SMTP changes" {
+				// Use the same handler across settings changes; no restart is required.
+				require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{Provider: models.EmailProviderSMTP, SMTPHost: "unreachable.example.com", SMTPPort: 587}))
+				challenge := signup()
+				require.Equal(t, http.StatusUnauthorized, challenge.Code, challenge.Body.String())
+				require.Contains(t, challenge.Body.String(), authErrorEmailVerificationRequired)
+				require.Empty(t, cookieValue(challenge, "account_token"))
+				require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+			}
+			recorder := signup()
+			if scenario == "hosted" || scenario == "lookup failure" || scenario == "existing account" {
+				expected := map[string]int{"hosted": http.StatusUnauthorized, "lookup failure": http.StatusInternalServerError, "existing account": http.StatusConflict}[scenario]
+				require.Equal(t, expected, recorder.Code, recorder.Body.String())
+				require.Empty(t, cookieValue(recorder, "account_token"))
+				if scenario != "existing account" {
+					_, err := models.FindAccountByEmail(email)
+					require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				}
+				return
+			}
+			require.Equal(t, http.StatusSeeOther, recorder.Code, recorder.Body.String())
+			account, err := models.FindAccountByEmail(email)
+			require.NoError(t, err)
+			require.Equal(t, account.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
+			location, err := url.Parse(recorder.Header().Get("Location"))
+			require.NoError(t, err)
+			require.Equal(t, "/invitations/"+token, location.Path)
+			if scenario == "closed installation" {
+				count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+				require.NoError(t, err)
+				require.Zero(t, count)
+			}
+			form := url.Values{"email": {email}, "password": {"password123"}}
+			request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			login := httptest.NewRecorder()
+			handler.handlePasswordLogin(login, request)
+			require.Equal(t, account.ID.String(), sessionAccountID(t, login, handler.jwtSigner))
+		})
 	}
 }

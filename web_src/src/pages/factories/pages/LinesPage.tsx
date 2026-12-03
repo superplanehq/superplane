@@ -1,4 +1,6 @@
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -32,6 +34,7 @@ import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/us
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { getOrgUserDisplayFromUser } from "@/lib/orgUserDisplay";
+import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -100,6 +103,8 @@ import {
 import { BacklogColumn, type BacklogIntakePanel } from "./BacklogColumn";
 import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { StageRunsProvider } from "./stageRuns/StageRunsProvider";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { cardMove, savedCardStage, supportsCard, type AutomationMove } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
@@ -368,6 +373,7 @@ function prFeedbackSetupHref(
 }
 
 export function LinesPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
@@ -472,7 +478,7 @@ export function LinesPage() {
   } = usePRFeedbackWorkOrderAttention(pullRequests, prFeedbackHandlers);
 
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const canUpdate = canAct("factories", "update");
+  const canUpdate = canAct("factories", "update") && !configurationReadOnly;
   const canUpdateWorkOrders = canAct("work_orders", "update");
   const canCreateWorkOrder = canAct("work_orders", "create");
   const visibleWorkOrders = useMemo(
@@ -678,11 +684,14 @@ export function LinesPage() {
       showErrorToast("This intake template is not available yet.");
       return;
     }
-    if (factory?.onboarding?.codexSubscription) {
+    if (factory?.onboarding?.codexSubscription && !usesCodexRoundRobin(factory.onboarding)) {
       setOwnerIntakeTemplate(template);
       return;
     }
-    void createDefaultIntake(template.id).catch((error) => {
+    void createDefaultIntake(
+      template.id,
+      usesCodexRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
+    ).catch((error) => {
       showErrorToast(getApiErrorMessage(error, "Failed to create intake automation"));
     });
   };
@@ -809,7 +818,7 @@ export function LinesPage() {
           deletePending={deleteAutomation.isPending}
         />
       ) : null}
-      {customAutomationAutomationId !== undefined && canUpdate && selectedLine.id ? (
+      {customAutomationAutomationId !== undefined && canAct("factories", "update") && selectedLine.id ? (
         <CustomAutomationSetupModal
           key={customAutomationAutomationId ?? "new"}
           yamlEnabled
@@ -837,7 +846,7 @@ export function LinesPage() {
           vcsProvider={vcsProvider}
           repository={appRepository}
           lineId={selectedLine.id}
-          canUpdate={canUpdate}
+          canUpdate={canAct("factories", "update")}
           handlerId={prFeedbackHandlerId}
           initialTab={isPRFeedbackSettingsTab(prFeedbackSettingsTab) ? prFeedbackSettingsTab : "general"}
           onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
@@ -847,6 +856,7 @@ export function LinesPage() {
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
+            routeSegment={routeSegment}
             workOrders={workOrders}
             factory={factory}
             state={listState}
@@ -992,6 +1002,7 @@ export function LinesPage() {
 
 function LineDetailHeader({
   organizationId,
+  routeSegment,
   workOrders,
   factory,
   state,
@@ -1005,6 +1016,7 @@ function LineDetailHeader({
   onEditStages,
 }: {
   organizationId: string;
+  routeSegment: string;
   workOrders: FactoriesWorkOrder[];
   factory: FactoriesFactory | null;
   state: WorkOrderListState;
@@ -1052,8 +1064,10 @@ function LineDetailHeader({
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge variant="outline" tabIndex={0} className="font-normal">
-                      ChatGPT Subscription
+                    <Badge asChild variant="outline" className="font-normal">
+                      <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
+                        ChatGPT Subscription
+                      </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
@@ -2146,6 +2160,7 @@ function PhaseBoard({
           factoryKey={factoryKey}
           lineId={lineId}
           column={column}
+          stageKey={stage.key}
           title={stageName(stage.key, column.stepName)}
           parallelism={parallelismByStep[column.stepIndex] ?? column.maxParallelism}
           onSaveParallelism={(value) => void saveParallelism(column.stepIndex, value)}
@@ -2332,85 +2347,95 @@ function PhaseBoard({
           />
         </>
       ) : null}
-      <AutomationRowContext.Provider
-        value={{
-          ...scheduleRun,
-          onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
-          move:
-            editingStages && showColumnAutomations
-              ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
-              : undefined,
-        }}
+      <StageRunsProvider
+        key={`${factoryId}:${lineId}`}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        factoryKey={factoryKey}
+        lineId={lineId}
+        stages={visibleStages}
+        onOpenWorkOrder={onOpenWorkOrder}
       >
-        <WorkOrderKanbanBoard testId="lines-phase-board">
-          {visibleStages.map((stage) => (
-            <div
-              key={stage.id}
-              ref={(element) => {
-                if (element) stageElements.current.set(stage.id, element);
-                else stageElements.current.delete(stage.id);
-              }}
-              data-testid={`lines-stage-shell-${stage.key}`}
-              className={cn(
-                "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
-                draggingStageId === stage.id && "z-10 opacity-60",
-                draggingCard &&
-                  supportsCard(stage, draggingCard) &&
-                  !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
-                  "ring-2 ring-primary/50",
-                workOrderKanbanLaneSizeClassName,
-              )}
-              onDragEnter={() => {
-                if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
-              }}
-              onDragOver={(event) => {
-                if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
-              }}
-              onDrop={(event) => {
-                if (!draggingCard) return;
-                event.preventDefault();
-                moveCard(draggingCard, stage);
-                setDraggingCard(null);
-              }}
-            >
-              {draftStages ? (
-                <LineStageEditStrip
-                  stage={stage}
-                  onDragStart={(event) => startStageDrag(event, stage)}
-                  onDragEnd={finishStageDrag}
-                  onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
-                  onDelete={() => requestDeleteStage(stage)}
-                  onAutoAdvanceChange={(autoAdvance) =>
-                    setDraftStages(
-                      baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)),
-                    )
-                  }
-                />
-              ) : null}
-              {stage.stepIndex !== undefined ? (
-                <span
-                  className={cn(
-                    "absolute left-full z-[1] h-px w-3 bg-border",
-                    draftStages ? "top-[69px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {(stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined) ||
-              stage.kind === "STAGE_KIND_DONE" ? (
-                <span
-                  className={cn(
-                    "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
-                    draftStages ? "top-[69px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {renderStage(stage)}
-            </div>
-          ))}
-        </WorkOrderKanbanBoard>
-      </AutomationRowContext.Provider>
+        <AutomationRowContext.Provider
+          value={{
+            ...scheduleRun,
+            onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
+            move:
+              editingStages && showColumnAutomations
+                ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
+                : undefined,
+          }}
+        >
+          <WorkOrderKanbanBoard testId="lines-phase-board">
+            {visibleStages.map((stage) => (
+              <div
+                key={stage.id}
+                ref={(element) => {
+                  if (element) stageElements.current.set(stage.id, element);
+                  else stageElements.current.delete(stage.id);
+                }}
+                data-testid={`lines-stage-shell-${stage.key}`}
+                className={cn(
+                  "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
+                  draggingStageId === stage.id && "z-10 opacity-60",
+                  draggingCard &&
+                    supportsCard(stage, draggingCard) &&
+                    !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
+                    "ring-2 ring-primary/50",
+                  workOrderKanbanLaneSizeClassName,
+                )}
+                onDragEnter={() => {
+                  if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
+                }}
+                onDragOver={(event) => {
+                  if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  if (!draggingCard) return;
+                  event.preventDefault();
+                  moveCard(draggingCard, stage);
+                  setDraggingCard(null);
+                }}
+              >
+                {draftStages ? (
+                  <LineStageEditStrip
+                    stage={stage}
+                    onDragStart={(event) => startStageDrag(event, stage)}
+                    onDragEnd={finishStageDrag}
+                    onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
+                    onDelete={() => requestDeleteStage(stage)}
+                    onAutoAdvanceChange={(autoAdvance) =>
+                      setDraftStages(
+                        baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)),
+                      )
+                    }
+                  />
+                ) : null}
+                {stage.stepIndex !== undefined ? (
+                  <span
+                    className={cn(
+                      "absolute left-full z-[1] h-px w-3 bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {(stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined) ||
+                stage.kind === "STAGE_KIND_DONE" ? (
+                  <span
+                    className={cn(
+                      "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {renderStage(stage)}
+              </div>
+            ))}
+          </WorkOrderKanbanBoard>
+        </AutomationRowContext.Provider>
+      </StageRunsProvider>
     </>
   );
 }
@@ -2456,6 +2481,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2495,6 +2521,8 @@ function CustomStageColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: stage.key,
+        stageRuns,
         disclosure,
         title: stage.name,
         automations,
@@ -2562,6 +2590,7 @@ function VerifyColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2620,6 +2649,8 @@ function VerifyColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "verify",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2696,6 +2727,7 @@ function DoneColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2740,6 +2772,8 @@ function DoneColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "done",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2791,6 +2825,7 @@ function PhaseColumn({
   factoryKey,
   lineId,
   column,
+  stageKey,
   title,
   parallelism,
   onSaveParallelism,
@@ -2814,6 +2849,7 @@ function PhaseColumn({
   factoryKey: string;
   lineId?: string;
   column: LinePhaseColumn;
+  stageKey: string;
   title: string;
   parallelism: number;
   onSaveParallelism: (value: number) => void;
@@ -2834,6 +2870,7 @@ function PhaseColumn({
   cardsPending: boolean;
 }) {
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(
     lineId ? factoryBoardLaneScrollKey(factoryKey, lineId, `step-${column.stepIndex}`) : undefined,
     !cardsPending,
@@ -2871,6 +2908,8 @@ function PhaseColumn({
         testId={`lines-phase-column-${column.stepIndex}`}
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey,
+          stageRuns,
           disclosure,
           title,
           automations,

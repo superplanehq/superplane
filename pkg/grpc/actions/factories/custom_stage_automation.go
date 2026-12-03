@@ -208,6 +208,7 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	addCustomStageStepSecrets(node.Configuration, settings.Steps)
 	node.Configuration["steps"] = customAutomationStepConfiguration(settings.Steps)
 	node.Configuration["executionTimeoutSeconds"] = settings.ExecutionTimeoutSeconds
+	node.Configuration["machineType"] = settings.fleetID()
 	if settings.model() != "" {
 		node.Configuration["model"] = settings.model()
 	} else {
