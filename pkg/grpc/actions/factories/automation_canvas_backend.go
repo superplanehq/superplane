@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	yamlv3 "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -152,6 +153,12 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, err
 		}
 	}
+	if err := validateCustomAutomationFleet(tx, placement.OrganizationID, source.Fleet); err != nil {
+		if grpcerrors.Code(err) == codes.InvalidArgument {
+			return nil, nil, source.Diagnostic("fleet", grpcerrors.StatusMessage(err))
+		}
+		return nil, nil, err
+	}
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err
 	}
@@ -165,6 +172,12 @@ func (b CanvasAutomationBackend) compile(
 	settings, err := automationCanvasSettings(placement.Stage, source, agent)
 	if err != nil {
 		return nil, nil, err
+	}
+	if live != nil && source.MaxSimultaneousRuns == 0 {
+		settings.keepExistingRunLimits, err = customRunLimitWasOmitted(tx, factory, live.WorkflowID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := validateCustomAutomationWebhooks(tx, factory, settings.Triggers); err != nil {
 		return nil, nil, source.Diagnostic("triggers", grpcerrors.StatusMessage(err))
@@ -187,6 +200,7 @@ func (b CanvasAutomationBackend) compile(
 		if err := preserveCustomAutomationIdentities(live, graph); err != nil {
 			return nil, nil, err
 		}
+		preserveCustomRunnerQueues(live, graph, settings.keepExistingRunLimits)
 	}
 	var nodes []models.Node
 	var edges []models.Edge
@@ -220,6 +234,31 @@ func (b CanvasAutomationBackend) compile(
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
 	return nodes, edges, nil
+}
+
+// Manifests written before the field existed inherit their installed limits.
+// Removing an explicit limit from authored YAML restores the runner default.
+func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID) (bool, error) {
+	var stored *models.AutomationSource
+	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.configurationMetadata != nil {
+		stored = reads.configurationMetadata[canvasID].source
+	} else {
+		var err error
+		stored, err = models.FindAutomationSourceByArtifact(tx, factory.OrganizationID, canvasID.String())
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+	if stored == nil || stored.FactoryID != factory.ID {
+		return true, nil
+	}
+	var previous struct {
+		MaxSimultaneousRuns int `yaml:"max_simultaneous_runs"`
+	}
+	if err := yamlv3.Unmarshal([]byte(stored.Source), &previous); err != nil {
+		return false, err
+	}
+	return previous.MaxSimultaneousRuns == 0, nil
 }
 
 func validateAutomationCanvasPlacement(source *automationspec.Document, stage string) error {
@@ -305,7 +344,7 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
 	for _, trigger := range source.Triggers {
-		start := &pb.FactoryCustomAutomation_StartTrigger{}
+		start := &pb.FactoryCustomAutomation_StartTrigger{RunContext: trigger.ResolvedRunContext()}
 		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
@@ -328,10 +367,6 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 	triggers, startMode, schedule, err := parseCustomAutomationTriggers(input)
 	if err != nil {
 		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
-	}
-	runsOnTask := source.RunsOnTask
-	if err := validateCustomAutomationRunContext(runsOnTask, triggers); err != nil {
-		return nil, source.Diagnostic("run_context", grpcerrors.StatusMessage(err))
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
 	for index, step := range source.Steps {
@@ -369,10 +404,11 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		}
 	}
 	return &customAutomationSettings{
+		FleetID:                source.Fleet,
+		MaxSimultaneousRuns:    source.MaxSimultaneousRuns,
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		RunsOnTask:        runsOnTask,
 		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }

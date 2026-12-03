@@ -72,7 +72,7 @@ export function MobileMorePage() {
   const { hasPermission, isLoading: permissionsLoading } = usePermissions();
   const showAgent = isWorkspaceAgentNavVisible({
     permissionsLoading,
-    canUpdateFactories: hasPermission("factories", "update"),
+    canReadFactories: hasPermission("factories", "read"),
   });
   const { data: organization } = useOrganization(organizationId);
   const { preference, setPreference } = useTheme();

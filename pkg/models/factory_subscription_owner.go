@@ -56,6 +56,11 @@ func SubscriptionOwnerEligible(tx *gorm.DB, organizationID, factoryID, userID uu
 		}
 		return false, err
 	}
+	return HasReadyCodexConnection(tx, organizationID, userID)
+}
+
+// HasReadyCodexConnection checks credentials without locking the member.
+func HasReadyCodexConnection(tx *gorm.DB, organizationID, userID uuid.UUID) (bool, error) {
 	c, err := FindCodexConnection(tx, organizationID, userID)
 	if errors.Is(err, ErrCodexConnectionNotFound) {
 		return false, nil
@@ -178,21 +183,26 @@ func (f *Factory) DefaultSubscriptionAssignees(tx *gorm.DB, userID *uuid.UUID) (
 // FindSubscriptionWorkOrderForRun uses persisted associations and ancestors.
 // Event payloads and agent-supplied task IDs are never authority for routing.
 func FindSubscriptionWorkOrderForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (*FactoryWorkOrder, error) {
-	orders, err := subscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return nil, err
 	}
-	if len(orders) != 1 {
+	if len(run.workOrders) != 1 {
 		return nil, ErrSubscriptionTaskAssociation
 	}
-	return &orders[0], nil
+	return &run.workOrders[0], nil
 }
 
-// RequireSubscriptionRunOwner prefers task and intake owners, then uses the
-// workspace default for automations without a task. Ambiguous task links
-// never fall back to a default.
+// RequireSubscriptionRunOwner prefers execution-task owners. Taskless runs in
+// round robin persist one owner before selecting a model or reserving a lease.
 func RequireSubscriptionRunOwner(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (uuid.UUID, error) {
-	return requireSubscriptionRunOwner(tx, orgID, factoryID, runID, uuid.Nil)
+	var ownerID uuid.UUID
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		var err error
+		ownerID, err = requireSubscriptionRunOwner(tx, orgID, factoryID, runID, uuid.Nil)
+		return err
+	})
+	return ownerID, err
 }
 
 // ResolveSubscriptionCatalogOwner never substitutes another member's catalog.
@@ -301,19 +311,27 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 }
 
 func requireSubscriptionRunOwner(tx *gorm.DB, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
-	orders, err := subscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if len(orders) > 1 {
+	if len(run.workOrders) > 1 {
 		return uuid.Nil, ErrSubscriptionTaskAssociation
 	}
-	if len(orders) == 1 {
-		return orders[0].RequireSubscriptionOwner(tx, true)
+	if len(run.workOrders) == 1 {
+		return run.workOrders[0].RequireSubscriptionOwner(tx, true)
 	}
-	ownerID, err := FindSubscriptionIntakeOwnerForRun(tx, orgID, factoryID, runID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		ownerID, err = subscriptionAutomationOwnerForRun(tx, orgID, factoryID, runID, leaseOwnerID)
+	var ownerID uuid.UUID
+	switch {
+	case run.assignment != nil:
+		ownerID = run.assignment.OwnerUserID
+	case run.factory.UsesCodexRoundRobin():
+		ownerID, err = pinSubscriptionRunOwner(tx, run.factory, run.rootID, leaseOwnerID)
+	default:
+		ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, orgID, factoryID, runID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ownerID, err = subscriptionAutomationOwnerForRun(tx, orgID, factoryID, runID, leaseOwnerID)
+		}
 	}
 	if err != nil {
 		return uuid.Nil, err
@@ -361,7 +379,39 @@ func subscriptionAutomationOwnerForRun(tx *gorm.DB, orgID, factoryID, runID, lea
 	return ownerID, nil
 }
 
-func subscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) ([]FactoryWorkOrder, error) {
+type subscriptionRun struct {
+	rootID     uuid.UUID
+	factory    *Factory
+	assignment *FactoryRunAssignment
+	workOrders []FactoryWorkOrder
+}
+
+func findSubscriptionRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (*subscriptionRun, error) {
+	rootID, err := subscriptionRootRunID(tx, orgID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	factory, err := FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return nil, err
+	}
+	assignment, err := FindFactoryRunAssignment(tx, rootID, AssignmentPurposeCodexSubscription)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	var orders []FactoryWorkOrder
+	if assignment != nil || factory.UsesCodexRoundRobin() {
+		orders, err = subscriptionExecutionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	} else {
+		orders, err = legacySubscriptionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &subscriptionRun{rootID: rootID, factory: factory, assignment: assignment, workOrders: orders}, nil
+}
+
+func legacySubscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) ([]FactoryWorkOrder, error) {
 	var orders []FactoryWorkOrder
 	// History excludes shared creator runs, but admission must see every
 	// creator link so an ambiguous run cannot fall back to an intake owner.

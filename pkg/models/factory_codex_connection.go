@@ -411,15 +411,16 @@ func ReserveFactoryCodexConnection(
 	encryptor crypto.Encryptor,
 	selectedModels ...string,
 ) (*FactoryCodexConnection, error) {
+	if err := requireCodexFactoriesAccess(tx, organizationID); err != nil {
+		return nil, err
+	}
+	// Keep the selected turn if model validation or lease reservation fails.
+	ownerID, err := RequireSubscriptionRunOwner(tx, organizationID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
 	var connection *FactoryCodexConnection
-	err := tx.Transaction(func(tx *gorm.DB) error {
-		if err := requireCodexFactoriesAccess(tx, organizationID); err != nil {
-			return err
-		}
-		ownerID, err := RequireSubscriptionRunOwner(tx, organizationID, factoryID, runID)
-		if err != nil {
-			return err
-		}
+	err = tx.Transaction(func(tx *gorm.DB) error {
 		locked, err := LockCodexConnection(tx, organizationID, ownerID)
 		if err != nil {
 			return err

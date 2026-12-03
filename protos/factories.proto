@@ -28,6 +28,37 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc ListFactoryStageRuns(ListFactoryStageRunsRequest) returns (ListFactoryStageRunsResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs" };
+  }
+  rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
+  }
+  // The gateway matches the last registered route first. Keep the literal after the run wildcard.
+  rpc ListFactoryStageRunSummaries(ListFactoryStageRunSummariesRequest) returns (ListFactoryStageRunSummariesResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/summary" };
+  }
+
+  rpc DescribeFactoryConfigurationSource(DescribeFactoryConfigurationSourceRequest) returns (DescribeFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source" };
+  }
+
+  rpc ListFactoryConfigurationSourceBranches(ListFactoryConfigurationSourceBranchesRequest) returns (ListFactoryConfigurationSourceBranchesResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source/branches" };
+  }
+
+  rpc ConfigureFactoryConfigurationSource(ConfigureFactoryConfigurationSourceRequest) returns (ConfigureFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { put: "/api/v1/factories/{factory_id}/configuration/source" body: "*" };
+  }
+
+  rpc DisableFactoryConfigurationSource(DisableFactoryConfigurationSourceRequest) returns (DisableFactoryConfigurationSourceResponse) {
+    option (google.api.http) = { post: "/api/v1/factories/{factory_id}/configuration/source:disable" body: "*" };
+  }
+
+  rpc SyncFactoryConfigurationNow(SyncFactoryConfigurationNowRequest) returns (SyncFactoryConfigurationNowResponse) {
+    option (google.api.http) = { post: "/api/v1/factories/{factory_id}/configuration/source:sync" body: "*" };
+  }
+
   rpc ExportFactoryConfiguration(ExportFactoryConfigurationRequest) returns (ExportFactoryConfigurationResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/configuration"
@@ -1240,6 +1271,9 @@ message UpdateFactoryOnboardingRequest {
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
+  // Empty keeps saved owners. round_robin uses the ordered connected members.
+  optional string codex_assignment_mode = 13;
+  repeated string codex_assignment_member_ids = 14;
 }
 
 message UpdateFactoryOnboardingResponse {
@@ -1338,6 +1372,8 @@ message FactoryOnboarding {
   // True when setup uses a ChatGPT subscription instead of an API key.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
+  string codex_assignment_mode = 18;
+  repeated string codex_assignment_member_ids = 19;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -1390,6 +1426,7 @@ message Factory {
   // Stable id in workspace URLs. Does not change when the workspace key changes.
   string url_id = 13;
   FactoryVCSCapabilities vcs_capabilities = 14;
+  FactoryConfigurationSource configuration_source = 15;
 }
 
 // Workspace Backlog Planning: chat refine plus optional Clarity and Confidence.
@@ -1554,6 +1591,8 @@ message FactoryCustomAutomation {
     Schedule schedule = 2;
     // ID of a workspace webhook. Set only for START_MODE_WEBHOOK.
     string webhook_id = 3;
+    // Resolved launch contexts: task, workspace, or both entries.
+    repeated string run_context = 4;
   }
 
   message Settings {
@@ -1568,6 +1607,8 @@ message FactoryCustomAutomation {
     optional bool runs_on_task = 8;
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
+    string fleet_id = 11;
+    optional int32 max_simultaneous_runs = 12;
   }
 
   Factory.Automation automation = 1;
@@ -3898,6 +3939,9 @@ message FactoryConfigurationDiagnostic {
   string path = 1;
   string field = 2;
   string message = 3;
+  // One-based locations. Zero means the location is unavailable.
+  int32 line = 4;
+  int32 column = 5;
 }
 
 message ExportFactoryConfigurationRequest {
@@ -3936,3 +3980,144 @@ message ApplyFactoryConfigurationResponse {
   repeated FactoryConfigurationChange changes = 2;
   string coverage = 3;
 }
+
+// Factory stage history keeps invocation identity separate from task results.
+message FactoryStageRunTask {
+  string id = 1;
+  string key = 2;
+  string title = 3;
+  string stage_key = 4;
+  google.protobuf.Timestamp created_at = 5;
+  int64 number = 6;
+}
+message FactoryStageRun {
+  Superplane.Canvases.CanvasRun run = 1;
+  string automation_name = 2;
+  string stage_key = 3;
+  string stage_name = 4;
+  string trigger = 5;
+  string initiator_id = 6;
+  string initiator_name = 7;
+  repeated FactoryStageRunTask created_tasks = 8;
+  // created, no-task, or unknown. Absence of a task is not no-task evidence.
+  string task_outcome = 9;
+  string outcome_summary = 10;
+  string status = 11;
+  string template_id = 12;
+}
+message ListFactoryStageRunSummariesRequest {
+  string factory_id = 1;
+  string line_id = 2;
+}
+message FactoryStageRunSummary {
+  string stage_key = 1;
+  uint32 active_count = 2;
+  repeated FactoryStageRun runs = 3;
+}
+message ListFactoryStageRunSummariesResponse {
+  repeated FactoryStageRunSummary stages = 1;
+}
+message ListFactoryStageRunsRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  string stage_key = 3;
+  string automation_id = 4;
+  string status = 5;
+  string search = 6;
+  uint32 limit = 7;
+  string cursor = 8;
+}
+message ListFactoryStageRunsResponse {
+  repeated FactoryStageRun runs = 1;
+  uint32 total_count = 2;
+  string next_cursor = 3;
+  repeated FactoryStageRunAutomation automations = 4;
+}
+message DescribeFactoryStageRunRequest {
+  string factory_id = 1;
+  string run_id = 2;
+}
+message DescribeFactoryStageRunResponse {
+  FactoryStageRun run = 1;
+}
+
+message FactoryStageRunAutomation {
+  string id = 1;
+  string name = 2;
+}
+
+// Source identity captured independently for each attempt.
+message FactoryConfigurationSourceSnapshot {
+  string line_id = 1;
+  string integration_id = 2;
+  int64 installation_id = 3;
+  int64 repository_id = 4;
+  string repository = 5;
+  string branch = 6;
+  string manifest_path = 7;
+  string configured_by_user_id = 8;
+}
+
+message FactoryConfigurationSyncAttempt {
+  string id = 1;
+  int64 generation = 2;
+  FactoryConfigurationSourceSnapshot source = 3;
+  string trigger = 4;
+  string initiating_user_id = 5;
+  string commit = 6;
+  string outcome = 7;
+  repeated FactoryConfigurationDiagnostic diagnostics = 8;
+  repeated FactoryConfigurationChange changes = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp finished_at = 11;
+}
+
+message FactoryConfigurationSource {
+  bool enabled = 1;
+  // disabled, pending, syncing, successful, or failed.
+  string status = 2;
+  int64 generation = 3;
+  FactoryConfigurationSourceSnapshot source = 4;
+  string service_actor_id = 5;
+  string latest_attempt_id = 6;
+  google.protobuf.Timestamp last_attempt_at = 7;
+  string attempted_commit = 8;
+  string successful_commit = 9;
+  google.protobuf.Timestamp successful_at = 10;
+  repeated FactoryConfigurationDiagnostic diagnostics = 11;
+  // Included by source controls. Normal workspace data carries the summary.
+  FactoryConfigurationSyncAttempt latest_attempt = 12;
+  FactoryConfigurationSourceSnapshot successful_source = 13;
+  // Failed attempt that owns retained diagnostics, including during retries.
+  FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
+  // disabled, missing, pending, provisioning, ready, or failed.
+  string webhook_status = 15;
+  string webhook_error = 16;
+}
+
+message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }
+message DescribeFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message ConfigureFactoryConfigurationSourceRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  // Select from the GitHub repository catalog. Write access is required.
+  int64 repository_id = 3;
+  string branch = 4;
+  // Defaults to .superplane/main.yml.
+  string manifest_path = 5;
+}
+message ConfigureFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message DisableFactoryConfigurationSourceRequest { string factory_id = 1; }
+message DisableFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
+
+message SyncFactoryConfigurationNowRequest { string factory_id = 1; }
+message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source = 1; }
+
+message ListFactoryConfigurationSourceBranchesRequest {
+  string factory_id = 1;
+  int64 repository_id = 2;
+}
+
+message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }

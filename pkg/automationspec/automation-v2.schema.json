@@ -21,7 +21,8 @@
       ]
     },
     "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
-    "run_context": { "enum": ["task", "workspace"] },
+    "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
     "agent": { "$ref": "#/$defs/agent" },
     "triggers": {
       "type": "array",
@@ -48,6 +49,12 @@
           "description": "Use a unique ID within the automation."
         },
         "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook"] },
+        "run_context": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["task", "workspace"] }
+        },
         "config": true
       },
       "if": { "$ref": "#/$defs/isSchedule" },
@@ -135,12 +142,8 @@
       "additionalProperties": false,
       "required": ["source"],
       "properties": {
-        "source": { "enum": ["integration", "subscription", "hosted"] },
-        "name": { "$ref": "#/$defs/nonblank" }
-      },
-      "if": { "properties": { "source": { "const": "integration" } } },
-      "then": { "required": ["name"] },
-      "else": { "properties": { "name": false } }
+        "source": { "enum": ["subscription", "hosted"] }
+      }
     }
   }
 }
