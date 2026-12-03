@@ -46,7 +46,7 @@ function createWrapper(queryClient: QueryClient) {
 }
 
 function seedClient(orders: FactoriesWorkOrder[]) {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({ defaultOptions: { mutations: { gcTime: 0 } } });
   queryClient.setQueryData(factoryQueryKeys.detail(ORGANIZATION_ID, FACTORY_ID), FACTORY);
   queryClient.setQueryData(factoryQueryKeys.workOrders(ORGANIZATION_ID, FACTORY_ID), orders);
   return queryClient;
@@ -153,6 +153,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     act(() => menu.result.current.mutate({ orderId: "wo-1", fastMode: false }));
     await waitFor(() => expect(menu.result.current.isError).toBe(true));
     menu.unmount();
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()).toHaveLength(0));
 
     for (let attempt = 0; attempt < 2; attempt++) {
       await act(async () => {
@@ -174,6 +175,20 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
       await start.result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" });
     });
     expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("collects completed task updates after the menu unmounts", async () => {
+    factoriesUpdateWorkOrder.mockResolvedValue({ data: { order: draftOrder() } });
+    const queryClient = seedClient([draftOrder()]);
+    const menu = renderHook(() => useUpdateWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      await menu.result.current.mutateAsync({ orderId: "wo-1", title: "Updated title" });
+      await menu.result.current.mutateAsync({ orderId: "wo-1", fastMode: true });
+    });
+    menu.unmount();
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()).toHaveLength(0));
   });
 
   it("moves the card to the first phase column before the dispatch request resolves", async () => {

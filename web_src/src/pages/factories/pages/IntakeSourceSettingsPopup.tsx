@@ -1,4 +1,6 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { IntakeAutomaticIntakeSetting } from "./IntakeAutomaticIntakeSetting";
 import { IntakeSettingsHeader } from "./IntakeSettingsHeader";
@@ -60,7 +62,7 @@ interface IntakeSourceSettingsPopupProps {
 
 export function IntakeSourceSettingsPopup({
   settings,
-  canEdit,
+  canEdit: hasEditPermission,
   accessLoading,
   sourceId = "github-issues",
   organizationId,
@@ -89,9 +91,11 @@ export function IntakeSourceSettingsPopup({
   page = false,
   initialTab = "general",
 }: IntakeSourceSettingsPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const canEdit = hasEditPermission && !configurationReadOnly;
   const { draft, onDraftChange, getDraft, linearFilterChoices, setLinearFilterChoices } =
     useIntakeSettingsDraft(settings);
-  const editableAgent = editableAgentSlot(agent, canEdit);
+  const editableAgent = editableAgentSlot(agent, hasEditPermission);
   const history = useFactoryAutomationNavigation({
     organizationId,
     factoryId,
@@ -130,7 +134,7 @@ export function IntakeSourceSettingsPopup({
             sourceId === "github-issues" && onPausedChange ? (
               <IntakeAutomaticIntakeSetting
                 paused={paused}
-                disabled={savePending || deletePending}
+                disabled={!canEdit || savePending || deletePending}
                 onPausedChange={onPausedChange}
               />
             ) : null
@@ -325,12 +329,13 @@ function IntakeGeneralTab({
   onSave,
   onClose,
 }: IntakeGeneralTabProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const ownerField = (
     <IntakeSourceDefaultOwner
       sourceId={sourceId}
       organizationId={organizationId}
       draft={draft}
-      disabled={savePending}
+      disabled={!canEdit || savePending}
       onDraftChange={onDraftChange}
     />
   );
@@ -341,7 +346,7 @@ function IntakeGeneralTab({
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-          {!canEdit ? (
+          {!canEdit && !configurationReadOnly ? (
             <p
               role={accessLoading ? "status" : "alert"}
               className="rounded-md border border-border bg-muted p-3 text-sm"
@@ -351,27 +356,29 @@ function IntakeGeneralTab({
                 : "You do not have permission to change intake settings. Ask an organization admin for access."}
             </p>
           ) : null}
-          <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
-            {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
-            {isGitHub && automaticIntakeSetting ? (
-              <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
-            ) : null}
-            {!ownerAtBottom ? ownerField : null}
-            <IntakeFilterFields
-              sourceId={sourceId}
-              draft={draft}
-              onDraftChange={onDraftChange}
-              organizationId={organizationId}
-              integrationId={integrationId}
-              resourceId={resourceId}
-              labelOptions={labelOptions}
-              labelOptionsLoading={labelOptionsLoading}
-              canEdit={canEdit}
-              linearFilterChoices={linearFilterChoices}
-              onLinearFilterChoicesChange={onLinearFilterChoicesChange}
-            />
-            {ownerAtBottom && organizationId ? <div className="border-t border-border pt-4">{ownerField}</div> : null}
-          </fieldset>
+          <FactoryConfigurationReadOnlyTooltip>
+            <div className="flex min-w-0 flex-col gap-6">
+              {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
+              {isGitHub && automaticIntakeSetting ? (
+                <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
+              ) : null}
+              {!ownerAtBottom ? ownerField : null}
+              <IntakeFilterFields
+                sourceId={sourceId}
+                draft={draft}
+                onDraftChange={onDraftChange}
+                organizationId={organizationId}
+                integrationId={integrationId}
+                resourceId={resourceId}
+                labelOptions={labelOptions}
+                labelOptionsLoading={labelOptionsLoading}
+                canEdit={canEdit}
+                linearFilterChoices={linearFilterChoices}
+                onLinearFilterChoicesChange={onLinearFilterChoicesChange}
+              />
+              {ownerAtBottom && organizationId ? <div className="border-t border-border pt-4">{ownerField}</div> : null}
+            </div>
+          </FactoryConfigurationReadOnlyTooltip>
         </div>
       </div>
       <IntakeSourceSettingsFooter
@@ -427,8 +434,33 @@ function IntakeFilterFields({
   | "linearFilterChoices"
   | "onLinearFilterChoicesChange"
 >) {
+  if (sourceId === "sentry-exceptions") {
+    return (
+      <SentryIntakeFilterFields
+        disabled={!canEdit}
+        sourceId={sourceId}
+        settings={draft}
+        onSettingsChange={onDraftChange}
+        organizationId={organizationId}
+        integrationId={integrationId}
+      />
+    );
+  }
+  if (sourceId === "datadog") {
+    return (
+      <DatadogIntakeFilterFields
+        disabled={!canEdit}
+        sourceId={sourceId}
+        settings={draft}
+        onSettingsChange={onDraftChange}
+        organizationId={organizationId}
+        integrationId={integrationId}
+        resourceId={resourceId}
+      />
+    );
+  }
   return (
-    <>
+    <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
       <GitHubIntakeFilterFields
         sourceId={sourceId}
         settings={draft}
@@ -445,22 +477,9 @@ function IntakeFilterFields({
         integrationId={integrationId}
         projectId={resourceId}
       />
-      <SentryIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-      />
+
       <DependabotIntakeFilterFields sourceId={sourceId} settings={draft} onSettingsChange={onDraftChange} />
-      <DatadogIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-        resourceId={resourceId}
-      />
+
       <LinearIntakeFilterFields
         sourceId={sourceId}
         settings={draft}
@@ -477,6 +496,6 @@ function IntakeFilterFields({
         organizationId={organizationId}
         disabled={!canEdit}
       />
-    </>
+    </fieldset>
   );
 }

@@ -191,22 +191,26 @@ func TestBuildCodexTaskRunsOrderedSteps(t *testing.T) {
 func TestBuildCodexTaskRestoresSubscriptionWithSelectedModel(t *testing.T) {
 	t.Parallel()
 
-	spec := RunCodexSpec{
-		Credentials: runner.AgentCredentials{Source: runner.CredentialsSourceSubscription},
-		Model:       "gpt-5.4",
-		Steps: []runner.AgentStep{
-			{Name: "Fix panic", Type: runner.AgentStepPrompt, Prompt: strPtr("Fix it")},
-		},
+	for _, model := range []string{"gpt-5.4", "gpt-6.2-sol", "gpt-6.2-astra"} {
+		t.Run(model, func(t *testing.T) {
+			spec := RunCodexSpec{
+				Credentials: runner.AgentCredentials{Source: runner.CredentialsSourceSubscription},
+				Model:       model,
+				Steps: []runner.AgentStep{
+					{Name: "Fix panic", Type: runner.AgentStepPrompt, Prompt: strPtr("Fix it")},
+				},
+			}
+			task := buildCodexTask(spec, "", nil, nil, nil, false)
+			require.GreaterOrEqual(t, len(task.Commands), 4)
+			assert.Equal(t, "Prepare Codex", task.Commands[0].Name)
+			assert.Equal(t, "Restore ChatGPT sign-in", task.Commands[1].Name)
+			assert.Equal(t, "Save ChatGPT usage", task.Commands[len(task.Commands)-1].Name)
+			assert.Contains(t, task.Commands[len(task.Commands)-1].Command, "usage")
+			assert.Contains(t, task.Commands[2].Command, `node "$SUPERPLANE_TASK_DIR/run.js"`)
+			assert.Contains(t, task.Commands[2].Command, "'"+model+"'")
+			assert.Contains(t, requireTaskFile(t, task.Files, "codex_subscription.js").Content, "auth.json")
+		})
 	}
-	task := buildCodexTask(spec, "", nil, nil, nil, false)
-	require.GreaterOrEqual(t, len(task.Commands), 4)
-	assert.Equal(t, "Prepare Codex", task.Commands[0].Name)
-	assert.Equal(t, "Restore ChatGPT sign-in", task.Commands[1].Name)
-	assert.Equal(t, "Save ChatGPT usage", task.Commands[len(task.Commands)-1].Name)
-	assert.Contains(t, task.Commands[len(task.Commands)-1].Command, "usage")
-	assert.Contains(t, task.Commands[2].Command, `node "$SUPERPLANE_TASK_DIR/run.js"`)
-	assert.Contains(t, task.Commands[2].Command, "gpt-5.4")
-	assert.Contains(t, requireTaskFile(t, task.Files, "codex_subscription.js").Content, "auth.json")
 }
 
 func TestBuildCodexTaskPassesThinking(t *testing.T) {

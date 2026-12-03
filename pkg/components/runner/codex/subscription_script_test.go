@@ -260,7 +260,7 @@ if (process.argv[2] === "app-server") {
     if (request.method === "model/list") {
       const page = request.params && request.params.cursor
         ? { data: [{ id: "gpt-5.3", model: "gpt-5.3", displayName: "GPT-5.3", defaultReasoningEffort: "medium", supportedReasoningEfforts: [], isDefault: false }] }
-        : { data: [{ id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", serviceTiers: [{ id: "fast", name: "Fast", description: "More usage" }], defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "xhigh", description: "Deep" }], isDefault: true }], nextCursor: "next" };
+        : { data: [{ id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", serviceTiers: [{ id: "priority", name: "Fast", description: "More usage" }], defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "xhigh", description: "Deep" }], isDefault: true }], nextCursor: "next" };
       process.stdout.write(JSON.stringify({ id: request.id, result: page }) + "\n");
     }
   });

@@ -655,12 +655,22 @@ export function useCreateWorkOrder(organizationId: string, factoryId: string) {
   });
 }
 
+// Keep only unresolved preference failures for the lifetime of this client.
+const fastModeSaveFailures = new WeakMap<ReturnType<typeof useQueryClient>, Map<string, unknown>>();
+
+function fastModeFailuresFor(queryClient: ReturnType<typeof useQueryClient>) {
+  let failures = fastModeSaveFailures.get(queryClient);
+  if (!failures) {
+    failures = new Map<string, unknown>();
+    fastModeSaveFailures.set(queryClient, failures);
+  }
+  return failures;
+}
+
 export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    // Keep failed preferences available after the menu unmounts, until a successful retry.
-    gcTime: Infinity,
     mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
     mutationFn: async (input: {
       orderId: string;
@@ -688,10 +698,19 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
     },
     onError: (error, variables) => {
       if (variables.fastMode !== undefined) {
+        fastModeFailuresFor(queryClient).set(
+          JSON.stringify(workOrderDetailKey(organizationId, factoryId, variables.orderId)),
+          error,
+        );
         showErrorToast(getApiErrorMessage(error, "Could not update fast mode. Try again before starting the task."));
       }
     },
     onSuccess: (order, variables) => {
+      if (variables.fastMode !== undefined) {
+        fastModeFailuresFor(queryClient).delete(
+          JSON.stringify(workOrderDetailKey(organizationId, factoryId, variables.orderId)),
+        );
+      }
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
       queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
       void queryClient.invalidateQueries({
@@ -770,8 +789,6 @@ function waitForFastModeSave(
       variables.orderId === orderId &&
       "fastMode" in variables,
   });
-  const latest = saves.at(-1);
-  if (latest?.state.status === "error") return Promise.reject(latest.state.error);
   return Promise.all(
     saves
       .filter((mutation) => mutation.state.status === "pending")
@@ -789,7 +806,11 @@ function waitForFastModeSave(
             });
           }),
       ),
-  );
+  ).then(() => {
+    const failures = fastModeFailuresFor(queryClient);
+    const key = JSON.stringify(workOrderDetailKey(organizationId, factoryId, orderId));
+    if (failures.has(key)) throw failures.get(key);
+  });
 }
 
 export function useDispatchWorkOrder(organizationId: string, factoryId: string) {
