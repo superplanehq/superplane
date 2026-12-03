@@ -5,6 +5,7 @@ import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEdito
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import {
@@ -72,7 +73,7 @@ export function CustomAutomationSourceEditor({
   if (model.isYamlOpen || !definition) {
     return (
       <>
-        <div className="flex min-h-0 flex-1 flex-col gap-2 p-5">
+        <FactoryConfigurationReadOnlyFields className="flex min-h-0 flex-1 flex-col gap-2 p-5">
           <Label htmlFor={yamlId}>Automation YAML</Label>
           <Textarea
             id={yamlId}
@@ -87,7 +88,7 @@ export function CustomAutomationSourceEditor({
             data-global-shortcuts="ignore"
             className="min-h-0 flex-1 resize-none font-mono"
           />
-        </div>
+        </FactoryConfigurationReadOnlyFields>
         <CustomAutomationSetupFooter {...form} error={saveError || error || model.problem} />
       </>
     );
