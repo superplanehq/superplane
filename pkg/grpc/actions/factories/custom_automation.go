@@ -460,9 +460,8 @@ func parseCustomAutomationSettings(
 	steps := make([]runner.AgentStep, 0, len(input.GetSteps()))
 	for _, step := range input.GetSteps() {
 		parsed := runner.AgentStep{
-			Name:             strings.TrimSpace(step.GetName()),
-			WorkingDirectory: strings.TrimSpace(step.GetWorkingDirectory()),
-			Secrets:          step.GetSecrets(),
+			Name:    strings.TrimSpace(step.GetName()),
+			Secrets: step.GetSecrets(),
 		}
 		switch step.GetType() {
 		case pb.FactoryCustomAutomation_Step_TYPE_PROMPT:
@@ -1229,10 +1228,10 @@ func customAutomationRunnerConfiguration(
 	configuration := map[string]any{
 		"machineType":             settings.fleetID(),
 		"executionTimeoutSeconds": settings.ExecutionTimeoutSeconds,
-		"steps":                   customAutomationStepConfiguration(settings.Steps),
 		"environmentFrom":         environmentFrom,
 		"environment":             environment,
 	}
+	setCustomAutomationSteps(configuration, settings.Steps)
 	if credentials := settings.Agent.credentials(); credentials != nil && settings.Agent.component() != models.SuperPlaneRunnerComponent {
 		configuration["credentials"] = credentials
 	}
@@ -1436,13 +1435,12 @@ func checkoutEnvironmentVar(name, value string) map[string]any {
 	}
 }
 
-func customAutomationStepConfiguration(steps []runner.AgentStep) []any {
+func setCustomAutomationSteps(configuration map[string]any, steps []runner.AgentStep) {
 	values := make([]any, 0, len(steps))
 	for _, step := range steps {
 		value := map[string]any{
-			"name":             step.Name,
-			"type":             step.Type,
-			"workingDirectory": step.WorkingDirectory,
+			"name": step.Name,
+			"type": step.Type,
 		}
 		if step.Prompt != nil {
 			value["prompt"] = *step.Prompt
@@ -1459,7 +1457,9 @@ func customAutomationStepConfiguration(steps []runner.AgentStep) []any {
 		}
 		values = append(values, value)
 	}
-	return values
+	// A persistent runner shell can retain a Bash step's cd. Reset it before every step.
+	configuration["workingDirectory"] = "."
+	configuration["steps"] = values
 }
 
 func customAutomationSecrets(steps []runner.AgentStep) []string {
@@ -1951,9 +1951,8 @@ func customAutomationProtoSteps(raw any) ([]*pb.FactoryCustomAutomation_Step, er
 	result := make([]*pb.FactoryCustomAutomation_Step, 0, len(steps))
 	for _, step := range steps {
 		value := &pb.FactoryCustomAutomation_Step{
-			Name:             step.Name,
-			WorkingDirectory: step.WorkingDirectory,
-			Secrets:          step.Secrets,
+			Name:    step.Name,
+			Secrets: step.Secrets,
 		}
 		if runner.NormalizeAgentStepType(step.Type) == runner.AgentStepBash {
 			value.Type = pb.FactoryCustomAutomation_Step_TYPE_BASH

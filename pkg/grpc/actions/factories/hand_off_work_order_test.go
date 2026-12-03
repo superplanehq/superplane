@@ -163,7 +163,7 @@ func TestHandOffStartsBacklogLeaveAutomation(t *testing.T) {
 					StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
 					Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 					Steps: []*pb.FactoryCustomAutomation_Step{
-						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog.", WorkingDirectory: "repo"},
+						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog."},
 					},
 				},
 			})
@@ -229,7 +229,7 @@ func Test__HandOffWorkOrder__ImplementStartsAutomaticCustomAutomation(t *testing
 			StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Lint", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Lint the task.", WorkingDirectory: "repo"},
+				{Name: "Lint", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Lint the task."},
 			},
 		},
 	})

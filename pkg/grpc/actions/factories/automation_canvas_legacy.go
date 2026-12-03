@@ -164,9 +164,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	definition.Agent.SkipSetupCommands = settings.SkipSetupCommands
 	definition.Agent.SkipRepositoryCheckout = settings.SkipRepositoryCheckout
 	for _, step := range settings.GetSteps() {
-		item := automationspec.Step{
-			Name: step.GetName(), Secrets: step.GetSecrets(), WorkingDirectory: step.GetWorkingDirectory(),
-		}
+		item := automationspec.Step{Name: step.GetName(), Secrets: step.GetSecrets()}
 		if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_BASH {
 			item.Bash = step.GetCommand()
 		} else {
@@ -339,6 +337,24 @@ func executionNode(node models.Node) models.Node {
 	node.WarningMessage = nil
 
 	node.Configuration = maps.Clone(node.Configuration)
+	// A custom automation export omits retired step directory overrides.
+	if steps, ok := node.Configuration["steps"].([]any); ok && isFactoryAgentHarness(node.ComponentName()) {
+		// Older compilers left the runner's launch directory implicit.
+		switch node.Configuration["workingDirectory"] {
+		case "", ".":
+			delete(node.Configuration, "workingDirectory")
+		}
+		steps = slices.Clone(steps)
+		for i, value := range steps {
+			step, _ := value.(map[string]any)
+			if _, exists := step["workingDirectory"].(string); exists {
+				step = maps.Clone(step)
+				delete(step, "workingDirectory")
+				steps[i] = step
+			}
+		}
+		node.Configuration["steps"] = steps
+	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		// Compare hosted key spellings using the runner's own parser.
 		if hosted, err := models.ParseHostedLLMModelKey(configString(node.Configuration, "model")); err == nil && hosted.IsSet() {

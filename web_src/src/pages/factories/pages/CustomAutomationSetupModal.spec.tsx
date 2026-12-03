@@ -336,7 +336,7 @@ describe("custom automation YAML draft", () => {
       expect(load(projected)).toMatchObject({
         name: "Board preview",
         agent: (load(savedYaml) as Record<string, unknown>).agent,
-        steps: [{ name: "Print marker" }, { name: "Review changes", working_directory: "repo" }],
+        steps: [{ name: "Print marker" }, { name: "Review changes", prompt: "Review the preview." }],
       });
       const edited = `# Unsaved comment\n${projected.replace("echo original", "echo edited")}`;
       fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });

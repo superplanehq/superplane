@@ -208,9 +208,9 @@
         },
         "steps": {
           "type": "array", "items": {
-            "type": "object", "required": ["name"],
+            "type": "object", "additionalProperties": false, "required": ["name"],
             "properties": {
-              "name": { "type": "string" }, "working_directory": { "type": "string" },
+              "name": { "type": "string" },
               "bash": { "type": "string" }, "prompt": { "type": "string" },
               "secrets": { "type": "array", "items": { "type": "string" } }
             }

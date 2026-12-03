@@ -70,15 +70,15 @@ describe("custom automation settings", () => {
           credentialIntegrationName: "claude-team",
         },
         steps: [
-          { name: "Review", type: "TYPE_PROMPT", prompt: "Review this change.", workingDirectory: "repo" },
-          { name: "Test", type: "TYPE_BASH", command: "make test", workingDirectory: "repo" },
+          { name: "Review", type: "TYPE_PROMPT", prompt: "Review this change." },
+          { name: "Test", type: "TYPE_BASH", command: "make test" },
         ],
       },
     });
 
     expect(draft.components[0]?.configuration.steps).toEqual([
-      { name: "Review", type: "prompt", prompt: "Review this change.", command: undefined, workingDirectory: "repo" },
-      { name: "Test", type: "bash", prompt: undefined, command: "make test", workingDirectory: "repo" },
+      { name: "Review", type: "prompt", prompt: "Review this change.", command: undefined },
+      { name: "Test", type: "bash", prompt: undefined, command: "make test" },
     ]);
     expect(customAutomationSettings("automatic", draft)).toEqual({
       startMode: "START_MODE_AUTOMATIC",
@@ -100,7 +100,6 @@ describe("custom automation settings", () => {
           type: "TYPE_PROMPT",
           prompt: "Review this change.",
           command: undefined,
-          workingDirectory: "repo",
           secrets: undefined,
         },
         {
@@ -108,7 +107,6 @@ describe("custom automation settings", () => {
           type: "TYPE_BASH",
           prompt: undefined,
           command: "make test",
-          workingDirectory: "repo",
           secrets: undefined,
         },
       ],
@@ -117,9 +115,6 @@ describe("custom automation settings", () => {
 
   it.each([undefined, {}])("saves the draft agent and run duration without settings (%j)", (automation) => {
     const draft = customAutomationDraft(automation);
-    expect(draft.components[0]?.configuration.steps).toEqual([
-      { name: "Hello world", type: "bash", command: 'echo "hello world"', workingDirectory: "repo" },
-    ]);
     draft.components[0]!.component = "runnerClaudeCode";
     draft.components[0]!.configuration.model = "claude-opus";
     draft.components[0]!.configuration.executionTimeoutSeconds = 7200;
@@ -128,7 +123,7 @@ describe("custom automation settings", () => {
 
     expect(settings.agent).toEqual({ component: "runnerClaudeCode", model: "claude-opus" });
     expect(settings.executionTimeoutSeconds).toBe(7200);
-    expect(settings.steps?.map((step) => step.type)).toEqual(["TYPE_BASH"]);
+    expect(settings.steps).toEqual([{ name: "Hello world", type: "TYPE_BASH", command: 'echo "hello world"' }]);
   });
 
   it.each([{ settings: {} }, { settings: { steps: [] } }])(

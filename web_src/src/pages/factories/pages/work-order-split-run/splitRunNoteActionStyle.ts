@@ -1,3 +1,4 @@
+import { STAGE_REVIEW_CARD } from "./redesign/stageBoardTone";
 import type { SplitRunDecisionTone, SplitRunFooterAction } from "./splitRunFooter";
 
 const TONE_STRIP: Record<SplitRunDecisionTone, string> = {
@@ -34,4 +35,14 @@ export function noteActionDisabled(
 /** A Start fused to the model chevron loses its right radius. */
 export function noteActionClassName({ grouped }: { grouped: boolean }) {
   return grouped ? "rounded-md rounded-r-none" : undefined;
+}
+
+/**
+ * In a tinted panel section the note has no box of its own. The stage
+ * board panel is not tinted, so the note keeps its green card there.
+ */
+export function reviewNoteBoxClassName(stacked: boolean, stageBoard: boolean): string | undefined {
+  if (stageBoard) return STAGE_REVIEW_CARD;
+  if (stacked) return undefined;
+  return "rounded-lg border border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)] p-4";
 }
