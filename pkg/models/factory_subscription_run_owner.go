@@ -36,6 +36,12 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 		}
 		taskless := len(orders) == 0
 		if taskless && assignment != nil && !assignment.FirstTaskUsed {
+			if _, err := ActiveCodexMember(tx, f.OrganizationID, assignment.OwnerUserID); err != nil {
+				if errors.Is(err, ErrCodexConnectionNotEligible) {
+					return ErrSubscriptionOwnerInvalid
+				}
+				return err
+			}
 			ownerID = assignment.OwnerUserID
 			return assignment.MarkFirstTaskUsed(tx)
 		}

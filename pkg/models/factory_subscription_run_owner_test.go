@@ -56,6 +56,27 @@ func TestRoundRobinTasklessRunKeepsSubscriptionAfterCreatingTasks(t *testing.T) 
 	assert.Equal(t, connections[0].OwnerUserID, owner)
 }
 
+func TestRoundRobinTaskCreationRejectsRemovedReservedOwner(t *testing.T) {
+	db, factory, connections, task := roundRobinRunFixture(t)
+	run := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, task.ID)
+	owner, err := models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, connections[0].OwnerUserID, owner)
+	member, err := models.FindActiveUserByIDInTransaction(db, factory.OrganizationID.String(), owner.String())
+	require.NoError(t, err)
+	require.NoError(t, member.SoftDelete(db, time.Now(), ""))
+
+	_, err = factory.CreateIntakeWorkOrder(db, "Created after owner removal", "", run.ID, nil)
+	require.ErrorIs(t, err, models.ErrSubscriptionOwnerInvalid)
+	orders, err := models.ListWorkOrdersBySourceRunIDs(db, factory.ID, []uuid.UUID{run.ID})
+	require.NoError(t, err)
+	assert.Empty(t, orders)
+	assignment, err := models.FindFactoryRunAssignment(db, run.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.False(t, assignment.FirstTaskUsed)
+	assert.Equal(t, owner, assignment.OwnerUserID)
+}
+
 func TestRoundRobinScheduledRunWithoutTasksKeepsTurnAfterModelFailure(t *testing.T) {
 	db, factory, connections, _ := roundRobinRunFixture(t)
 	canvas, _ := support.CreateCanvas(t, factory.OrganizationID, connections[0].OwnerUserID, scheduledSubscriptionNodes(connections[2].OwnerUserID), nil)
