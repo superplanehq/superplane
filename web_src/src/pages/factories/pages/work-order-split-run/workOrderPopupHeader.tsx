@@ -1,6 +1,8 @@
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
+
 import { PopupHeader } from "../work-order-popup-redesign/popupShared";
 import { LiveOwnerTimeCostRow } from "./LiveOwnerTimeCostRow";
 import { PlanningHeaderSpendCollector } from "./PlanningHeaderSpendCollector";
@@ -98,8 +100,10 @@ export function AnalysisPopupHeader({
   };
   views: ReactNode;
 }) {
+  const stageBoard = useStageRunDesign(organizationId);
   return (
     <PopupHeader
+      stageBoard={stageBoard}
       title={edits.title}
       titlePrefix={titlePrefix}
       onClose={onClose}
@@ -135,6 +139,7 @@ export function AnalysisPopupHeader({
           onOwnerSave={edits.saveOwner}
           usageByModel={fixture.usageByModel}
           usageByMachineType={fixture.usageByMachineType}
+          stageBoard={stageBoard}
         />
       ) : null}
     </PopupHeader>
