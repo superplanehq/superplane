@@ -535,6 +535,47 @@ describe("LinesPage board", () => {
     await resetLinesBoardMocks();
   });
 
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
+  });
+
   it("does not show a back link to the lines list", () => {
     renderLinesBoard();
 
