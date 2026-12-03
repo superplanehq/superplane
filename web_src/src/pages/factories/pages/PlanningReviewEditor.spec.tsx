@@ -168,28 +168,12 @@ describe("PlanningReviewEditor restore default prompt", () => {
     expect(screen.getByRole("button", { name: "Remove Refine Task" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add step" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Restore default prompt" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("combobox", { name: "Runner fleet" }));
-    await user.click(screen.getByRole("option", { name: "custom-fleet" }));
-    const concurrency = screen.getByRole("spinbutton", { name: "Concurrency" });
-    expect(concurrency).toBeEnabled();
-    await user.clear(concurrency);
-    await user.type(concurrency, "3");
-    await user.click(screen.getByTestId("planning-review-save"));
-    await waitFor(() =>
-      expect(onSave).toHaveBeenCalledWith(
-        expect.objectContaining({
-          components: [
-            expect.objectContaining({
-              concurrency: { max: "3", key: "" },
-              configuration: {
-                machineType: "custom-fleet",
-                steps: refineDraft("Custom prompt").components[0].configuration.steps,
-              },
-            }),
-          ],
-        }),
-      ),
-    );
+    const fleet = screen.getByRole("combobox", { name: "Runner fleet" });
+    expect(fleet).toBeDisabled();
+    await user.click(fleet);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Concurrency" })).toBeDisabled();
+    expect(onSave).not.toHaveBeenCalled();
   });
   beforeEach(() => {
     canUpdateFactory = true;

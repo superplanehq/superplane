@@ -113,7 +113,6 @@ export function PlanningReviewForm({
           onRetryRestore={onRetryRestore}
           restoreRetryDisabled={restoreRetryDisabled}
           disabled={disabled}
-          workspaceSettingsDisabled={disabledByParent}
           beforeSteps={beforeSteps}
           onChange={(next) => updateComponent(component.id, next)}
         />
@@ -143,7 +142,6 @@ function AgentPanel({
   onRetryRestore,
   restoreRetryDisabled,
   disabled,
-  workspaceSettingsDisabled,
   beforeSteps,
   onChange,
 }: {
@@ -167,7 +165,6 @@ function AgentPanel({
   onRetryRestore?: () => void;
   restoreRetryDisabled: boolean;
   disabled: boolean;
-  workspaceSettingsDisabled: boolean;
   beforeSteps?: ReactNode;
   onChange: (next: PlanningReviewComponent) => void;
 }) {
@@ -264,8 +261,9 @@ function AgentPanel({
       data-testid={`planning-review-concurrency-max-${component.id}`}
       type="number"
       min={1}
+      placeholder="1"
       value={component.concurrency.max}
-      disabled={workspaceSettingsDisabled}
+      disabled={disabled}
       onChange={(event) =>
         onChange({ ...component, concurrency: { ...component.concurrency, max: event.target.value } })
       }
@@ -314,7 +312,7 @@ function AgentPanel({
               value={component.configuration.machineType ?? "e1-large-amd64"}
               onChange={(value) => setConfigurationField("machineType", value)}
               organizationId={organizationId}
-              readOnly={workspaceSettingsDisabled}
+              readOnly={disabled}
               allowExpressions={false}
             />
           </ImplementSettingRow>

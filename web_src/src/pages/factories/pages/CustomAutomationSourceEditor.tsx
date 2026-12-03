@@ -7,7 +7,12 @@ import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomation
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
+import {
+  RUN_LIMIT_ERROR,
+  validAutomationRunLimit,
+  type CustomAutomationColumn,
+  type CustomAutomationTrigger,
+} from "../lib/customAutomation";
 import {
   automationDefinitionCanvas,
   automationTimeout,
@@ -65,6 +70,10 @@ export function CustomAutomationSourceEditor({
   const save = () => {
     if (definition?.triggers.length === 0) {
       setSaveError("Add at least one trigger.");
+      return;
+    }
+    if (definition?.max_simultaneous_runs !== undefined && !validAutomationRunLimit(definition.max_simultaneous_runs)) {
+      setSaveError(RUN_LIMIT_ERROR);
       return;
     }
     setSaveError("");
@@ -134,6 +143,10 @@ function settingsEdit(
   const after = next.components[0]?.configuration;
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
+  const limit = next.components[0]?.concurrency.max;
+  if (limit !== previous.components[0]?.concurrency.max) {
+    patch.max_simultaneous_runs = limit ? Number(limit) : undefined;
+  }
   if (after.machineType !== before.machineType && typeof after.machineType === "string") {
     patch.fleet = after.machineType;
   }

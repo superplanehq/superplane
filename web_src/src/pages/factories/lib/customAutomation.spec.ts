@@ -82,6 +82,7 @@ describe("custom automation settings", () => {
     ]);
     expect(customAutomationSettings("automatic", draft)).toEqual({
       startMode: "START_MODE_AUTOMATIC",
+      maxSimultaneousRuns: 1,
       icon: "sparkles",
       fleetId: "team-builds",
       executionTimeoutSeconds: 3600,
