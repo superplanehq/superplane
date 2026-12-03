@@ -2,6 +2,7 @@ package models_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -15,6 +16,27 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func TestRoundRobinAdmissionRollsBackFailedAssignment(t *testing.T) {
+	db, factory, connections, task := roundRobinRunFixture(t)
+	run := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, task.ID)
+	failure := errors.New("assignment save failed")
+	const callback = "test:fail_run_assignment"
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "factory_run_assignments" {
+			_ = tx.AddError(failure)
+		}
+	}))
+	t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+	_, _, err := models.RequireSubscriptionRunOwnerAndWorkOrder(db, factory.OrganizationID, factory.ID, run.ID)
+	require.ErrorIs(t, err, failure)
+	require.NoError(t, db.Callback().Create().Remove(callback))
+
+	owner, order, err := models.RequireSubscriptionRunOwnerAndWorkOrder(db, factory.OrganizationID, factory.ID, run.ID)
+	require.NoError(t, err)
+	assert.Nil(t, order)
+	assert.Equal(t, connections[0].OwnerUserID, owner, "failed assignment must not consume a turn")
+}
 
 // This exercises reservation and continuation after task creation: creator links
 // previously redirected credentials or became ambiguous after the second task.

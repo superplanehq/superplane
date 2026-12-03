@@ -46,7 +46,8 @@ RUN bash /opt/install-scripts/install-postgresql-client.sh
 RUN bash /opt/install-scripts/install-gomigrate.sh
 RUN bash /opt/install-scripts/install-protoc.sh
 
-RUN export GOMODCACHE=/tmp/go-mod GOCACHE=/tmp/go-build && \
+# Avoid intermittent HTTP/2 stream failures from the Go checksum service in CI.
+RUN export GOMODCACHE=/tmp/go-mod GOCACHE=/tmp/go-build GODEBUG=http2client=0 && \
   go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6 && \
   go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0 && \
   go install github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway@v2.26.3 && \

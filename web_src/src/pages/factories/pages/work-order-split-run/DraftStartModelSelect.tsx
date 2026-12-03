@@ -17,11 +17,13 @@ import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "
 import {
   draftStartDefaultLabels,
   draftStartModelOptions,
+  draftStartSupportsFastMode,
   resolveDraftStartSelection,
   type DraftStartSelection,
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
+import { TaskFastModeMenuItem } from "../../TaskFastModeMenuItem";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -85,6 +87,7 @@ export function DraftStartModelSelect({
   );
   const showName = appearance !== "icon";
   const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
+  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, models.data);
 
   return (
     <DropdownMenu>
@@ -128,6 +131,9 @@ export function DraftStartModelSelect({
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
+        ) : null}
+        {supportsFastMode && organizationId && factoryId ? (
+          <TaskFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

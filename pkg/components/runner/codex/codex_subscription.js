@@ -408,6 +408,9 @@ function readUsage(env) {
                 defaultReasoningEffort: model.defaultReasoningEffort,
                 supportedReasoningEfforts: model.supportedReasoningEfforts,
                 isDefault: model.isDefault,
+                supportsFastMode: Array.isArray(model.serviceTiers)
+                  ? model.serviceTiers.some((tier) => tier.id === "priority")
+                  : (model.additionalSpeedTiers || []).includes("fast"),
               }))
             : [];
           modelCatalog.push(...page);
