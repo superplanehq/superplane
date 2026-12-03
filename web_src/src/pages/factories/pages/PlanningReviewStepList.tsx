@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { Check, ChevronDown, GripVertical, MessageSquareText, Plus, Terminal, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
@@ -43,11 +44,12 @@ export function PlanningReviewStepList({
   restoreRetryDisabled?: boolean;
   createStep?: (steps: PlanningReviewStep[]) => PlanningReviewStep;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [openStep, setOpenStep] = useState("");
   const { renderedItems, startDrag } = useListFieldDragReorder({
     items: steps,
-    allowReorder: true,
+    allowReorder: !configurationReadOnly,
     useAccordion: true,
     onChange: (next) => onChange(next as PlanningReviewStep[]),
     setOpenItem: setOpenStep,
@@ -121,7 +123,7 @@ export function PlanningReviewStepList({
                 skillHref={skillHref}
                 step={step}
                 position={index}
-                canReorder={steps.length > 1}
+                canReorder={!configurationReadOnly && steps.length > 1}
                 isOpen={openStep === String(index)}
                 onToggle={() => setOpenStep((current) => (current === String(index) ? "" : String(index)))}
                 rowRef={(element) => {
@@ -141,10 +143,12 @@ export function PlanningReviewStepList({
 }
 
 function AddStepLink({ onAdd }: { onAdd: () => void }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <Button
       type="button"
       variant="ghost"
+      disabled={configurationReadOnly}
       onClick={onAdd}
       data-testid="planning-review-add-step"
       className="h-auto w-fit justify-start gap-1.5 px-0 py-1 text-[13px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
@@ -168,6 +172,7 @@ function StepListHeader({
   onRestoreDefaultPrompt?: () => void;
   restoreDefaultPromptDisabled: boolean;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <header
       className={fields ? "flex items-center gap-2" : "flex items-center gap-2.5 border-b border-border px-5 py-3.5"}
@@ -186,14 +191,21 @@ function StepListHeader({
           size="sm"
           className="shrink-0"
           onClick={onRestoreDefaultPrompt}
-          disabled={restoreDefaultPromptDisabled}
+          disabled={configurationReadOnly || restoreDefaultPromptDisabled}
           data-testid="planning-review-restore-default-prompt"
         >
           Restore default prompt
         </Button>
       ) : null}
       {fields ? null : (
-        <Button type="button" variant="outline" size="sm" onClick={onAdd} data-testid="planning-review-add-step">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={configurationReadOnly}
+          onClick={onAdd}
+          data-testid="planning-review-add-step"
+        >
           <Plus aria-hidden />
           Add step
         </Button>
@@ -227,6 +239,7 @@ function StepRow({
   onChange: (step: PlanningReviewStep) => void;
   onRemove: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const kind = step.type;
   const label = step.name || `Step ${position + 1}`;
   const bodyId = `planning-review-step-body-wrapper-${position}`;
@@ -252,6 +265,7 @@ function StepRow({
           {isOpen ? (
             <Input
               value={step.name}
+              disabled={configurationReadOnly}
               onChange={(event) => onChange({ ...step, name: event.target.value })}
               placeholder="Step name"
               aria-label={`Name for ${label}`}
@@ -273,6 +287,7 @@ function StepRow({
         <button
           type="button"
           aria-label={`Remove ${label}`}
+          disabled={configurationReadOnly}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-colors group-focus-within/step:opacity-100 group-hover/step:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100"
           data-testid={`planning-review-step-remove-${position}`}
           onClick={onRemove}
@@ -354,12 +369,14 @@ function StepKindMenu({
   position: number;
   onChange: (step: PlanningReviewStep) => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label={`Kind for ${label}`}
+          disabled={configurationReadOnly}
           className={cn(
             "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80",
             KIND_BADGE[step.type],

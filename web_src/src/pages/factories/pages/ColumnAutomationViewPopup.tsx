@@ -1,4 +1,6 @@
 import { ReviewRequestSettingsHost } from "./ReviewRequestSettingsPopup";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyNotice } from "../components/FactoryConfigurationNotice";
 import { REVIEW_REQUEST_TRIGGER_NODE_ID } from "./useReviewRequestSettingsDraft";
 import { ScheduledIntakeOwnerSettings } from "./ScheduledIntakeOwnerSettings";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -57,16 +59,19 @@ export function ColumnAutomationViewPopup({
   loading = false,
   error = false,
   onRetry,
-  editHref,
+  editHref: editableHref,
   canvasId,
   runHrefFor,
   onClose,
   general,
   agent,
   initialTab,
-  onDelete,
+  onDelete: deleteAutomation,
   deletePending = false,
 }: ColumnAutomationViewPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const editHref = configurationReadOnly ? undefined : editableHref;
+  const onDelete = configurationReadOnly ? undefined : deleteAutomation;
   const hasGeneral = Boolean(general);
   const hasAgent = Boolean(agent);
   const history = useFactoryAutomationNavigation({
@@ -122,6 +127,7 @@ export function ColumnAutomationViewPopup({
             />
           ) : null}
         </PopupHeader>
+        <FactoryConfigurationReadOnlyNotice />
         <ColumnAutomationViewBody
           intakeSource={intakeSource}
           history={history}
