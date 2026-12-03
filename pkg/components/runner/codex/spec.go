@@ -13,6 +13,7 @@ type RunCodexSpec struct {
 	Credentials             runner.AgentCredentials       `mapstructure:"credentials"`
 	Model                   string                        `mapstructure:"model"`
 	ThinkingLevel           string                        `mapstructure:"thinkingLevel"`
+	FastMode                bool                          `mapstructure:"fastMode"`
 	WorkingDirectory        string                        `mapstructure:"workingDirectory"`
 	EnvironmentFrom         []runner.EnvironmentFromEntry `mapstructure:"environmentFrom"`
 	Environment             []runner.EnvironmentVariable  `mapstructure:"environment"`

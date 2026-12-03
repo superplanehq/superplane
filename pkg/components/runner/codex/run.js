@@ -201,6 +201,9 @@ function codexExecArgs(
     args.push("-m", model);
   }
   args.push(...thinkingArgs(thinking));
+  if (envValue(env, "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN") && envValue(env, "SUPERPLANE_CODEX_FAST_MODE") === "true") {
+    args.push("-c", 'service_tier="fast"');
+  }
   const baseURL = envValue(env, "OPENAI_BASE_URL");
   if (baseURL) {
     args.push("-c", `openai_base_url=${tomlString(baseURL)}`);
