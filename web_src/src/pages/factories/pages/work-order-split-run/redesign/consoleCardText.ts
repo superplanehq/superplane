@@ -4,6 +4,11 @@ import { formatWorkOrderDateTime } from "../../../lib/workOrderDateTime";
 import { SPLIT_RUN_CLOSURE_PHASE_ID, type SplitRunPhaseStatus } from "../splitRunMocks";
 import type { AutomationStage } from "./automationsViewModel";
 
+/** Markdown links reduced to their text for plain-text run labels. */
+export function plainRunTitle(name: string): string {
+  return name.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim() || "run";
+}
+
 export type ConsoleDisplayStatus = SplitRunPhaseStatus | "queued";
 
 export type ConsoleRunTiming = {

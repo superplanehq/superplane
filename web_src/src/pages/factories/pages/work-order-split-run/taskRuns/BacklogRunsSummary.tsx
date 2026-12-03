@@ -3,7 +3,7 @@ import { useId, useState, type ReactNode } from "react";
 import { Frame, FrameHeader } from "@/components/reui/frame";
 import { cn } from "@/lib/utils";
 import { stageRunTime } from "../../../lib/stageRunPresentation";
-import type { SplitRunPhaseStatus } from "../splitRunMocks";
+import { splitRunStatusLabel, type SplitRunPhaseStatus } from "../splitRunMocks";
 import { META_TEXT_CLASSNAME } from "../redesign/redesignFormat";
 import { PlainStatusGlyph } from "../redesign/redesignShared";
 import { STAGE_CARD, STAGE_TITLE } from "../redesign/stageBoardTone";
@@ -37,14 +37,15 @@ export function BacklogRunsSummary({
             data-testid="backlog-runs-summary"
           >
             <PlainStatusGlyph status={lead.status} />
-            <span className={cn("min-w-0 truncate font-medium text-foreground", STAGE_TITLE)}>
-              {lead.name}
-              {others > 0 ? (
-                <>
-                  <span className="mx-2">·</span>
-                  {otherRunsLabel(others)}
-                </>
-              ) : null}
+            <span className="sr-only">{lead.status === "queued" ? "Queued" : splitRunStatusLabel(lead.status)}</span>
+            <span className={cn("min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]", STAGE_TITLE)}>
+              {lead.name}{" "}
+              <span className="inline-block whitespace-nowrap">
+                <span className="mx-1.5" aria-hidden>
+                  ·
+                </span>
+                {otherRunsLabel(others)}
+              </span>
             </span>
             <span className={cn(META_TEXT_CLASSNAME, "ml-auto shrink-0")}>{stageRunTime(lead.startedAt)}</span>
             <ChevronRight
