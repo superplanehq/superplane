@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -30,11 +31,15 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 			return nil, factoryErrorToStatus(invalidArgument("invalid automation id"), "failed to list stage runs")
 		}
 	}
+	workOrderID, err := stageRunWorkOrder(db, factory, req.WorkOrderId)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to list stage runs")
+	}
 	limit := min(int(req.Limit), 100)
 	if limit <= 0 {
 		limit = 50
 	}
-	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit}
+	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit, WorkOrderID: workOrderID}
 	runs, count, cursor, err := models.ListFactoryStageRuns(db, filters)
 	if err != nil {
 		if errors.Is(err, models.ErrFactoryStageRunCursor) {
@@ -42,7 +47,12 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 		}
 		return nil, factoryErrorToStatus(err, "failed to list stage runs")
 	}
-	serialized, err := serializeStageRuns(db, factory, runs)
+	var serialized []*pb.FactoryStageRun
+	if workOrderID == uuid.Nil {
+		serialized, err = serializeStageRuns(db, factory, runs)
+	} else {
+		serialized, err = serializeTaskStageRuns(db, factory, runs)
+	}
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage run results")
 	}
@@ -160,7 +170,35 @@ func stageRunFactory(ctx context.Context, organizationID, factoryID, lineID stri
 	return db, factory, nil
 }
 
+func stageRunWorkOrder(db *gorm.DB, factory *models.Factory, workOrderID string) (uuid.UUID, error) {
+	if workOrderID == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(workOrderID)
+	if err != nil {
+		return uuid.Nil, invalidArgument("invalid task id")
+	}
+	if _, err := factory.FindWorkOrder(db, id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
 func serializeStageRuns(db *gorm.DB, factory *models.Factory, runs []models.CanvasRun) ([]*pb.FactoryStageRun, error) {
+	return serializeStageRunsWithEvents(db, factory, runs, false)
+}
+
+// Task run rows label each delivery with its root event name and link the
+// GitHub comment that the run posted.
+func serializeTaskStageRuns(db *gorm.DB, factory *models.Factory, runs []models.CanvasRun) ([]*pb.FactoryStageRun, error) {
+	serialized, err := serializeStageRunsWithEvents(db, factory, runs, true)
+	if err != nil {
+		return nil, err
+	}
+	return serialized, attachGitHubComments(db, serialized)
+}
+
+func serializeStageRunsWithEvents(db *gorm.DB, factory *models.Factory, runs []models.CanvasRun, withRootEvents bool) ([]*pb.FactoryStageRun, error) {
 	groups := map[uuid.UUID][]models.CanvasRun{}
 	for _, run := range runs {
 		groups[run.WorkflowID] = append(groups[run.WorkflowID], run)
@@ -179,7 +217,18 @@ func serializeStageRuns(db *gorm.DB, factory *models.Factory, runs []models.Canv
 		for _, execution := range executions {
 			byRun[execution.RunID.String()] = append(byRun[execution.RunID.String()], execution)
 		}
-		serialized, err := canvases.SerializeCanvasRuns(db, group, nil, byRun, nil, nil, nil)
+		var rootEvents map[string]models.CanvasEvent
+		if withRootEvents {
+			events, err := models.ListRootEventsForRuns(db, canvasID, ids)
+			if err != nil {
+				return nil, err
+			}
+			rootEvents = make(map[string]models.CanvasEvent, len(events))
+			for runID, event := range events {
+				rootEvents[runID.String()] = event
+			}
+		}
+		serialized, err := canvases.SerializeCanvasRuns(db, group, rootEvents, byRun, nil, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -201,7 +250,7 @@ func serializeStageRuns(db *gorm.DB, factory *models.Factory, runs []models.Canv
 		context := run.FactoryContext.Data()
 		serialized := byID[run.ID.String()]
 		outcome, summary := stageRunTaskOutcome(serialized, context.TemplateID, tasksByRun[serialized.Id])
-		result = append(result, &pb.FactoryStageRun{Run: serialized, AutomationName: context.AutomationName, StageKey: context.StageKey, StageName: context.StageName, Trigger: context.Trigger, InitiatorId: context.InitiatorID, InitiatorName: context.InitiatorName, CreatedTasks: tasksByRun[serialized.Id], TaskOutcome: outcome, OutcomeSummary: summary, Status: stageRunStatus(serialized), TemplateId: context.TemplateID})
+		result = append(result, &pb.FactoryStageRun{Run: serialized, AutomationName: context.AutomationName, StageKey: context.StageKey, StageName: context.StageName, Trigger: context.Trigger, InitiatorId: context.InitiatorID, InitiatorName: context.InitiatorName, CreatedTasks: tasksByRun[serialized.Id], TaskOutcome: outcome, OutcomeSummary: summary, Status: stageRunStatus(serialized), TemplateId: context.TemplateID, WorkOrderId: context.WorkOrderID})
 	}
 	return result, nil
 }
@@ -257,4 +306,59 @@ func stageRunTaskOutcome(run *canvaspb.CanvasRun, templateID string, tasks []*pb
 		}
 	}
 	return "unknown", ""
+}
+
+const githubIssueCommentComponent = "github.createIssueComment"
+
+func attachGitHubComments(db *gorm.DB, runs []*pb.FactoryStageRun) error {
+	runByExecution := map[uuid.UUID]*pb.FactoryStageRun{}
+	ids := []uuid.UUID{}
+	for _, run := range runs {
+		for _, execution := range run.GetRun().GetExecutions() {
+			if execution.ComponentName != githubIssueCommentComponent || execution.Result != canvaspb.CanvasNodeExecution_RESULT_PASSED {
+				continue
+			}
+			id, err := uuid.Parse(execution.Id)
+			if err != nil {
+				continue
+			}
+			runByExecution[id] = run
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	events, err := models.ListCanvasEventsForExecutionsInTransaction(db, ids)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(events, func(a, b models.CanvasEvent) int { return eventTime(a).Compare(eventTime(b)) })
+	for _, event := range events {
+		run := runByExecution[*event.ExecutionID]
+		url := githubCommentURL(event.Data.Data())
+		if run.GithubCommentUrl != "" || url == "" {
+			continue
+		}
+		run.GithubCommentUrl = url
+		run.GithubCommentAt = timestamppb.New(eventTime(event))
+	}
+	return nil
+}
+
+func eventTime(event models.CanvasEvent) time.Time {
+	if event.CreatedAt == nil {
+		return time.Time{}
+	}
+	return *event.CreatedAt
+}
+
+func githubCommentURL(data any) string {
+	event, _ := data.(map[string]any)
+	payload, _ := event["data"].(map[string]any)
+	url, _ := payload["html_url"].(string)
+	if !strings.HasPrefix(url, "https://") {
+		return ""
+	}
+	return url
 }
