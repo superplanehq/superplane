@@ -22,3 +22,8 @@ export const TaskRunsContext = createContext<TaskRunsValue | null>(null);
 export function useTaskRunsContext() {
   return useContext(TaskRunsContext);
 }
+
+/** The task popup uses the stage board layout only inside the task runs provider. */
+export function useStageBoardLayout(): boolean {
+  return Boolean(useContext(TaskRunsContext));
+}

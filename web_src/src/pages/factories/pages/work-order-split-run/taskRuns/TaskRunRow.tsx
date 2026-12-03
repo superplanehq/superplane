@@ -5,16 +5,17 @@ import { cn } from "@/lib/utils";
 import { stageRunTime } from "../../../lib/stageRunPresentation";
 import { META_TEXT_CLASSNAME } from "../redesign/redesignFormat";
 import { PlainStatusGlyph } from "../redesign/redesignShared";
+import { STAGE_TONE } from "../redesign/stageBoardTone";
 import { TaskRunFailure } from "./TaskRunFailure";
 import { taskRunEventLabel, taskRunPhaseStatus, taskRunStatusLabel, type TaskRunVariant } from "./taskRuns";
 import { useTaskRunsContext } from "./taskRunsContext";
 
 const STATUS_TEXT_CLASSNAME: Record<string, string> = {
-  queued: "text-sky-600 dark:text-sky-300",
-  running: "text-sky-600 dark:text-sky-300",
-  cancelling: "text-sky-600 dark:text-sky-300",
-  completed: "text-emerald-600 dark:text-emerald-400",
-  failed: "text-red-600 dark:text-red-400",
+  queued: STAGE_TONE.running,
+  running: STAGE_TONE.running,
+  cancelling: STAGE_TONE.running,
+  completed: STAGE_TONE.passed,
+  failed: STAGE_TONE.failed,
 };
 
 function statusTextClassName(status?: string) {
@@ -37,16 +38,14 @@ export function TaskRunRow({ run, variant }: { run: FactoriesFactoryStageRun; va
   const panelId = useId();
   const failed = run.status === "failed";
   const runId = run.run?.id ?? "";
+  const timeline = variant === "timeline";
   return (
-    <div
-      className={cn(variant === "timeline" && "border-b border-border pb-0.5")}
-      data-testid={`task-run-${variant}-row`}
-    >
+    <div data-testid={`task-run-${variant}-row`}>
       <button
         type="button"
         className={cn(
-          "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50",
-          variant === "timeline" ? "px-3 py-2" : "px-1 py-1.5",
+          "flex w-full min-w-0 cursor-pointer items-center gap-2 text-left outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50",
+          timeline ? "border-b border-border px-3 py-[9px]" : "rounded-md px-1 py-1.5",
         )}
         aria-label={rowLabel(run, failed, open)}
         aria-expanded={failed ? open : undefined}
@@ -55,7 +54,14 @@ export function TaskRunRow({ run, variant }: { run: FactoriesFactoryStageRun; va
         data-testid={`task-run-row-${runId}`}
       >
         <PlainStatusGlyph status={taskRunPhaseStatus(run.status)} />
-        <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{run.automationName}</span>
+        <span
+          className={cn(
+            "min-w-0 shrink truncate font-medium text-foreground",
+            timeline ? "text-[14px] leading-5" : "text-[13px]",
+          )}
+        >
+          {run.automationName}
+        </span>
         <span className={cn(META_TEXT_CLASSNAME, "min-w-0 shrink-[2] truncate")}>
           {taskRunEventLabel(run)} · {stageRunTime(run.run?.createdAt, true)}
         </span>
@@ -71,7 +77,7 @@ export function TaskRunRow({ run, variant }: { run: FactoriesFactoryStageRun; va
         />
       </button>
       {failed && open ? (
-        <div className={cn(variant === "timeline" ? "mt-1 mb-2.5" : "mt-1 mb-2 pl-6")}>
+        <div className={cn(timeline ? "mt-1.5 mb-1.5" : "mt-1 mb-2 pl-6")}>
           <TaskRunFailure id={panelId} run={run} />
         </div>
       ) : null}
@@ -79,11 +85,20 @@ export function TaskRunRow({ run, variant }: { run: FactoriesFactoryStageRun; va
   );
 }
 
-export function TaskRunRows({ runs, variant }: { runs: FactoriesFactoryStageRun[]; variant: TaskRunVariant }) {
+export function TaskRunRows({
+  runs,
+  variant,
+  belowCard = false,
+}: {
+  runs: FactoriesFactoryStageRun[];
+  variant: TaskRunVariant;
+  /** Timeline rows sit flush under the agent card above them. */
+  belowCard?: boolean;
+}) {
   if (runs.length === 0) return null;
   return (
     <div
-      className={cn("flex flex-col", variant === "timeline" ? "-mt-1" : "my-2 gap-0.5")}
+      className={cn("flex flex-col", variant === "chat" && "my-2 gap-0.5", belowCard && "-mt-3")}
       aria-live="polite"
       aria-label="Automation runs"
       role="group"

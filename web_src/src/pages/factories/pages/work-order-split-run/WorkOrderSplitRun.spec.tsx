@@ -1559,7 +1559,6 @@ describe("WorkOrderSplitRunPopup", () => {
     const heading = within(note).getByRole("heading", { name: "The pull request is ready for review" });
     const reviewLink = within(note).getByRole("link", { name: "Review PR #6812" });
     expect(reviewLink).toHaveAttribute("href", "https://github.com/superplanehq/superplane/pull/6812");
-    expect(reviewLink).not.toHaveClass("w-full");
     const closing = within(note).getByText("This task closes when the pull request is merged or closed.");
     expect(closing.parentElement).toBe(heading.parentElement);
     expect(note.querySelector(".lucide-git-pull-request")).toBeNull();

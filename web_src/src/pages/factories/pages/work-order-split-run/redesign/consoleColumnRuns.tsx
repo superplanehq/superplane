@@ -7,7 +7,10 @@ import { BacklogRunsSummary, type BacklogRunsLead } from "../taskRuns/BacklogRun
 import { TaskRunRows } from "../taskRuns/TaskRunRow";
 import { taskRunPhaseStatus } from "../taskRuns/taskRuns";
 import type { ConsoleAutomation } from "./automationsViewModel";
+import { cn } from "@/lib/utils";
+import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 import { NodeIcon } from "./redesignShared";
+import { STAGE_CARD, STAGE_TITLE } from "./stageBoardTone";
 
 /** Agent cards first, then one row per automation run. */
 export function ColumnRunList({
@@ -24,7 +27,7 @@ export function ColumnRunList({
   const list = (
     <>
       {automations.map(renderCard)}
-      <TaskRunRows runs={taskRuns} variant="timeline" />
+      <TaskRunRows runs={taskRuns} variant="timeline" belowCard={automations.length > 0} />
     </>
   );
   if (!collapsed) return list;
@@ -63,11 +66,20 @@ export function IdleManualAutomation({
   factoryId: string;
   orderId: string;
 }) {
+  const stageBoard = useStageBoardLayout();
   return (
-    <Frame variant="default" spacing="sm" stacked dense className="[--frame-radius:var(--radius-lg)]">
-      <FrameHeader className="flex min-w-0 flex-row items-center gap-2 py-2">
+    <Frame
+      variant="default"
+      spacing="sm"
+      stacked
+      dense
+      className={stageBoard ? STAGE_CARD : "[--frame-radius:var(--radius-lg)]"}
+    >
+      <FrameHeader className={cn("flex min-w-0 flex-row items-center gap-2", stageBoard ? "py-[9px]" : "py-2")}>
         <NodeIcon iconSlug={automation.icon} />
-        <span className="truncate text-[13px] font-medium text-foreground">{automation.name}</span>
+        <span className={cn("truncate font-medium text-foreground", stageBoard ? STAGE_TITLE : "text-[13px]")}>
+          {automation.name}
+        </span>
         <span className="ml-auto">
           <CustomAutomationRunAction
             organizationId={organizationId}

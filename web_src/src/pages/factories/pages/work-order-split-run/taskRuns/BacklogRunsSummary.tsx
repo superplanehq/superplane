@@ -6,6 +6,7 @@ import { stageRunTime } from "../../../lib/stageRunPresentation";
 import type { SplitRunPhaseStatus } from "../splitRunMocks";
 import { META_TEXT_CLASSNAME } from "../redesign/redesignFormat";
 import { PlainStatusGlyph } from "../redesign/redesignShared";
+import { STAGE_CARD, STAGE_TITLE } from "../redesign/stageBoardTone";
 import { otherRunsLabel } from "./taskRuns";
 
 export type BacklogRunsLead = { name: string; startedAt?: string; status: SplitRunPhaseStatus | "queued" };
@@ -25,20 +26,25 @@ export function BacklogRunsSummary({
   const others = total - 1;
   return (
     <>
-      <Frame variant="default" spacing="sm" stacked dense className="[--frame-radius:var(--radius-lg)]">
+      <Frame variant="default" spacing="sm" stacked dense className={STAGE_CARD}>
         <FrameHeader className="p-0">
           <button
             type="button"
-            className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-[inherit] px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-[inherit] px-3 py-[9px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             aria-expanded={open}
             aria-controls={listId}
             onClick={() => setOpen((current) => !current)}
             data-testid="backlog-runs-summary"
           >
             <PlainStatusGlyph status={lead.status} />
-            <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+            <span className={cn("min-w-0 truncate font-medium text-foreground", STAGE_TITLE)}>
               {lead.name}
-              {others > 0 ? ` · ${otherRunsLabel(others)}` : null}
+              {others > 0 ? (
+                <>
+                  <span className="mx-2">·</span>
+                  {otherRunsLabel(others)}
+                </>
+              ) : null}
             </span>
             <span className={cn(META_TEXT_CLASSNAME, "ml-auto shrink-0")}>{stageRunTime(lead.startedAt)}</span>
             <ChevronRight

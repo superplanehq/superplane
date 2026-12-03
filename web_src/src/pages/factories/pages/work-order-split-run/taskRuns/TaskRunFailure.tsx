@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { useCanvasVersion } from "@/hooks/useCanvasData";
 import { useComponent } from "@/hooks/useComponentData";
 import { useRestartRun } from "@/hooks/useRestartRun";
+import { cn } from "@/lib/utils";
 import { stageRunTime } from "../../../lib/stageRunPresentation";
+import { STAGE_FAILED_PANEL, STAGE_SECONDARY_BUTTON, STAGE_TONE } from "../redesign/stageBoardTone";
 import { useTaskRunsContext } from "./taskRunsContext";
 
 function failedExecution(run: FactoriesFactoryStageRun): CanvasesCanvasNodeExecutionRef | undefined {
@@ -68,14 +70,14 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
       id={id}
       role="region"
       aria-label={`${run.automationName} failed step`}
-      className="rounded-lg border border-red-500/30 bg-red-500/[0.06] px-3 py-2.5 dark:border-red-400/30 dark:bg-red-500/[0.08]"
+      className={cn(STAGE_FAILED_PANEL, "px-3 py-2.5")}
       data-testid="task-run-failure"
     >
       <p className="truncate text-[13px] font-medium text-foreground">
         {step.name}
         {step.componentLabel ? ` · ${step.componentLabel}` : null}
       </p>
-      <p className="mt-1 text-[12px] leading-5 break-words whitespace-pre-wrap text-foreground/80">
+      <p className="mt-1 text-[12px] leading-5 break-words whitespace-pre-wrap text-foreground">
         <span className="mr-1.5 tabular-nums">{step.time}</span>
         {step.message}
       </p>
@@ -85,7 +87,10 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
             href={detailsHref}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[12px] font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
+            className={cn(
+              "inline-flex items-center gap-1 text-[12px] font-medium underline-offset-2 hover:underline",
+              STAGE_TONE.link,
+            )}
           >
             Full run details
             <ArrowUpRight className="size-3" aria-hidden />
@@ -95,7 +100,13 @@ export function TaskRunFailure({ id, run }: { id: string; run: FactoriesFactoryS
           <span />
         )}
         {canRetryRun(run, taskRuns?.canRetry) ? (
-          <Button size="xs" variant="secondary" disabled={restart.isPending} onClick={restart.restart}>
+          <Button
+            size="xs"
+            variant="outline"
+            className={STAGE_SECONDARY_BUTTON}
+            disabled={restart.isPending}
+            onClick={restart.restart}
+          >
             {restart.isPending ? "Retrying…" : "Retry run"}
           </Button>
         ) : null}

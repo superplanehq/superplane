@@ -38,11 +38,12 @@ import {
   type ConsoleAutomation,
   type ConsoleColumnId,
 } from "./automationsViewModel";
-import { META_TEXT_CLASSNAME, RAIL_LINE_CLASSNAME } from "./redesignFormat";
+import { META_TEXT_CLASSNAME } from "./redesignFormat";
+import { CLASSIC_COLUMN_LAYOUT, STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
 import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
 import { backlogCollapsed, taskRunsForColumn } from "../taskRuns/taskRuns";
 import { ColumnRunList, IdleManualAutomation } from "./consoleColumnRuns";
-import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
+import { useStageBoardLayout, useTaskRunsContext } from "../taskRuns/taskRunsContext";
 
 /**
  * Variant B: automation console. Backlog, Implement, Verify, and Done sit
@@ -372,21 +373,26 @@ function ColumnTimelineItem({
   const automationCount = column.automations.length + idleManualAutomations.length + column.taskRuns.length;
   const runCount = column.automations.length + column.taskRuns.length;
   const canRunManual = Boolean(canStopRun && organizationId && factoryId && orderId);
-  const inlineRuns = Boolean(useTaskRunsContext());
+  const inlineRuns = useStageBoardLayout();
+  const layout = inlineRuns ? STAGE_COLUMN_LAYOUT : CLASSIC_COLUMN_LAYOUT;
   return (
-    <TimelineItem step={step} className="group/column" data-testid={`redesign-console-column-${column.id}`}>
+    <TimelineItem
+      step={step}
+      className={cn("group/column", layout.item)}
+      data-testid={`redesign-console-column-${column.id}`}
+    >
       <TimelineHeader className="flex w-full items-center gap-2">
-        <TimelineSeparator className={cn(inlineRuns && RAIL_LINE_CLASSNAME)} />
+        <TimelineSeparator className={layout.rail} />
         <ColumnStatusIndicator marker={marker} columnId={column.id} tinted={inlineRuns} />
-        <TimelineTitle className="font-semibold">{column.title}</TimelineTitle>
+        <TimelineTitle className={layout.title}>{column.title}</TimelineTitle>
         {automationCount > 0 ? (
-          <Badge variant="secondary" className="h-5 min-w-5 px-1.5">
+          <Badge variant="secondary" className={layout.badge}>
             {automationCount}
           </Badge>
         ) : null}
-        <ColumnTimingMeta columnId={column.id} timing={timing} />
+        {layout.timing ? <ColumnTimingMeta columnId={column.id} timing={timing} /> : null}
       </TimelineHeader>
-      <TimelineContent className="mt-2 flex flex-col gap-3 text-foreground">
+      <TimelineContent className={cn("flex flex-col gap-3 text-foreground", layout.content)}>
         {automationCount === 0 ? (
           emptyCopy ? (
             <span className={META_TEXT_CLASSNAME}>{emptyCopy}</span>
@@ -508,17 +514,8 @@ const COLUMN_MARKER_LABEL: Record<ColumnMarker, string> = {
   pending: "Not started",
 };
 
-const TINTED_MARKER_CLASSNAME: Record<ColumnMarker, string> = {
-  completed: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300",
-  running: "bg-sky-500/15 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300",
-  waiting: "bg-amber-500/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
-  failed: "bg-red-500/15 text-red-700 dark:bg-red-400/15 dark:text-red-300",
-  cancelled: "bg-muted text-muted-foreground",
-  pending: "bg-muted text-muted-foreground/60 ring-1 ring-inset ring-border",
-};
-
 function markerClassName(marker: ColumnMarker, tinted: boolean) {
-  if (tinted) return TINTED_MARKER_CLASSNAME[marker];
+  if (tinted) return STAGE_MARKER[marker];
   if (marker === "pending") return "bg-muted text-muted-foreground";
   return "bg-foreground text-background group-data-completed/timeline-item:bg-foreground group-data-completed/timeline-item:text-background";
 }
