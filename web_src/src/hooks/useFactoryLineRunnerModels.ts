@@ -7,6 +7,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 export interface FactoryLineRunnerModels {
   models: FactoriesFactoryLlmModel[];
   usesHostedFunding?: boolean;
+  defaultSupportsFastMode?: boolean;
 }
 
 export function factoryLineRunnerModelsQueryKey(
@@ -49,7 +50,11 @@ export function useFactoryLineRunnerModels(
           query: { lineName: line, ...(orderId ? { orderId } : {}) },
         }),
       );
-      return { models: response.data?.models ?? [], usesHostedFunding: response.data?.usesHostedFunding };
+      return {
+        models: response.data?.models ?? [],
+        usesHostedFunding: response.data?.usesHostedFunding,
+        defaultSupportsFastMode: response.data?.defaultSupportsFastMode,
+      };
     },
     enabled: Boolean(org && factory && line && enabled),
     staleTime: 30 * 1000,

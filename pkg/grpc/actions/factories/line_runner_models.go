@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 
@@ -42,9 +43,28 @@ func ListFactoryLineRunnerModels(
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
 
+	serialized := serializeLineRunnerModels(ids)
+	defaultSupportsFastMode := false
+	if factory.OnboardingConfigValue().CodexSubscription && ownerID != uuid.Nil {
+		connection, err := models.FindCodexConnection(db, orgID, ownerID)
+		if err != nil && !errors.Is(err, models.ErrCodexConnectionNotFound) {
+			return nil, factoryErrorToStatus(err, "failed to list model capabilities")
+		}
+		if connection != nil {
+			defaultModel, err := models.ResolveFactoryCodexSubscriptionModel(db, orgID, factory.ID, ownerID, "")
+			if err != nil && !errors.Is(err, models.ErrSubscriptionModelUnavailable) {
+				return nil, factoryErrorToStatus(err, "failed to resolve the default model")
+			}
+			defaultSupportsFastMode = err == nil && len(ids) > 0 && connection.SupportsFastMode(defaultModel)
+			for _, model := range serialized {
+				model.SupportsFastMode = connection.SupportsFastMode(model.Id)
+			}
+		}
+	}
 	return &pb.ListFactoryLineRunnerModelsResponse{
-		Models:            serializeLineRunnerModels(ids),
-		UsesHostedFunding: usesHostedFunding,
+		Models:                  serialized,
+		UsesHostedFunding:       usesHostedFunding,
+		DefaultSupportsFastMode: defaultSupportsFastMode,
 	}, nil
 }
 

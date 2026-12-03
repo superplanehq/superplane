@@ -658,7 +658,13 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
 
   return useMutation({
     mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
-    mutationFn: async (input: { orderId: string; title?: string; description?: string; refinementModel?: string }) => {
+    mutationFn: async (input: {
+      orderId: string;
+      title?: string;
+      description?: string;
+      refinementModel?: string;
+      fastMode?: boolean;
+    }) => {
       const response = await factoriesUpdateWorkOrder(
         withOrganizationHeader({
           organizationId,
@@ -667,6 +673,7 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
             title: input.title,
             description: input.description,
             refinementModel: input.refinementModel,
+            fastMode: input.fastMode,
           },
         }),
       );
@@ -737,6 +744,42 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
   });
 }
 
+// The menu can unmount while its save is pending; the cache owns that save.
+function waitForFastModeSave(
+  queryClient: ReturnType<typeof useQueryClient>,
+  organizationId: string,
+  factoryId: string,
+  orderId: string,
+) {
+  const cache = queryClient.getMutationCache();
+  const pending = cache.findAll({
+    mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
+    status: "pending",
+    predicate: ({ state: { variables } }) =>
+      typeof variables === "object" &&
+      variables !== null &&
+      "orderId" in variables &&
+      variables.orderId === orderId &&
+      "fastMode" in variables,
+  });
+  return Promise.all(
+    pending.map(
+      (mutation) =>
+        new Promise<void>((resolve, reject) => {
+          const unsubscribe = cache.subscribe(() => {
+            if (mutation.state.status === "pending") return;
+            unsubscribe();
+            if (mutation.state.status === "error") {
+              reject(mutation.state.error);
+              return;
+            }
+            resolve();
+          });
+        }),
+    ),
+  );
+}
+
 export function useDispatchWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
   const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
@@ -790,6 +833,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
     // the card is already on the line's first phase column when this
     // function returns, and roll the patch back if the request fails.
     onMutate: async (variables) => {
+      await waitForFastModeSave(queryClient, organizationId, factoryId, variables.orderId);
       const ordersKey = workOrdersKey(organizationId, factoryId);
       const pagePrefix = factoryWorkOrdersPagePrefix(organizationId, factoryId);
       await queryClient.cancelQueries({ queryKey: ordersKey });

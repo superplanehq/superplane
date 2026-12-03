@@ -6,6 +6,17 @@ export const DRAFT_START_MODEL_AUTO = "auto";
 
 export type DraftStartSelection = { model?: string; thinkingLevel?: string };
 
+export function draftStartSupportsFastMode(
+  model: string | undefined,
+  catalog:
+    | { models: Array<{ id?: string; supportsFastMode?: boolean }>; defaultSupportsFastMode?: boolean }
+    | undefined,
+): boolean {
+  if (model === undefined) return false;
+  if (model === "" || model === "auto") return catalog?.defaultSupportsFastMode === true;
+  return catalog?.models.some((item) => item.id === model && item.supportsFastMode) === true;
+}
+
 function hasDraftStartOverrides(selection: DraftStartSelection): boolean {
   return selection.model !== undefined || selection.thinkingLevel !== undefined;
 }
