@@ -576,7 +576,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 					SkipSetupCommands:      &skip,
 					Agent:                  &pb.FactoryAppTemplateAgent{Component: models.SuperPlaneRunnerComponent, Model: "hosted::anthropic::sonnet"},
 					Steps: []*pb.FactoryCustomAutomation_Step{
-						{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "/tmp"},
+						{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 					},
 				},
 			})
@@ -605,7 +605,6 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				wantPrompt = strings.TrimSpace(prompt)
 			}
 			require.Equal(t, wantPrompt, doc.Steps[0].Prompt)
-			require.Equal(t, "/tmp", doc.Steps[0].WorkingDirectory)
 			require.Equal(t, &skip, doc.Agent.SkipSetupCommands)
 			require.Equal(t, &skip, doc.Agent.SkipRepositoryCheckout)
 			version, err := models.FindLiveCanvasVersionInTransaction(db, id)

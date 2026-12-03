@@ -36,7 +36,6 @@ type AutomationStep = {
   bash?: string;
   prompt?: string;
   secrets?: string[];
-  working_directory?: string;
 };
 export type AutomationDefinition = {
   apiVersion: "v2";
@@ -320,20 +319,19 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets", "working_directory"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
   if ((bash === undefined) === (prompt === undefined)) {
     problem(path, "Enter either bash or prompt.");
   }
-  const working_directory = optionalText(entry.working_directory, `${path}.working_directory`);
-  if (entry.secrets === undefined) return { name, bash, prompt, working_directory };
+  if (entry.secrets === undefined) return { name, bash, prompt };
   if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets, working_directory };
+  return { name, bash, secrets };
 }
 
 function mapping(value: unknown, path: string, fields: string[]): Record<string, unknown> {
@@ -412,7 +410,6 @@ export function automationDefinitionCanvas(
           command: step.bash,
           prompt: step.prompt,
           secrets: step.secrets,
-          workingDirectory: step.working_directory,
         })),
       },
     },
@@ -483,6 +480,5 @@ export function automationDefinitionSteps(steps: PlanningReviewStep[]): Automati
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     secrets: step.type === "bash" ? step.secrets : undefined,
-    working_directory: step.workingDirectory,
   }));
 }
