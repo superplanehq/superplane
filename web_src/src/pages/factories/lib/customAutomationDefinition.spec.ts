@@ -11,6 +11,15 @@ import {
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
+  it.each([{ bash: "pwd" }, { prompt: "Review repo/README.md." }])("rejects a directory on step %j", (body) => {
+    const step = { name: "Review", ...body };
+    const first = { name: "Start", bash: "pwd" };
+    const definition = { ...newAutomationDefinition("backlog"), steps: [first, step] };
+    expect(parseAutomationForCanvas(dump(definition), "backlog").steps).toEqual([first, step]);
+    const withDirectory = { ...definition, steps: [first, { ...step, working_directory: "repo" }] };
+    expect(() => parseAutomationForCanvas(dump(withDirectory), "backlog")).toThrow("steps[1].working_directory");
+  });
+
   it.each([undefined, "0s", "30s", "90m", "2h", "24h"])("preserves an optional timeout of %s", (timeout) => {
     const definition = { ...newAutomationDefinition("backlog"), timeout: timeout };
     expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").timeout).toBe(timeout);

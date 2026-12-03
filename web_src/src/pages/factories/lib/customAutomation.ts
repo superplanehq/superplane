@@ -361,7 +361,6 @@ function customAutomationDraftSteps(
       name: "Hello world",
       type: "bash",
       command: 'echo "hello world"',
-      workingDirectory: "repo",
     },
   ];
 }
@@ -376,7 +375,6 @@ function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReview
     type: step.type === "TYPE_BASH" ? "bash" : "prompt",
     prompt: step.prompt,
     command: step.command,
-    workingDirectory: step.workingDirectory,
     secrets: step.secrets,
   };
 }
@@ -416,7 +414,6 @@ function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationSt
     type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     command: step.type === "bash" ? (step.command ?? "") : undefined,
-    workingDirectory: step.workingDirectory,
     secrets: step.secrets,
   };
 }

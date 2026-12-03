@@ -44,7 +44,7 @@ triggers:
   - uses: manual
 steps:
   - name: Run checks
-    bash: npm test
+    bash: npm --prefix repo test
   - name: Review preview
     prompt: Check the preview and report the result.
 `,
@@ -59,8 +59,8 @@ steps:
             startMode: automatic ? "START_MODE_AUTOMATIC" : "START_MODE_MANUAL",
             agent: { component: "runnerSuperPlane" },
             steps: [
-              { name: "Install dependencies", type: "TYPE_BASH", command: "npm ci", workingDirectory: "repo" },
-              { name: "Run checks", type: "TYPE_BASH", command: "npm test", workingDirectory: "repo" },
+              { name: "Install dependencies", type: "TYPE_BASH", command: "npm --prefix repo ci" },
+              { name: "Run checks", type: "TYPE_BASH", command: "npm --prefix repo test" },
               { name: "Deploy preview", type: "TYPE_PROMPT", prompt: "Deploy a preview for this task." },
               { name: "Review preview", type: "TYPE_PROMPT", prompt: "Check the preview and report the result." },
             ],
