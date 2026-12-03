@@ -83,3 +83,10 @@ export const STAGE_CHECK_SQUARE: Record<"positive" | "neutral" | "caution" | "cr
   caution: "bg-amber-500 dark:bg-[#ECC78B]",
   critical: "bg-red-500 dark:bg-[#F3ADAA]",
 };
+
+/** One small square per check, in the stage check tones. */
+export const STAGE_CHECK_SQUARES = {
+  barClassName: "size-[9px] rounded-[1px]",
+  tone: STAGE_CHECK_SQUARE,
+  className: "shrink-0 gap-[2.5px]",
+};

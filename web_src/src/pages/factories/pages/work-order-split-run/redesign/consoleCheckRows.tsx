@@ -2,22 +2,17 @@ import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { FramePanel } from "@/components/reui/frame";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { Check, ChevronDown, ChevronRight, Minus, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useContext, useId, useState, type ReactNode } from "react";
 
 import { MERGE_CONFIDENCE_SCORE_NAME, pullRequestChecksKey } from "../../../lib/mergeConfidenceScore";
-import {
-  workOrderCheckDisplayName,
-  workOrderCheckLevelLabel,
-  type WorkOrderCheckLevel,
-  type WorkOrderCheckPresentation,
-} from "../../../lib/workOrderChecks";
+import { workOrderCheckDisplayName, type WorkOrderCheckPresentation } from "../../../lib/workOrderChecks";
 import { pullRequestRepositoryLabel } from "../../../lib/workOrderPullRequest";
 import { CheckStatusBars } from "../../../workOrders/ConfidenceMeter";
-import { CheckStatusIcon } from "../../../workOrders/CheckStatusIcon";
 import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 import { PullRequestAssessmentFailuresContext, usePullRequestMergeChecks } from "./pullRequestChecksContext";
-import { STAGE_CHECK_SQUARE, STAGE_TONE } from "./stageBoardTone";
+import { CheckLevelIcon } from "./CheckLevelIcon";
+import { STAGE_CHECK_SQUARES, STAGE_TONE } from "./stageBoardTone";
 
 /** Each header bar represents one check. Expanded rows show status and evidence. */
 export function ConsoleCheckRows({
@@ -161,7 +156,7 @@ function InlinePullRequestConfidence({
         onClick={() => setOpen((current) => !current)}
         className="h-auto w-full min-w-0 justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
       >
-        <CheckStatusBars checks={checks} className="shrink-0" {...(stageBoard ? STAGE_SQUARES : {})} />
+        <CheckStatusBars checks={checks} className="shrink-0" {...(stageBoard ? STAGE_CHECK_SQUARES : {})} />
         <span className="min-w-0 flex-1 truncate text-[12px] leading-4">
           <span className="font-medium text-foreground">{MERGE_CONFIDENCE_SCORE_NAME}</span>
           <span id={summaryId} className={attention ? attentionClassName(stageBoard) : "text-muted-foreground"}>
@@ -211,12 +206,6 @@ function attentionClassName(stageBoard: boolean): string {
   return stageBoard ? STAGE_TONE.waiting : "text-amber-700 dark:text-amber-400";
 }
 
-const STAGE_SQUARES = {
-  barClassName: "size-[9px] rounded-[1px]",
-  tone: STAGE_CHECK_SQUARE,
-  className: "shrink-0 gap-[2.5px]",
-};
-
 /** The chevron takes the tone of the overall result, as the squares do. */
 function stageChevronTone(checks: WorkOrderCheckPresentation[]): string {
   if (checks.length === 0) return "text-muted-foreground";
@@ -263,7 +252,7 @@ function StageConfidenceSection({
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 border-b border-border pb-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default dark:border-[#353A3D]"
       >
         <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-5 text-foreground">{title}</span>
-        <CheckStatusBars checks={checks} testId={`${testId}-meter`} {...STAGE_SQUARES} />
+        <CheckStatusBars checks={checks} testId={`${testId}-meter`} {...STAGE_CHECK_SQUARES} />
         {expandable ? (
           <ChevronRight
             className={cn("size-4 shrink-0 transition-transform", open && "rotate-90", stageChevronTone(checks))}
@@ -344,25 +333,6 @@ function checksSummary(checks: WorkOrderCheckPresentation[]): string {
     return "Checks not fully assessed";
   }
   return "All checks passed";
-}
-
-const STAGE_CHECK_GLYPH: Record<WorkOrderCheckLevel, { Icon: LucideIcon; className: string }> = {
-  positive: { Icon: Check, className: STAGE_TONE.passedIcon },
-  neutral: { Icon: Minus, className: "text-muted-foreground" },
-  caution: { Icon: TriangleAlert, className: STAGE_TONE.waiting },
-  critical: { Icon: X, className: STAGE_TONE.failed },
-};
-
-/** The stage board marks checks with plain glyphs in the status tones, as its run rows do. */
-function CheckLevelIcon({ level }: { level: WorkOrderCheckLevel }) {
-  const label = workOrderCheckLevelLabel(level);
-  if (!useStageBoardLayout()) return <CheckStatusIcon level={level} label={label} className="mt-0.5" />;
-  const { Icon, className } = STAGE_CHECK_GLYPH[level];
-  return (
-    <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center" role="img" aria-label={label}>
-      <Icon className={cn("size-3.5 stroke-[2.25]", className)} aria-hidden />
-    </span>
-  );
 }
 
 function ConsoleCheckRow({ check }: { check: WorkOrderCheckPresentation }) {

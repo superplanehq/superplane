@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { FactoriesFactoryStageRun } from "@/api-client";
+import { chatRunPlacement, type ChatRunPlacement } from "./taskRuns";
 
 export type TaskRunsValue = {
   organizationId: string;
@@ -21,6 +22,20 @@ export const TaskRunsContext = createContext<TaskRunsValue | null>(null);
 
 export function useTaskRunsContext() {
   return useContext(TaskRunsContext);
+}
+
+/** Chat run rows by message, without the acknowledgment, which has its own line. */
+export function useChatRunPlacement(
+  messages: { id: string; kind?: string; createdAtMs?: number }[],
+): ChatRunPlacement | null {
+  const taskRuns = useContext(TaskRunsContext);
+  if (!taskRuns) return null;
+  const acknowledgmentId = taskRuns.acknowledgment?.run?.id;
+  const runs = taskRuns.runs.filter((run) => run.run?.id !== acknowledgmentId);
+  return chatRunPlacement(
+    runs,
+    messages.filter((message) => message.kind !== "plan"),
+  );
 }
 
 /** The task popup uses the stage board layout only inside the task runs provider. */

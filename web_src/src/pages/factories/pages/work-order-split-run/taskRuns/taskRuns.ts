@@ -69,6 +69,46 @@ export function backlogCollapsed(columnId: string, laterStageReached: boolean, i
   return columnId === BACKLOG_STAGE_KEY && laterStageReached && itemCount > 1;
 }
 
+export type ChatRunPlacement = {
+  beforeMessages: FactoriesFactoryStageRun[];
+  afterMessage: Map<string, FactoriesFactoryStageRun[]>;
+  trailing: FactoriesFactoryStageRun[];
+};
+
+/**
+ * Each run follows the last message sent before it started, so an older run
+ * never reads as a reply to a newer message. Messages without a time take no runs.
+ */
+export function chatRunPlacement(
+  runs: FactoriesFactoryStageRun[],
+  messages: { id: string; createdAtMs?: number }[],
+): ChatRunPlacement {
+  const timed = messages.filter((message) => message.createdAtMs != null);
+  const lastId = timed.at(-1)?.id;
+  const placement: ChatRunPlacement = { beforeMessages: [], afterMessage: new Map(), trailing: [] };
+  for (const run of runs) {
+    const startedAt = Date.parse(run.run?.createdAt ?? "");
+    const anchor = Number.isNaN(startedAt) ? timed.at(-1) : lastSentBy(timed, startedAt);
+    if (!anchor) {
+      (Number.isNaN(startedAt) ? placement.trailing : placement.beforeMessages).push(run);
+      continue;
+    }
+    if (anchor.id === lastId) {
+      placement.trailing.push(run);
+      continue;
+    }
+    placement.afterMessage.set(anchor.id, [...(placement.afterMessage.get(anchor.id) ?? []), run]);
+  }
+  return placement;
+}
+
+function lastSentBy<T extends { createdAtMs?: number }>(messages: T[], timeMs: number): T | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if ((messages[index].createdAtMs ?? 0) <= timeMs) return messages[index];
+  }
+  return undefined;
+}
+
 export function otherRunsLabel(count: number) {
   return count === 1 ? "1 other run" : `${count} other runs`;
 }

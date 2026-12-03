@@ -50,6 +50,31 @@ function MeterBars({ value, max, size }: { value: number; max: number; size: Met
   );
 }
 
+/** One square per score point in the text color: filled when earned, outlined otherwise. */
+export function ScoreSquares({
+  score,
+  max,
+  squareClassName,
+  testId,
+}: {
+  score: number;
+  max: number;
+  squareClassName: string;
+  testId?: string;
+}) {
+  return (
+    <span aria-hidden="true" data-testid={testId} className="inline-flex shrink-0 items-center gap-[2.5px]">
+      {Array.from({ length: max }, (_, index) => (
+        <span
+          key={index}
+          data-filled={index < score ? "true" : "false"}
+          className={cn(squareClassName, index < score ? "bg-current" : "border border-current")}
+        />
+      ))}
+    </span>
+  );
+}
+
 /** One filled bar per check, ordered like the details below it. */
 export function CheckStatusBars({
   checks,
