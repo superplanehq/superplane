@@ -61,8 +61,14 @@ export function PlanningReview({
 }) {
   const analyzing = isAnalyzing && !creditVerdict;
   const metrics = reviewMetrics?.length ? reviewMetrics : undefined;
-  const checks = useConfidenceChecks({ confidence, metrics, showConfidence, analyzing, questionsPending });
   const stageBoard = useStageBoardLayout();
+  const checks = useConfidenceChecks({
+    confidence,
+    metrics,
+    showConfidence,
+    analyzing,
+    openByDefault: !stageBoard && !questionsPending,
+  });
   const look = stageBoard ? STAGE_PLAN_LOOK : CLASSIC_PLAN_LOOK;
   return (
     <Frame
@@ -151,22 +157,21 @@ function useConfidenceChecks({
   metrics,
   showConfidence,
   analyzing,
-  questionsPending,
+  openByDefault,
 }: {
   confidence?: ComposerScore;
   metrics?: WorkOrderCheckPresentation[];
   showConfidence: boolean;
   analyzing: boolean;
-  questionsPending: boolean;
+  /** The stage board chat keeps the checks collapsed until the user opens them. */
+  openByDefault: boolean;
 }): ScoreEvidenceDetails | undefined {
   const controlsId = useId();
   const maxScore = confidence?.maxScore ?? 3;
   const scoreKey = `${confidence?.score}/${maxScore}:${metrics?.map((metric) => `${metric.key ?? metric.id}:${metric.score}`).join("|")}`;
   const [userChoice, setUserChoice] = useState<{ scoreKey: string; open: boolean }>();
   const open =
-    userChoice?.scoreKey === scoreKey
-      ? userChoice.open
-      : !questionsPending && (confidence?.score ?? maxScore) < maxScore;
+    userChoice?.scoreKey === scoreKey ? userChoice.open : openByDefault && (confidence?.score ?? maxScore) < maxScore;
   if (!metrics || !showConfidence || analyzing || confidence?.score == null) {
     return undefined;
   }

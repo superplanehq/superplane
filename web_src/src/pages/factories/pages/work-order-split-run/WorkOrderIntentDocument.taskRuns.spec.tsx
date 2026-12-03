@@ -184,4 +184,38 @@ describe("WorkOrderIntentDocument task runs", () => {
     const checks = screen.getByTestId("split-run-intent-review-metrics");
     expect(within(checks).getAllByRole("img")).toHaveLength(3);
   });
+
+  it("keeps checks that need review collapsed until the user opens them", async () => {
+    const user = userEvent.setup();
+    const metric = (name: string, score: number) => ({
+      id: name,
+      key: name.toLowerCase(),
+      name,
+      score,
+      maxScore: 3,
+      level: score >= 3 ? ("positive" as const) : ("caution" as const),
+      summary: `${name} summary.`,
+    });
+    render(
+      <TaskRunsContext.Provider value={stageBoard([])}>
+        <TooltipProvider>
+          <PlanningReview
+            open={false}
+            title="Refund retry deduplication"
+            confidence={{ score: 2, maxScore: 3, summary: "One check needs review." }}
+            reviewMetrics={[metric("Clarity", 3), metric("Complexity", 2), metric("Verifiability", 3)]}
+          />
+        </TooltipProvider>
+      </TaskRunsContext.Provider>,
+    );
+
+    const confidence = screen.getByTestId("split-run-intent-composer-confidence");
+    expect(confidence).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("split-run-intent-review-metrics")).not.toBeInTheDocument();
+
+    await user.click(confidence);
+
+    expect(confidence).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("split-run-intent-review-metrics")).toBeVisible();
+  });
 });
