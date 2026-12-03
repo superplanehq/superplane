@@ -55,15 +55,19 @@ export function CheckStatusBars({
   checks,
   className,
   testId,
+  barClassName = BAR_CLASS.sm,
+  tone = CHECK_TONE,
 }: {
   checks: readonly { id: string; level: WorkOrderCheckLevel }[];
   className?: string;
   testId?: string;
+  barClassName?: string;
+  tone?: Record<WorkOrderCheckLevel, string>;
 }) {
   return (
     <span aria-hidden="true" data-testid={testId} className={cn("inline-flex items-center gap-0.5", className)}>
       {checks.map((check) => (
-        <span key={check.id} className={cn("sp-meter-bar", BAR_CLASS.sm, CHECK_TONE[check.level])} />
+        <span key={check.id} className={cn("sp-meter-bar", barClassName, tone[check.level])} />
       ))}
     </span>
   );
