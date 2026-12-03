@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -18,6 +18,15 @@ import {
   renderAutomationPopup,
   renderChecksPopup,
 } from "./PRFeedbackSettingsPopup.testHelpers";
+
+let showFleets = false;
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({
+  useOrganizationRunnerFleets: () => ({
+    data: { fleets: showFleets ? [{ id: "e1-large-amd64" }, { id: "custom-fleet" }] : [] },
+    isLoading: false,
+    isError: false,
+  }),
+}));
 
 Element.prototype.scrollIntoView ??= () => undefined;
 
@@ -86,6 +95,7 @@ useInfiniteCanvasRuns.mockReturnValue({
 });
 
 beforeEach(() => {
+  showFleets = false;
   vi.mocked(useConnectedIntegrations).mockReturnValue(mockConnectedIntegrations());
   vi.mocked(useIntegrationResources).mockReturnValue(mockIntegrationResources());
 });
@@ -173,7 +183,7 @@ describe("PRFeedbackSettingsPopup discussion", () => {
 
   it("shows a bot name field for Bitbucket instead of an empty catalog", async () => {
     const user = userEvent.setup();
-    renderChecksPopup(vi.fn(), discussionDraft(), "org-1", "gh-1", "bitbucket");
+    renderChecksPopup(vi.fn(), discussionDraft(), "org-1", "gh-1", { vcsProvider: "bitbucket" });
     await user.click(screen.getByRole("radio", { name: /Choose bots/ }));
     expect(screen.queryByTestId("discussion-setup-bots-empty")).not.toBeInTheDocument();
     expect(screen.queryByTestId("discussion-setup-bots-picker")).not.toBeInTheDocument();
@@ -328,6 +338,21 @@ describe("PRFeedbackSettingsPopup additional integrations", () => {
 
     await user.click(screen.getByTestId("pr-feedback-settings-save"));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ runnerIntegrationIds: ["int-circleci"] }));
+  });
+
+  it("saves integration access while YAML-managed check settings stay read-only", async () => {
+    const user = userEvent.setup();
+    const settings = checksDraft({ checkNames: ["lint"], maximumAttempts: 4 });
+    const { onSave } = renderChecksPopup(vi.fn(), settings, "org-1", "gh-1", { yamlManaged: true });
+
+    expect(screen.getByLabelText("Maximum automatic fix attempts")).toBeDisabled();
+    expect(screen.getByTestId("pr-feedback-check-option-lint")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Delete automation" })).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("pr-feedback-integration-int-circleci"));
+    expect(screen.getByTestId("pr-feedback-integration-int-circleci")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByTestId("pr-feedback-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith({ ...settings, runnerIntegrationIds: ["int-circleci"] });
   });
 
   it("groups integrations of the same type next to each other", () => {
@@ -493,4 +518,34 @@ describe("PRFeedbackSettingsPopup model settings", () => {
     expect(screen.queryByRole("group", { name: "Default model" })).not.toBeInTheDocument();
     expect(screen.getByTestId("pr-feedback-settings-save")).toBeEnabled();
   });
+});
+
+describe("YAML-managed PR agent settings", () => {
+  it.each([checksDraft({ checkNames: ["lint"] }), discussionDraft()])(
+    "saves the workspace fleet for $source feedback",
+    async (settings) => {
+      showFleets = true;
+      const user = userEvent.setup();
+      const { onAgentSave, onSave } = renderAgentSettingsPopup(settings, { yamlManaged: true });
+      const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
+      expect(skipSetup).toBeDisabled();
+      const fleet = await screen.findByRole("combobox", { name: "Runner fleet" });
+      expect(fleet).toBeEnabled();
+      await user.click(fleet);
+      await user.click(screen.getByRole("option", { name: "custom-fleet" }));
+      await user.click(screen.getByTestId("pr-feedback-settings-save"));
+      await waitFor(() =>
+        expect(onAgentSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            components: [
+              expect.objectContaining({
+                configuration: expect.objectContaining({ machineType: "custom-fleet" }),
+              }),
+            ],
+          }),
+        ),
+      );
+      if (settings.source === "discussion") expect(onSave).not.toHaveBeenCalled();
+    },
+  );
 });
