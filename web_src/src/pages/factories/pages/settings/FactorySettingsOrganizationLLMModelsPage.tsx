@@ -74,6 +74,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
           organizationId={settings.organizationId}
           factoryId={settings.factoryId}
           canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
+          onboarding={settings.factory.onboarding}
           defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
           onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("subscription", ownerId)}
         />

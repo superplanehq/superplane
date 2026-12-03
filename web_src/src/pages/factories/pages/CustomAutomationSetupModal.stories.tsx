@@ -36,7 +36,8 @@ function customAutomationHandlers({
         stage: "verify",
         name: "Deploy preview",
         revision: 1,
-        yaml: `apiVersion: v2
+        yaml: `# Run checks before the preview review.
+apiVersion: v2
 kind: Automation
 name: Deploy preview
 triggers:
@@ -144,7 +145,21 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const SavedConfiguration: Story = { args: {} };
-export const GitHubManaged: Story = { args: { yamlEnabled: true, yamlManaged: true } };
+export const GitHubManaged: Story = {
+  args: { yamlEnabled: true, yamlManaged: true },
+  play: async ({ canvasElement }) => {
+    const dialog = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await dialog.findByRole("button", { name: "View YAML" }));
+    const yaml = dialog.getByRole("textbox", { name: "Automation YAML" });
+    await expect(yaml).toBeEnabled();
+    await expect(yaml).toHaveAttribute("readonly");
+    await userEvent.click(yaml);
+    await expect(yaml).toHaveFocus();
+    await expect(dialog.getByRole("button", { name: "Open visual editor" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Delete" })).toBeDisabled();
+  },
+};
 export const DelayedSourceConfiguration: Story = {
   args: { yamlEnabled: true },
   parameters: {
