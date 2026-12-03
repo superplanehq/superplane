@@ -31,7 +31,7 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, owner.ID, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("owner-bundle"), "account_label": "private-owner-account"}).Error)
-	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "owner-model"}}, time.Now()))
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "owner-model", SupportsFastMode: true, IsDefault: true}}, time.Now()))
 	caller := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	ownerContext := authentication.SetUserIdInMetadata(t.Context(), owner.ID.String())
 	view, err := DescribeFactoryCodexConnection(caller, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: f.ID.String()})
@@ -91,7 +91,28 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 		listed, err := ListFactoryLineRunnerModels(caller, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{FactoryId: f.ID.String(), LineName: "ship", OrderId: context.task})
 		require.NoError(t, err)
 		assert.Equal(t, context.expected, codexLineModelIDs(listed.Models))
+		assert.Equal(t, context.task != "", listed.DefaultSupportsFastMode)
+		if len(listed.Models) > 0 {
+			assert.True(t, listed.Models[0].SupportsFastMode)
+		}
 	}
+
+	// A workspace policy can replace the native default with a slower model.
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{
+		{Model: "owner-model", IsDefault: true, SupportsFastMode: true}, {Model: "policy-default"},
+	}, time.Now()))
+	inherit := false
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, f.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, []string{"policy-default"}, &inherit)
+	require.NoError(t, err)
+	limited, err := ListFactoryLineRunnerModels(caller, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{FactoryId: f.ID.String(), LineName: "ship", OrderId: created.Order.Id})
+	require.NoError(t, err)
+	assert.False(t, limited.DefaultSupportsFastMode)
+	require.Len(t, limited.Models, 1)
+	assert.False(t, limited.Models[0].SupportsFastMode)
+	inherit = true
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, f.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, nil, &inherit)
+	require.NoError(t, err)
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "owner-model", IsDefault: true, SupportsFastMode: true}}, time.Now()))
 	_, err = UpdateWorkOrderAssignees(caller, r.Organization.ID.String(), &pb.UpdateWorkOrderAssigneesRequest{FactoryId: f.ID.String(), OrderId: created.Order.Id, AssigneeIds: []string{r.User.String()}})
 	requireCodexConnectionRequired(t, err)
 	persisted, err := f.FindWorkOrder(db, uuid.MustParse(created.Order.Id))
