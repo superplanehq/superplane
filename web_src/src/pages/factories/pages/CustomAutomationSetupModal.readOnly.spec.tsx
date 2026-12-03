@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { automationDefinitionYaml } from "../lib/customAutomationDefinition";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
 import { AutomationModalProviders } from "./AutomationModalTestProviders";
-import { hooks, savedAutomation, resetModalHooks, sourceSync } from "./customAutomationModalTestSupport";
+import { hooks, savedAutomation, savedYaml, resetModalHooks, sourceSync } from "./customAutomationModalTestSupport";
 
 vi.mock("@/hooks/useFactoryWebhooks", () => ({
   useFactoryWebhooks: () => ({ data: [{ id: "hook-1", name: "Deploy hook", url: "https://example.com/hook" }] }),
@@ -73,7 +73,10 @@ describe("GitHub-managed custom automation configuration", () => {
       expect(screen.getByRole("button", { name: "Add step" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-      if (yamlEnabled) expect(screen.getByRole("button", { name: "Edit YAML" })).toBeDisabled();
+      if (yamlEnabled) {
+        expect(screen.queryAllByRole("button", { name: "Edit YAML" }).length).toBe(0);
+        expect(screen.getByRole("button", { name: "View YAML" })).toBeEnabled();
+      }
 
       await user.hover(name);
       expect(await screen.findByRole("tooltip")).toHaveTextContent(
@@ -89,9 +92,34 @@ describe("GitHub-managed custom automation configuration", () => {
         "readonly",
       );
       expect(screen.getByRole("combobox", { name: "Add secret" })).toBeDisabled();
+      if (yamlEnabled) {
+        await user.click(screen.getByRole("button", { name: "View YAML" }));
+        const yaml = screen.getByRole("textbox", { name: "Automation YAML" });
+        expect(yaml).toHaveValue(savedYaml);
+        expect(yaml).toBeEnabled();
+        expect(yaml).toHaveAttribute("readonly");
+        await user.click(yaml);
+        expect(yaml).toHaveFocus();
+        await user.type(yaml, "# Cannot edit");
+        expect(yaml).toHaveValue(savedYaml);
+        fireEvent.change(yaml, { target: { value: `${savedYaml}# Cannot edit\n` } });
+        expect(yaml).toHaveValue(savedYaml);
+        expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+      }
       await user.click(screen.getByRole("tab", { name: "Runs" }));
       expect(screen.getByText("SP-123")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Open visual editor" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("tab", { name: "Configuration" }));
+      if (yamlEnabled) {
+        expect(screen.getByRole("textbox", { name: "Automation YAML" })).toHaveValue(savedYaml);
+        expect(screen.getByRole("button", { name: "Open visual editor" })).toBeEnabled();
+        await user.click(screen.getByRole("button", { name: "Open visual editor" }));
+        expect(screen.getByLabelText("Automation name")).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Add step" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+      }
       await user.click(screen.getByRole("button", { name: "Save" }));
       await user.click(screen.getByRole("button", { name: "Delete" }));
       expect(hooks.update).not.toHaveBeenCalled();
