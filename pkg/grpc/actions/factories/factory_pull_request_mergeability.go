@@ -170,7 +170,7 @@ func recoverFactoryPullRequestMergeability(
 	repository := result.PullRequest.Repository
 	logFactoryPullRequestMergeabilityLookupFailure(factoryID, pullRequestID, repository, err)
 	retryable := isRetryableGitHubMergeabilityError(err)
-	if !retryable {
+	if !retryable && !isRateLimitedGitHubMergeabilityError(err) {
 		captureFactoryPullRequestMergeabilityException(ctx, factoryID, pullRequestID, repository, err)
 	}
 	result.canRetry = retryable
@@ -193,17 +193,38 @@ func isRetryableGitHubMergeabilityError(err error) bool {
 }
 
 func isDeniedOrLimitedGitHubMergeabilityError(err error) bool {
+	if isRateLimitedGitHubMergeabilityError(err) {
+		return true
+	}
+	switch ghcommon.StatusCode(err) {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	default:
+		return false
+	}
+}
+
+func isRateLimitedGitHubMergeabilityError(err error) bool {
 	var rateLimitErr *github.RateLimitError
 	var abuseRateLimitErr *github.AbuseRateLimitError
 	if errors.As(err, &rateLimitErr) || errors.As(err, &abuseRateLimitErr) {
 		return true
 	}
-	switch ghcommon.StatusCode(err) {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
+	var githubErr *github.ErrorResponse
+	if errors.As(err, &githubErr) && isRateLimitedGitHubMergeabilityResponse(githubErr.Response) {
 		return true
-	default:
+	}
+	var installationErr *ghinstallation.HTTPError
+	return errors.As(err, &installationErr) && isRateLimitedGitHubMergeabilityResponse(installationErr.Response)
+}
+
+func isRateLimitedGitHubMergeabilityResponse(response *http.Response) bool {
+	if response == nil {
 		return false
 	}
+	return response.StatusCode == http.StatusTooManyRequests ||
+		(response.StatusCode == http.StatusForbidden &&
+			(response.Header.Get("Retry-After") != "" || response.Header.Get("X-RateLimit-Remaining") == "0"))
 }
 
 func unavailableFactoryPullRequestMergeabilityError(pullRequestID uuid.UUID, canRetry bool) error {
