@@ -214,7 +214,7 @@ describe("ConsoleSummaryPanel pull requests in several repositories", () => {
     expect(sections[1]).toHaveAccessibleDescription("acme/docs #5 · All checks passed");
 
     fireEvent.click(sections[1]!);
-    expect(screen.getByTestId("split-run-check-docs-risk")).toBeInTheDocument();
+    expect(within(screen.getByTestId("split-run-check-docs-risk")).getByRole("img", { name: "Passed" })).toBeVisible();
     expect(screen.queryByTestId("split-run-check-payments-risk")).not.toBeInTheDocument();
   });
 });

@@ -2,13 +2,14 @@ import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { FramePanel } from "@/components/reui/frame";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Minus, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { useContext, useId, useState, type ReactNode } from "react";
 
 import { MERGE_CONFIDENCE_SCORE_NAME, pullRequestChecksKey } from "../../../lib/mergeConfidenceScore";
 import {
   workOrderCheckDisplayName,
   workOrderCheckLevelLabel,
+  type WorkOrderCheckLevel,
   type WorkOrderCheckPresentation,
 } from "../../../lib/workOrderChecks";
 import { pullRequestRepositoryLabel } from "../../../lib/workOrderPullRequest";
@@ -345,10 +346,29 @@ function checksSummary(checks: WorkOrderCheckPresentation[]): string {
   return "All checks passed";
 }
 
+const STAGE_CHECK_GLYPH: Record<WorkOrderCheckLevel, { Icon: LucideIcon; className: string }> = {
+  positive: { Icon: Check, className: STAGE_TONE.passedIcon },
+  neutral: { Icon: Minus, className: "text-muted-foreground" },
+  caution: { Icon: TriangleAlert, className: STAGE_TONE.waiting },
+  critical: { Icon: X, className: STAGE_TONE.failed },
+};
+
+/** The stage board marks checks with plain glyphs in the status tones, as its run rows do. */
+function CheckLevelIcon({ level }: { level: WorkOrderCheckLevel }) {
+  const label = workOrderCheckLevelLabel(level);
+  if (!useStageBoardLayout()) return <CheckStatusIcon level={level} label={label} className="mt-0.5" />;
+  const { Icon, className } = STAGE_CHECK_GLYPH[level];
+  return (
+    <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center" role="img" aria-label={label}>
+      <Icon className={cn("size-3.5 stroke-[2.25]", className)} aria-hidden />
+    </span>
+  );
+}
+
 function ConsoleCheckRow({ check }: { check: WorkOrderCheckPresentation }) {
   return (
     <div data-testid={`split-run-check-${check.id}`} className="flex min-w-0 gap-2.5 py-3">
-      <CheckStatusIcon level={check.level} label={workOrderCheckLevelLabel(check.level)} className="mt-0.5" />
+      <CheckLevelIcon level={check.level} />
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium text-foreground">{workOrderCheckDisplayName(check)}</p>
         {check.summary ? <p className="mt-0.5 text-[12px] leading-4 text-muted-foreground">{check.summary}</p> : null}
