@@ -1,4 +1,5 @@
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -92,6 +93,8 @@ export function IntakeSourceDefaultOwner({
   ) {
     return null;
   }
+
+  if (usesCodexRoundRobin(layout.factory.onboarding)) return <WorkspaceRotationAssignmentNotice />;
 
   return (
     <IntakeDefaultOwnerField
@@ -234,6 +237,7 @@ function ConnectCodexPrompt({
 }
 
 export function IntakeSetupDefaultOwner({ owner, disabled }: { owner: IntakeOwnerDraft; disabled?: boolean }) {
+  if (owner.rotationEnabled) return <WorkspaceRotationAssignmentNotice />;
   if (!owner.required) return null;
   return (
     <IntakeDefaultOwnerField
@@ -297,5 +301,13 @@ function OptionalOwnerSelect({
         <p className="text-sm text-muted-foreground">This member is unavailable. Select another member.</p>
       ) : null}
     </>
+  );
+}
+
+export function WorkspaceRotationAssignmentNotice() {
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      Workspace round robin controls task assignment. Manage the rotation in Workspace Settings → Models.
+    </p>
   );
 }
