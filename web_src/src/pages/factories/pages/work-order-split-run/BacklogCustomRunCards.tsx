@@ -1,7 +1,10 @@
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+
+import { ChevronRight } from "lucide-react";
 
 import { Frame, FrameHeader } from "@/components/reui/frame";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
 import { eligibleColumnAutomations } from "../../lib/customAutomationEligibility";
@@ -100,26 +103,45 @@ function ClassicIdleRow({ automation, children }: IdleRowProps) {
   );
 }
 
-/** The stage board groups the automations in one card with a row for each automation. */
+/** The stage board shows the automations as an accordion that starts collapsed, so the chat keeps its height. */
 function StageAutomationsSection({ count, children }: SectionProps) {
+  const [open, setOpen] = useState(false);
+  const contentId = useId();
   return (
-    <section aria-label="Backlog automations" className="py-4">
-      <div className="overflow-hidden rounded-[6px] border border-border bg-muted/20 dark:border-[#2C3032] dark:bg-[#1A1D1F]">
-        <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5 dark:border-[#2C3032]">
-          <h2 className="text-[14px] leading-5 font-semibold text-foreground">Backlog automations</h2>
+    <section aria-label="Backlog automations" className="py-3">
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={contentId}
+          onClick={() => setOpen(!open)}
+          className="group -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-[4px] px-1.5 py-1 text-left"
+        >
+          <span className="text-[14px] leading-5 font-semibold text-foreground">Backlog automations</span>
           <Badge variant="secondary" className={STAGE_CHIP}>
             {count}
           </Badge>
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "ml-auto size-3.5 text-muted-foreground transition-transform group-hover:text-foreground",
+              open && "rotate-90",
+            )}
+          />
+        </button>
+      </h2>
+      {open ? (
+        <div id={contentId} className="mt-1.5 space-y-0.5">
+          {children}
         </div>
-        <div className="divide-y divide-border dark:divide-[#2C3032] [&>[data-slot=frame]]:m-2.5">{children}</div>
-      </div>
+      ) : null}
     </section>
   );
 }
 
 function StageIdleRow({ automation, children }: IdleRowProps) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-muted/40 dark:hover:bg-[#202426]">
+    <div className="-mx-1.5 flex min-w-0 items-center gap-2.5 rounded-[4px] px-1.5 py-1.5 transition-colors hover:bg-muted/50 dark:hover:bg-[#202426]">
       <NodeIcon iconSlug={automation.icon} />
       <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{automation.name}</span>
       <span className="ml-auto shrink-0">{children}</span>

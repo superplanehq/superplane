@@ -351,6 +351,7 @@ describe("WorkOrderSplitRunPopup", () => {
       };
       const popup = renderPopup(props);
       const backlog = await screen.findByRole("region", { name: "Backlog automations" });
+      await userEvent.click(within(backlog).getByRole("button", { name: /Backlog automations/ }));
       expect(within(backlog).queryByText("Inspect pull request")).not.toBeInTheDocument();
       await userEvent.click(within(backlog).getByRole("button", { name: "Run" }));
       await waitFor(() => expect(requests).toEqual([{ workOrderId: DRAFT_WORK_ORDER.id }]));
