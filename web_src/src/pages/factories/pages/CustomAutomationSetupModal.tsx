@@ -35,10 +35,7 @@ import { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourc
 import { useAutomationRunNavigation } from "./useAutomationRunNavigation";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 import { factoryColumnAutomationViewPath } from "../lib/factoryPagePaths";
-import {
-  FactoryConfigurationReadOnlyFields,
-  FactoryConfigurationNotice,
-} from "../components/FactoryConfigurationNotice";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 type CustomAutomationSetupModalProps = {
   automationId?: string;
@@ -202,17 +199,15 @@ function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
         onClose={requestClose}
         editorAction={
           !awaitingSource && (
-            <FactoryConfigurationReadOnlyFields className="flex">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
-              >
-                {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
-              </Button>
-            </FactoryConfigurationReadOnlyFields>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
+            >
+              {draft.isYamlOpen ? "Open visual editor" : configurationReadOnly ? "View YAML" : "Edit YAML"}
+            </Button>
           )
         }
       >
