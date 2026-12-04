@@ -26,6 +26,8 @@ function taskRun({ id, stageKey, automationName, customName, minutesAgo, status 
       canvasId: `${id}-app`,
       versionId: `${id}-version`,
       createdAt,
+      state: status === "running" ? "STATE_STARTED" : "STATE_FINISHED",
+      finishedAt: status === "running" ? undefined : new Date(Date.parse(createdAt) + 91_000).toISOString(),
       rootEvent: { id: `${id}-event`, nodeId: "on-webhook", customName },
       executions: [],
     },

@@ -16,6 +16,7 @@ import { TaskRunsContext, type TaskRunsValue } from "../taskRuns/taskRunsContext
 import { AutomationsConsoleVariant } from "./AutomationsConsoleVariant";
 
 function taskRun(id: string, stageKey: string, automationName: string, customName: string, minutesAgo: number) {
+  const started = Date.now() - minutesAgo * 60_000;
   return {
     stageKey,
     automationName,
@@ -24,7 +25,9 @@ function taskRun(id: string, stageKey: string, automationName: string, customNam
     run: {
       id,
       canvasId: `${id}-app`,
-      createdAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+      state: "STATE_FINISHED",
+      createdAt: new Date(started).toISOString(),
+      finishedAt: new Date(started + 91_000).toISOString(),
       rootEvent: { id: `${id}-event`, nodeId: "on-webhook", customName },
     },
   } satisfies FactoriesFactoryStageRun;
@@ -132,13 +135,16 @@ describe("AutomationsConsoleVariant task runs", () => {
   });
 
   it("keeps an active Backlog delivery visible after the task leaves Backlog", () => {
+    const active = taskRun("context-run", "backlog", "Refresh support context", "Webhook #7820", 1);
     renderConsole([
       taskRun("comment-run", "backlog", "Comment on GitHub issue", "Issue #12", 90),
-      { ...taskRun("context-run", "backlog", "Refresh support context", "Webhook #7820", 1), status: "running" },
+      { ...active, status: "running", run: { ...active.run, state: "STATE_STARTED", finishedAt: undefined } },
     ]);
 
     const backlog = within(screen.getByTestId("redesign-console-column-backlog"));
-    expect(backlog.getByTestId("task-run-row-context-run")).toBeVisible();
+    expect(backlog.getByRole("button", { name: /Open run Refresh support context/ })).toHaveAccessibleDescription(
+      /^Running · 1m/,
+    );
     expect(backlog.queryByTestId("backlog-runs-summary")).not.toBeInTheDocument();
   });
 
@@ -150,6 +156,7 @@ describe("AutomationsConsoleVariant task runs", () => {
 
     const rows = within(screen.getByTestId("task-runs-timeline")).getAllByRole("button");
     expect(rows.map((row) => row.dataset.testid)).toEqual(["task-run-row-ticket-814", "task-run-row-ticket-815"]);
+    expect(rows[0]).toHaveAccessibleDescription("Passed · 1m 31s");
     expect(screen.queryByTestId("backlog-runs-summary")).not.toBeInTheDocument();
   });
 

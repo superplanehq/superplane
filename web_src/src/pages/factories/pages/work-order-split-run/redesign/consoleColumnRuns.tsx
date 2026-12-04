@@ -38,7 +38,7 @@ export function ColumnRunList({
   const list = (
     <>
       {automations.map(renderCard)}
-      <TaskRunRows runs={taskRuns} variant="timeline" belowCard={automations.length > 0} />
+      <TaskRunRows runs={taskRuns} variant="timeline" />
     </>
   );
   if (summaryRunCount === undefined || summaryRunCount < 2 || hasActiveColumnRuns(automations, taskRuns)) return list;
