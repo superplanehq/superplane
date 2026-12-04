@@ -1184,6 +1184,7 @@ CREATE TABLE public.factory_work_orders (
     vcs_provider text,
     refinement_model text,
     pending_handoff jsonb,
+    fast_mode boolean DEFAULT false NOT NULL,
     CONSTRAINT factory_work_orders_number_positive_check CHECK ((number > 0))
 );
 
@@ -7621,7 +7622,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261203162014	f
+20261204142132	f
 \.
 
 

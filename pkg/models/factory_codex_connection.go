@@ -110,6 +110,7 @@ type CodexModel struct {
 	DefaultReasoningEffort    string                       `json:"defaultReasoningEffort"`
 	SupportedReasoningEfforts []CodexReasoningEffortOption `json:"supportedReasoningEfforts"`
 	IsDefault                 bool                         `json:"isDefault"`
+	SupportsFastMode          bool                         `json:"supportsFastMode"`
 }
 
 type CodexReasoningEffortOption struct {
@@ -137,6 +138,13 @@ func (c *FactoryCodexConnection) AvailableSubscriptionModels() []string {
 		models = append(models, model.Model)
 	}
 	return CompactModelIDs(models)
+}
+
+func (c *FactoryCodexConnection) SupportsFastMode(model string) bool {
+	return slices.ContainsFunc(c.AvailableModels, func(candidate CodexModel) bool {
+		matches := candidate.Model == model || (model == "" && candidate.IsDefault)
+		return matches && candidate.SupportsFastMode
+	})
 }
 
 func FindCodexConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*FactoryCodexConnection, error) {

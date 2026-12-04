@@ -39,17 +39,19 @@ function Preview({
   failed = false,
   initialSelection = {},
   appearance = "labeled",
+  subscription = false,
 }: {
   mobile?: boolean;
   loading?: boolean;
   failed?: boolean;
   initialSelection?: DraftStartSelection;
   appearance?: "labeled" | "ghost" | "icon";
+  subscription?: boolean;
 }) {
   const [selection, onChange] = useState<DraftStartSelection>(initialSelection);
   const [ready, setReady] = useState(!loading && !failed);
   const defaults = {
-    values: ready ? { model, thinkingLevel: "high" } : undefined,
+    values: ready ? { model: subscription ? "gpt-5.4" : model, thinkingLevel: "high" } : undefined,
     isLoading: !ready && !failed,
     isError: !ready && failed,
     retry: () => setReady(true),
@@ -61,6 +63,7 @@ function Preview({
     organizationId: "org-preview",
     factoryId: "factory-preview",
     lineName: "ship",
+    orderId: subscription ? "task-preview" : undefined,
   };
   return (
     <div className="p-6">
@@ -98,3 +101,35 @@ export const MobileOverrides: Story = {
 };
 export const RefineStrip: Story = { decorators, render: () => <Preview appearance="ghost" /> };
 export const Icon: Story = { decorators, render: () => <Preview appearance="icon" /> };
+
+function subscriptionHandlers(supportsFastMode = true) {
+  let fastMode = false;
+  const order = () => ({ id: "task-preview", state: "STATE_DRAFT", fastMode });
+  return [
+    http.get("*/line-runner-models", () =>
+      HttpResponse.json({ models: [{ id: "gpt-5.4", name: "GPT-5.4", supportsFastMode }] }),
+    ),
+    http.get("*/orders/task-preview", () => HttpResponse.json({ order: order() })),
+    http.patch("*/orders/task-preview", async ({ request }) => {
+      const body = (await request.json()) as { fastMode?: boolean };
+      fastMode = body.fastMode === true;
+      return HttpResponse.json({ order: order() });
+    }),
+  ];
+}
+
+export const FastMode: Story = {
+  decorators,
+  parameters: { msw: { handlers: subscriptionHandlers() } },
+  render: () => <Preview subscription />,
+};
+export const MobileFastMode: Story = {
+  decorators,
+  parameters: { msw: { handlers: subscriptionHandlers() } },
+  render: () => <Preview subscription mobile />,
+};
+export const UnsupportedFastMode: Story = {
+  decorators,
+  parameters: { msw: { handlers: subscriptionHandlers(false) } },
+  render: () => <Preview subscription />,
+};

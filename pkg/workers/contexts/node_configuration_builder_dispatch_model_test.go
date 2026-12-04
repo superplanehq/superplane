@@ -1,7 +1,9 @@
 package contexts
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +17,21 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+type taskAssociationQueryCounter struct {
+	logger.Interface
+	count int
+}
+
+func (l *taskAssociationQueryCounter) Trace(ctx context.Context, begin time.Time, query func() (string, int64), err error) {
+	sql, _ := query()
+	if strings.Contains(sql, "source_ancestors AS") {
+		l.count++
+	}
+	l.Interface.Trace(ctx, begin, query, err)
+}
 
 func Test__Build__OverlaysLineDispatchModelOnMatchingRunner(t *testing.T) {
 	r := support.Setup(t)
@@ -78,7 +94,7 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 	require.NoError(t, err)
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-5.4"}, {Model: "gpt-5-codex"}}, time.Now()))
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-5.4", SupportsFastMode: true, IsDefault: true}, {Model: "gpt-5-codex"}}, time.Now()))
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, datatypes.JSONSlice[string]{"gpt-4.1"})
 	require.NoError(t, err)
@@ -93,19 +109,26 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tc := range []struct {
-		name     string
-		model    string
-		source   string
-		expected string
+		name         string
+		model        string
+		source       string
+		expected     string
+		fastMode     bool
+		wantFastMode bool
 	}{
-		{"subscription catalog model", "gpt-5.4", "subscription", "gpt-5.4"},
-		{"API key model excluded from subscription catalog", "gpt-4.1", "subscription", "gpt-5-codex"},
-		{"subscription model excluded from API key allowlist", "gpt-5.4", "integration", "gpt-5-codex"},
-		{"automatic model", "", "subscription", "gpt-5-codex"},
+		{"subscription catalog model", "gpt-5.4", "subscription", "gpt-5.4", false, false},
+		{"subscription fast mode", "gpt-5.4", "subscription", "gpt-5.4", true, true},
+		{"unsupported model ignores fast mode", "gpt-5-codex", "subscription", "gpt-5-codex", true, false},
+		{"API key model excluded from subscription catalog", "gpt-4.1", "subscription", "gpt-5-codex", false, false},
+		{"subscription model excluded from API key allowlist", "gpt-5.4", "integration", "gpt-5-codex", true, false},
+		{"automatic model", "", "subscription", "gpt-5-codex", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, db.Model(dispatch).Update("model", tc.model).Error)
-			resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).
+			require.NoError(t, order.SetFastMode(db, tc.fastMode))
+			queries := &taskAssociationQueryCounter{Interface: db.Logger}
+			measured := db.Session(&gorm.Session{Logger: queries})
+			resolved, err := NewNodeConfigurationBuilder(measured, canvas.ID).
 				WithNodeID("agent").WithRootEvent(&rootEvent.ID).
 				Build(map[string]any{"model": "gpt-5-codex", "credentials": map[string]any{"source": tc.source}})
 			if tc.source == "subscription" && tc.model == "gpt-4.1" {
@@ -118,8 +141,25 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, resolved["model"])
+			assert.Equal(t, tc.wantFastMode, resolved["fastMode"])
+			// An explicit dispatch model also validates its owner before admission.
+			expectedQueries := 1
+			if tc.model != "" {
+				expectedQueries++
+			}
+			assert.Equal(t, expectedQueries, queries.count, "Fast mode must reuse admission's task association")
 		})
 	}
+
+	t.Run("fast mode follows the native default", func(t *testing.T) {
+		require.NoError(t, order.SetFastMode(db, true))
+		require.NoError(t, db.Model(dispatch).Update("model", "").Error)
+		resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).WithNodeID("agent").WithRootEvent(&rootEvent.ID).Build(map[string]any{
+			"model": "", "credentials": map[string]any{"source": "subscription"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, true, resolved["fastMode"])
+	})
 	t.Run("a locked task retries queue admission", func(t *testing.T) {
 		require.NoError(t, db.Model(dispatch).Update("model", "gpt-5.4").Error)
 		node, err := models.FindCanvasNode(db, canvas.ID, "agent")

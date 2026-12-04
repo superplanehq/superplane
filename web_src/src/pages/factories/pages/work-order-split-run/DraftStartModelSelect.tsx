@@ -18,11 +18,13 @@ import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "
 import {
   draftStartDefaultLabels,
   draftStartModelOptions,
+  draftStartSupportsFastMode,
   resolveDraftStartSelection,
   type DraftStartSelection,
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
+import { TaskFastModeMenuItem } from "../../TaskFastModeMenuItem";
 import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 type Appearance = "icon" | "labeled" | "ghost";
@@ -92,27 +94,17 @@ export function DraftStartModelSelect({
     modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
   );
-  const showName = appearance !== "icon";
-  const trigger = triggerLook(appearance, useStageBoardLayout());
   const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
+  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, models.data);
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size={showName ? "sm" : "icon-xs"}
-          variant={TRIGGER_VARIANT[appearance]}
-          aria-label={resolved.accessibleLabel}
-          data-testid="split-run-draft-model"
-          disabled={disabled}
-          className={cn(trigger.className, "min-w-0 max-w-full")}
-        >
-          {trigger.showBot ? <Bot className="size-4" aria-hidden /> : null}
-          {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
-          <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
+      <DraftStartModelTrigger
+        appearance={appearance}
+        resolved={resolved}
+        thinkingLevel={thinkingLevel}
+        disabled={disabled}
+      />
       <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
         {!defaults.values ? (
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
@@ -139,7 +131,43 @@ export function DraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
+        {supportsFastMode && organizationId && factoryId ? (
+          <TaskFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function DraftStartModelTrigger({
+  appearance,
+  resolved,
+  thinkingLevel,
+  disabled,
+}: {
+  appearance: Appearance;
+  resolved: ReturnType<typeof resolveDraftStartSelection>;
+  thinkingLevel?: string;
+  disabled: boolean;
+}) {
+  const showName = appearance !== "icon";
+  const trigger = triggerLook(appearance, useStageBoardLayout());
+
+  return (
+    <DropdownMenuTrigger asChild>
+      <Button
+        type="button"
+        size={showName ? "sm" : "icon-xs"}
+        variant={TRIGGER_VARIANT[appearance]}
+        aria-label={resolved.accessibleLabel}
+        data-testid="split-run-draft-model"
+        disabled={disabled}
+        className={cn(trigger.className, "min-w-0 max-w-full")}
+      >
+        {trigger.showBot ? <Bot className="size-4" aria-hidden /> : null}
+        {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
+        <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
+      </Button>
+    </DropdownMenuTrigger>
   );
 }
