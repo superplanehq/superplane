@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -115,6 +116,24 @@ func TestRunnerMoveTaskOverStdio(t *testing.T) {
 	assert.Equal(t, "custom-review", moved["stage"])
 	require.NoError(t, database.DB(t.Context()).First(dispatch, "id = ?", dispatch.ID).Error)
 	assert.Equal(t, "custom-review", dispatch.CurrentStageKey)
+}
+
+func TestRunnerGitHubPullRequestToolsOverStdio(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	source := publishRunnerGitHubTools(t, uuid.MustParse(ctx.WorkflowID), factory.ID, r.Organization.ID, "[close_pull_request]")
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	env := runner.AttachRunnerEnv(ctx, nil, 60)
+	mcp := startGlobalMCP(t, server, runnerTokenFrom(env), runner.AppendGlobalMCP(env, nil))
+	assert.Contains(t, mcp.toolNames(), "close_pull_request")
+	assert.NotContains(t, mcp.toolNames(), "merge_pull_request")
+	assert.Contains(t, mcp.callError("close_pull_request", map[string]any{}), "linked to this task")
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	assert.NotContains(t, mcp.toolNames(), "close_pull_request")
 }
 
 func fieldValues(items []any, field string) []string {

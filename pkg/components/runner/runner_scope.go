@@ -4,9 +4,54 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
+
+// publishedGitHubPullRequestScopes uses the authored source of the live canvas.
+// A source that no longer matches the published revision cannot grant access.
+func publishedGitHubPullRequestScopes(db *gorm.DB, scope *RunnerScope) []RunnerToolScope {
+	if scope.Flow != RunnerFlowTask {
+		return nil
+	}
+	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(db, scope.CanvasID)
+	if err != nil || canvas.OrganizationID != scope.OrganizationID || canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID || canvas.LiveVersionID == nil {
+		return nil
+	}
+	source, err := models.FindAutomationSourceByArtifact(db, scope.OrganizationID, scope.CanvasID.String())
+	if err != nil || source.FactoryID != scope.FactoryID || source.ArtifactRevision != canvas.LiveVersionID.String() {
+		return nil
+	}
+	document, err := automationspec.Parse(source.Source)
+	if err != nil {
+		return nil
+	}
+	var grants []RunnerToolScope
+	for _, tool := range runnerTools {
+		if IsGitHubPullRequestScope(tool.Scope) && slices.Contains(document.GitHubPullRequestTools, tool.Name) {
+			grants = append(grants, tool.Scope)
+		}
+	}
+	return grants
+}
+
+// ActiveGitHubPullRequestScopes intersects issued scopes with live grants.
+func ActiveGitHubPullRequestScopes(db *gorm.DB, scope *RunnerScope) []RunnerToolScope {
+	if !slices.ContainsFunc(scope.Scopes, IsGitHubPullRequestScope) {
+		return nil
+	}
+	execution, err := validateRunnerExecution(db, scope)
+	if err != nil || execution.State != models.CanvasNodeExecutionStateStarted {
+		return nil
+	}
+	run, err := models.FindCanvasRunInTransaction(db, scope.CanvasID, scope.CanvasRunID)
+	if err != nil || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+		return nil
+	}
+	grants := publishedGitHubPullRequestScopes(db, scope)
+	return slices.DeleteFunc(grants, func(grant RunnerToolScope) bool { return !scope.HasScope(grant) })
+}
 
 // ValidateRunnerScope rechecks the signed run associations on every request.
 // A token outlives its run, so the backend must not trust the claims alone.

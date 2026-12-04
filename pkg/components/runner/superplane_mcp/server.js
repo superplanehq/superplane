@@ -23,6 +23,7 @@ function createHandler({
   toolCallTimeoutMs = TOOL_CALL_TIMEOUT_MS,
 } = {}) {
   let allowed;
+  let prepared = false;
 
   // A failed lookup is not cached, so the next request can retry it.
   function allowedNames() {
@@ -30,7 +31,10 @@ function createHandler({
       allowed = client.request("GET", "/api/v1/runner/tools").then((result) => {
         const names = new Set(Array.isArray(result.tools) ? result.tools : []);
         try {
-          prepare(names);
+          if (!prepared) {
+            prepare(names);
+            prepared = true;
+          }
         } catch (err) {
           process.stderr.write(`prepare global runner tools: ${stdio.errorMessage(err)}\n`);
         }
@@ -43,7 +47,8 @@ function createHandler({
     return allowed;
   }
 
-  async function allowedTools() {
+  async function allowedTools(refresh = false) {
+    if (refresh) allowed = undefined;
     const names = await allowedNames();
     return tools.filter((tool) => names.has(tool.definition.name));
   }
@@ -87,7 +92,7 @@ function createHandler({
         transport.sendResult(id, {});
         return;
       case "tools/list":
-        transport.sendResult(id, { tools: (await allowedTools()).map((tool) => tool.definition) });
+        transport.sendResult(id, { tools: (await allowedTools(true)).map((tool) => tool.definition) });
         return;
       case "tools/call":
         await callTool(id, params, transport);
