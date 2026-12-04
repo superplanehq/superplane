@@ -72,6 +72,30 @@ func (l *FactoryWorkOrderLineDispatch) StageByKey(key string) (FactoryLineStage,
 	return FactoryLineStage{}, false
 }
 
+// StageByKeyOrName matches a stage key first, then a stage name in any case.
+func (l *FactoryWorkOrderLineDispatch) StageByKeyOrName(value string) (FactoryLineStage, bool) {
+	value = strings.TrimSpace(value)
+	if stage, ok := l.StageByKey(value); ok {
+		return stage, true
+	}
+	for _, stage := range l.StagesValue() {
+		if strings.EqualFold(strings.TrimSpace(stage.Name), value) {
+			return stage, true
+		}
+	}
+	return FactoryLineStage{}, false
+}
+
+func (l *FactoryWorkOrderLineDispatch) PreviousStageBefore(key string) (FactoryLineStage, bool) {
+	stages := l.StagesValue()
+	for index, stage := range stages {
+		if stage.Key == key && index > 0 {
+			return stages[index-1], true
+		}
+	}
+	return FactoryLineStage{}, false
+}
+
 func (l *FactoryWorkOrderLineDispatch) NextStageAfter(key string) (FactoryLineStage, bool) {
 	stages := l.StagesValue()
 	for index, stage := range stages {
@@ -213,7 +237,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStage(
 		return nil, ErrFactoryLineStepOutOfRange
 	}
 	stageKey := steps[stepIndex].StageKey
-	if stageKey == "" || steps[stepIndex].StageKind != FactoryLineStageCustom {
+	if stageKey == "" {
 		result, err := l.EnqueueOrStartStep(tx, order, stepIndex)
 		if err != nil {
 			return nil, err
@@ -223,6 +247,9 @@ func (l *FactoryWorkOrderLineDispatch) StartStage(
 
 	results := make([]*FactoryLineStepResult, 0, 2)
 	for index := stepIndex; index < len(steps) && steps[index].StageKey == stageKey; index++ {
+		if steps[index].StartMode == "manual" {
+			continue
+		}
 		result, err := l.EnqueueOrStartStep(tx, order, index)
 		if err != nil {
 			return nil, err
@@ -441,6 +468,20 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 		State:     CanvasRunStatePending,
 		CreatedAt: &now,
 		UpdatedAt: &now,
+	}
+
+	stageKey, stageName := step.StageKey, step.StageName
+	if stageKey == "" {
+		stageKey = fmt.Sprintf("phase-%d", stepIndex)
+	}
+	if stage, ok := l.StageByKey(stageKey); ok {
+		stageName = stage.Name
+		if display, ok := l.StageByKey(stage.AgentDisplayKey); ok {
+			stageKey, stageName = display.Key, display.Name
+		}
+	}
+	if err := run.SetFactoryStage(tx, l.FactoryID, l.LineID, l.WorkOrderID, stageKey, stageName); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Create(run).Error; err != nil {
@@ -687,10 +728,15 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		return nil, nil, ErrFactoryLineStepOutOfRange
 	}
 	stageKey := target.Steps[stepIndex].StageKey
-	customStage := target.Steps[stepIndex].StageKind == FactoryLineStageCustom
+	stageStart, stageEnd := target.StageStepRange(stepIndex)
+	canvasStage := slices.ContainsFunc(target.StagesValue(), func(stage FactoryLineStage) bool {
+		return stage.Key == stageKey && stage.Kind == FactoryLineStagePhase && stage.StepIndex == nil
+	})
+	// Old snapshots can have execution keys without stage metadata.
+	parallelStage := canvasStage || stageEnd-stageStart > 1 || (len(target.Stages) == 0 && strings.HasPrefix(stageKey, "custom-"))
 	enteringStage := target.CurrentStageKey != "" && target.CurrentStageKey != stageKey
 	startIndex := stepIndex
-	if customStage && enteringStage {
+	if parallelStage && enteringStage {
 		startIndex, _ = target.StageStepRange(stepIndex)
 	}
 	for _, step := range target.Steps[startIndex:] {
@@ -714,7 +760,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	// Release before reactivate, so every path takes the line admission
 	// lock before the dispatch row and the two cannot deadlock.
 	var released []*FactoryLineStepResult
-	if customStage && !enteringStage {
+	if parallelStage && !enteringStage {
 		released, err = target.releaseOpenWorkForCustomRetry(tx, stepIndex)
 	} else {
 		released, err = target.releaseOpenWorkFrom(tx, startIndex)
@@ -730,10 +776,13 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	if err := target.EnterStage(tx, stageKey); err != nil {
 		return nil, nil, err
 	}
-	if customStage && enteringStage {
+	if parallelStage && enteringStage {
 		results, startErr := target.StartStage(tx, o, startIndex)
 		if startErr != nil {
 			return nil, nil, startErr
+		}
+		if len(results) == 0 {
+			return nil, started, nil
 		}
 		return results[0], append(started, lineStepExecutionResults(results...)...), nil
 	}
@@ -891,6 +940,62 @@ func (o *FactoryWorkOrder) FindActiveLineDispatch(tx *gorm.DB) (*FactoryWorkOrde
 	}
 
 	return &dispatch, nil
+}
+
+// StartCustomStageAutomation admits required work on the captured traversal.
+// The line lock serializes admission; the dispatch lock serializes completion.
+func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UUID, stageKey string) (*FactoryLineStepResult, error) {
+	if !o.IsOpen() {
+		return nil, errors.New("the task is not in this custom stage")
+	}
+	var dispatch FactoryWorkOrderLineDispatch
+	if err := tx.Where("work_order_id = ?", o.ID).Order("created_at DESC").Order("id DESC").First(&dispatch).Error; err != nil {
+		return nil, err
+	}
+	if _, err := lockFactoryLineForStepAdmission(tx, dispatch.LineID); err != nil {
+		return nil, err
+	}
+	locked, err := LockWorkOrderLineDispatch(tx, dispatch.ID)
+	if err != nil {
+		return nil, err
+	}
+	if locked.CurrentStageKey != stageKey {
+		return nil, errors.New("the task is not in this custom stage")
+	}
+	for index, step := range locked.Steps {
+		if step.AppID != appID || step.StageKey != stageKey {
+			continue
+		}
+		if step.StartMode != "manual" && !step.ManualStart {
+			return nil, errors.New("this stage automation does not use manual start")
+		}
+		if err := o.RequireExecutionOwner(tx, true); err != nil {
+			return nil, err
+		}
+		if err := o.ValidateSubscriptionCanvasModels(tx, appID, locked.Model); err != nil {
+			return nil, err
+		}
+		var queued int64
+		if err := tx.Model(&FactoryWorkOrderQueueItem{}).Where("line_dispatch_id = ? AND step_index = ?", locked.ID, index).Count(&queued).Error; err != nil {
+			return nil, err
+		}
+		if queued > 0 {
+			return nil, errors.New("this automation is already queued")
+		}
+		var latest FactoryWorkOrderExecution
+		err := tx.Where("line_dispatch_id = ? AND step_index = ?", locked.ID, index).Order("created_at DESC").Order("id DESC").First(&latest).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil && (latest.Status != FactoryWorkOrderExecutionStatusFinished || latest.Result == CanvasRunResultPassed) {
+			return nil, errors.New("this automation is already started or passed")
+		}
+		if err := locked.Reactivate(tx); err != nil {
+			return nil, err
+		}
+		return locked.EnqueueOrStartStep(tx, o, index)
+	}
+	return nil, errors.New("this automation is not required in the current dispatch")
 }
 
 // ensureNoActiveLineDispatch returns ErrFactoryWorkOrderLineDispatchActive

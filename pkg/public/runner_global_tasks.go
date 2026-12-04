@@ -35,6 +35,7 @@ const (
 type runnerCreateTaskRequest struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	Origin      string `json:"origin"`
 }
 
 type runnerCloseTaskRequest struct {
@@ -127,6 +128,15 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	origin := ""
+	if strings.TrimSpace(request.Origin) != "" {
+		origin = models.NormalizeWorkOrderOriginURL(request.Origin)
+		if origin == "" {
+			http.Error(w, "origin must be an http or https URL", http.StatusBadRequest)
+			return
+		}
+	}
+
 	db := database.DB(r.Context())
 	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
 	if err != nil {
@@ -134,9 +144,36 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// The run that calls this tool is the creator. Its link lets the task
+	// show the run that created it.
+	sourceRunID := scope.CanvasRunID
 	var order *models.FactoryWorkOrder
+	existed := false
 	err = db.Transaction(func(tx *gorm.DB) error {
-		created, createErr := factoryModel.CreateWorkOrder(tx, title, description, nil, nil, nil)
+		if origin != "" {
+			if err := factoryModel.LockWorkOrderOriginURL(tx, origin); err != nil {
+				return err
+			}
+			existing, err := factoryModel.FindLatestWorkOrderByOriginURL(tx, origin)
+			if err != nil {
+				return err
+			}
+			if existing != nil && existing.State != models.FactoryWorkOrderStateClosed {
+				order, existed = existing, true
+				return nil
+			}
+		}
+		assignees, err := factoryModel.TasklessCreationAssignees(tx, sourceRunID)
+		if err != nil {
+			return err
+		}
+		var created *models.FactoryWorkOrder
+		var createErr error
+		if origin != "" {
+			created, createErr = factoryModel.CreateWorkOrderWithOrigin(tx, title, description, nil, assignees, &sourceRunID, models.WorkOrderOrigin{URL: origin})
+		} else {
+			created, createErr = factoryModel.CreateWorkOrder(tx, title, description, nil, assignees, &sourceRunID)
+		}
 		if createErr != nil {
 			return createErr
 		}
@@ -147,10 +184,20 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		writeRunnerTaskError(w, err)
 		return
 	}
+	if existed {
+		_ = writeJSON(w, http.StatusOK, runnerCreateTaskView{runnerTaskViewFrom(s.BaseURL, factoryModel, order), false})
+		return
+	}
 
 	workersctx.EmitWorkOrderCreated(db, factoryModel, order)
 	publishRunnerTaskUpdate(factoryModel, order, factoryevents.EventTypeOrderStatusUpdated)
-	_ = writeJSON(w, http.StatusCreated, runnerTaskViewFrom(s.BaseURL, factoryModel, order))
+	_ = writeJSON(w, http.StatusCreated, runnerCreateTaskView{runnerTaskViewFrom(s.BaseURL, factoryModel, order), true})
+}
+
+// Created is false when a task that is not closed already had the origin.
+type runnerCreateTaskView struct {
+	runnerTaskView
+	Created bool `json:"created"`
 }
 
 func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +417,8 @@ func writeRunnerTaskError(w http.ResponseWriter, err error) {
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound):
 		http.Error(w, "Artifact not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, models.ErrSubscriptionOwnerRequired), errors.Is(err, models.ErrSubscriptionOwnerInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrFactoryWorkOrderInvalidState):
 		http.Error(w, err.Error(), http.StatusConflict)

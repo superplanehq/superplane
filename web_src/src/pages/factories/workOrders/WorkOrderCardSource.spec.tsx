@@ -13,6 +13,7 @@ import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import superplaneMark from "@/assets/superplane-mark.svg";
 
 import { buildWorkOrderListEntry } from "../lib/workOrderListModel";
+import { StageRunsContext, type StageRunsContextValue } from "../pages/stageRuns/stageRunsContext";
 import { WorkOrderCard } from "./WorkOrderCard";
 
 const factory: FactoriesFactory = { id: "factory-1", name: "Refunds", key: "RF" };
@@ -210,5 +211,20 @@ describe("WorkOrderCard source icon", () => {
 
     expect(footerLeading.contains(source)).toBe(true);
     expect(titleRow?.contains(source)).toBe(false);
+  });
+
+  it("names the board run that just created the task", () => {
+    const board = { newTasks: { "wo-1": "ESLint AutoFix" } } as unknown as StageRunsContextValue;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <StageRunsContext.Provider value={board}>
+            <WorkOrderCard entry={buildWorkOrderListEntry(baseOrder, factory)} {...cardProps} />
+          </StageRunsContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("work-order-card-footer-leading-wo-1")).toHaveTextContent(/^ESLint AutoFix · /);
   });
 });

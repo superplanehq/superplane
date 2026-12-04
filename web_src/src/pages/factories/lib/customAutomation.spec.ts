@@ -5,17 +5,30 @@ import type { FactoriesFactoryOnboarding, OrganizationsIntegration } from "@/api
 import { buildColumnAutomations, columnAutomationOpenPath } from "./columnAutomations";
 import {
   customAutomationDraft,
-  customAutomationTriggersForRun,
+  customAutomationAllowsManualStart,
+  customAutomationTriggerContexts,
   newCustomAutomationTrigger,
   customAutomationModeCopy,
   customAutomationSettings,
+  customAutomationSettingsForTriggers,
   customAutomationSchedule,
+  customAutomationTriggers,
   customAutomationMode,
   workspaceAgentFromOnboarding,
 } from "./customAutomation";
 import { customAutomationIdFromSearch } from "./customAutomationPaths";
 
 describe("custom automation settings", () => {
+  it.each([
+    { modes: ["START_MODE_MANUAL"], runsOnTask: true, eligible: true },
+    { modes: ["START_MODE_AUTOMATIC", "START_MODE_MANUAL"], runsOnTask: true, eligible: true },
+    { modes: ["START_MODE_AUTOMATIC"], runsOnTask: true, eligible: false },
+    { modes: ["START_MODE_MANUAL"], runsOnTask: false, eligible: false },
+  ] as const)("admits task actions from trigger settings: %j", ({ modes, runsOnTask, eligible }) => {
+    expect(customAutomationAllowsManualStart({ runsOnTask, triggers: modes.map((startMode) => ({ startMode })) })).toBe(
+      eligible,
+    );
+  });
   it("preserves a saved schedule offset and ordered steps across trigger changes", () => {
     const automation = {
       settings: {
@@ -51,6 +64,7 @@ describe("custom automation settings", () => {
       provider: "bitbucket",
       settings: {
         startMode: "START_MODE_AUTOMATIC",
+        fleetId: "team-builds",
         agent: {
           component: "runnerClaudeCode",
           model: "claude-sonnet",
@@ -58,19 +72,21 @@ describe("custom automation settings", () => {
           credentialIntegrationName: "claude-team",
         },
         steps: [
-          { name: "Review", type: "TYPE_PROMPT", prompt: "Review this change.", workingDirectory: "repo" },
-          { name: "Test", type: "TYPE_BASH", command: "make test", workingDirectory: "repo" },
+          { name: "Review", type: "TYPE_PROMPT", prompt: "Review this change." },
+          { name: "Test", type: "TYPE_BASH", command: "make test" },
         ],
       },
     });
 
     expect(draft.components[0]?.configuration.steps).toEqual([
-      { name: "Review", type: "prompt", prompt: "Review this change.", command: undefined, workingDirectory: "repo" },
-      { name: "Test", type: "bash", prompt: undefined, command: "make test", workingDirectory: "repo" },
+      { name: "Review", type: "prompt", prompt: "Review this change.", command: undefined },
+      { name: "Test", type: "bash", prompt: undefined, command: "make test" },
     ]);
     expect(customAutomationSettings("automatic", draft)).toEqual({
       startMode: "START_MODE_AUTOMATIC",
+      maxSimultaneousRuns: 1,
       icon: "sparkles",
+      fleetId: "team-builds",
       executionTimeoutSeconds: 3600,
       skipSetupCommands: false,
       skipRepositoryCheckout: false,
@@ -86,7 +102,6 @@ describe("custom automation settings", () => {
           type: "TYPE_PROMPT",
           prompt: "Review this change.",
           command: undefined,
-          workingDirectory: "repo",
           secrets: undefined,
         },
         {
@@ -94,7 +109,6 @@ describe("custom automation settings", () => {
           type: "TYPE_BASH",
           prompt: undefined,
           command: "make test",
-          workingDirectory: "repo",
           secrets: undefined,
         },
       ],
@@ -103,9 +117,6 @@ describe("custom automation settings", () => {
 
   it.each([undefined, {}])("saves the draft agent and run duration without settings (%j)", (automation) => {
     const draft = customAutomationDraft(automation);
-    expect(draft.components[0]?.configuration.steps).toEqual([
-      { name: "Hello world", type: "bash", command: 'echo "hello world"', workingDirectory: "repo" },
-    ]);
     draft.components[0]!.component = "runnerClaudeCode";
     draft.components[0]!.configuration.model = "claude-opus";
     draft.components[0]!.configuration.executionTimeoutSeconds = 7200;
@@ -114,7 +125,7 @@ describe("custom automation settings", () => {
 
     expect(settings.agent).toEqual({ component: "runnerClaudeCode", model: "claude-opus" });
     expect(settings.executionTimeoutSeconds).toBe(7200);
-    expect(settings.steps?.map((step) => step.type)).toEqual(["TYPE_BASH"]);
+    expect(settings.steps).toEqual([{ name: "Hello world", type: "TYPE_BASH", command: 'echo "hello world"' }]);
   });
 
   it.each([{ settings: {} }, { settings: { steps: [] } }])(
@@ -150,6 +161,20 @@ describe("custom automation settings", () => {
 
     expect(draft.components[0]?.component).toBe("runnerClaudeCode");
     expect(customAutomationSettings("manual", draft).agent?.component).toBe("runnerClaudeCode");
+  });
+
+  it("uses provider priority when the saved agent integration is unavailable", () => {
+    const connections = [
+      { metadata: { id: "openai", name: "Codex", integrationName: "openai" }, status: { state: "ready" } },
+      { metadata: { id: "claude", name: "Claude", integrationName: "claude" }, status: { state: "ready" } },
+    ];
+    const onboarding = { agentHarness: "AGENT_HARNESS_CLAUDE_CODE" as const, agentIntegrationId: "removed" };
+    expect(workspaceAgentFromOnboarding(onboarding, connections)).toEqual({
+      component: "runnerClaudeCode",
+      credentialSource: "integration",
+      credentialIntegrationName: "Claude",
+    });
+    expect(workspaceAgentFromOnboarding(onboarding, [])).toEqual({ component: "runnerSuperPlane" });
   });
 
   it("uses concise mode copy for board rows", () => {
@@ -226,6 +251,25 @@ describe("custom automation settings", () => {
     expect(automation?.canRunNow).toBe(true);
   });
 
+  it("does not offer Run for an automation that only a webhook starts", () => {
+    const [automation] = buildColumnAutomations("backlog", {
+      columnTitle: "Backlog",
+      apps: [
+        {
+          id: "webhook-intake",
+          name: "Webhook intake",
+          columnKey: "backlog",
+          templateId: "custom-verification",
+          customAutomationMode: "webhook",
+          customAutomationRunsOnTask: false,
+        },
+      ],
+    });
+
+    expect(automation?.trigger).toBe("When a webhook receives a request");
+    expect(automation?.canRunNow).toBeUndefined();
+  });
+
   it.each([
     ["backlog", "leave", false, ["backlog", "phase-0", "verify", "done"]],
     ["verify", "leave", false, ["backlog", "phase-0", "verify", "done"]],
@@ -285,9 +329,8 @@ describe("custom automation settings", () => {
       columnAutomationOpenPath(automation, {
         organizationId: "org",
         factoryKey: "workspace",
-        lineId: "line",
       }),
-    ).toBe("/org/workspaces/workspace/lines/line?customAutomation=review-1");
+    ).toBe("/org/workspaces/workspace?customAutomation=review-1&automationColumn=verify");
   });
 
   it("reads the setup query and accepts the previous name", () => {
@@ -385,13 +428,70 @@ describe("workspace agent selection", () => {
 
 describe("trigger run context", () => {
   it.each([
-    [undefined, ["manual", "automatic", "leave", "scheduled"]],
-    [true, ["manual", "automatic", "leave"]],
-    [false, ["manual", "scheduled"]],
-  ] as const)("filters triggers for runsOnTask=%s", (runsOnTask, expected) => {
-    const triggers = (["manual", "automatic", "leave", "scheduled"] as const).map((mode) =>
-      newCustomAutomationTrigger(mode),
-    );
-    expect(customAutomationTriggersForRun(triggers, runsOnTask).map(({ mode }) => mode)).toEqual([...expected]);
+    { contexts: ["task"], task: true, board: false },
+    { contexts: ["workspace"], task: false, board: true },
+    { contexts: ["workspace", "task"], task: true, board: true },
+  ])("uses per-trigger contexts before legacy settings: $contexts", ({ contexts, task, board }) => {
+    const settings = {
+      runsOnTask: !task,
+      triggers: [{ startMode: "START_MODE_MANUAL" as const, runContext: contexts }],
+    };
+    expect(customAutomationAllowsManualStart(settings)).toBe(task);
+    const [row] = buildColumnAutomations("verify", {
+      columnTitle: "Verify",
+      apps: [
+        {
+          id: "review",
+          columnKey: "verify",
+          templateId: "custom-verification",
+          customAutomationRunsOnTask: !task,
+          customAutomationTriggers: [{ mode: "manual", runContext: contexts }],
+        },
+      ],
+    });
+    expect(row?.canRunNow === true).toBe(board);
+  });
+
+  it("keeps schedule-derived Backlog Run independent of a task-only manual trigger", () => {
+    const [row] = buildColumnAutomations("backlog", {
+      columnTitle: "Backlog",
+      apps: [
+        {
+          id: "review",
+          columnKey: "backlog",
+          templateId: "custom-verification",
+          customAutomationTriggers: [
+            { mode: "manual", runContext: ["task"] },
+            { mode: "scheduled", runContext: ["workspace"] },
+          ],
+        },
+      ],
+    });
+    expect(row?.canRunNow).toBe(true);
+  });
+
+  it.each(["manual", "automatic", "leave", "scheduled", "webhook"] as const)(
+    "resolves defaults for %s independently",
+    (mode) => {
+      expect(customAutomationTriggerContexts(newCustomAutomationTrigger(mode))).toEqual(
+        mode === "scheduled" || mode === "webhook" ? ["workspace"] : ["task"],
+      );
+    },
+  );
+});
+
+describe("webhook triggers", () => {
+  it("saves a single webhook trigger with its webhook and reads it back", () => {
+    const trigger = newCustomAutomationTrigger("webhook", customAutomationSchedule(), "webhook-1");
+    const settings = customAutomationSettingsForTriggers([trigger], customAutomationDraft({}), "webhook");
+
+    expect(settings.startMode).toBe("START_MODE_WEBHOOK");
+    expect(settings.triggers?.[0]?.runContext).toEqual(["workspace"]);
+    expect(settings.triggers).toEqual([
+      expect.objectContaining({ startMode: "START_MODE_WEBHOOK", webhookId: "webhook-1" }),
+    ]);
+    expect(customAutomationTriggers({ settings })).toEqual([
+      expect.objectContaining({ mode: "webhook", webhookId: "webhook-1" }),
+    ]);
   });
 });

@@ -445,7 +445,7 @@ spec:
       body: |-
         ## SuperPlane review withdrawal
 
-        {{ replace(markdownText($["Select reviewers"].data.result.rationale), "@", "&#64;") }}
+        **Review no longer required:** {{ replace(markdownText($["Select reviewers"].data.result.publicationSummary), "@", "&#64;") }}
 
         Withdrawn reviewer requests:
         {{ join(map($["Withdraw reviewers"].data.withdrawals, { "- " + replace(markdownText(#.reviewer.login), "@", "&#64;") + " (assessed commit: " + markdownText(#.assessedSha) + ")" }), "\n") }}

@@ -2,11 +2,13 @@ package factories
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	httpcomponent "github.com/superplanehq/superplane/pkg/components/http"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
@@ -138,15 +140,6 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		createTitle:       "{{ root().data.incident.title }}",
 		createDescription: "{{ root().data.incident.html_url }}",
 	},
-	models.FactoryIntakeSourceProductiveTasks: {
-		name:                 "Productive tasks",
-		description:          "Create a work order when a Productive task is created.",
-		triggerComponent:     "productive.onTask",
-		triggerName:          "On Task",
-		triggerConfiguration: map[string]any{"actions": intakeProductiveTriggerActions(defaultProductiveIntakeSettings())},
-		createTitle:          "{{ root().data.data.attributes.title }}",
-		createDescription:    "{{ root().data.data.attributes.description }}",
-	},
 	models.FactoryIntakeSourceJiraIssues: {
 		name:             "Jira issues",
 		description:      "Create a work order when a Jira issue is created or updated.",
@@ -193,6 +186,15 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		},
 		createTitle:       `{{ root().data.data.identifier }}: {{ root().data.data.title }}`,
 		createDescription: `{{ root().data.data.description }}`,
+	},
+	// The task fields come from the intake settings. See
+	// webhookIntakeCreateConfiguration.
+	models.FactoryIntakeSourceWebhook: {
+		name:                 "Webhook",
+		description:          "Create a task when a workspace webhook receives a request.",
+		triggerComponent:     factorycomponent.OnWebhookTriggerName,
+		triggerName:          "On Workspace Webhook",
+		triggerConfiguration: map[string]any{},
 	},
 }
 
@@ -336,17 +338,21 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 		)
 	}
 
+	createConfiguration := map[string]any{
+		"title":       spec.createTitle,
+		"description": spec.createDescription,
+	}
+	if request.Source == models.FactoryIntakeSourceWebhook {
+		createConfiguration = webhookIntakeCreateConfiguration(intakeSettingsOrDefault(request.Source, request.Settings))
+	}
 	nodes = append(nodes, yaml.Node{
-		ID:        intakeCreateNodeID,
-		Name:      intakeCreateNodeName,
-		Type:      yaml.NodeTypeAction,
-		Component: intakeCreateComponent,
-		Configuration: map[string]any{
-			"title":       spec.createTitle,
-			"description": spec.createDescription,
-		},
-		Concurrency: intakeConcurrency(),
-		Position:    yaml.Position{X: 160, Y: createY},
+		ID:            intakeCreateNodeID,
+		Name:          intakeCreateNodeName,
+		Type:          yaml.NodeTypeAction,
+		Component:     intakeCreateComponent,
+		Configuration: createConfiguration,
+		Concurrency:   intakeConcurrency(),
+		Position:      yaml.Position{X: 160, Y: createY},
 	})
 
 	if intakeSourceSupportsDefaultOwner(request.Source) {
@@ -554,8 +560,14 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 	if request.Source == models.FactoryIntakeSourceGitHubIssues {
 		configuration["actions"] = intakeTriggerActionsFor(deriveGitHubIssueListening(intakeSettingsOrDefault(request.Source, request.Settings)))
 	}
-	if request.Source == models.FactoryIntakeSourceProductiveTasks {
-		configuration["actions"] = intakeProductiveTriggerActions(request.Settings)
+	settings := intakeSettingsOrDefault(request.Source, request.Settings)
+	switch request.Source {
+	case models.FactoryIntakeSourceJiraIssues:
+		configuration["events"] = intakeTriggerEventsFor(settings)
+	case models.FactoryIntakeSourceSentryExceptions:
+		configuration["actions"] = intakeSentryActionsFor(settings)
+	case models.FactoryIntakeSourceDatadog:
+		configuration["alertTransitions"] = intakeDatadogAlertTransitions(settings)
 	}
 	if request.Source == models.FactoryIntakeSourceLinearIssues {
 		applyLinearTriggerConfiguration(configuration, linearTriggerSettings(request.Settings, configuration))
@@ -574,14 +586,19 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 }
 
 func intakeTriggerMetadata(source string, settings intakeSettings) map[string]any {
-	if source != models.FactoryIntakeSourceJiraIssues {
-		return nil
+	settings = intakeSettingsOrDefault(source, settings)
+	metadata := map[string]any{"intakeConfidencePct": settings.ConfidencePct}
+	if settings.listeningConfigured {
+		metadata["intakeExplicitIssueEvents"] = true
 	}
-	return jiraCompletionMetadata(intakeSettingsOrDefault(source, settings))
+	if source == models.FactoryIntakeSourceJiraIssues {
+		maps.Copy(metadata, jiraCompletionMetadata(settings))
+	}
+	return metadata
 }
 
 func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSettings {
-	if settings.ConfidencePct != 0 {
+	if settings.configured || settings.ConfidencePct != 0 {
 		return settings
 	}
 	if source == models.FactoryIntakeSourceJiraIssues {
@@ -589,9 +606,6 @@ func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSetti
 	}
 	if source == models.FactoryIntakeSourceSentryExceptions {
 		return defaultSentryIntakeSettings()
-	}
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		return defaultProductiveIntakeSettings()
 	}
 	if source == models.FactoryIntakeSourceDependabotAlerts {
 		return defaultDependabotIntakeSettings()
@@ -601,6 +615,9 @@ func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSetti
 	}
 	if source == models.FactoryIntakeSourceLinearIssues {
 		return defaultLinearIntakeSettings()
+	}
+	if source == models.FactoryIntakeSourceWebhook {
+		return defaultWebhookIntakeSettings()
 	}
 	return defaultIntakeSettings()
 }

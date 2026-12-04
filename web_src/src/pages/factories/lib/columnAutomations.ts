@@ -107,7 +107,10 @@ export function columnTitleForKey(key: ColumnKey, columns: LinePhaseColumn[] = [
     return "Done";
   }
   const stepIndex = phaseIndexFromColumnKey(key);
-  return columns.find((column) => column.stepIndex === stepIndex)?.stepName ?? `Phase ${(stepIndex ?? 0) + 1}`;
+  return (
+    columns.find((column) => (column.stageKey ? column.stageKey === key : column.stepIndex === stepIndex))?.stepName ??
+    `Phase ${(stepIndex ?? 0) + 1}`
+  );
 }
 
 export function columnAutomationsEmptyCopy(columnTitle: string, key: ColumnKey): string {
@@ -150,23 +153,29 @@ function automationsForColumn(
   workOrders: FactoriesWorkOrder[],
 ): ColumnAutomation[] {
   if (key === "backlog") {
+    const intakes = intakeAutomations(input.intakes ?? [], workOrders);
+    const analysis = analysisAutomation(input.apps ?? [], workOrders, input.planningEnabled !== false);
+    const skip = new Set(
+      [...intakes, ...analysis].flatMap((automation) => (automation.canvasId ? [automation.canvasId] : [])),
+    );
     return [
-      ...intakeAutomations(input.intakes ?? [], workOrders),
-      ...customColumnAutomations(input.apps ?? [], "backlog", workOrders, new Set(), runningCountForApp),
-      ...analysisAutomation(input.apps ?? [], workOrders, input.planningEnabled !== false),
+      ...intakes,
+      ...customColumnAutomations(input.apps ?? [], "backlog", workOrders, skip, runningCountForApp),
+      ...analysis,
     ];
   }
   if (key === "verify") {
+    const feedback = prFeedbackAutomations(input.prFeedbackHandlers ?? [], workOrders, input.vcsProvider);
     const riskScore = riskScoreAutomation(input.apps ?? [], workOrders);
     const visualEvidence = visualEvidenceAutomation(input.apps ?? [], workOrders);
     const reviewRequest = reviewRequestAutomation(input.apps ?? [], workOrders);
     const skip = new Set(
-      [...riskScore, ...visualEvidence, ...reviewRequest].flatMap((automation) =>
+      [...feedback, ...riskScore, ...visualEvidence, ...reviewRequest].flatMap((automation) =>
         automation.canvasId ? [automation.canvasId] : [],
       ),
     );
     return [
-      ...prFeedbackAutomations(input.prFeedbackHandlers ?? [], workOrders, input.vcsProvider),
+      ...feedback,
       ...riskScore,
       ...visualEvidence,
       ...reviewRequest,
@@ -404,7 +413,7 @@ function agentStepAutomation(
   workOrders: FactoriesWorkOrder[],
 ): ColumnAutomation[] {
   const stepIndex = phaseIndexFromColumnKey(key);
-  const column = columns.find((entry) => entry.stepIndex === stepIndex);
+  const column = columns.find((entry) => (entry.stageKey ? entry.stageKey === key : entry.stepIndex === stepIndex));
   const appId = column?.appId?.trim();
   if (!appId) {
     return [];

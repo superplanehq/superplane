@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
-	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +23,12 @@ var automationHarnesses = map[automationspec.Harness]string{
 // validateCustomAutomationModel uses the same catalog as the model picker.
 // A subscription's catalog belongs to the member editing the automation.
 func validateCustomAutomationModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
+	return factoryAutomationPolicy(tx, factory, "runner-accepts-model", []any{agent.Component, agent.Credentials, agent.LLMProvider, agent.Model, callerID}, func() (bool, error) {
+		return validateCustomAutomationModelUncached(tx, factory, agent, callerID)
+	})
+}
+
+func validateCustomAutomationModelUncached(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
 	config := map[string]any{"credentials": agent.credentials()}
 	agent.applyLLMProvider(config)
 	if agent.subscription() {
@@ -40,26 +45,6 @@ func validateCustomAutomationModel(tx *gorm.DB, factory *models.Factory, agent *
 		return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model, callerID)
 	}
 	return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model)
-}
-
-func automationAgentSettings(tx *gorm.DB, factory *models.Factory, document *automationspec.Document) (*pb.FactoryAppTemplateAgent, error) {
-	spec := document.Agent
-	if spec == nil {
-		return nil, nil
-	}
-	agent := &pb.FactoryAppTemplateAgent{Component: automationHarnesses[spec.Harness], Model: spec.Model}
-	if spec.Harness == automationspec.SuperPlane && spec.Model != "" {
-		model, err := resolveAutomationHostedModel(tx, factory, document, "")
-		if err != nil {
-			return nil, err
-		}
-		agent.Model = model
-	}
-	if spec.Credentials != nil {
-		agent.CredentialSource = string(spec.Credentials.Source)
-		agent.CredentialIntegrationName = spec.Credentials.Name
-	}
-	return agent, nil
 }
 
 func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *models.CanvasVersion) (*intakeAgent, string) {
@@ -101,8 +86,9 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 			return nil, source.Diagnostic("agent.credentials", "Use the configured credentials. Change the model source in workspace settings.")
 		}
 	}
-	if credentials := configured.Credentials; credentials != nil && credentials.Source == automationspec.Integration {
-		connection, err := models.FindIntegrationByName(tx, factory.OrganizationID, credentials.Name)
+	if agent.Credentials["source"] == runner.CredentialsSourceIntegration {
+		integration, _ := agent.Credentials["integration"].(map[string]any)
+		connection, err := factoryAutomationIntegrationByName(tx, factory.OrganizationID, configString(integration, "name"))
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
@@ -126,7 +112,9 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		return agent, nil // The task owner's subscription supplies the default at run time.
 	}
 	if model == "" && agent.Component == models.SuperPlaneRunnerComponent {
-		_, err := models.ResolveRunnableHostedLLMModel(tx, factory.OrganizationID, &factory.ID)
+		_, err := factoryAutomationPolicy(tx, factory, "runnable-hosted-model", nil, func() (models.DefaultHostedLLMModel, error) {
+			return models.ResolveRunnableHostedLLMModel(tx, factory.OrganizationID, &factory.ID)
+		})
 		if errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
 			return nil, source.Diagnostic("agent", "Enable a SuperPlane-hosted model for this workspace.")
 		}
@@ -142,7 +130,9 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		// Let the execution policy select a permitted BYOK default when YAML omits a model.
 		config := map[string]any{"credentials": agent.credentials(), "model": model}
 		agent.applyLLMProvider(config)
-		resolved, err := models.ResolveBYOKRunnerModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config)
+		resolved, err := factoryAutomationPolicy(tx, factory, "byok-runner-model", []any{agent.Component, config}, func() (string, error) {
+			return models.ResolveBYOKRunnerModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config)
+		})
 		if errors.Is(err, models.ErrSelectableLLMModelNotAllowed) {
 			return nil, source.Diagnostic("agent.model", "Select an available model for the configured agent.")
 		}
@@ -215,7 +205,10 @@ func isQualifiedAutomationHostedModel(model string) bool {
 func automationHostedModelProviders(tx *gorm.DB, orgID, factoryID uuid.UUID, modelID string) ([]string, error) {
 	var providers []string
 	for _, provider := range models.KnownHostedLLMProviders() {
-		allowed, err := models.ModelIsSelectable(tx, orgID, &factoryID, provider, models.UsageFundingSourceHosted, modelID)
+		factory := &models.Factory{OrganizationID: orgID, ID: factoryID}
+		allowed, err := factoryAutomationPolicy(tx, factory, "selectable-hosted-model", []any{provider, models.UsageFundingSourceHosted, modelID}, func() (bool, error) {
+			return models.ModelIsSelectable(tx, orgID, &factoryID, provider, models.UsageFundingSourceHosted, modelID)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -237,12 +230,9 @@ func automationAgentDefinition(agent *intakeAgent) (*automationspec.Agent, error
 		result := &automationspec.Agent{Harness: harness, Model: agent.Model}
 		source := configString(agent.Credentials, "source")
 		switch source {
-		case "":
+		case "", runner.CredentialsSourceIntegration:
 		case runner.CredentialsSourceHosted, runner.CredentialsSourceSubscription:
 			result.Credentials = &automationspec.Credentials{Source: automationspec.CredentialSource(source)}
-		case runner.CredentialsSourceIntegration:
-			connection, _ := agent.Credentials["integration"].(map[string]any)
-			result.Credentials = &automationspec.Credentials{Source: automationspec.Integration, Name: configString(connection, "name")}
 		default:
 			return nil, unrepresentableAutomationCanvas()
 		}

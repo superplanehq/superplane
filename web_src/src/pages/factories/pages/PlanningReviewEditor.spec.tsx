@@ -7,11 +7,20 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { showErrorToast } from "@/lib/toast";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 
 import { RESTORE_DEFAULT_PROMPT_COPY } from "../lib/defaultAgentPrompt";
 import { loadDefaultAgentPrompt } from "../lib/loadDefaultAgentPrompt";
 import { PlanningReviewEditor } from "./PlanningReviewEditor";
 import type { PlanningReviewDraft, PlanningReviewStep } from "./planningReviewMockup";
+
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({
+  useOrganizationRunnerFleets: () => ({
+    data: { fleets: [{ id: "e1-large-amd64" }, { id: "custom-fleet" }] },
+    isLoading: false,
+    isError: false,
+  }),
+}));
 
 let canUpdateFactory = true;
 
@@ -93,6 +102,7 @@ function renderEditor(
     organizationId?: string;
     factoryId?: string;
     automationId?: string;
+    yamlManaged?: boolean;
   } = {},
 ) {
   return render(
@@ -100,15 +110,23 @@ function renderEditor(
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <PlanningReviewEditor
-              initialDraft={props.initialDraft ?? refineDraft("Custom prompt")}
-              onSave={props.onSave}
-              organizationId={props.organizationId ?? "org-1"}
-              factoryId={props.factoryId ?? "factory-1"}
-              automationId={props.automationId ?? "canvas-1"}
-              showAutomationNote={false}
-              showCancel={false}
-            />
+            <FactorySettingsLayoutContext.Provider
+              value={{
+                organizationId: "org-1",
+                factoryId: "factory-1",
+                factory: { configurationSource: { enabled: props.yamlManaged } },
+              }}
+            >
+              <PlanningReviewEditor
+                initialDraft={props.initialDraft ?? refineDraft("Custom prompt")}
+                onSave={props.onSave}
+                organizationId={props.organizationId ?? "org-1"}
+                factoryId={props.factoryId ?? "factory-1"}
+                automationId={props.automationId ?? "canvas-1"}
+                showAutomationNote={false}
+                showCancel={false}
+              />
+            </FactorySettingsLayoutContext.Provider>
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
@@ -136,6 +154,27 @@ function deferredSteps() {
 }
 
 describe("PlanningReviewEditor restore default prompt", () => {
+  it("lets users inspect YAML-managed steps without changing their instructions", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    renderEditor({ yamlManaged: true, onSave });
+    await user.click(screen.getByTestId("planning-review-step-toggle-1"));
+    expect(screen.getByRole("textbox", { name: "Name for Refine Task" })).toBeDisabled();
+    const prompt = screen.getByRole("textbox", { name: "Prompt for Refine Task" });
+    expect(prompt).toHaveValue("Custom prompt");
+    expect(prompt).toHaveAttribute("readonly");
+    await user.type(prompt, "Changed");
+    expect(prompt).toHaveValue("Custom prompt");
+    expect(screen.getByRole("button", { name: "Remove Refine Task" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add step" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Restore default prompt" })).not.toBeInTheDocument();
+    const fleet = screen.getByRole("combobox", { name: "Runner fleet" });
+    expect(fleet).toBeDisabled();
+    await user.click(fleet);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Concurrency" })).toBeDisabled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     canUpdateFactory = true;
     loadDefault.mockReset();

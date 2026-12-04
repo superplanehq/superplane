@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -31,7 +30,7 @@ func CreateFactoryAutomation(
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 	templateID := strings.TrimSpace(req.GetTemplateId())
-	if templateID != "" && templateID != scheduledIntakeTemplateID {
+	if templateID != "" && templateID != scheduledIntakeTemplateID && templateID != models.FactoryAppTemplateBacklogID && templateID != "line-implementation" {
 		return nil, factoryErrorToStatus(invalidArgument("unknown factory automation template"), "failed to create factory automation")
 	}
 	if templateID == scheduledIntakeTemplateID {
@@ -51,14 +50,14 @@ func CreateFactoryAutomation(
 		return nil, factoryErrorToStatus(invalidArgument("column key is invalid"), "failed to create factory automation")
 	}
 	customStageColumn := strings.HasPrefix(columnKey, "custom-")
-	if templateID == "" && !organization.HasExperimentalFeature(features.FeatureFactoryCustomAutomations) {
-		return nil, factoryErrorToStatus(errCustomAutomationsDisabled, "failed to create factory automation")
-	}
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 	factoryID := factory.ID
+	if templateID == models.FactoryAppTemplateBacklogID || templateID == "line-implementation" {
+		return restoreFactoryAutomation(ctx, deps, factory, req)
+	}
 	if customStageColumn {
 		lines, listErr := factory.ListLines(db)
 		if listErr != nil {
@@ -67,7 +66,7 @@ func CreateFactoryAutomation(
 		found := false
 		for _, line := range lines {
 			for _, stage := range line.StagesValue() {
-				if stage.Key == columnKey && stage.Kind == models.FactoryLineStageCustom {
+				if stage.Key == columnKey && stage.Kind == models.FactoryLineStagePhase {
 					found = true
 					break
 				}

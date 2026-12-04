@@ -104,10 +104,36 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 		if err != nil {
 			return err
 		}
+		if legacy == nil {
+			var parseErr error
+			_, record.Source, parseErr = automationspec.ParseStored(record.Source)
+			if parseErr != nil {
+				importer, ok := s.Backend.(LegacyImporter)
+				if !ok {
+					return parseErr
+				}
+				artifactID, err := uuid.Parse(record.ArtifactID)
+				if err != nil {
+					return fmt.Errorf("read automation artifact ID: %w", err)
+				}
+				current, findErr := importer.FindLegacy(ctx, tx, organizationID, artifactID)
+				if findErr != nil {
+					return findErr
+				}
+				legacy = &current
+			}
+		}
 		if legacy != nil {
+			storedSource := record.Source
 			record.Source, err = s.Backend.(LegacyImporter).ImportLegacy(ctx, tx, *legacy)
 			if err != nil {
 				return err
+			}
+			if record.ArtifactRevision == legacy.Artifact.Revision {
+				record.Source, err = automationspec.RestoreStoredAgentSelection(record.Source, storedSource)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		result = fromRecord(record, placement.Stage)
@@ -139,11 +165,11 @@ func (s Service) Validate(ctx context.Context, placement Placement, source strin
 }
 
 func (s Service) Create(ctx context.Context, placement Placement, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, uuid.New(), placement, source, false)
+	return s.save(ctx, actor, uuid.New(), placement, source, false, nil)
 }
 
-func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true)
+func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string, expectedRevision *int64) (Automation, error) {
+	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true, expectedRevision)
 }
 
 func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error {
@@ -170,7 +196,7 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 	})
 }
 
-func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool) (Automation, error) {
+func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool, expectedRevision *int64) (Automation, error) {
 	record := &models.AutomationSource{ID: id, OrganizationID: placement.OrganizationID, FactoryID: placement.FactoryID}
 	err := write(ctx, func(tx *gorm.DB) (func(), error) {
 		if err := requireFeatures(tx, record.OrganizationID); err != nil {
@@ -185,6 +211,9 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 			record, legacy, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
 			if err != nil {
 				return nil, err
+			}
+			if expectedRevision != nil && *expectedRevision != record.Revision {
+				return nil, grpcerrors.Conflict(nil, "The automation changed. Reload the current revision before saving your draft.")
 			}
 			placement, err = s.artifactPlacement(tx, record, legacy)
 			if err != nil {
@@ -232,18 +261,11 @@ func checkAutomationReferences(tx *gorm.DB, placement Placement, doc *automation
 		}
 		found := slices.ContainsFunc(lines, func(line models.FactoryLine) bool {
 			return slices.ContainsFunc(line.StagesValue(), func(stage models.FactoryLineStage) bool {
-				return stage.Key == placement.Stage && stage.Kind == models.FactoryLineStageCustom
+				return stage.Key == placement.Stage && stage.Kind == models.FactoryLineStagePhase
 			})
 		})
 		if !found {
 			return doc.Diagnostic("$", "Select a custom stage in this factory.")
-		}
-		organization, err := models.FindOrganizationByIDInTransaction(tx, placement.OrganizationID.String())
-		if err != nil {
-			return err
-		}
-		if !organization.HasExperimentalFeature(features.FeatureFactoryCustomAutomations) {
-			return grpcerrors.FailedPrecondition(nil, "Enable custom automations and stages for this organization.")
 		}
 	}
 	if err := automationspec.ValidateStage(doc, automationspec.Stage(placement.Stage)); err != nil {
@@ -299,6 +321,13 @@ func (s Service) find(ctx context.Context, tx *gorm.DB, organizationID, id uuid.
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, err
 	}
+	record, err = models.FindAutomationSourceByArtifact(tx, organizationID, id.String())
+	if err == nil {
+		return record, nil, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, err
+	}
 	importer, ok := s.Backend.(LegacyImporter)
 	if !ok {
 		return nil, nil, grpcerrors.NotFound(gorm.ErrRecordNotFound, "Automation not found.")
@@ -338,9 +367,8 @@ func requireFeatures(tx *gorm.DB, organizationID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureFactoryCustomAutomations) ||
-		!organization.HasExperimentalFeature(features.FeatureAutomationsAsCode) {
-		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Enable Custom Automations and Automations as code for this organization.")
+	if !organization.HasExperimentalFeature(features.FeatureFactories) {
+		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Factories is not enabled for this organization.")
 	}
 	return nil
 }

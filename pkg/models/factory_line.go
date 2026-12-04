@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,6 @@ const (
 	FactoryLineStepTypeRunApp = "runApp"
 	FactoryLineStageBacklog   = "backlog"
 	FactoryLineStagePhase     = "phase"
-	FactoryLineStageCustom    = "custom"
-	FactoryLineStageVerify    = "verify"
 	FactoryLineStageDone      = "done"
 
 	// DefaultFactoryLineStepMaxParallelism is the number of in-flight runs
@@ -44,6 +43,9 @@ type FactoryLineStep struct {
 	StageKey   string    `json:"stage_key,omitempty"`
 	StageName  string    `json:"stage_name,omitempty"`
 	StageKind  string    `json:"stage_kind,omitempty"`
+	// Empty mode in historical snapshots means automatic admission.
+	StartMode   string `json:"start_mode,omitempty"`
+	ManualStart bool   `json:"manual_start,omitempty"`
 	// MaxParallelism caps the step's in-flight runs across all work
 	// orders on the line. Unset means the default of 10; there is no
 	// unbounded setting.
@@ -61,6 +63,7 @@ func (e *FactoryLineStageAutomationError) Error() string {
 
 type FactoryLineStage struct {
 	ID              uuid.UUID `json:"id"`
+	ConfigurationID string    `json:"configuration_id,omitempty"`
 	Key             string    `json:"key"`
 	Name            string    `json:"name"`
 	Kind            string    `json:"kind"`
@@ -73,7 +76,7 @@ func (s FactoryLineStage) AutoAdvanceEnabled() bool {
 	if s.AutoAdvance != nil {
 		return *s.AutoAdvance
 	}
-	return s.Kind != FactoryLineStageVerify
+	return true
 }
 
 func (s *FactoryLineStep) EffectiveMaxParallelism() int {
@@ -140,9 +143,11 @@ func (l *FactoryLine) ExecutionPlan(tx *gorm.DB) ([]FactoryLineStep, error) {
 	}
 	steps := make([]FactoryLineStep, 0, len(l.Steps)+len(canvases))
 	for _, stage := range stages {
-		switch stage.Kind {
-		case FactoryLineStagePhase:
-			if stage.StepIndex == nil || *stage.StepIndex < 0 || *stage.StepIndex >= len(l.Steps) {
+		if stage.Kind != FactoryLineStagePhase {
+			continue
+		}
+		if stage.StepIndex != nil {
+			if *stage.StepIndex < 0 || *stage.StepIndex >= len(l.Steps) {
 				continue
 			}
 			step := l.Steps[*stage.StepIndex]
@@ -150,19 +155,25 @@ func (l *FactoryLine) ExecutionPlan(tx *gorm.DB) ([]FactoryLineStep, error) {
 			step.StageName = stage.Name
 			step.StageKind = stage.Kind
 			steps = append(steps, step)
-		case FactoryLineStageCustom:
+		}
+		if stage.StepIndex == nil {
 			for _, canvas := range canvasesByStage[stage.Key] {
 				entrypoint, err := customStageEntrypoint(canvas, specs[canvas.ID])
 				if err != nil {
 					return nil, err
 				}
+				if entrypoint == "" {
+					continue
+				}
 				steps = append(steps, FactoryLineStep{
-					Type:       FactoryLineStepTypeRunApp,
-					AppID:      canvas.ID,
-					Entrypoint: entrypoint,
-					StageKey:   stage.Key,
-					StageName:  stage.Name,
-					StageKind:  stage.Kind,
+					Type:        FactoryLineStepTypeRunApp,
+					AppID:       canvas.ID,
+					Entrypoint:  entrypoint,
+					StageKey:    stage.Key,
+					StageName:   stage.Name,
+					StageKind:   stage.Kind,
+					StartMode:   customStageStartMode(specs[canvas.ID], entrypoint),
+					ManualStart: customStageAllowsManualStart(specs[canvas.ID], entrypoint),
 				})
 			}
 		}
@@ -182,7 +193,11 @@ func customStageEntrypoint(canvas Canvas, spec LiveCanvasSpec) (string, error) {
 		}
 	}
 	entrypoint := ""
+	hasWebhook := false
 	for _, node := range spec.Nodes {
+		if node.Ref.Trigger != nil && node.Ref.Trigger.Name == onWebhookTriggerName {
+			hasWebhook = true
+		}
 		if node.Ref.Trigger == nil || node.Ref.Trigger.Name != onRunTriggerName {
 			continue
 		}
@@ -194,7 +209,9 @@ func customStageEntrypoint(canvas Canvas, spec LiveCanvasSpec) (string, error) {
 		}
 		entrypoint = node.ID
 	}
-	if entrypoint == "" {
+	// A webhook-only stage automation adds no step. Tasks wait in the stage
+	// when auto advance is off, and a webhook run moves them.
+	if entrypoint == "" && !hasWebhook {
 		return "", &FactoryLineStageAutomationError{
 			AutomationName: canvas.Name,
 			Reason:         "must have one On Run trigger before this task can start.",
@@ -279,6 +296,7 @@ type FactoryLineStepResult struct {
 }
 
 const onRunTriggerName = "onRun"
+const onWebhookTriggerName = "onWebhook"
 
 func (f *Factory) FindLine(tx *gorm.DB, lineID uuid.UUID) (*FactoryLine, error) {
 	return f.findLine(tx, lineID)
@@ -363,43 +381,48 @@ func (l *FactoryLine) update(
 	columnColors map[string]string,
 	stages []FactoryLineStage,
 ) error {
-	updates := map[string]any{
-		"updated_at": time.Now(),
-	}
-	if name != nil {
-		updates["name"] = *name
-	}
-	if steps != nil {
-		updates["steps"] = datatypes.JSONSlice[FactoryLineStep](steps)
-		if stages == nil {
-			reconciled, err := l.ReconcileStages(tx, steps)
-			if err != nil {
+	return tx.Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{
+			"updated_at": time.Now(),
+		}
+		if name != nil {
+			updates["name"] = *name
+		}
+		if steps != nil {
+			updates["steps"] = datatypes.JSONSlice[FactoryLineStep](steps)
+			if stages == nil {
+				reconciled, err := l.ReconcileStages(tx, steps)
+				if err != nil {
+					return err
+				}
+				stages = reconciled
+			}
+		}
+		if columnColors != nil {
+			updates["column_colors"] = datatypes.NewJSONType(columnColors)
+		}
+		if stages != nil {
+			if err := l.retainConfigurationStageIDs(tx, stages); err != nil {
 				return err
 			}
-			stages = reconciled
+			if columnColors == nil {
+				columnColors = l.ColumnColorsValue()
+			}
+			columnColors = RetainFactoryLineStageColors(columnColors, stages)
+			updates["column_colors"] = datatypes.NewJSONType(columnColors)
+			updates["stages"] = datatypes.JSONSlice[FactoryLineStage](stages)
 		}
-	}
-	if columnColors != nil {
-		updates["column_colors"] = datatypes.NewJSONType(columnColors)
-	}
-	if stages != nil {
-		if columnColors == nil {
-			columnColors = l.ColumnColorsValue()
+
+		err := tx.Model(l).Updates(updates).Error
+		if err != nil {
+			return MapFactoryLineNameUniqueConstraintError(err)
 		}
-		columnColors = RetainFactoryLineStageColors(columnColors, stages)
-		updates["column_colors"] = datatypes.NewJSONType(columnColors)
-		updates["stages"] = datatypes.JSONSlice[FactoryLineStage](stages)
-	}
 
-	err := tx.Model(l).Updates(updates).Error
-	if err != nil {
-		return MapFactoryLineNameUniqueConstraintError(err)
-	}
-
-	return tx.
-		Where("id = ?", l.ID).
-		First(l).
-		Error
+		return tx.
+			Where("id = ?", l.ID).
+			First(l).
+			Error
+	})
 }
 
 func RetainFactoryLineStageColors(colors map[string]string, stages []FactoryLineStage) map[string]string {
@@ -427,9 +450,33 @@ func (l *FactoryLine) ReconcileStages(tx *gorm.DB, steps []FactoryLineStep) ([]F
 		return systemStages, nil
 	}
 	existingByKey := make(map[string]FactoryLineStage, len(existingStages))
+	usedKeys := make(map[string]bool, len(existingStages))
 	for _, stage := range existingStages {
-		if stage.Kind != FactoryLineStageCustom {
-			existingByKey[stage.Key] = stage
+		existingByKey[stage.Key] = stage
+		usedKeys[stage.Key] = true
+	}
+	// A deleted phase compacts steps without changing retained stage keys.
+	for i := range systemStages {
+		next := &systemStages[i]
+		if next.StepIndex == nil {
+			continue
+		}
+		matched := false
+		for _, existing := range existingStages {
+			if existing.StepIndex != nil && *existing.StepIndex == *next.StepIndex {
+				next.Key = existing.Key
+				matched = true
+				break
+			}
+		}
+		if !matched && *next.StepIndex >= len(l.Steps) {
+			for index := *next.StepIndex; ; index++ {
+				next.Key = "phase-" + strconv.Itoa(index)
+				if !usedKeys[next.Key] {
+					break
+				}
+			}
+			usedKeys[next.Key] = true
 		}
 	}
 	systemStages = retainConfiguredOptionalStages(systemStages, existingByKey, len(l.Steps))
@@ -451,7 +498,7 @@ func (l *FactoryLine) ReconcileStages(tx *gorm.DB, steps []FactoryLineStep) ([]F
 		}
 	}
 	for _, stage := range existingStages {
-		if stage.Kind == FactoryLineStageCustom {
+		if stage.Kind == FactoryLineStagePhase && stage.StepIndex == nil && stage.Key != "verify" {
 			result = append(result, stage)
 			continue
 		}
@@ -460,7 +507,7 @@ func (l *FactoryLine) ReconcileStages(tx *gorm.DB, steps []FactoryLineStep) ([]F
 			continue
 		}
 		// New phases go before Verify so a task stops in Verify after its work stages.
-		if stage.Kind == FactoryLineStageVerify || stage.Kind == FactoryLineStageDone {
+		if stage.Key == "verify" || stage.Kind == FactoryLineStageDone {
 			appendNewStages()
 		}
 		stage.StepIndex = next.StepIndex
@@ -496,19 +543,76 @@ func retainConfiguredOptionalStages(
 	return result
 }
 
-func (l *FactoryLine) ListRemovedCustomStageAutomations(tx *gorm.DB, next []FactoryLineStage) ([]Canvas, error) {
-	keys := l.removedCustomStageKeys(next)
+func (l *FactoryLine) ListRemovedStageAutomations(tx *gorm.DB, next []FactoryLineStage) ([]Canvas, error) {
+	keys := l.removedStageKeys(next)
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	var canvases []Canvas
-	err := tx.Where("organization_id = ? AND factory_id = ? AND column_key IN ?", l.OrganizationID, l.FactoryID, keys).
-		Order("created_at, id").Find(&canvases).Error
-	return canvases, err
+	removed := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		removed[key] = true
+	}
+	bound := map[uuid.UUID]bool{}
+	retainedRunners := map[uuid.UUID]bool{}
+	for _, stage := range l.Stages {
+		if stage.StepIndex == nil || *stage.StepIndex < 0 || *stage.StepIndex >= len(l.Steps) {
+			continue
+		}
+		id := l.Steps[*stage.StepIndex].AppID
+		if removed[stage.Key] {
+			bound[id] = true
+			continue
+		}
+		retainedRunners[id] = true
+	}
+	factory := &Factory{ID: l.FactoryID, OrganizationID: l.OrganizationID}
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return nil, err
+	}
+	handlers, err := factory.ListPRFeedbackHandlers(tx)
+	if err != nil {
+		return nil, err
+	}
+	feedback := map[uuid.UUID]bool{}
+	for _, handler := range handlers {
+		feedback[handler.CanvasID] = true
+	}
+	ids := make([]uuid.UUID, 0, len(canvases))
+	for _, canvas := range canvases {
+		ids = append(ids, canvas.ID)
+	}
+	specs, err := FindLiveCanvasSpecsByCanvasIDs(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]Canvas, 0)
+	for _, canvas := range canvases {
+		key := ""
+		if canvas.ColumnKey != nil {
+			key = *canvas.ColumnKey
+		}
+		if key == CanvasColumnKeyImplement {
+			key = "phase-0"
+		}
+		if feedback[canvas.ID] {
+			key = "verify"
+		}
+		if key == "" {
+			switch FactoryAppTemplateID(specs[canvas.ID].Nodes) {
+			case "risk-score", "visual-evidence", "review-request", "pr-feedback:checks", "pr-feedback:discussion":
+				key = "verify"
+			}
+		}
+		if !retainedRunners[canvas.ID] && (bound[canvas.ID] || removed[key]) {
+			selected = append(selected, canvas)
+		}
+	}
+	return selected, nil
 }
 
-func (l *FactoryLine) ClearRemovedCustomStageDisplayColumns(tx *gorm.DB, next []FactoryLineStage) error {
-	keys := l.removedCustomStageKeys(next)
+func (l *FactoryLine) ClearRemovedStageDisplayColumns(tx *gorm.DB, next []FactoryLineStage) error {
+	keys := l.removedStageKeys(next)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -517,18 +621,119 @@ func (l *FactoryLine) ClearRemovedCustomStageDisplayColumns(tx *gorm.DB, next []
 		Update("display_column_key", "").Error
 }
 
-func (l *FactoryLine) removedCustomStageKeys(next []FactoryLineStage) []string {
+func (l *FactoryLine) removedStageKeys(next []FactoryLineStage) []string {
 	retained := make(map[uuid.UUID]bool, len(next))
 	for _, stage := range next {
 		retained[stage.ID] = true
 	}
 	removedKeys := make([]string, 0, len(l.Stages))
 	for _, stage := range l.StagesValue() {
-		if stage.Kind == FactoryLineStageCustom && !retained[stage.ID] {
+		if !retained[stage.ID] {
 			removedKeys = append(removedKeys, stage.Key)
 		}
 	}
 	return removedKeys
+}
+
+// Remove deleted phase bindings and deleted canvases; keep retained stage identities.
+func (l *FactoryLine) RemoveDeletedAutomationBindings(tx *gorm.DB, next []FactoryLineStage, deleted []Canvas) ([]FactoryLineStep, error) {
+	ids := map[uuid.UUID]bool{}
+	for _, canvas := range deleted {
+		ids[canvas.ID] = true
+	}
+	removedIndexes := map[int]bool{}
+	removedKeys := l.removedStageKeys(next)
+	for _, stage := range l.StagesValue() {
+		if stage.StepIndex != nil && slices.Contains(removedKeys, stage.Key) {
+			removedIndexes[*stage.StepIndex] = true
+		}
+	}
+	if len(deleted) == 0 && len(removedIndexes) == 0 {
+		return nil, nil
+	}
+	factory := &Factory{ID: l.FactoryID, OrganizationID: l.OrganizationID}
+	lines, err := factory.ListLines(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
+	if err != nil {
+		return nil, err
+	}
+	var currentSteps []FactoryLineStep
+	for i := range lines {
+		line := &lines[i]
+		steps := make([]FactoryLineStep, 0, len(line.Steps))
+		indexes := map[int]int{}
+		for index, step := range line.Steps {
+			if ids[step.AppID] || (line.ID == l.ID && removedIndexes[index]) {
+				continue
+			}
+			indexes[index] = len(steps)
+			steps = append(steps, step)
+		}
+		stages := line.StagesValue()
+		if line.ID == l.ID {
+			stages = next
+		}
+		for j := range stages {
+			stage := &stages[j]
+			if stage.StepIndex == nil {
+				continue
+			}
+			index, retained := indexes[*stage.StepIndex]
+			stage.StepIndex = nil
+			if retained {
+				stage.StepIndex = &index
+				continue
+			}
+			stage.AgentDisplayKey = ""
+		}
+		if line.ID == l.ID {
+			currentSteps = steps
+			continue
+		}
+		if len(steps) != len(line.Steps) {
+			if err := line.UpdateConfiguration(tx, nil, steps, nil, stages); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return currentSteps, nil
+}
+
+func customStageStartMode(spec LiveCanvasSpec, entrypoint string) string {
+	for _, node := range spec.Nodes {
+		if node.ID != entrypoint {
+			continue
+		}
+		template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+		kinds, _ := template["triggerKinds"].([]any)
+		for _, kind := range kinds {
+			if kind == "automatic" {
+				return "automatic"
+			}
+		}
+		if template["startMode"] == "manual" {
+			return "manual"
+		}
+	}
+	return "automatic"
+}
+
+func customStageAllowsManualStart(spec LiveCanvasSpec, entrypoint string) bool {
+	for _, node := range spec.Nodes {
+		if node.ID != entrypoint {
+			continue
+		}
+		template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+		if template["startMode"] == "manual" {
+			return true
+		}
+		kinds, _ := template["triggerKinds"].([]any)
+		for _, kind := range kinds {
+			if kind == "manual" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (f *Factory) findLine(tx *gorm.DB, lineID uuid.UUID) (*FactoryLine, error) {
@@ -564,7 +769,7 @@ func defaultFactoryLineStages(tx *gorm.DB, steps []FactoryLineStep) ([]FactoryLi
 		stages = append(stages, newFactoryLineStage(FactoryLineStagePhase, "phase-"+strconv.Itoa(index), name, &stepIndex))
 	}
 	stages = append(stages,
-		newFactoryLineStage(FactoryLineStageVerify, "verify", "Verify", nil),
+		newFactoryLineStage(FactoryLineStagePhase, "verify", "Verify", nil),
 		newFactoryLineStage(FactoryLineStageDone, "done", "Done", nil),
 	)
 	return stages, nil
@@ -591,7 +796,7 @@ func factoryLineStepNames(tx *gorm.DB, steps []FactoryLineStep) (map[uuid.UUID]s
 }
 
 func newFactoryLineStage(kind, key, name string, stepIndex *int) FactoryLineStage {
-	autoAdvance := kind != FactoryLineStageVerify
+	autoAdvance := key != "verify"
 	return FactoryLineStage{
 		ID:          uuid.New(),
 		Key:         key,

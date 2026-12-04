@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -127,14 +129,115 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
-	assert.Equal(t, []string{"list_tasks", "create_task"}, listRunnerTools(t, server, token))
-	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"Fix the lint","description":"Clean the reported errors."}`)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	created := decodeRunnerTask(t, rec.Body.Bytes())
-	assert.Equal(t, "Fix the lint", created.Title)
-	assert.Equal(t, "draft", created.State)
-	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, listRunnerTools(t, server, token))
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+	}).Error)
+
+	for _, tc := range []struct {
+		name         string
+		subscription bool
+		owner        string
+		disconnected bool
+		wantStatus   int
+	}{
+		{name: "subscription default owner", subscription: true, owner: r.User.String(), wantStatus: http.StatusCreated},
+		{name: "API key workspace", wantStatus: http.StatusCreated},
+		{name: "missing subscription default", subscription: true, wantStatus: http.StatusBadRequest},
+		{name: "invalid subscription default", subscription: true, owner: "invalid", wantStatus: http.StatusBadRequest},
+		{name: "disconnected subscription default", subscription: true, owner: r.User.String(), disconnected: true, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+				CodexSubscription: &tc.subscription, CodexDefaultOwnerID: &tc.owner,
+			}))
+			status := models.CodexConnectionStatusReady
+			if tc.disconnected {
+				status = models.CodexConnectionStatusDisconnected
+			}
+			require.NoError(t, db.Model(connection).Update("status", status).Error)
+			var task *models.RunnerTask
+			if tc.subscription && tc.wantStatus == http.StatusCreated {
+				runnerTask := createSessionRunnerTask(t, r)
+				task = &runnerTask
+				require.NoError(t, db.Model(task).Update("state", models.RunnerTaskStateRunning).Error)
+				require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, canvas.ID, "agent", execution.ID, "task_id", task.ID.String()))
+				_, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, run.ID, task.ID, time.Now(), r.Encryptor)
+				require.NoError(t, err)
+				require.NoError(t, task.RequireSubscriptionLeaseContinuation(db))
+			}
+			body, err := json.Marshal(map[string]string{"title": tc.name})
+			require.NoError(t, err)
+			rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", string(body))
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantStatus != http.StatusCreated {
+				var count int64
+				require.NoError(t, db.Model(&models.FactoryWorkOrder{}).Where("factory_id = ? AND title = ?", factory.ID, tc.name).Count(&count).Error)
+				assert.Zero(t, count, "invalid defaults must not create an ownerless task")
+				return
+			}
+			created := decodeRunnerTask(t, rec.Body.Bytes())
+			assert.Equal(t, "draft", created.State)
+			order, err := factory.FindWorkOrder(db, uuid.MustParse(created.ID))
+			require.NoError(t, err)
+			assert.Nil(t, order.CreatedByID)
+			if tc.subscription {
+				require.NoError(t, task.RequireSubscriptionLeaseContinuation(db), "creating a task must preserve credential refresh")
+				assert.Equal(t, []uuid.UUID{r.User}, order.AssigneeIDs())
+				return
+			}
+			assert.Empty(t, order.AssigneeIDs())
+		})
+	}
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	const importPath = "/api/v1/runner/tasks/import-pull-request"
+	repo := "acme/app"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repo}))
+	line, err := factory.CreateLine(db, "Verify line", nil)
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Tracked PR", "", nil, nil, nil)
+	require.NoError(t, err)
+	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
+	require.NoError(t, err)
+	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q}`, pr.URL, line.ID.String())
+	reused := runnerRequest(t, server, http.MethodPost, token, importPath, request)
+	require.Equal(t, http.StatusOK, reused.Code, reused.Body.String())
+	var imported runnerCreateTaskView
+	require.NoError(t, json.Unmarshal(reused.Body.Bytes(), &imported))
+	assert.False(t, imported.Created)
+	assert.Equal(t, order.ID.String(), imported.ID)
+	assert.Equal(t, models.FactoryWorkOrderStateDraft, imported.State)
+	invalidLine := strings.Replace(request, line.ID.String(), uuid.NewString(), 1)
+	require.Equal(t, http.StatusNotFound, runnerRequest(t, server, http.MethodPost, token, importPath, invalidLine).Code)
+	require.Equal(t, http.StatusUnauthorized, runnerRequest(t, server, http.MethodPost, "", importPath, request).Code)
+}
+
+func TestRunnerCreatedTasksLinkToTheCreatingRun(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+
+	db := database.DB(t.Context())
+	var createdIDs []uuid.UUID
+	for _, title := range []string{"First follow-up", "Second follow-up"} {
+		rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"`+title+`"}`)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		created := decodeRunnerTask(t, rec.Body.Bytes())
+		createdIDs = append(createdIDs, uuid.MustParse(created.ID))
+	}
+
+	for _, id := range createdIDs {
+		order, err := factory.FindWorkOrder(db, id)
+		require.NoError(t, err)
+		require.NotNil(t, order.SourceRunID, "task %s has no source run", id)
+		assert.Equal(t, ctx.RunID, *order.SourceRunID)
+	}
 }
 
 func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
@@ -168,6 +271,45 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"ok","description":"`+strings.Repeat("b", 128*1024)+`"}`)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+}
+
+func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	origin := "https://app.datadoghq.com/monitors/ALERT-1"
+	body := `{"title":"Fix latency","origin":"` + origin + `"}`
+
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	first := decodeRunnerTask(t, rec.Body.Bytes())
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	require.Equal(t, http.StatusOK, rec.Code, "an open task with the origin is reused: %s", rec.Body.String())
+	assert.Equal(t, first.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID)
+	assert.Contains(t, rec.Body.String(), `"created":false`)
+
+	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape(origin), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, first.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID)
+
+	db := database.DB(t.Context())
+	order, err := factory.FindWorkOrder(db, uuid.MustParse(first.ID))
+	require.NoError(t, err)
+	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected})
+	require.NoError(t, err)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	require.Equal(t, http.StatusCreated, rec.Code, "a closed task does not block a new one: %s", rec.Body.String())
+	second := decodeRunnerTask(t, rec.Body.Bytes())
+	assert.NotEqual(t, first.ID, second.ID)
+	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape(origin), "")
+	assert.Equal(t, second.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID, "the open task comes first")
+
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"x","origin":"not a link"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape("https://example.com/none"), "")
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func TestRunnerClosesThisTaskOnce(t *testing.T) {

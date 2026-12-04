@@ -1,25 +1,24 @@
-import { ExternalLink } from "lucide-react";
-
 import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 
 import { pullRequestRepositoryLabel } from "../../lib/workOrderPullRequest";
 import { PullRequestConfidence } from "./redesign/consoleCheckRows";
-import { SplitRunPullRequestMergeAction } from "./SplitRunPullRequestMergeAction";
+import { ReviewLinkButton, ReviewNoteCopy } from "./pullRequestReviewParts";
+import { reviewNoteBoxClassName } from "./splitRunNoteActionStyle";
+import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
+import { SplitRunPullRequestStatus } from "./SplitRunPullRequestStatus";
 import { multiplePullRequestReviewCopy } from "./splitRunPullRequestReview";
 
 /**
  * A task with pull requests in several repositories: one compact row per
- * pull request, each with its repository, title, and own review and merge
- * actions. Numbers repeat across repositories, so the row names the repository.
+ * pull request, each with its repository, title, status, and review link.
+ * Numbers repeat across repositories, so the row names the repository.
  */
 export function MultiPullRequestReviewNote({
   pullRequests,
   organizationId,
   factoryId,
-  orderId,
-  canAct,
   stacked,
   continueFixes,
   actionBusy,
@@ -27,35 +26,23 @@ export function MultiPullRequestReviewNote({
   pullRequests: FactoriesFactoryPullRequest[];
   organizationId?: string;
   factoryId?: string;
-  orderId?: string;
-  canAct: boolean;
   stacked: boolean;
   continueFixes?: () => void;
   actionBusy: boolean;
 }) {
   const copy = multiplePullRequestReviewCopy(pullRequests.length);
+  const stageBoard = useStageBoardLayout();
   return (
     <div
-      className={
-        stacked
-          ? undefined
-          : "rounded-lg border border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)] p-4"
-      }
+      className={reviewNoteBoxClassName(stacked, stageBoard)}
       data-testid="split-run-attention-note"
       data-variant="pull-request"
     >
-      <h3 className="text-[14px] font-semibold leading-5 text-foreground">{copy.headline}</h3>
-      <p className="mt-1 text-[12px] leading-4 text-foreground/70">{copy.closing}</p>
+      <ReviewNoteCopy copy={copy} stageBoard={stageBoard} />
       <ul aria-label="Pull requests" className="mt-3 flex flex-col divide-y divide-foreground/10">
         {pullRequests.map((pullRequest, index) => (
           <li key={pullRequest.id ?? pullRequest.url ?? index} className="py-2.5 first:pt-0 last:pb-0">
-            <ReviewPullRequestRow
-              pullRequest={pullRequest}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              orderId={orderId}
-              canAct={canAct}
-            />
+            <ReviewPullRequestRow pullRequest={pullRequest} organizationId={organizationId} factoryId={factoryId} />
           </li>
         ))}
       </ul>
@@ -72,46 +59,28 @@ function ReviewPullRequestRow({
   pullRequest,
   organizationId,
   factoryId,
-  orderId,
-  canAct,
 }: {
   pullRequest: FactoriesFactoryPullRequest;
   organizationId?: string;
   factoryId?: string;
-  orderId?: string;
-  canAct: boolean;
 }) {
   const href = safeExternalUrl(pullRequest.url);
   const label = pullRequestRepositoryLabel(pullRequest);
   const title = pullRequest.title?.trim();
+  const stageBoard = useStageBoardLayout();
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="split-run-review-pull-request">
       <div className="min-w-0">
         <p className="truncate text-[12px] leading-4 text-muted-foreground">{label}</p>
         {title ? <p className="line-clamp-2 text-[13px] font-medium leading-5 text-foreground">{title}</p> : null}
       </div>
-      <PullRequestConfidence repository={pullRequest.repository} />
+      {stageBoard ? null : <PullRequestConfidence repository={pullRequest.repository} />}
       <div className="flex flex-wrap items-center gap-2">
-        {href ? (
-          <Button asChild size="sm" className="bg-emerald-600 font-semibold text-white shadow-sm hover:bg-emerald-700">
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`Review ${label}`}
-              data-testid="split-run-pull-request-cta"
-            >
-              Review
-              <ExternalLink className="size-3.5" aria-hidden />
-            </a>
-          </Button>
-        ) : null}
-        <SplitRunPullRequestMergeAction
+        {href ? <ReviewLinkButton href={href} label="Review" ariaLabel={`Review ${label}`} /> : null}
+        <SplitRunPullRequestStatus
           organizationId={organizationId}
           factoryId={factoryId}
-          orderId={orderId}
           pullRequest={pullRequest}
-          canAct={canAct}
           compact
         />
       </div>

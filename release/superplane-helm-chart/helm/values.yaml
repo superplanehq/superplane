@@ -13,6 +13,8 @@ image:
   pullSecrets: []
 
 workers:
+  # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
+  startFactoryConfigurationSyncWorker: true
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -63,6 +65,20 @@ authentication:
     enabled: true
     clientId: ""
     clientSecret: ""
+
+# Optional public GitHub App Secret shared by API and workers. Without this
+# Secret, both processes resolve the App saved during installation setup.
+# Supply SUPERPLANE_GITHUB_APP_ID, SUPERPLANE_GITHUB_APP_SLUG,
+# SUPERPLANE_GITHUB_APP_PRIVATE_KEY, and SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET.
+githubApp:
+  secretName: ""
+
+# Optional Bitbucket Forge Secret for the API. Supply
+# SUPERPLANE_BITBUCKET_FORGE_APP_ID and SUPERPLANE_BITBUCKET_FORGE_INSTALL_URL.
+# Include BITBUCKET_CLIENT_ID and BITBUCKET_CLIENT_SECRET for account linking.
+# Workers use cached installation tokens and the existing encryption Secret.
+bitbucketApp:
+  secretName: ""
 
 #
 # GitHub Enterprise Cloud (ghe.com) connections. This is separate from

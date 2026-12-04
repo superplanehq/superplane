@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -30,13 +28,11 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 	}
 
 	var line *models.FactoryLine
-	var deletedCanvases []models.Canvas
+	var notifications []func()
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if req.StageConfiguration != nil {
-			factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
-			if err != nil {
-				return err
-			}
+		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
+		if err != nil {
+			return err
 		}
 		line, err = factory.FindLineForUpdate(tx, lineID)
 		if err != nil {
@@ -81,13 +77,6 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 		}
 
 		if req.StageConfiguration != nil {
-			organization, findErr := models.FindOrganizationByIDInTransaction(tx, orgID.String())
-			if findErr != nil {
-				return findErr
-			}
-			if !organization.HasExperimentalFeature(features.FeatureFactoryCustomAutomations) {
-				return errCustomAutomationsDisabled
-			}
 			stages, err = parseFactoryLineStages(line, req.GetStageConfiguration().GetStages())
 			if err != nil {
 				return err
@@ -100,20 +89,8 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 			if err := backend.moveAutomationCards(ctx, tx, factory, line, stages, req.StageConfiguration); err != nil {
 				return err
 			}
-			deletedCanvases, err = line.ListRemovedCustomStageAutomations(tx, stages)
+			steps, notifications, err = removeFactoryLineStageAutomations(tx, factory, line, stages)
 			if err != nil {
-				return err
-			}
-			for i := range deletedCanvases {
-				canvas := &deletedCanvases[i]
-				if err := rejectReservedFactoryAutomation(tx, factory, canvas); err != nil {
-					return err
-				}
-				if err := canvases.DeleteCanvasInTransaction(tx, canvas); err != nil {
-					return err
-				}
-			}
-			if err := line.ClearRemovedCustomStageDisplayColumns(tx, stages); err != nil {
 				return err
 			}
 		}
@@ -128,8 +105,8 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 		return nil, factoryErrorToStatus(err, "failed to update factory line")
 	}
 
-	for i := range deletedCanvases {
-		canvases.PublishCanvasDeleted(&deletedCanvases[i])
+	for _, notify := range notifications {
+		notify()
 	}
 
 	return &pb.UpdateFactoryLineResponse{

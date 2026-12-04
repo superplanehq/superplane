@@ -23,9 +23,11 @@ import { MarkdownContent } from "@/pages/app/Markdown";
 import { WorkOrderPersonMention } from "@/pages/app/markdownMentions";
 
 import type { StartEmphasis } from "../../lib/draftReadiness";
+import { AutomationPlay } from "../stageRuns/StageRunSymbols";
 import type { SplitRunDecisionTone, SplitRunFooterAction, SplitRunFooterNote } from "./splitRunFooter";
 import { attentionToneClassName, noteActionClassName, noteActionDisabled } from "./splitRunNoteActionStyle";
 import { WaitingPullRequestReview } from "./SplitRunPullRequestReviewNote";
+import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 const TONE = {
   draft: {
@@ -103,9 +105,7 @@ export function SplitRunAttentionNote({
   startEmphasis = "filled",
   organizationId,
   factoryId,
-  orderId,
   pullRequests,
-  canAct = true,
   onAction,
   children,
 }: {
@@ -128,9 +128,7 @@ export function SplitRunAttentionNote({
   startEmphasis?: StartEmphasis;
   organizationId?: string;
   factoryId?: string;
-  orderId?: string;
   pullRequests?: FactoriesFactoryPullRequest[];
-  canAct?: boolean;
   onAction?: (action: SplitRunFooterAction) => void;
   children?: ReactNode;
 }) {
@@ -145,9 +143,7 @@ export function SplitRunAttentionNote({
     ctaOnly,
     organizationId,
     factoryId,
-    orderId,
     pullRequests,
-    canAct,
     onAction,
     children,
   });
@@ -464,10 +460,10 @@ function NoteCta({ label, href, icon }: { label: string; href: string; icon?: "b
 }
 
 function ActionIcon({ kind, strip }: { kind?: SplitRunFooterAction["kind"]; strip?: boolean }) {
-  if (strip && kind === "start") {
-    return <Play className="size-3.5" aria-hidden />;
-  }
-  return null;
+  const stageBoard = useStageBoardLayout();
+  if (!strip || kind !== "start") return null;
+  if (stageBoard) return <AutomationPlay className="size-3.5" strokeWidth={1.75} aria-hidden />;
+  return <Play className="size-3.5" aria-hidden />;
 }
 
 function noteActionTestId(action: SplitRunFooterAction): string {

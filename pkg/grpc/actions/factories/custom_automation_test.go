@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -36,8 +37,8 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds")
 			factory := seedHandOffFactory(t, r, db)
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, provider)
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSProvider: &provider, VCSIntegrationID: &integrationID}))
 			r.Registry.Integrations[provider] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
@@ -45,13 +46,14 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 			})
 			ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
 			settings := &pb.FactoryCustomAutomation_Settings{
+				FleetId:                 "team-builds",
 				StartMode:               pb.FactoryCustomAutomation_START_MODE_SCHEDULED,
 				Schedule:                &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 5.75},
 				Agent:                   &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6"},
 				ExecutionTimeoutSeconds: 7200,
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo", Secrets: []string{"deploy-credentials"}},
-					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", WorkingDirectory: "repo", Secrets: []string{"figma-api-key", "deploy-credentials"}},
+					{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", Secrets: []string{"deploy-credentials"}},
+					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", Secrets: []string{"figma-api-key", "deploy-credentials"}},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, orgID, &pb.CreateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), Name: "Scheduled review", Settings: settings})
@@ -63,10 +65,10 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 				require.NoError(t, err)
 				return response.GetCustomAutomation().GetSettings()
 			}
-			assert.True(t, proto.Equal(settings, describe()))
+			assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), describe()))
 			_, err = ResetOrganizationBuiltInAutomations(ctx, r.Organization.ID, deps)
 			require.NoError(t, err)
-			assert.True(t, proto.Equal(settings, describe()), "admin reset must preserve custom schedules")
+			assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), describe()), "admin reset must preserve custom schedules")
 			node, err := models.FindCanvasNode(db, canvasID, customAutomationRunnerID)
 			require.NoError(t, err)
 			env := environmentVars(t, node.Configuration.Data()["environment"])
@@ -109,7 +111,7 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 				assert.NotContains(t, env, "PR_HEAD")
 				assert.Equal(t, integrationName(t, r.Organization.ID, selectedID),
 					node.Configuration.Data()["environmentFrom"].([]any)[0].(map[string]any)["integration"].(map[string]any)["name"])
-				assert.True(t, proto.Equal(settings, describe()), "repository updates must preserve automation settings")
+				assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), describe()), "repository updates must preserve automation settings")
 			}
 			for _, invalid := range []*pb.FactoryCustomAutomation_Schedule{
 				nil, {}, {CronExpression: "bad"}, {CronExpression: "0 9 31 2 *"},
@@ -122,7 +124,7 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 				code, _, ok := grpcerrors.HandlerStatus(err)
 				require.True(t, ok)
 				require.Equal(t, codes.InvalidArgument, code)
-				assert.True(t, proto.Equal(settings, describe()), "invalid update must not publish")
+				assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), describe()), "invalid update must not publish")
 				_, err = CreateFactoryCustomAutomation(ctx, deps, orgID, &pb.CreateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), Name: "Invalid", Settings: broken})
 				code, _, ok = grpcerrors.HandlerStatus(err)
 				require.True(t, ok)
@@ -136,7 +138,7 @@ func TestCustomAutomationScheduleRoundTripAndTransitions(t *testing.T) {
 				}
 				_, err := UpdateFactoryCustomAutomation(ctx, deps, orgID, &pb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id, Name: "Scheduled review", Settings: settings})
 				require.NoError(t, err)
-				assert.True(t, proto.Equal(settings, describe()))
+				assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), describe()))
 			}
 		})
 	}
@@ -156,8 +158,8 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "team-builds")
 			factory := seedHandOffFactory(t, r, db)
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 			vcsID := ""
 			if test.withVCS {
 				vcsID = createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
@@ -166,9 +168,10 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 			line, err := factory.CreateLine(db, "QA", nil)
 			require.NoError(t, err)
 			stageID := uuid.New()
-			stage := models.FactoryLineStage{ID: stageID, Key: test.key, Name: "QA", Kind: models.FactoryLineStageCustom}
+			stage := models.FactoryLineStage{ID: stageID, Key: test.key, Name: "QA", Kind: models.FactoryLineStagePhase}
 			require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, append(line.StagesValue(), stage)))
 			settings := &pb.FactoryCustomAutomation_Settings{
+				FleetId:                 "team-builds",
 				StartMode:               pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 				ExecutionTimeoutSeconds: 3600,
 				Agent:                   &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6"},
@@ -192,7 +195,7 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, id, updated.GetCustomAutomation().GetAutomation().GetId())
 			require.Equal(t, stage.Key, updated.GetCustomAutomation().GetAutomation().GetColumnKey())
-			require.True(t, proto.Equal(settings, updated.GetCustomAutomation().GetSettings()))
+			require.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), updated.GetCustomAutomation().GetSettings()))
 			version, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(id))
 			require.NoError(t, err)
 			gateCount := 0
@@ -202,6 +205,14 @@ func TestCustomAutomationCustomStageFormRoundTrip(t *testing.T) {
 				}
 			}
 			require.Equal(t, 1, gateCount)
+			for _, mode := range []pb.FactoryCustomAutomation_StartMode{pb.FactoryCustomAutomation_START_MODE_MANUAL, pb.FactoryCustomAutomation_START_MODE_AUTOMATIC} {
+				settings.StartMode = mode
+				updated, err = UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id, Name: "QA automation", Settings: settings})
+				require.NoError(t, err)
+				require.Equal(t, mode, updated.GetCustomAutomation().GetSettings().GetStartMode())
+				require.Equal(t, stage.Key, updated.GetCustomAutomation().GetAutomation().GetColumnKey())
+				require.True(t, proto.Equal(settings.Agent, updated.GetCustomAutomation().GetSettings().GetAgent()))
+			}
 			if !test.withVCS {
 				request.ColumnKey = models.CanvasColumnKeyVerify
 				_, err = CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), request)
@@ -219,7 +230,6 @@ func TestCustomAutomationSkipSetupCommandsPersistence(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
@@ -306,10 +316,11 @@ func TestCustomAutomationExplicitIntegrationPreservesProvider(t *testing.T) {
 		t.Run(test.app, func(t *testing.T) {
 			r := support.Setup(t)
 			support.AssignOpenSystemTrial(t, r.Organization.ID)
-			for _, feature := range []string{features.FeatureFactoryCustomAutomations, features.FeatureOrganizationBYOK, features.FeatureOrganizationBYOKCustomProvider} {
+			for _, feature := range []string{features.FeatureOrganizationBYOK, features.FeatureOrganizationBYOKCustomProvider} {
 				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
 			}
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
@@ -363,7 +374,6 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -377,7 +387,7 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 			CredentialIntegrationName: integrationName(t, r.Organization.ID, claudeID),
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task.", WorkingDirectory: "repo"},
+			{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task."},
 			{Name: "Check", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true"},
 		},
 	}
@@ -557,7 +567,6 @@ func TestBacklogScheduledCustomAutomationCreatesATask(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -567,7 +576,7 @@ func TestBacklogScheduledCustomAutomationCreatesATask(t *testing.T) {
 		Schedule:  &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1},
 		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -641,14 +650,13 @@ func TestCustomAutomationMultipleTriggers(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
 	settings := &pb.FactoryCustomAutomation_Settings{
 		Agent: &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task.", WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task."},
 		},
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
 			{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}},
@@ -796,6 +804,24 @@ func TestCustomAutomationMultipleTriggers(t *testing.T) {
 	assert.Contains(t, env["BASE"], branch)
 }
 
+func customAutomationSettingsWithResolvedTriggers(settings *pb.FactoryCustomAutomation_Settings) *pb.FactoryCustomAutomation_Settings {
+	expected := proto.Clone(settings).(*pb.FactoryCustomAutomation_Settings)
+	if len(expected.Triggers) == 0 {
+		expected.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: expected.StartMode, Schedule: expected.Schedule}}
+	}
+	for _, trigger := range expected.Triggers {
+		if len(trigger.RunContext) > 0 {
+			continue
+		}
+		context := "task"
+		if trigger.StartMode == pb.FactoryCustomAutomation_START_MODE_SCHEDULED || trigger.StartMode == pb.FactoryCustomAutomation_START_MODE_WEBHOOK || (expected.RunsOnTask != nil && !*expected.RunsOnTask) {
+			context = "workspace"
+		}
+		trigger.RunContext = []string{context}
+	}
+	return expected
+}
+
 func assertCustomAutomationTriggers(t *testing.T, settings *pb.FactoryCustomAutomation_Settings, want []*pb.FactoryCustomAutomation_StartTrigger) {
 	t.Helper()
 	require.Len(t, settings.GetTriggers(), len(want))
@@ -822,7 +848,6 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	db := database.DB(t.Context())
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	_, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
@@ -859,7 +884,7 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 			StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo"},
+				{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"},
 			},
 		},
 	})
@@ -922,13 +947,12 @@ func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 				},
 				ExecutionTimeoutSeconds: 7200,
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "repo"},
+					{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 					{
-						Name:             "Test",
-						Type:             pb.FactoryCustomAutomation_Step_TYPE_BASH,
-						Command:          command,
-						WorkingDirectory: "repo",
-						Secrets:          []string{"deploy-credentials"},
+						Name:    "Test",
+						Type:    pb.FactoryCustomAutomation_Step_TYPE_BASH,
+						Command: command,
+						Secrets: []string{"deploy-credentials"},
 					},
 				},
 			})
@@ -949,7 +973,10 @@ func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 			assert.Equal(t, "runnerClaudeCode", agent.Component)
 			assert.Equal(t, "claude-sonnet-4-6", agent.Configuration["model"])
 			assert.Equal(t, 7200, agent.Configuration["executionTimeoutSeconds"])
-			assert.Equal(t, customAutomationStepConfiguration(settings.Steps), agent.Configuration["steps"])
+			assert.Equal(t, []any{
+				map[string]any{"name": "Review", "type": runner.AgentStepPrompt, "prompt": prompt},
+				map[string]any{"name": "Test", "type": runner.AgentStepBash, "command": command, "secrets": []any{"deploy-credentials"}},
+			}, agent.Configuration["steps"])
 			environmentFrom := agent.Configuration["environmentFrom"].([]any)
 			require.Len(t, environmentFrom, 2)
 			secretSource := environmentFrom[1].(map[string]any)
@@ -980,7 +1007,7 @@ func TestBitbucketCustomAutomationListensOnEveryRepositoryWithMultiRepoTasks(t *
 		StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test", WorkingDirectory: "repo"},
+			{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"},
 		},
 	})
 	require.NoError(t, err)
@@ -1026,8 +1053,8 @@ func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {
 		t.Run("model="+model, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			subscription := true
 			harness := models.FactoryOnboardingAgentHarnessCodex
@@ -1118,7 +1145,6 @@ func TestCustomAutomationUsesTheWorkspaceAgentWhenTheHarnessDiffers(t *testing.T
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	customID := createReadyOnboardingIntegration(t, r.Organization.ID, models.CustomLLMAppName)
 	claudeID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
@@ -1141,7 +1167,7 @@ func TestCustomAutomationUsesTheWorkspaceAgentWhenTheHarnessDiffers(t *testing.T
 			CredentialIntegrationName: claude.InstallationName,
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task.", WorkingDirectory: "repo"},
+			{Name: "Find a rule", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Find a task."},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -1159,7 +1185,6 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &integrationID,
@@ -1197,7 +1222,7 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 			CredentialSource: runner.CredentialsSourceHosted,
 		},
 		Steps: []*pb.FactoryCustomAutomation_Step{
-			{Name: "Deploy", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true", WorkingDirectory: "repo"},
+			{Name: "Deploy", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "true"},
 		},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, organizationID, &pb.CreateFactoryCustomAutomationRequest{
@@ -1242,9 +1267,14 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 func TestTaskCustomAutomationTriggerSkipsTheSchedule(t *testing.T) {
 	version := &models.CanvasVersion{Nodes: []models.Node{
 		{ID: "schedule-1", Type: models.NodeTypeTrigger, Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "schedule"}}},
-		{ID: "on-pull-request", Type: models.NodeTypeTrigger, Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "github.onPullRequest"}}},
+		{ID: "disconnected", Type: models.NodeTypeTrigger, Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "onWorkOrder"}}},
+		{ID: "on-pull-request", Type: models.NodeTypeTrigger, Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "github.onPullRequest"}}, Metadata: map[string]any{models.FactoryAppTemplateMetadataKey: map[string]any{"startMode": "manual"}}},
+		{ID: "verify", Type: models.NodeTypeComponent, Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}}},
+	}, Edges: []models.Edge{
+		{SourceID: "schedule-1", TargetID: "verify", Channel: "default"},
+		{SourceID: "on-pull-request", TargetID: "verify", Channel: "default"},
 	}}
-	assert.Equal(t, "on-pull-request", taskCustomAutomationTriggerID(version))
+	assert.Equal(t, "on-pull-request", taskCustomAutomationEntryID(version, "manual"))
 }
 
 func TestCustomAutomationKeepsAUserStepNamedWriteTaskResult(t *testing.T) {
@@ -1252,8 +1282,8 @@ func TestCustomAutomationKeepsAUserStepNamedWriteTaskResult(t *testing.T) {
 		t.Run(column, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 			ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
@@ -1263,7 +1293,7 @@ func TestCustomAutomationKeepsAUserStepNamedWriteTaskResult(t *testing.T) {
 				Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 				Steps: []*pb.FactoryCustomAutomation_Step{
 					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Write the task result in the pull request."},
-					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "cat /tmp/proposal.json", WorkingDirectory: "repo"},
+					{Name: "Write task result", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "cat /tmp/proposal.json"},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, orgID, &pb.CreateFactoryCustomAutomationRequest{
@@ -1329,7 +1359,6 @@ func TestImplementAndDoneCustomAutomationsStartFromTheTask(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
 			factory := seedHandOffFactory(t, r, db)
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 			ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -1337,7 +1366,7 @@ func TestImplementAndDoneCustomAutomationsStartFromTheTask(t *testing.T) {
 				StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
 				Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 				Steps: []*pb.FactoryCustomAutomation_Step{
-					{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task.", WorkingDirectory: "repo"},
+					{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the task."},
 				},
 			}
 			created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
@@ -1367,7 +1396,6 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -1392,50 +1420,80 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 	assert.ErrorContains(t, err, "schedule runs with no task")
 
 	runsOnTask = false
-	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(),
-		Name:      "Column run",
-		ColumnKey: "backlog",
-		Settings: &pb.FactoryCustomAutomation_Settings{
-			RunsOnTask: &runsOnTask,
-			StartMode:  pb.FactoryCustomAutomation_START_MODE_MANUAL,
-			Agent:      agent,
-			Steps:      steps,
-		},
-	})
-	require.NoError(t, err)
-	assert.False(t, created.GetCustomAutomation().GetSettings().GetRunsOnTask())
-	require.NotNil(t, created.GetCustomAutomation().GetSettings().RunsOnTask)
+	for _, tc := range []struct {
+		column string
+		mixed  bool
+	}{{"backlog", false}, {"verify", false}, {"verify", true}} {
+		t.Run(fmt.Sprintf("%s/mixed=%t", tc.column, tc.mixed), func(t *testing.T) {
+			column := tc.column
+			triggers := []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}}
+			if tc.mixed {
+				triggers = append(triggers, &pb.FactoryCustomAutomation_StartTrigger{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *"}})
+			}
+			created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(),
+				Name:      "Column run",
+				ColumnKey: column,
+				Settings: &pb.FactoryCustomAutomation_Settings{
+					RunsOnTask: &runsOnTask,
+					StartMode:  pb.FactoryCustomAutomation_START_MODE_MANUAL,
+					Triggers:   triggers,
+					Agent:      agent,
+					Steps:      steps,
+				},
+			})
+			require.NoError(t, err)
+			assert.False(t, created.GetCustomAutomation().GetSettings().GetRunsOnTask())
+			require.NotNil(t, created.GetCustomAutomation().GetSettings().RunsOnTask)
 
-	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
-	require.NoError(t, err)
-	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
-	require.NoError(t, err)
-	trigger := customAutomationNode([]models.Node(version.Nodes), customAutomationColumnStartID)
-	require.NotNil(t, trigger)
-	assert.Equal(t, "start", trigger.ComponentName())
-	assert.Nil(t, customAutomationNode([]models.Node(version.Nodes), customAutomationTaskTriggerID))
+			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
+			require.NoError(t, err)
+			version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+			require.NoError(t, err)
+			trigger := customAutomationNode([]models.Node(version.Nodes), customAutomationColumnStartID)
+			require.NotNil(t, trigger)
+			assert.Equal(t, "start", trigger.ComponentName())
+			assert.Nil(t, customAutomationNode([]models.Node(version.Nodes), customAutomationTaskTriggerID))
 
-	order, err := factory.CreateWorkOrder(db, "Inspect this task", "", &r.User, nil, nil)
-	require.NoError(t, err)
-	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(), AutomationId: canvas.ID.String(), WorkOrderId: order.ID.String(),
-	})
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "does not use manual start")
+			order, err := factory.CreateWorkOrder(db, "Inspect this task", "", &r.User, nil, nil)
+			require.NoError(t, err)
+			_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: canvas.ID.String(), WorkOrderId: order.ID.String(),
+			})
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "does not use manual start")
 
-	started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(), AutomationId: canvas.ID.String(),
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, started.GetRunId())
+			started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: canvas.ID.String(),
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, started.GetRunId())
+			run, err := models.FindCanvasRunInTransaction(db, canvas.ID, uuid.MustParse(started.GetRunId()))
+			require.NoError(t, err)
+			assert.Equal(t, canvas.ID, run.WorkflowID)
+			require.NotNil(t, run.FactoryContext)
+			assert.Equal(t, r.User.String(), run.FactoryContext.Data().InitiatorID)
+			if tc.mixed {
+				return
+			}
+			onTask := true
+			taskAutomation, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), Name: "Task run", ColumnKey: column,
+				Settings: &pb.FactoryCustomAutomation_Settings{RunsOnTask: &onTask, StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL, Agent: agent, Steps: steps},
+			})
+			require.NoError(t, err)
+			_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: taskAutomation.GetCustomAutomation().GetAutomation().GetId(),
+			})
+			require.ErrorContains(t, err, "starts from a task")
+		})
+	}
 }
 
 func TestColumnLeaveAutomationListensForTheTaskOnEveryColumn(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -1449,7 +1507,7 @@ func TestColumnLeaveAutomationListensForTheTaskOnEveryColumn(t *testing.T) {
 					StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
 					Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 					Steps: []*pb.FactoryCustomAutomation_Step{
-						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Note the task.", WorkingDirectory: "repo"},
+						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Note the task."},
 					},
 				},
 			})
@@ -1471,7 +1529,6 @@ func TestColumnLeaveAutomationStartsWhenTheTaskLeavesBacklog(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "ship-step", "start-ship")
@@ -1487,7 +1544,7 @@ func TestColumnLeaveAutomationStartsWhenTheTaskLeavesBacklog(t *testing.T) {
 			StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog.", WorkingDirectory: "repo"},
+				{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog."},
 			},
 		},
 	})

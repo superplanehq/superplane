@@ -51,6 +51,10 @@ const (
 // canvas by hand. Filter fields are stored in, and read back from, the filter
 // expression: the graph is what the workers run, so nothing is kept twice.
 type intakeSettings struct {
+	configured          bool
+	listeningConfigured bool
+
+	Paused            bool
 	DefaultOwnerID    string
 	ConfidencePct     int
 	Labels            []string
@@ -76,14 +80,9 @@ type intakeSettings struct {
 	SentryLevels []string
 	// Projects that still create a task. Sentry exception intakes only.
 	SentryProjectIDs []string
-	// Skip Productive.io key tasks (milestones). Productive task intakes only.
-	ExcludeKeyTasks bool
 	// Severities that still create a task. Empty means every severity.
 	// Dependabot alert intakes only.
 	DependabotSeverities []string
-	// Task list ids that still create a task. Empty means every task list.
-	// Productive task intakes only.
-	TaskListIDs []string
 	// Listen for Triggered Datadog Error Tracking alerts. Datadog intakes only.
 	DatadogTriggeredAlerts bool
 	// Listen for Re-Triggered Datadog Error Tracking alerts. Datadog intakes only.
@@ -103,6 +102,11 @@ type intakeSettings struct {
 	// Label names that still create a task. Empty means every label.
 	// Linear issue intakes only.
 	LinearLabels []string
+	// Dot-separated request body fields that fill the task. Webhook intakes
+	// only. An empty description or link path leaves that field empty.
+	WebhookTitlePath       string
+	WebhookDescriptionPath string
+	WebhookLinkPath        string
 }
 
 var intakeSentryKnownLevels = []string{"fatal", "error", "warning", "info", "debug"}
@@ -115,6 +119,7 @@ func dependabotIntakeActions() []any {
 
 func defaultIntakeSettings() intakeSettings {
 	return intakeSettings{
+		configured:      true,
 		ConfidencePct:   DefaultIntakeConfidencePct,
 		Labels:          []string{},
 		LabelFilterMode: intakeLabelFilterInclude,
@@ -125,7 +130,6 @@ func defaultIntakeSettings() intakeSettings {
 		// creates a task and adding a label does not.
 		SuperplaneLabelAdded: false,
 		JiraMoveOnComplete:   true,
-		ExcludeKeyTasks:      true,
 		// A new GitHub intake accepts an issue only when the author can
 		// access the repository. The gate is installed when the intake
 		// already has a repository.
@@ -153,13 +157,6 @@ func defaultSentryIntakeSettings() intakeSettings {
 	return settings
 }
 
-func defaultProductiveIntakeSettings() intakeSettings {
-	settings := defaultIntakeSettings()
-	settings.AuthorsWithAccess = false
-	settings.ExcludeKeyTasks = true
-	return settings
-}
-
 func defaultDependabotIntakeSettings() intakeSettings {
 	settings := defaultIntakeSettings()
 	settings.AuthorsWithAccess = false
@@ -180,13 +177,13 @@ func intakeSourceHasFilterNode(source string) bool {
 	return source == models.FactoryIntakeSourceGitHubIssues ||
 		source == models.FactoryIntakeSourceJiraIssues ||
 		source == models.FactoryIntakeSourceSentryExceptions ||
-		source == models.FactoryIntakeSourceProductiveTasks ||
 		source == models.FactoryIntakeSourceDependabotAlerts ||
 		source == models.FactoryIntakeSourceDatadog ||
 		source == models.FactoryIntakeSourceLinearIssues
 }
 
 func (s intakeSettings) normalized() intakeSettings {
+	s.configured = true
 	s.ConfidencePct = clampIntakeConfidence(s.ConfidencePct)
 
 	if s.LabelFilterMode != intakeLabelFilterExclude {
@@ -208,25 +205,15 @@ func (s intakeSettings) normalized() intakeSettings {
 	s.SentryLevels = normalizeSentryLevels(s.SentryLevels)
 	s.SentryProjectIDs = normalizeSentryProjectIDs(s.SentryProjectIDs)
 	s.DependabotSeverities = normalizeDependabotSeverities(s.DependabotSeverities)
-	s.TaskListIDs = normalizeTaskListIDs(s.TaskListIDs)
 	s.DatadogEnvironments = normalizeDatadogEnvironments(s.DatadogEnvironments)
 	s.LinearTeamID = strings.TrimSpace(s.LinearTeamID)
 	s.LinearProjectIDs = normalizeLinearValues(s.LinearProjectIDs)
 	s.LinearLabels = normalizeLinearValues(s.LinearLabels)
+	s.WebhookTitlePath = strings.TrimSpace(s.WebhookTitlePath)
+	s.WebhookDescriptionPath = strings.TrimSpace(s.WebhookDescriptionPath)
+	s.WebhookLinkPath = strings.TrimSpace(s.WebhookLinkPath)
 
 	return s
-}
-
-func normalizeTaskListIDs(ids []string) []string {
-	normalized := make([]string, 0, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" || slices.Contains(normalized, id) {
-			continue
-		}
-		normalized = append(normalized, id)
-	}
-	return normalized
 }
 
 func normalizeSentryLevels(levels []string) []string {
@@ -286,8 +273,6 @@ func intakeFilterExpressionFor(source string, settings intakeSettings) string {
 		return intakeJiraFilterExpression(settings)
 	case models.FactoryIntakeSourceSentryExceptions:
 		return intakeSentryFilterExpression(settings)
-	case models.FactoryIntakeSourceProductiveTasks:
-		return intakeProductiveFilterExpression(settings)
 	case models.FactoryIntakeSourceDependabotAlerts:
 		return intakeDependabotFilterExpression(settings)
 	case models.FactoryIntakeSourceDatadog:
@@ -416,48 +401,14 @@ func intakeSentryFilterExpression(settings intakeSettings) string {
 	return fmt.Sprintf(`(root().data.data.issue?.level ?? "") in %s`, levels)
 }
 
-const intakeProductiveExcludeKeyTasksCondition = "root().data.data.attributes.type_id != 3"
-
-func intakeProductiveFilterExpression(settings intakeSettings) string {
-	conditions := []string{}
-	if settings.ExcludeKeyTasks {
-		conditions = append(conditions, intakeProductiveExcludeKeyTasksCondition)
-	}
-	if condition := intakeProductiveTaskListCondition(settings.TaskListIDs); condition != "" {
-		conditions = append(conditions, condition)
-	}
-	if len(conditions) == 0 {
-		return "true"
-	}
-	return strings.Join(conditions, " && ")
-}
-
-// intakeProductiveTaskListCondition keeps a task that is created on a
-// selected list, or an update that moves the task onto one. An edit that
-// leaves the task on the same list does not match.
-func intakeProductiveTaskListCondition(ids []string) string {
-	if len(ids) == 0 {
-		return ""
-	}
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return ""
-	}
-
-	onList := fmt.Sprintf(`(root().data.data.relationships.task_list.data.id ?? "") in %s`, encoded)
-	createdOnList := fmt.Sprintf(`(root().data.meta?.event ?? "") != "task.updated" && %s`, onList)
-	movedOntoList := fmt.Sprintf(
-		`(root().data.meta?.event ?? "") == "task.updated" && (root().data.meta?.task_list_move?.to ?? "") in %s && (root().data.meta?.task_list_move?.from ?? "") != (root().data.meta?.task_list_move?.to ?? "")`,
-		encoded,
-	)
-	return fmt.Sprintf(`(%s || %s)`, createdOnList, movedOntoList)
-}
-
 // deriveGitHubIssueListening keeps the GitHub intake trigger in step with
 // the label filter. Selected labels start a task when one of them is added,
 // and they also limit a re-opened issue. With no labels, a new issue starts
 // a task and label events do not.
 func deriveGitHubIssueListening(settings intakeSettings) intakeSettings {
+	if settings.listeningConfigured {
+		return settings
+	}
 	settings.NewIssues = true
 	settings.SuperplaneLabelAdded = len(settings.Labels) > 0 && settings.LabelFilterMode == intakeLabelFilterInclude
 	return settings
@@ -473,18 +424,6 @@ func intakeTriggerActionsFor(settings intakeSettings) []any {
 	}
 	if settings.SuperplaneLabelAdded {
 		actions = append(actions, "labeled")
-	}
-	return actions
-}
-
-// intakeProductiveTriggerActions listens for new tasks, and also for updates
-// when a task list filter is set. The filter keeps an update only when the
-// task list changed, so an edit of a task already on the list does not
-// create a task.
-func intakeProductiveTriggerActions(settings intakeSettings) []any {
-	actions := []any{"created"}
-	if len(settings.TaskListIDs) > 0 {
-		actions = append(actions, "updated")
 	}
 	return actions
 }
@@ -545,9 +484,6 @@ func intakeSettingsChangeTrigger(source string, current, updated intakeSettings)
 			!slices.Equal(current.LinearProjectIDs, updated.LinearProjectIDs) ||
 			!slices.Equal(current.LinearLabels, updated.LinearLabels)
 	}
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		return (len(current.TaskListIDs) == 0) != (len(updated.TaskListIDs) == 0)
-	}
 	return current.NewIssues != updated.NewIssues ||
 		current.ReopenedIssues != updated.ReopenedIssues ||
 		current.SuperplaneLabelAdded != updated.SuperplaneLabelAdded
@@ -588,10 +524,7 @@ func intakeSettingsChangeFilters(current, updated intakeSettings) bool {
 	if !slices.Equal(current.LinearLabels, updated.LinearLabels) {
 		return true
 	}
-	if !slices.Equal(current.TaskListIDs, updated.TaskListIDs) {
-		return true
-	}
-	return current.ExcludeKeyTasks != updated.ExcludeKeyTasks
+	return false
 }
 
 // The second alternative is the expression built before the label filter was
@@ -617,10 +550,6 @@ var intakeDatadogEnvironmentsPattern = regexp.MustCompile(
 	`\(root\(\)\.data\.environment \?\? ""\) in (\[[^\]]*\])`,
 )
 
-var intakeProductiveTaskListsPattern = regexp.MustCompile(
-	`\(root\(\)\.data\.data\.relationships\.task_list\.data\.id \?\? ""\) in (\[[^\]]*\])`,
-)
-
 // intakeSettingsFromGraph reads the settings back out of the filter
 // expression. A hand-edited expression that no longer matches reports defaults
 // rather than a wrong value.
@@ -631,24 +560,30 @@ func intakeSettingsFromGraph(source string, graph intakeGraph, spec models.LiveC
 		settings = defaultJiraIntakeSettings()
 	case models.FactoryIntakeSourceSentryExceptions:
 		settings = defaultSentryIntakeSettings()
-	case models.FactoryIntakeSourceProductiveTasks:
-		settings = defaultProductiveIntakeSettings()
 	case models.FactoryIntakeSourceDependabotAlerts:
 		settings = defaultDependabotIntakeSettings()
 	case models.FactoryIntakeSourceDatadog:
 		settings = defaultDatadogIntakeSettings()
 	case models.FactoryIntakeSourceLinearIssues:
 		settings = defaultLinearIntakeSettings()
+	case models.FactoryIntakeSourceWebhook:
+		settings = defaultWebhookIntakeSettings()
 	}
 	settings.ConfidencePct = graph.ConfidencePct
-	if intakeSourceSupportsDefaultOwner(source) {
-		if create := findIntakeNode(spec.Nodes, graph.CreateNodeID); create != nil {
-			settings.DefaultOwnerID, _ = create.Configuration["defaultOwnerId"].(string)
-		}
+	create := findIntakeNode(spec.Nodes, graph.CreateNodeID)
+	if intakeSourceSupportsDefaultOwner(source) && create != nil {
+		settings.DefaultOwnerID, _ = create.Configuration["defaultOwnerId"].(string)
 	}
-
 	trigger := findIntakeNode(spec.Nodes, graph.TriggerNodeID)
 	if trigger != nil {
+		settings.listeningConfigured = metadataBool(trigger.Metadata["intakeExplicitIssueEvents"], false)
+		if value, present := trigger.Metadata["intakeConfidencePct"]; present {
+			encoded, _ := json.Marshal(value)
+			_ = json.Unmarshal(encoded, &settings.ConfidencePct)
+		}
+		if source == models.FactoryIntakeSourceWebhook {
+			return webhookIntakeSettingsFromCreateNode(create, settings).normalized()
+		}
 		switch source {
 		case models.FactoryIntakeSourceJiraIssues:
 			events := configurationStrings(trigger.Configuration["events"])
@@ -724,17 +659,6 @@ func intakeSettingsFromGraph(source string, graph intakeGraph, spec models.LiveC
 		return settings.normalized()
 	}
 
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		settings.ExcludeKeyTasks = strings.Contains(expression, intakeProductiveExcludeKeyTasksCondition)
-		if match := intakeProductiveTaskListsPattern.FindStringSubmatch(expression); match != nil {
-			var ids []string
-			if err := json.Unmarshal([]byte(match[1]), &ids); err == nil {
-				settings.TaskListIDs = ids
-			}
-		}
-		return settings.normalized()
-	}
-
 	if source == models.FactoryIntakeSourceJiraIssues {
 		if match := intakeJiraLabelsPattern.FindStringSubmatch(expression); match != nil {
 			var labels []string
@@ -806,10 +730,6 @@ func serializeIntakeSettings(source string, settings intakeSettings) *pb.Factory
 		serialized.SentryLevels = settings.SentryLevels
 		serialized.SentryProjectIds = settings.SentryProjectIDs
 	}
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		serialized.ExcludeKeyTasks = proto.Bool(settings.ExcludeKeyTasks)
-		serialized.TaskListIds = settings.TaskListIDs
-	}
 	if source == models.FactoryIntakeSourceDependabotAlerts {
 		serialized.DependabotSeverities = settings.DependabotSeverities
 	}
@@ -823,6 +743,11 @@ func serializeIntakeSettings(source string, settings intakeSettings) *pb.Factory
 		serialized.LinearProjectIds = settings.LinearProjectIDs
 		serialized.LinearIncludeIssuesWithoutProject = proto.Bool(settings.LinearIncludeNoProject)
 		serialized.LinearLabels = settings.LinearLabels
+	}
+	if source == models.FactoryIntakeSourceWebhook {
+		serialized.WebhookTitlePath = proto.String(settings.WebhookTitlePath)
+		serialized.WebhookDescriptionPath = proto.String(settings.WebhookDescriptionPath)
+		serialized.WebhookLinkPath = proto.String(settings.WebhookLinkPath)
 	}
 	return serialized
 }
@@ -844,6 +769,9 @@ func parseIntakeSettings(current intakeSettings, requested *pb.FactoryIntake_Set
 	if intakeSettingsOnlyDefaultOwner(requested) {
 		return updated
 	}
+	// The editor derives issue events from its label controls. YAML records
+	// explicit event choices separately from this existing editor behavior.
+	updated.listeningConfigured = false
 	updated.ConfidencePct = int(requested.GetConfidencePct())
 	updated.Labels = requested.GetLabels()
 
@@ -881,10 +809,6 @@ func parseIntakeSettings(current intakeSettings, requested *pb.FactoryIntake_Set
 		updated.SentryProjectIDs = requested.SentryProjectIds
 	}
 	updated.DependabotSeverities = requested.GetDependabotSeverities()
-	if requested.ExcludeKeyTasks != nil {
-		updated.ExcludeKeyTasks = requested.GetExcludeKeyTasks()
-	}
-	updated.TaskListIDs = requested.GetTaskListIds()
 	if requested.DatadogTriggeredAlerts != nil {
 		updated.DatadogTriggeredAlerts = requested.GetDatadogTriggeredAlerts()
 	}
@@ -900,6 +824,15 @@ func parseIntakeSettings(current intakeSettings, requested *pb.FactoryIntake_Set
 		updated.LinearIncludeNoProject = requested.GetLinearIncludeIssuesWithoutProject()
 	}
 	updated.LinearLabels = requested.GetLinearLabels()
+	if requested.WebhookTitlePath != nil {
+		updated.WebhookTitlePath = requested.GetWebhookTitlePath()
+	}
+	if requested.WebhookDescriptionPath != nil {
+		updated.WebhookDescriptionPath = requested.GetWebhookDescriptionPath()
+	}
+	if requested.WebhookLinkPath != nil {
+		updated.WebhookLinkPath = requested.GetWebhookLinkPath()
+	}
 
 	return updated.normalized()
 }

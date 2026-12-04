@@ -1,3 +1,4 @@
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,6 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
-  intakeSupportsDelete,
   linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
@@ -38,6 +38,7 @@ type IntakeSourceSettingsFooterProps = {
   onDelete?: () => Promise<void> | void;
   onSave: (next: IntakeSourceSettings) => Promise<void> | void;
   onClose: () => void;
+  historyOnly?: boolean;
 };
 
 export function IntakeSourceSettingsFooter({
@@ -54,6 +55,7 @@ export function IntakeSourceSettingsFooter({
   getDraft,
   onSave,
   onClose,
+  historyOnly = false,
 }: IntakeSourceSettingsFooterProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   if (!canEdit) {
@@ -66,7 +68,7 @@ export function IntakeSourceSettingsFooter({
     );
   }
 
-  const deleteControls = intakeSupportsDelete(sourceId);
+  const deleteControls = Boolean(onDelete);
   const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
   const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
   const scopeMissing = linearScopeMissing || sentryProjectsMissing;
@@ -95,18 +97,20 @@ export function IntakeSourceSettingsFooter({
             </p>
           ) : null}
         </div>
-        <IntakeSaveButtons
-          sourceId={sourceId}
-          draft={draft}
-          linearLabelsRequired={linearLabelsRequired}
-          linearProjectsRequired={linearProjectsRequired}
-          savePending={savePending}
-          deletePending={deletePending}
-          scopeMissing={scopeMissing}
-          getDraft={getDraft}
-          onSave={onSave}
-          onClose={onClose}
-        />
+        {!historyOnly ? (
+          <IntakeSaveButtons
+            sourceId={sourceId}
+            draft={draft}
+            linearLabelsRequired={linearLabelsRequired}
+            linearProjectsRequired={linearProjectsRequired}
+            savePending={savePending}
+            deletePending={deletePending}
+            scopeMissing={scopeMissing}
+            getDraft={getDraft}
+            onSave={onSave}
+            onClose={onClose}
+          />
+        ) : null}
       </footer>
       {deleteControls ? (
         <IntakeDeleteConfirmDialog
@@ -160,7 +164,9 @@ function IntakeSaveButtons({
   | "onClose"
 > & { scopeMissing: boolean }) {
   const layout = useOptionalFactoriesLayout();
-  const ownerMissing = layout?.factory?.onboarding?.codexSubscription === true && !draft.defaultOwnerId;
+  const onboarding = layout?.factory?.onboarding;
+  const ownerMissing =
+    onboarding?.codexSubscription === true && !usesCodexRoundRobin(onboarding) && !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,

@@ -190,11 +190,24 @@ func (c *Canvas) SetDisplayColumn(tx *gorm.DB, key string) error {
 }
 
 func (c *Canvas) SoftDeleteInTransaction(tx *gorm.DB) error {
-	now := time.Now()
-	timestamp := now.Unix()
-
-	newName := fmt.Sprintf("%s (deleted-%d)", c.Name, timestamp)
-	return tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		var stored Canvas
+		if err := tx.Unscoped().Select("id", "organization_id", "factory_id").Where("id = ?", c.ID).First(&stored).Error; err != nil {
+			return err
+		}
+		if stored.FactoryID != nil {
+			factory := &Factory{ID: *stored.FactoryID, OrganizationID: stored.OrganizationID}
+			if err := factory.LockForUpdate(tx.Unscoped()); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		newName := fmt.Sprintf("%s (deleted-%d)", c.Name, now.Unix())
+		if err := tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Where("canvas_id = ?", c.ID).Delete(&FactoryConfigurationAutomation{}).Error
+	})
 }
 
 func FindCanvas(orgID, id uuid.UUID) (*Canvas, error) {
@@ -561,4 +574,13 @@ func (c *Canvas) CountRuns(db *gorm.DB) (int64, error) {
 		return 0, err
 	}
 	return count, nil
+}
+
+func FindExistingCanvasIDs(tx *gorm.DB, organizationID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var existing []uuid.UUID
+	err := tx.Model(&Canvas{}).Where("organization_id = ? AND id IN ?", organizationID, ids).Pluck("id", &existing).Error
+	return existing, err
 }

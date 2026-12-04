@@ -6,7 +6,7 @@ import type {
   FactoryLineStage,
 } from "@/api-client";
 import { automationNameForLineStep, lineStepParallelism } from "./factoryLineFormShared";
-import { factoryAppPath, factoryAppRunPath, factoryHomePath, factoryLineDetailPath } from "./factoryPagePaths";
+import { factoryAppPath, factoryAppRunPath, factoryHomePath } from "./factoryPagePaths";
 import { orderedLineBoardStages } from "./lineBoardStages";
 import { getWorkOrderDisplayStatus } from "./workOrderProgress";
 import { dispatchStepRows, isActiveWorkOrderExecution, type WorkOrderStepRow } from "./workOrderExecutions";
@@ -27,6 +27,7 @@ export type LinePhaseRunCard = {
 };
 
 export type LinePhaseColumn = {
+  stageKey?: string;
   stepName: string;
   stepIndex: number;
   /** Factory app id for this runApp step, when present. */
@@ -77,9 +78,6 @@ export function linePhaseRunHref(
   if (appId) {
     return factoryAppPath(organizationId, factoryKey, appId, { from: "lines", lineId });
   }
-  if (lineId) {
-    return factoryLineDetailPath(organizationId, factoryKey, lineId);
-  }
   return factoryHomePath(organizationId, factoryKey);
 }
 
@@ -101,6 +99,7 @@ export function buildLinePhaseBoard(
   }
 
   const columns: LinePhaseColumn[] = steps.map((step, stepIndex) => ({
+    stageKey: line.stages?.find((stage) => stage.stepIndex === stepIndex)?.key,
     stepName: automationNameForLineStep(step, apps, stepIndex),
     stepIndex,
     appId: step.app?.app?.trim() || undefined,
@@ -268,10 +267,10 @@ function lastWorkStageRuns(
     return lastStepRuns;
   }
   const stages = orderedLineBoardStages(line);
-  const lastPhaseIndex = stages.map((stage) => stage.kind).lastIndexOf("STAGE_KIND_PHASE");
+  const lastPhaseIndex = stages.map((stage) => stage.stepIndex !== undefined).lastIndexOf(true);
   const trailingCustomRuns = stages
     .slice(lastPhaseIndex + 1)
-    .filter((stage) => stage.kind === "STAGE_KIND_CUSTOM")
+    .filter((stage) => stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined && stage.key !== "verify")
     .flatMap((stage) => collectCustomStageRuns(lineId, stage.key, sourceOrders));
   return [...lastStepRuns, ...trailingCustomRuns];
 }
@@ -303,10 +302,7 @@ function ordersInSourceListOrder(
 }
 
 function isWaitingAfterPassedStage(run: LinePhaseRunCard): boolean {
-  if (run.order.state === "STATE_CLOSED") {
-    return false;
-  }
-  if (getWorkOrderDisplayStatus(run.order) !== "waiting") {
+  if (run.order.state === "STATE_CLOSED" || getWorkOrderDisplayStatus(run.order) !== "waiting") {
     return false;
   }
   return run.execution.state === "STATE_FINISHED" && run.execution.result === "RESULT_PASSED";
@@ -465,7 +461,7 @@ function liveColumnIndexForExecution(
   const stageKey = execution.stageKey?.trim();
   if (stageKey) {
     const stage = stages.find((candidate) => candidate.key === stageKey);
-    if (stage?.kind === "STAGE_KIND_CUSTOM" || stageKey.startsWith("custom-")) {
+    if ((stage?.kind === "STAGE_KIND_PHASE" && stage.stepIndex == null) || stageKey.startsWith("custom-")) {
       return undefined;
     }
     const savedStageIndex = stage?.stepIndex;
