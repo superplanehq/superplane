@@ -187,7 +187,6 @@ func TestHasRequiredScopedTokenPermissionForScopes(t *testing.T) {
 }
 
 func TestGatewayAuthorizerAllowsLegacyCanvasUpdateVersionOnlyForStagingDraftWrites(t *testing.T) {
-	clearOrganizationPermissionCacheForTest()
 	authorizer := NewGatewayAuthorizer(actionPermissionChecker{
 		"canvases:update_version": true,
 	})
@@ -635,7 +634,6 @@ func TestPullRequestImportAuthorization(t *testing.T) {
 	// Disabled cache entries fall back to the stored feature setting.
 	require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories))
 	orgID := org.ID.String()
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	for _, scenario := range []struct {
 		name, method, path        string
@@ -657,7 +655,6 @@ func TestPullRequestImportAuthorization(t *testing.T) {
 		{"factories off denies import", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, nil, false, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			clearOrganizationPermissionCacheForTest()
 			SetOrgExperimentalFeatureCache(uuid.MustParse(orgID), features.FeatureFactories, scenario.factoriesEnabled)
 			headers := map[string]string{"x-user-id": "22222222-2222-4222-8222-222222222222", "x-organization-id": orgID}
 			if scenario.scopes != nil {

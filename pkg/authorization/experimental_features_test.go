@@ -168,7 +168,6 @@ func TestModelSourceRouteAllowsHostedRecoveryWithoutBYOK(t *testing.T) {
 func TestModelStatusRouteRequiresExperimentalFeature(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	org, err := models.CreateOrganization("model-status-auth", "")
 	require.NoError(t, err)
 	request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
@@ -181,7 +180,6 @@ func TestModelStatusRouteRequiresExperimentalFeature(t *testing.T) {
 	_, err = authorizer.AuthorizeHTTP(t.Context(), request, route, nil)
 	require.NoError(t, err)
 
-	clearOrganizationPermissionCacheForTest()
 	_, err = NewGatewayAuthorizer(actionPermissionChecker{}).AuthorizeHTTP(t.Context(), request, route, nil)
 	require.Equal(t, codes.NotFound, status.Code(err))
 }
@@ -219,7 +217,6 @@ func TestTeamBillingMutationsRequireBillingPermission(t *testing.T) {
 
 func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	org, err := models.CreateOrganization("configuration-auth-"+uuid.NewString()[:8], "")
 	require.NoError(t, err)
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
@@ -288,7 +285,6 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 
 func TestConfigurationSourceRecoveryKeepsPermissionsWithoutFactoryAsCode(t *testing.T) {
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	org, err := models.CreateOrganization("sync-recovery-auth-"+uuid.NewString()[:8], "")
 	require.NoError(t, err)
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
