@@ -248,7 +248,7 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	hasTask := false
 	for _, trigger := range triggers {
 		switch trigger.Uses {
-		case automationspec.Scheduled, automationspec.Webhook, automationspec.PullRequestUpdated:
+		case automationspec.Scheduled, automationspec.Webhook, automationspec.PullRequestUpdated, automationspec.GitHubPullRequest:
 			return false, nil
 		case automationspec.TaskEntersStage, automationspec.TaskLeavesStage:
 			hasTask = true
