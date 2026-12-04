@@ -1,61 +1,22 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { load } from "js-yaml";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Link, MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { useState, type ReactNode } from "react";
-import type { CanvasesCanvasRun, FactoriesFactoryCustomAutomation } from "@/api-client";
+import type { CustomAutomationColumn } from "../lib/customAutomation";
 import { useCommandPaletteShortcuts } from "@/components/GlobalCommandPalette/hooks";
-import { ThemeProvider } from "@/contexts/ThemeProvider";
-import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
+import { AutomationModalProviders } from "./AutomationModalTestProviders";
 
-const hooks = vi.hoisted(() => ({
-  describe: vi.fn(),
-  create: vi.fn(),
-  update: vi.fn(),
-  delete: vi.fn(),
-  runs: vi.fn(),
-  run: vi.fn(),
-  runtime: vi.fn(),
-}));
-vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
-  factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
-  useFactoryCustomAutomation: (...args: unknown[]) => hooks.describe(...args) ?? {},
-  useCreateFactoryCustomAutomation: () => ({ mutateAsync: hooks.create }),
-  useUpdateFactoryCustomAutomation: () => ({ mutateAsync: hooks.update }),
-}));
-vi.mock("@/hooks/useFactoryData", () => ({
-  factoryAppsKey: (...parts: string[]) => ["factory-apps", ...parts],
-  useDeleteFactoryAutomation: () => ({ mutateAsync: hooks.delete }),
-}));
-vi.mock("@/hooks/useCanvasData", () => ({
-  useInfiniteCanvasRuns: (...args: unknown[]) => hooks.runs(...args),
-  useDescribeRun: (...args: unknown[]) => hooks.run(...args),
-  useEventExecutions: () => ({ data: { executions: [] } }),
-  useCanvasVersion: () => ({ data: { spec: { nodes: [] } } }),
-}));
-vi.mock("@/hooks/useCanvasWebsocket", () => ({ useCanvasRuntimeWebsocket: hooks.runtime }));
-vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
-// Agent model controls have separate coverage; retain the real setup form and step selection.
-vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
-vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
-
-const automation: FactoriesFactoryCustomAutomation = {
-  automation: { id: "custom-1", name: "Deploy preview" },
-  settings: {
-    startMode: "START_MODE_MANUAL",
-    steps: [{ name: "Deploy", type: "TYPE_PROMPT", prompt: "Deploy the preview." }],
-  },
-};
-const run: CanvasesCanvasRun = {
-  id: "run-1",
-  canvasId: "custom-1",
-  state: "STATE_FINISHED",
-  result: "RESULT_PASSED",
-  task: { id: "task-1", key: "SP-123", title: "Preview settings" },
-};
+import {
+  hooks,
+  automation,
+  savedYaml,
+  savedAutomation,
+  resetModalHooks,
+  sourceSync,
+} from "./customAutomationModalTestSupport";
 
 const createApp = vi.fn(async () => {});
 
@@ -85,16 +46,16 @@ function BrowserControls() {
 function renderModal(
   search = "?customAutomation=custom-1",
   automationId: string | undefined = search.includes("customAutomation=new") ? undefined : "custom-1",
-  columnKey?: "backlog" | "implement" | "verify" | "done",
+  columnKey?: CustomAutomationColumn,
   yamlEnabled = false,
+  queryClient?: QueryClient,
 ) {
   const onClose = vi.fn();
   render(
-    <MemoryRouter initialEntries={[`/org/workspaces/sp/lines/line${search}`]}>
+    <MemoryRouter initialEntries={[`/org/workspaces/sp${search}`]}>
       <BrowserControls />
-      <AutomationModalProviders>
+      <AutomationModalProviders queryClient={queryClient}>
         <CustomAutomationSetupModal
-          lineId="line"
           automationId={automationId}
           columnKey={columnKey}
           yamlEnabled={yamlEnabled}
@@ -106,42 +67,8 @@ function renderModal(
   return onClose;
 }
 
-function AutomationModalProviders({ children }: { children: ReactNode }) {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
-  return (
-    <FactoriesLayoutContext.Provider
-      value={{
-        organizationId: "org",
-        factoryId: "factory",
-        factoryKey: "sp",
-        factory: null,
-        factories: [],
-        openCreateWorkOrder: vi.fn(),
-      }}
-    >
-      <QueryClientProvider client={client}>
-        <ThemeProvider>{children}</ThemeProvider>
-      </QueryClientProvider>
-    </FactoriesLayoutContext.Provider>
-  );
-}
-
 describe("custom automation configuration run history", () => {
-  beforeEach(() => {
-    Object.values(hooks).forEach((hook) => hook.mockReset());
-    hooks.describe.mockReturnValue({ data: automation });
-    hooks.runs.mockImplementation((canvasId: string) => ({
-      data: {
-        pages: [
-          {
-            runs:
-              canvasId === "custom-1" ? [run] : [{ ...run, id: "other-run", task: { title: "Other automation task" } }],
-          },
-        ],
-      },
-    }));
-    hooks.run.mockReturnValue({ data: { run } });
-  });
+  beforeEach(resetModalHooks);
 
   it.each(["START_MODE_MANUAL", "START_MODE_AUTOMATIC"] as const)(
     "shows only the saved automation's runs in %s mode and restores run navigation",
@@ -175,9 +102,6 @@ describe("custom automation configuration run history", () => {
       await user.click(dialog.getByRole("button", { name: "Run history" }));
       expect(dialog.getByRole("table")).toBeVisible();
       expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
-      expect(hooks.create).not.toHaveBeenCalled();
-      expect(hooks.update).not.toHaveBeenCalled();
-      expect(hooks.delete).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
     },
   );
@@ -207,6 +131,21 @@ describe("custom automation configuration run history", () => {
     await user.click(screen.getByRole("button", { name: /Manual.*Runs when/ }));
     expect(screen.getByLabelText("Automation name")).toHaveValue("Draft automation");
     expect(hooks.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps form input and prevents a stale save after newer settings arrive", async () => {
+    const onClose = renderModal();
+    const name = screen.getByLabelText("Automation name");
+    fireEvent.change(name, { target: { value: "My draft" } });
+    hooks.describe.mockReturnValue({
+      data: { ...automation, automation: { ...automation.automation, name: "Updated from GitHub" } },
+    });
+    fireEvent.change(name, { target: { value: "My draft continued" } });
+    expect(name).toHaveValue("My draft continued");
+    expect(screen.getByRole("alert")).toBeVisible();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+    expect(hooks.update).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -244,20 +183,27 @@ describe("custom automation configuration run history", () => {
     expect(hooks.runtime).not.toHaveBeenCalled();
     await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(hooks.create).not.toHaveBeenCalled();
   });
 
-  it("saves configuration through the existing mutation and closes", async () => {
-    const onClose = renderModal();
+  it("saves custom-stage configuration through the shared editor with line-owned execution", async () => {
+    hooks.describe.mockReturnValue({
+      data: { ...automation, settings: { ...automation.settings, startMode: "START_MODE_AUTOMATIC" } },
+    });
+    const onClose = renderModal("?customAutomation=custom-1", "custom-1", "custom-qa");
+    expect(screen.getByRole("button", { name: "Add trigger" })).toBeEnabled();
+    expect(screen.queryByTestId("custom-automation-runs-on-task")).toBeNull();
+    expect(screen.getByRole("button", { name: /Remove When a task enters/ })).toBeEnabled();
     await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(hooks.update).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Deploy preview",
-        settings: expect.objectContaining({ startMode: "START_MODE_MANUAL" }),
+        settings: expect.objectContaining({
+          startMode: "START_MODE_AUTOMATIC",
+          triggers: [{ startMode: "START_MODE_AUTOMATIC", runContext: ["task"] }],
+        }),
       }),
     );
-    expect(hooks.runs).not.toHaveBeenCalled();
   });
 
   it("keeps deletion confirmation with configuration and closes after deletion", async () => {
@@ -272,36 +218,31 @@ describe("custom automation configuration run history", () => {
 });
 
 describe("custom automation YAML draft", () => {
-  const savedYaml = `# Saved from HTTP
-apiVersion: v2
-kind: Automation
-name: Preview
-agent:
-  harness: codex
-  model: gpt-5
-  credentials: {source: integration, name: code-review}
-skip_setup_commands: true
-skip_repository_checkout: true
-triggers:
-  - use: task_enters_stage
-steps:
-  - name: Print marker
-    bash: echo original
-  - name: Review
-    working_directory: repo
-    prompt: Review the preview.
-`;
-  const savedAutomation = {
-    id: "custom-1",
-    factory_id: "factory",
-    stage: "backlog",
-    name: "Preview",
-    yaml: savedYaml,
-    revision: 1,
-  };
-
   beforeEach(() => hooks.runs.mockReturnValue({ data: { pages: [] } }));
   afterEach(() => vi.restoreAllMocks());
+
+  it("keeps the dialog and focused run tab mounted when delayed source data arrives", async () => {
+    let finishLoading!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise<Response>((resolve) => (finishLoading = resolve)),
+    );
+    const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("status")).toBeVisible();
+    const user = userEvent.setup();
+    const runsTab = within(dialog).getByRole("tab", { name: "Runs" });
+    await user.click(runsTab);
+
+    await act(async () => finishLoading(Response.json(savedAutomation)));
+    await waitFor(() => expect(screen.getByLabelText("Automation name")).toHaveValue("Preview"));
+    expect(screen.getByRole("dialog") === dialog).toBe(true);
+    expect(document.activeElement === runsTab).toBe(true);
+    expect(runsTab).toHaveAttribute("aria-selected", "true");
+    await user.click(within(dialog).getByRole("tab", { name: "Configuration" }));
+    expect(screen.getByLabelText("Automation name")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it("opens the form editor when the server verifies it can preserve the automation", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -331,6 +272,7 @@ steps:
     renderModal("?customAutomation=custom-1", "custom-1", "verify", true);
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Edit in form" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open full canvas" })).toBeVisible();
   });
 
   it("blocks the app creation shortcut only while the automation draft is dirty", async () => {
@@ -371,54 +313,52 @@ steps:
     expect(screen.getByRole("button", { name: "Add step" })).toBeEnabled();
   });
 
-  it("projects changes between the visual editor and YAML before Save and keeps the exact edited source", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (_url, init) =>
-        Response.json(init?.method === "PUT" ? { ...savedAutomation, revision: 2 } : savedAutomation),
+  it.each(["backlog", "custom-qa"] as const)(
+    "round-trips visual and YAML edits on %s without changing identity",
+    async (stage) => {
+      const placed = { ...savedAutomation, stage };
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (_url, init) =>
+          Response.json(init?.method === "PUT" ? { ...placed, revision: 2 } : placed),
+        );
+      const onClose = renderModal("?customAutomation=custom-1", "custom-1", stage, true);
+      const user = userEvent.setup();
+      expect(await screen.findByLabelText("Automation name")).toHaveValue("Preview");
+      await user.click(screen.getByRole("button", { name: /Review.*Review the preview/ }));
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Review changes" } });
+
+      await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+      await user.click(screen.getByRole("button", { name: "Open visual editor" }));
+      fireEvent.change(screen.getByLabelText("Automation name"), { target: { value: "Board preview" } });
+      await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+      const projected = (screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value;
+      expect(load(projected)).toMatchObject({
+        name: "Board preview",
+        agent: (load(savedYaml) as Record<string, unknown>).agent,
+        steps: [{ name: "Print marker" }, { name: "Review changes", prompt: "Review the preview." }],
+      });
+      const edited = `# Unsaved comment\n${projected.replace("echo original", "echo edited")}`;
+      fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });
+      await user.click(screen.getByRole("button", { name: "Open visual editor" }));
+      expect(screen.getByRole("button", { name: /Print marker.*echo edited/ })).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(fetch).toHaveBeenLastCalledWith(
+        "/api/v2/automations/custom-1",
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ yaml: edited, expected_revision: 1 }) }),
       );
-    const onClose = renderModal("?customAutomation=custom-1", "custom-1", "verify", true);
-    const user = userEvent.setup();
-    expect(await screen.findByLabelText("Automation name")).toHaveValue("Preview");
-    expect(screen.getAllByText("When a task enters Backlog").length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: /Review.*Review the preview/ }));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Review changes" } });
-
-    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Automation YAML").value).toContain("Review changes");
-    await user.click(screen.getByRole("button", { name: "Open visual editor" }));
-    fireEvent.change(screen.getByLabelText("Automation name"), { target: { value: "Board preview" } });
-    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
-    const projected = (screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value;
-    expect(projected).toContain("name: Board preview");
-    expect(load(projected)).toMatchObject({
-      agent: { harness: "codex", model: "gpt-5", credentials: { source: "integration", name: "code-review" } },
-      skip_setup_commands: true,
-      skip_repository_checkout: true,
-      steps: [{ name: "Print marker" }, { name: "Review changes", working_directory: "repo" }],
-    });
-    const edited = `# Unsaved comment\n${projected.replace("echo original", "echo edited")}`;
-    fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });
-    await user.click(screen.getByRole("button", { name: "Open visual editor" }));
-    expect(screen.getByRole("button", { name: /Print marker.*echo edited/ })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
-    expect(screen.getByLabelText("Automation YAML")).toHaveValue(edited);
-    expect(fetch).toHaveBeenCalledTimes(1);
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(fetch).toHaveBeenLastCalledWith(
-      "/api/v2/automations/custom-1",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ yaml: edited }) }),
-    );
-  });
+    },
+  );
 
   it("keeps invalid YAML editable and confirms before discarding changes", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
-    const invalid = savedYaml.replace("use: task_enters_stage", "use: pull_request_updated");
+    const invalid = savedYaml.replace("uses: task_enters_stage", "uses: pull_request_updated");
     fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: invalid } });
     await user.click(screen.getByRole("button", { name: "Open visual editor" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Verify");
@@ -440,17 +380,18 @@ steps:
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
 
-    const runs = within(await screen.findByRole("tablist", { name: "Runs" }));
-    expect(runs.getAllByRole("tab")).toHaveLength(2);
-    expect(runs.getByRole("tab", { name: "on a task", selected: true })).toBeVisible();
-    await user.click(runs.getByRole("tab", { name: "with no task" }));
+    await screen.findByLabelText("Automation name");
+    await user.click(screen.getByRole("button", { name: "Add trigger" }));
+    await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
+    await user.click(screen.getByRole("checkbox", { name: "From the board" }));
+    await user.click(screen.getByRole("checkbox", { name: "From a task" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     const saved = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body)).yaml;
-    expect(saved).toContain("runs_on_task: false");
-    expect(saved).toContain("use: manual");
-    expect(saved).not.toContain("use: task_enters_stage");
+    expect(load(saved)).toMatchObject({
+      triggers: [{ uses: "task_enters_stage" }, { uses: "manual", run_context: ["workspace"] }],
+    });
   });
 
   it("retains a rejected draft and shows the server diagnostic", async () => {
@@ -481,6 +422,68 @@ steps:
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes a clean editor after reverted trigger edits and saves the refreshed revision", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let current = sourceSync.initial;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(current));
+    const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true, client);
+    const user = userEvent.setup();
+    expect(await screen.findByLabelText("Automation name")).toHaveValue("Preview");
+    await user.click(screen.getByRole("button", { name: "Add trigger" }));
+    await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
+    await user.click(screen.getByRole("button", { name: "Remove Schedule" }));
+    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+    expect(screen.getByLabelText("Automation YAML")).toHaveValue(current.yaml);
+    await user.click(screen.getByRole("button", { name: "Open visual editor" }));
+
+    current = sourceSync.updated;
+    await act(async () => client.invalidateQueries());
+    await waitFor(() => expect(screen.getByLabelText("Automation name")).toHaveValue("From GitHub"));
+    expect(screen.getByRole("checkbox", { name: "From the board" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "From a task" })).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "From a task" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    const saved = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(saved.expected_revision).toBe(2);
+    expect(load(saved.yaml)).toEqual({
+      ...sourceSync.next,
+      triggers: [sourceSync.next.triggers[0], { ...sourceSync.next.triggers[1], run_context: ["workspace", "task"] }],
+    });
+  });
+
+  it("keeps a dirty draft and its baseline revision when a newer revision causes a conflict", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let current = savedAutomation;
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, init) =>
+        init?.method === "PUT"
+          ? Response.json({ message: "The automation changed. Reload the current revision." }, { status: 409 })
+          : Response.json(current),
+      );
+    const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true, client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
+    const draft = savedYaml.replace("echo original", "echo unsaved");
+    fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: draft } });
+
+    current = { ...savedAutomation, revision: 2, yaml: savedYaml.replace("echo original", "echo synced") };
+    await act(async () => client.invalidateQueries());
+    expect(screen.getByLabelText("Automation YAML")).toHaveValue(draft);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(fetch).toHaveBeenLastCalledWith(
+        "/api/v2/automations/custom-1",
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ yaml: draft, expected_revision: 1 }) }),
+      ),
+    );
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.getByLabelText("Automation YAML")).toHaveValue(draft);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("closes cleanly after visiting YAML and Runs without edits", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(savedAutomation));
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
@@ -504,7 +507,7 @@ steps:
     function Board() {
       const { search } = useLocation();
       return search ? (
-        <CustomAutomationSetupModal lineId="line" automationId="custom-1" yamlEnabled onClose={() => {}} />
+        <CustomAutomationSetupModal automationId="custom-1" yamlEnabled onClose={() => {}} />
       ) : (
         <Link to="?customAutomation=custom-1">Open automation</Link>
       );

@@ -1,128 +1,71 @@
 import { describe, expect, it } from "bun:test";
+import { dump } from "js-yaml";
 import {
   automationDefinitionCanvas,
   automationDefinitionTriggers,
   automationDefinitionYaml,
   parseAutomationForCanvas,
   newAutomationDefinition,
+  type AutomationDefinition,
 } from "./customAutomationDefinition";
+import type { CustomAutomationColumn } from "./customAutomation";
 
-function automationWithAgent(agent: unknown): string {
-  return `apiVersion: v2
-kind: Automation
-name: Credential parsing
-triggers:
-  - use: manual
-steps: []
-agent: ${JSON.stringify(agent)}
-`;
-}
-
-describe("automation YAML agent parsing", () => {
-  it("preserves a model-only agent", () => {
-    const parsed = parseAutomationForCanvas(automationWithAgent({ model: "custom-model" }), "backlog");
-    expect(parsed.agent).toEqual({ model: "custom-model" });
+describe("automation YAML validation", () => {
+  it.each([{ bash: "pwd" }, { prompt: "Review repo/README.md." }])("rejects a directory on step %j", (body) => {
+    const step = { name: "Review", ...body };
+    const first = { name: "Start", bash: "pwd" };
+    const definition = { ...newAutomationDefinition("backlog"), steps: [first, step] };
+    expect(parseAutomationForCanvas(dump(definition), "backlog").steps).toEqual([first, step]);
+    const withDirectory = { ...definition, steps: [first, { ...step, working_directory: "repo" }] };
+    expect(() => parseAutomationForCanvas(dump(withDirectory), "backlog")).toThrow("steps[1].working_directory");
   });
 
-  it.each(["superplane", "claude-code", "codex", "openrouter"] as const)(
-    "accepts %s with omitted credentials",
-    (harness) => {
-      const parsed = parseAutomationForCanvas(automationWithAgent({ harness }), "backlog");
-      expect(parsed.agent).toEqual({ harness, model: undefined });
-      const withModel = parseAutomationForCanvas(automationWithAgent({ harness, model: "custom-model" }), "backlog");
-      expect(withModel.agent).toEqual({ harness, model: "custom-model" });
+  it.each([undefined, "0s", "30s", "90m", "2h", "24h"])("preserves an optional timeout of %s", (timeout) => {
+    const definition = { ...newAutomationDefinition("backlog"), timeout: timeout };
+    expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").timeout).toBe(timeout);
+  });
+
+  it.each(["-1s", "24h1s", "1.5s", "3600", "100000000000000000000h", 3600, null])(
+    "rejects an invalid timeout of %s",
+    (timeout) => {
+      const source =
+        automationDefinitionYaml(newAutomationDefinition("backlog")) + `timeout: ${JSON.stringify(timeout)}\n`;
+      expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("timeout");
     },
   );
 
   it.each([
-    {
-      harness: "claude-code",
-      credentials: { source: "integration", name: "Claude connection" },
-    },
-    { harness: "codex", credentials: { source: "subscription" } },
-    { harness: "openrouter", credentials: { source: "hosted" } },
-  ])("preserves $credentials.source credentials for $harness", ({ harness, credentials }) => {
-    const parsed = parseAutomationForCanvas(
-      automationWithAgent({ harness, model: "custom-model", credentials }),
-      "backlog",
-    );
-    expect(parsed.agent).toEqual({ harness, model: "custom-model", credentials });
+    { model: "workspace-model" },
+    { harness: "superplane" as const },
+    { harness: "claude-code" as const, model: "custom-model" },
+    { harness: "codex" as const, model: "custom-model" },
+    { harness: "openrouter" as const, model: "custom-model" },
+    { harness: "codex" as const, credentials: { source: "subscription" as const } },
+    { harness: "openrouter" as const, credentials: { source: "hosted" as const } },
+  ])("preserves supported agent configuration %j", (agent) => {
+    const definition = { ...newAutomationDefinition("backlog"), agent };
+    expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").agent).toEqual(agent);
   });
 
   it.each([
-    ["missing integration name", { source: "integration" }, "agent.credentials.name · Enter a nonblank string."],
-    [
-      "blank integration name",
-      { source: "integration", name: "   " },
-      "agent.credentials.name · Enter a nonblank string.",
-    ],
-    [
-      "non-string integration name",
-      { source: "integration", name: 42 },
-      "agent.credentials.name · Enter a nonblank string.",
-    ],
-    [
-      "multiline integration name",
-      { source: "integration", name: "Claude\nconnection" },
-      "agent.credentials.name · Enter a single line to use the visual editor.",
-    ],
-    [
-      "named subscription",
-      { source: "subscription", name: "ChatGPT" },
-      "agent.credentials.name · Remove the subscription name.",
-    ],
-    [
-      "named hosted credentials",
-      { source: "hosted", name: "OpenRouter" },
-      "agent.credentials.name · Remove the hosted connection name.",
-    ],
-    ["unknown source", { source: "unknown" }, "agent.credentials.source · Use integration, hosted, or subscription."],
-    ["missing source", {}, "agent.credentials.source · Use integration, hosted, or subscription."],
-    ["null mapping", null, "agent.credentials · Enter a mapping."],
-    ["scalar mapping", "hosted", "agent.credentials · Enter a mapping."],
-    ["list mapping", [], "agent.credentials · Enter a mapping."],
-    [
-      "unknown credential field",
-      { source: "hosted", token: "unexpected" },
-      "agent.credentials.token · Remove the unknown field.",
-    ],
-  ] as const)("rejects %s", (_label, credentials, message) => {
-    expect(() => parseAutomationForCanvas(automationWithAgent({ harness: "codex", credentials }), "backlog")).toThrow(
-      new Error(message),
-    );
-  });
-
-  it.each([
-    ["unsupported harness", { harness: "unknown" }, "agent.harness · Choose a supported agent."],
-    ["missing harness", {}, "agent.harness · Choose a supported agent."],
-    [
-      "credentials without a harness",
-      { model: "custom-model", credentials: { source: "hosted" } },
-      "agent.harness · Choose a supported agent.",
-    ],
-    ["unknown agent field", { harness: "codex", extra: true }, "agent.extra · Remove the unknown field."],
-    [
-      "non-Codex subscription",
-      { harness: "claude-code", credentials: { source: "subscription" } },
-      "agent.credentials.source · A ChatGPT subscription requires Codex.",
-    ],
-    [
-      "named non-Codex subscription",
-      { harness: "openrouter", credentials: { source: "subscription", name: "ChatGPT" } },
-      "agent.credentials.source · A ChatGPT subscription requires Codex.",
-    ],
-    [
-      "SuperPlane credentials",
-      { harness: "superplane", credentials: { source: "hosted" } },
-      "agent.credentials · SuperPlane uses workspace credentials.",
-    ],
-    [
-      "malformed SuperPlane credentials",
-      { harness: "superplane", credentials: null },
-      "agent.credentials · SuperPlane uses workspace credentials.",
-    ],
-  ] as const)("rejects %s", (_label, agent, message) => {
-    expect(() => parseAutomationForCanvas(automationWithAgent(agent), "backlog")).toThrow(new Error(message));
+    ["harness: superplane\n  credentials: {source: hosted}", "agent.credentials"],
+    ["harness: claude-code\n  credentials: {source: subscription}", "agent.credentials.source"],
+    ["harness: codex\n  credentials: {source: subscription, name: team}", "agent.credentials.name"],
+    ["harness: openrouter\n  credentials: {source: hosted, name: team}", "agent.credentials.name"],
+    ["harness: claude-code\n  credentials: {source: integration, name: team}", "workspace settings"],
+    ["harness: claude-code\n  credentials: {source: integration}", "agent.credentials.source"],
+    ["harness: codex\n  credentials: {source: unknown}", "agent.credentials.source"],
+    ["harness: codex\n  credentials: {}", "agent.credentials.source"],
+    ["harness: codex\n  credentials: null", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: hosted", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: []", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: {source: hosted, token: unexpected}", "agent.credentials.token"],
+    ["model: custom-model\n  credentials: {source: hosted}", "agent.harness"],
+    ["harness: unknown", "agent.harness"],
+    ["harness: codex\n  extra: true", "agent.extra"],
+  ])("rejects invalid agent configuration %s", (agent, path) => {
+    const source = automationDefinitionYaml(newAutomationDefinition("backlog")) + `agent:\n  ${agent}\n`;
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow(path);
   });
 });
 
@@ -134,19 +77,280 @@ describe("automation Canvas agent configuration", () => {
     });
     expect(visual.draft.components[0]?.component).toBe("runnerCodex");
   });
+
+  it.each([
+    { harness: "codex", credentials: { source: "subscription" } },
+    { harness: "openrouter", credentials: { source: "hosted" } },
+  ] as const)("preserves credentials for $harness", (agent) => {
+    const definition = { ...newAutomationDefinition("backlog"), agent };
+    expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").agent).toEqual(agent);
+  });
+
+  it.each([
+    { harness: "superplane", credentials: { source: "integration", name: "team" } },
+    { harness: "claude-code", credentials: { source: "subscription" } },
+    { harness: "codex", credentials: { source: "subscription", name: "team" } },
+    { harness: "openrouter", credentials: { source: "hosted", name: "team" } },
+    { harness: "codex", credentials: { source: "unknown" } },
+  ])("rejects invalid credentials: %j", (agent) => {
+    const yaml = automationDefinitionYaml(newAutomationDefinition("backlog"));
+    expect(() => parseAutomationForCanvas(`${yaml}\nagent: ${JSON.stringify(agent)}`, "backlog")).toThrow(
+      "agent.credentials",
+    );
+  });
+});
+
+describe("canonical execution options", () => {
+  it("keeps nested false values and explicit choices while projecting durations", () => {
+    const agent = {
+      additional_instructions: "",
+      thinking_level: "high",
+      timeout: "120m",
+      skip_setup_commands: false,
+      skip_repository_checkout: false,
+    };
+    const definition = parseAutomationForCanvas(
+      automationDefinitionYaml({ ...newAutomationDefinition("backlog"), agent }),
+      "backlog",
+    );
+    expect(definition.agent).toEqual(agent);
+    expect(automationDefinitionCanvas(definition).draft.components[0]?.configuration.executionTimeoutSeconds).toBe(
+      7200,
+    );
+  });
+
+  it("rejects conflicting timeout scopes at the agent field", () => {
+    const definition = { ...newAutomationDefinition("backlog"), timeout: "2h", agent: { timeout: "90m" } };
+    expect(() => parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog")).toThrow("agent.timeout");
+  });
+
+  it.each([
+    ["timeout_seconds: 3600", "timeout"],
+    ["runs_on_task: false", "run_context"],
+    ["skip_setup_commands: false", "agent.skip_setup_commands"],
+    ["skip_repository_checkout: false", "agent.skip_repository_checkout"],
+    ["triggers: [{use: manual}]", "uses"],
+    ['triggers: [{uses: schedule, config: {cron: "0 9 * * *", utc_offset: 1}}]', "timezone"],
+  ])("rejects replaced syntax %s", (field, replacement) => {
+    const original = automationDefinitionYaml(newAutomationDefinition("backlog"));
+    const source = field.startsWith("triggers:")
+      ? original.replace(/triggers:[\s\S]*?steps:/, field + "\nsteps:")
+      : original + field + "\n";
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow(replacement);
+  });
+
+  it("keeps schedule and manual contexts independent", () => {
+    const definition: AutomationDefinition = {
+      ...newAutomationDefinition("verify"),
+      triggers: [{ uses: "schedule", config: { cron: "0 9 * * *", timezone: "-3.5" } }, { uses: "manual" }],
+    };
+    const parsed = parseAutomationForCanvas(automationDefinitionYaml(definition), "verify");
+    const visual = automationDefinitionCanvas(parsed);
+    expect(visual.triggers[0]?.runContext).toBeUndefined();
+    expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(definition.triggers);
+  });
 });
 
 // A form save must not turn a leave trigger into an enter trigger.
 describe("leave trigger conversion", () => {
   it.each(["backlog", "implement", "verify", "done"] as const)("preserves leave triggers in %s", (stage) => {
     const definition = newAutomationDefinition(stage);
-    definition.triggers = [{ id: "leave", use: "task_leaves_stage" }];
+    definition.triggers = [{ id: "leave", uses: "task_leaves_stage" }];
     const parsed = parseAutomationForCanvas(automationDefinitionYaml(definition), stage);
     const visual = automationDefinitionCanvas(parsed);
     expect(visual.triggers[0]?.mode).toBe("leave");
     expect(automationDefinitionTriggers(visual.triggers, stage)).toEqual(definition.triggers);
     expect(() =>
-      parseAutomationForCanvas(automationDefinitionYaml({ ...definition, runs_on_task: false }), stage),
+      parseAutomationForCanvas(
+        automationDefinitionYaml({
+          ...definition,
+          triggers: [{ uses: "task_leaves_stage", run_context: ["workspace"] }],
+        }),
+        stage,
+      ),
     ).toThrow();
+  });
+});
+
+describe("webhook trigger conversion", () => {
+  const webhookDefinition = (): AutomationDefinition => ({
+    ...newAutomationDefinition("backlog"),
+    triggers: [{ id: "intake", uses: "webhook", config: { webhook_id: "webhook-1" } }],
+  });
+
+  it("preserves a Backlog webhook trigger and runs it with no task", () => {
+    const definition = webhookDefinition();
+    const visual = automationDefinitionCanvas(
+      parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog"),
+    );
+
+    expect(visual.triggers[0]?.runContext).toBeUndefined();
+    expect(visual.triggers[0]).toEqual(expect.objectContaining({ mode: "webhook", webhookId: "webhook-1" }));
+    expect(automationDefinitionTriggers(visual.triggers, "backlog")).toEqual(definition.triggers);
+  });
+
+  it.each<CustomAutomationColumn>(["implement", "verify", "done"])("accepts a webhook trigger in %s", (stage) => {
+    const visual = automationDefinitionCanvas(
+      parseAutomationForCanvas(automationDefinitionYaml(webhookDefinition()), stage),
+    );
+    expect(visual.triggers[0]?.runContext).toBeUndefined();
+    expect(visual.triggers[0]?.mode).toBe("webhook");
+  });
+
+  it.each(["task_enters_stage", "manual"] as const)("keeps %s next to a webhook on a custom stage", (uses) => {
+    const stage: CustomAutomationColumn = "custom-qa";
+    const definition = webhookDefinition();
+    definition.triggers.unshift({ id: "task-trigger", uses });
+    const visual = automationDefinitionCanvas(parseAutomationForCanvas(automationDefinitionYaml(definition), stage));
+    expect(visual.triggers[0]?.runContext).toBeUndefined();
+    expect(automationDefinitionTriggers(visual.triggers, stage)).toEqual(definition.triggers);
+  });
+
+  it("accepts a custom stage automation that only a webhook starts", () => {
+    const stage: CustomAutomationColumn = "custom-qa";
+    const definition = webhookDefinition();
+    const visual = automationDefinitionCanvas(parseAutomationForCanvas(automationDefinitionYaml(definition), stage));
+    expect(automationDefinitionTriggers(visual.triggers, stage)).toEqual(definition.triggers);
+  });
+
+  const duplicate = webhookDefinition();
+  duplicate.triggers.push({ id: "again", uses: "webhook", config: { webhook_id: "webhook-1" } });
+  it.each<[CustomAutomationColumn, AutomationDefinition, string]>([
+    [
+      "backlog",
+      {
+        ...webhookDefinition(),
+        triggers: [{ uses: "webhook", config: { webhook_id: "webhook-1" }, run_context: ["task"] }],
+      },
+      "run_context",
+    ],
+    ["backlog", duplicate, "triggers[1].config.webhook_id"],
+  ])("rejects an invalid webhook trigger in %s", (stage, definition, path) => {
+    expect(() => parseAutomationForCanvas(automationDefinitionYaml(definition), stage)).toThrow(path);
+  });
+});
+
+describe("per-trigger run contexts", () => {
+  it.each([undefined, false, true])("preserves PR-opened draft inclusion %s alongside PR updates", (includeDrafts) => {
+    const source = dump({
+      ...newAutomationDefinition("verify"),
+      triggers: [
+        {
+          id: "opened",
+          uses: "pull_request_opened",
+          config: includeDrafts === undefined ? undefined : { include_drafts: includeDrafts },
+        },
+        { id: "updated", uses: "pull_request_updated" },
+      ],
+    });
+    const parsed = parseAutomationForCanvas(source, "verify");
+    const visual = automationDefinitionCanvas(parsed);
+    expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+  });
+  it.each([
+    ["backlog", "manual", undefined],
+    ["verify", "manual", ["workspace"]],
+    ["backlog", "manual", ["workspace", "task"]],
+    ["backlog", "task_enters_stage", ["task"]],
+    ["verify", "pull_request_updated", ["task"]],
+    ["backlog", "task_leaves_stage", ["task"]],
+    ["backlog", "schedule", ["workspace"]],
+    ["custom-qa", "webhook", ["workspace"]],
+  ] as const)("preserves authored %s/%s contexts %j", (stage, uses, contexts) => {
+    const trigger = {
+      uses,
+      ...(contexts ? { run_context: [...contexts] } : {}),
+      ...(uses === "schedule"
+        ? { config: { cron: "0 9 * * *" } }
+        : uses === "webhook"
+          ? { config: { webhook_id: "hook" } }
+          : {}),
+    };
+    const source = dump({
+      ...newAutomationDefinition(stage),
+      triggers: [trigger],
+    });
+    const parsed = parseAutomationForCanvas(source, stage);
+    const visual = automationDefinitionCanvas(parsed);
+    expect(
+      automationDefinitionTriggers(
+        visual.triggers,
+        stage,
+        new Map(visual.triggers.map((trigger, index) => [trigger.id, parsed.triggers[index]!])),
+      ),
+    ).toEqual(parsed.triggers);
+  });
+
+  it.each([
+    ["backlog", "manual", []],
+    ["backlog", "manual", ["task", "task"]],
+    ["backlog", "manual", ["both"]],
+    ["backlog", "manual", "task"],
+    ["implement", "manual", ["workspace"]],
+    ["custom-qa", "manual", ["task", "workspace"]],
+    ["verify", "pull_request_updated", ["workspace"]],
+    ["verify", "pull_request_opened", ["task"]],
+    ["backlog", "schedule", ["task"]],
+    ["backlog", "webhook", ["task"]],
+    ["done", "task_leaves_stage", ["workspace"]],
+  ] as const)("rejects unsupported %s/%s contexts %j at the trigger field", (stage, uses, contexts) => {
+    const trigger = {
+      uses,
+      run_context: contexts,
+      ...(uses === "schedule"
+        ? { config: { cron: "0 9 * * *" } }
+        : uses === "webhook"
+          ? { config: { webhook_id: "hook" } }
+          : {}),
+    };
+    const source = dump({
+      ...newAutomationDefinition(stage),
+      triggers: [trigger],
+    });
+    expect(() => parseAutomationForCanvas(source, stage)).toThrow("triggers[0].run_context");
+  });
+
+  it.each(["task_enters_stage", "task_leaves_stage", "pull_request_updated"] as const)(
+    "accepts schedule with %s",
+    (uses) => {
+      const stage = uses === "pull_request_updated" ? "verify" : "backlog";
+      const definition: AutomationDefinition = {
+        ...newAutomationDefinition(stage),
+        triggers: [
+          { id: "clock", uses: "schedule", config: { cron: "0 9 * * *" } },
+          { id: "task", uses },
+        ],
+      };
+      const parsed = parseAutomationForCanvas(automationDefinitionYaml(definition), stage);
+      const visual = automationDefinitionCanvas(parsed);
+      expect(
+        automationDefinitionTriggers(
+          visual.triggers,
+          stage,
+          new Map(visual.triggers.map((trigger, index) => [trigger.id, parsed.triggers[index]!])),
+        ),
+      ).toEqual(parsed.triggers);
+    },
+  );
+
+  it("rejects automation-wide context and unsupported custom-stage triggers", () => {
+    expect(() =>
+      parseAutomationForCanvas(
+        automationDefinitionYaml(newAutomationDefinition("backlog")) + "run_context: task\n",
+        "backlog",
+      ),
+    ).toThrow("Automation.run_context");
+    for (const trigger of [{ uses: "schedule", config: { cron: "0 9 * * *" } }, { uses: "task_leaves_stage" }]) {
+      expect(() =>
+        parseAutomationForCanvas(
+          dump({
+            ...newAutomationDefinition("custom-qa"),
+            triggers: [trigger],
+          }),
+          "custom-qa",
+        ),
+      ).toThrow("triggers[0].uses");
+    }
   });
 });

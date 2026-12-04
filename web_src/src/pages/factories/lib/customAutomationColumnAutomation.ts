@@ -18,7 +18,7 @@ export function customAutomationColumnAutomation(
     customAutomationMode?: CustomAutomationMode;
     customAutomationIcon?: string;
     customAutomationCronExpression?: string;
-    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string }>;
+    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>;
     customAutomationRunsOnTask?: boolean;
   },
   workOrders: FactoriesWorkOrder[],
@@ -33,18 +33,12 @@ export function customAutomationColumnAutomation(
   const hasSchedule =
     listed.some((trigger) => trigger.mode === "scheduled") || app.customAutomationMode === "scheduled";
   const primary = primaryCustomAutomationMode(app.customAutomationMode, listed);
-  const taskStageTargets =
-    !hasSchedule && primary === "leave"
-      ? ["backlog", "phase-0", "verify", "done"]
-      : !hasSchedule && primary === "automatic" && columnKey !== "verify"
-        ? ["backlog", "phase-0", "done"]
-        : undefined;
   const copy = customAutomationModeCopy(primary, columnKey);
   const trigger = customAutomationTriggerSummary(app, listed, columnKey, copy.trigger);
   return {
     id: `custom-automation-${id}`,
     kind: "custom-verification",
-    taskStageTargets,
+    taskStageTargets: customAutomationTaskStageTargets(primary, columnKey, hasSchedule),
     name: app.name?.trim() || "Custom automation",
     trigger,
     action: copy.action,
@@ -55,8 +49,39 @@ export function customAutomationColumnAutomation(
     runningCount: runningCountForApp(id, workOrders),
     catalogId: CUSTOM_AUTOMATION_CATALOG_ID,
     canvasId: id,
-    canRunNow: columnKey === "backlog" && (hasSchedule || app.customAutomationRunsOnTask === false) ? true : undefined,
+    columnKey,
+    canRunNow:
+      (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(columnKey, app, listed) ? true : undefined,
   };
+}
+
+function canRunManuallyFromColumn(
+  column: CustomAutomationColumn,
+  app: { customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
+  triggers: Array<{ mode: CustomAutomationMode; runContext?: string[] }>,
+): boolean {
+  if (column !== "backlog" && column !== "verify") return false;
+  if (triggers.length > 0) {
+    return triggers.some(
+      (trigger) =>
+        trigger.mode === "manual" &&
+        (trigger.runContext?.length
+          ? trigger.runContext.includes("workspace")
+          : app.customAutomationRunsOnTask === false),
+    );
+  }
+  return app.customAutomationRunsOnTask === false && (app.customAutomationMode ?? "manual") === "manual";
+}
+
+function customAutomationTaskStageTargets(
+  mode: CustomAutomationMode,
+  columnKey: CustomAutomationColumn,
+  hasSchedule: boolean,
+): string[] | undefined {
+  if (hasSchedule) return undefined;
+  if (mode === "leave") return ["backlog", "phase-0", "verify", "done"];
+  if (mode === "automatic" && columnKey !== "verify") return ["backlog", "phase-0", "done"];
+  return undefined;
 }
 
 function primaryCustomAutomationMode(
@@ -72,12 +97,15 @@ function primaryCustomAutomationMode(
   if (listed.some((trigger) => trigger.mode === "scheduled")) {
     return "scheduled";
   }
+  if (listed.some((trigger) => trigger.mode === "webhook")) {
+    return "webhook";
+  }
   return saved ?? "manual";
 }
 
 function customAutomationTriggerSummary(
   app: { customAutomationMode?: CustomAutomationMode; customAutomationCronExpression?: string },
-  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string }>,
+  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>,
   columnKey: CustomAutomationColumn,
   fallback: string,
 ): string {

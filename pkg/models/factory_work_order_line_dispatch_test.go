@@ -2,6 +2,7 @@ package models_test
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) 
 
 	stageID := uuid.New()
 	customStage := models.FactoryLineStage{
-		ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStageCustom,
+		ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase,
 	}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], customStage}, line.StagesValue()[1:]...)
 	stages[2].AgentDisplayKey = customStage.Key
@@ -113,6 +114,178 @@ func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) 
 	assert.Equal(t, firstEntry, results[0].Run.NodeID)
 	assert.Equal(t, secondEntry, results[1].Run.NodeID)
 	assert.Equal(t, []int{0, 1}, []int{results[0].Execution.StepIndex, results[1].Execution.StepIndex})
+
+	var phase *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var startErr error
+		phase, startErr = dispatch.StartStep(tx, order, 2)
+		return startErr
+	}))
+	require.NotNil(t, phase.Run.FactoryContext)
+	assert.Equal(t, customStage.Key, phase.Run.FactoryContext.Data().StageKey)
+	assert.Equal(t, customStage.Name, phase.Run.FactoryContext.Data().StageName)
+	assert.Equal(t, order.ID.String(), phase.Run.FactoryContext.Data().WorkOrderID)
+}
+
+func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "QA", nil)
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Manual QA", "start")
+	require.NoError(t, app.SetColumnKey(db, stage.Key))
+	version, err := models.FindLiveCanvasVersionInTransaction(db, app.ID)
+	require.NoError(t, err)
+	version.Nodes[0].Metadata = map[string]any{models.FactoryAppTemplateMetadataKey: map[string]any{"startMode": "manual"}}
+	require.NoError(t, db.Save(version).Error)
+	order, err := factory.CreateWorkOrder(db, "Manual work", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	dispatch, results, err := line.DispatchStage(db, order)
+	require.NoError(t, err)
+	require.Empty(t, results)
+	require.Len(t, dispatch.Steps, 1)
+	require.Equal(t, "manual", dispatch.Steps[0].StartMode)
+	require.Equal(t, stage.Key, dispatch.CurrentStageKey)
+	open, err := dispatch.HasOpenWork(db)
+	require.NoError(t, err)
+	require.False(t, open, "waiting for an explicit start occupies no admission slot")
+	result, err := dispatch.StageResult(db, 0)
+	require.NoError(t, err)
+	require.Empty(t, result, "unstarted work does not pass the stage")
+	var count int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderQueueItem{}).Where("line_dispatch_id = ?", dispatch.ID).Count(&count).Error)
+	require.Zero(t, count)
+	limit := 1
+	dispatch.Steps[0].MaxParallelism = &limit
+	require.NoError(t, db.Save(dispatch).Error)
+	waiter, err := factory.CreateWorkOrder(db, "Wait for manual slot", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, waiter.TransitionOnDispatch(db, &r.User))
+	waitingDispatch, waitingResults, err := line.DispatchStage(db, waiter)
+	require.NoError(t, err)
+	require.Empty(t, waitingResults)
+	waitingDispatch.Steps[0].MaxParallelism = &limit
+	require.NoError(t, db.Save(waitingDispatch).Error)
+	for _, outcome := range []string{models.CanvasRunResultFailed, models.CanvasRunResultCancelled, models.CanvasRunResultPassed} {
+		var started *models.FactoryLineStepResult
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			started, err = order.StartCustomStageAutomation(tx, app.ID, stage.Key)
+			return err
+		}))
+		require.Equal(t, dispatch.ID, started.Execution.LineDispatchID)
+		if outcome == models.CanvasRunResultFailed {
+			var queued *models.FactoryLineStepResult
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				queued, err = waiter.StartCustomStageAutomation(tx, app.ID, stage.Key)
+				return err
+			}))
+			require.NotNil(t, queued.QueueItem)
+			require.Nil(t, queued.Run)
+			err = db.Transaction(func(tx *gorm.DB) error {
+				_, err := waiter.StartCustomStageAutomation(tx, app.ID, stage.Key)
+				return err
+			})
+			require.ErrorContains(t, err, "already queued")
+			require.NoError(t, db.Delete(queued.QueueItem).Error)
+		}
+		require.NoError(t, started.Execution.MarkFinished(db, outcome))
+		result, err = dispatch.StageResult(db, 0)
+		require.NoError(t, err)
+		require.Equal(t, outcome, result)
+	}
+}
+
+func Test__FactoryLine__DispatchStage__EmptyFirstStageUsesAutoAdvance(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		autoAdvance bool
+		rerun       bool
+		wantRuns    int
+		wantState   string
+		wantStage   string
+	}{
+		{name: "enabled", autoAdvance: true, wantRuns: 1, wantState: models.FactoryWorkOrderLineDispatchStateActive, wantStage: "phase-0"},
+		{name: "disabled", autoAdvance: false, wantRuns: 0, wantState: models.FactoryWorkOrderLineDispatchStateFinished, wantStage: "custom-qa"},
+		{name: "disabled rerun", autoAdvance: false, rerun: true, wantRuns: 1, wantState: models.FactoryWorkOrderLineDispatchStateActive, wantStage: "phase-0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := support.Setup(t)
+			db := database.DB(t.Context())
+			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+			require.NoError(t, err)
+			order, err := factory.CreateWorkOrder(db, "Order", "", &r.User, nil, nil)
+			require.NoError(t, err)
+			app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+			line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+				Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry,
+			}})
+			require.NoError(t, err)
+			qa := models.FactoryLineStage{
+				ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase,
+				AutoAdvance: &test.autoAdvance,
+			}
+			stages := append([]models.FactoryLineStage{line.StagesValue()[0], qa}, line.StagesValue()[1:]...)
+			require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+			if test.rerun {
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					_, _, dispatchErr := line.DispatchStage(tx, order)
+					return dispatchErr
+				}))
+			}
+
+			var dispatch *models.FactoryWorkOrderLineDispatch
+			var results []*models.FactoryLineStepResult
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				var dispatchErr error
+				dispatch, results, dispatchErr = line.DispatchStage(tx, order)
+				return dispatchErr
+			}))
+
+			assert.Len(t, results, test.wantRuns)
+			reloaded, err := models.FindWorkOrderLineDispatch(db, dispatch.ID)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantState, reloaded.State)
+			assert.Equal(t, test.wantStage, reloaded.CurrentStageKey)
+		})
+	}
+}
+
+func Test__FactoryLine__DispatchStage__StopsInEmptyVerifyBeforeFirstRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Order", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	stages := line.StagesValue()
+	// Backlog, Verify, phase-0, Done.
+	stages = []models.FactoryLineStage{stages[0], stages[2], stages[1], stages[3]}
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, dispatchErr := line.DispatchStage(tx, order)
+		return dispatchErr
+	}))
+
+	inVerify, err := order.IsWaitingAfterPassedStage(db)
+	require.NoError(t, err)
+	assert.True(t, inVerify)
+	column, err := models.WorkOrderBoardColumn(db, order)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasColumnKeyVerify, column)
 }
 
 func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *testing.T) {
@@ -128,7 +301,7 @@ func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *t
 	}})
 	require.NoError(t, err)
 	stageID := uuid.New()
-	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStageCustom}
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 	first, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "start")
@@ -166,6 +339,15 @@ func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *t
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusFinished, settledLater.Status)
 	assert.Equal(t, models.CanvasRunResultCancelled, settledLater.Result)
+
+	require.NoError(t, dispatch.EnterStage(db, "phase-0"))
+	var moved []*models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, moved, err = order.RetryLineStep(tx, line, 1)
+		return err
+	}))
+	require.Len(t, moved, 2, "entering a custom stage starts every automation")
+	assert.Equal(t, []int{0, 1}, []int{moved[0].Execution.StepIndex, moved[1].Execution.StepIndex})
 }
 
 func Test__FactoryLine__DispatchStage__QueuesCustomStageAboveLimit(t *testing.T) {
@@ -179,7 +361,7 @@ func Test__FactoryLine__DispatchStage__QueuesCustomStageAboveLimit(t *testing.T)
 	}})
 	require.NoError(t, err)
 	stageID := uuid.New()
-	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStageCustom}
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 	lint, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "start")
@@ -222,7 +404,7 @@ func Test__FactoryWorkOrder__RetryLineStep__QueuesCustomStageRetryAtLimit(t *tes
 	}})
 	require.NoError(t, err)
 	stageID := uuid.New()
-	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStageCustom}
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 	lint, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "start")
@@ -756,6 +938,15 @@ func Test__FactoryWorkOrder__RetryLineStep__ReusesDispatchWithEarlierSteps(t *te
 		}
 		return full.Finish(tx, models.CanvasRunResultFailed)
 	}))
+
+	// A finished legacy snapshot must remain usable when a retry reopens it.
+	require.NoError(t, db.Exec(`UPDATE factory_work_order_line_dispatches
+		SET stages = jsonb_set(stages, '{3,kind}', '"verify"'),
+		    steps = jsonb_set(steps, '{1,stage_kind}', '"custom"')
+		WHERE id = ?`, full.ID).Error)
+	migration, err := os.ReadFile("../../db/migrations/20261124182440_unify-factory-stage-kinds.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(migration)).Error)
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		_, _, dispatchErr := line.DispatchFrom(tx, order, 1)

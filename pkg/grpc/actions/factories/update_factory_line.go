@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -29,12 +28,11 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 	}
 
 	var line *models.FactoryLine
+	var notifications []func()
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if req.StageConfiguration != nil {
-			factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
-			if err != nil {
-				return err
-			}
+		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
+		if err != nil {
+			return err
 		}
 		line, err = factory.FindLineForUpdate(tx, lineID)
 		if err != nil {
@@ -79,13 +77,6 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 		}
 
 		if req.StageConfiguration != nil {
-			organization, findErr := models.FindOrganizationByIDInTransaction(tx, orgID.String())
-			if findErr != nil {
-				return findErr
-			}
-			if !organization.HasExperimentalFeature(features.FeatureFactoryCustomStages) {
-				return errFactoryCustomStagesDisabled
-			}
 			stages, err = parseFactoryLineStages(line, req.GetStageConfiguration().GetStages())
 			if err != nil {
 				return err
@@ -98,7 +89,8 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 			if err := backend.moveAutomationCards(ctx, tx, factory, line, stages, req.StageConfiguration); err != nil {
 				return err
 			}
-			if err := line.DetachRemovedCustomStageAutomations(tx, stages); err != nil {
+			steps, notifications, err = removeFactoryLineStageAutomations(tx, factory, line, stages)
+			if err != nil {
 				return err
 			}
 		}
@@ -111,6 +103,10 @@ func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizatio
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory line")
+	}
+
+	for _, notify := range notifications {
+		notify()
 	}
 
 	return &pb.UpdateFactoryLineResponse{

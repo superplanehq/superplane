@@ -1,3 +1,6 @@
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -31,6 +34,7 @@ import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/us
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { getOrgUserDisplayFromUser } from "@/lib/orgUserDisplay";
+import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -40,12 +44,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { WORKSPACE_LOADING_COPY } from "@/lib/workspaceLoadingCopy";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import {
-  FEATURE_AUTOMATIONS_AS_CODE,
-  FEATURE_FACTORY_CUSTOM_AUTOMATIONS,
-  FEATURE_FACTORY_CUSTOM_STAGES,
-  FEATURE_FACTORY_PULL_REQUEST_MERGE,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { Clock, Plus } from "lucide-react";
 import {
@@ -87,7 +86,10 @@ import { ScheduledIntakeSetupDialog } from "./ScheduledIntakeSetupDialog";
 import { AddPRFeedbackPicker } from "./AddPRFeedbackPicker";
 import { useAddColumnAutomation } from "./useAddColumnAutomation";
 import { IntakeWebhookFailureNotice } from "./IntakeWebhookFailureNotice";
+import { WebhookFailuresNotice } from "./WebhookFailuresNotice";
 import { useIntakeWebhookRetry } from "./useIntakeWebhookRetry";
+import { webhookSetupInProgress } from "@/lib/webhookSetup";
+import { WebhookIntakeSetupDialog } from "./WebhookIntakeSetupDialog";
 import { NextStepsPanel, WorkspaceNextStepsHeaderBadge } from "./NextStepsPanel";
 import { useWorkspaceNextStepDeferral } from "./workspaceNextStepDeferral";
 import {
@@ -99,8 +101,10 @@ import {
   workspaceNextSteps,
 } from "./workspaceNextStepCatalog";
 import { BacklogColumn, type BacklogIntakePanel } from "./BacklogColumn";
-import { useBacklogScheduleRun } from "@/hooks/useBacklogScheduleRun";
+import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { StageRunsProvider } from "./stageRuns/StageRunsProvider";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { cardMove, savedCardStage, supportsCard, type AutomationMove } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
@@ -196,13 +200,14 @@ import {
   factoryDependabotIntakeSetupPath,
   factoryHomePath,
   factoryIntakePath,
+  factoryOverviewPath,
   factoryGitHubIntakeSetupPath,
   factoryJiraIntakeSetupPath,
   factoryLinearIntakeSetupPath,
-  factoryProductiveIntakeSetupPath,
   factoryPRFeedbackPath,
   factoryPRFeedbackSetupPath,
   factorySentryIntakeSetupPath,
+  factorySettingsSectionPath,
   columnAutomationViewCanvasIdFromSearch,
   firstFactoryLineId,
   workOrderDetailPath,
@@ -364,13 +369,14 @@ function prFeedbackSetupHref(
   if (!lineId) {
     return undefined;
   }
-  return factoryPRFeedbackSetupPath(organizationId, factoryKey, lineId, prFeedbackSetupKindFromSourceId(sourceId));
+  return factoryPRFeedbackSetupPath(organizationId, factoryKey, prFeedbackSetupKindFromSourceId(sourceId));
 }
 
 export function LinesPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
-  const { lineId: routeLineId, orderNumber: routeOrderNumber } = useParams<{ lineId?: string; orderNumber?: string }>();
+  const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
   const { search, state: locationState } = useLocation();
   const boardLineId = workOrderBoardLineIdFromSearch(search);
   const navigate = useNavigate();
@@ -392,7 +398,7 @@ export function LinesPage() {
   const listState = useWorkOrderListState(factoryId);
   const lines = useMemo(() => factory?.lines ?? [], [factory?.lines]);
   const navigationLineId = boardLineIdFromNavigationState(locationState);
-  const lineSources = { routeLineId, queryLineId: boardLineId, navigationLineId, lines };
+  const lineSources = { queryLineId: boardLineId, navigationLineId, lines };
   const knownBoardLineId = displayedBoardLineId(lineSources);
   const taskLineOrderId = !knownBoardLineId && routeOrderNumber ? routeOrderNumber : "";
   const { data: taskForBoardLine, isLoading: taskLineLoading } = useWorkOrder(
@@ -432,13 +438,13 @@ export function LinesPage() {
   const showAddIntakeControl = useFactoryPreviewFlag("addIntakeControl");
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
   const showPullRequestMerge = hasExperimentalFeature(FEATURE_FACTORY_PULL_REQUEST_MERGE);
-  const customStagesEnabled = hasExperimentalFeature(FEATURE_FACTORY_CUSTOM_STAGES);
   const takenIntakeSourceIds = useMemo(
     (): string[] => configuredIntakes.map((intake) => intake.source.id),
     [configuredIntakes],
   );
   const [addIntakeOpen, setAddIntakeOpen] = useState(false);
   const [scheduledIntakeOpen, setScheduledIntakeOpen] = useState(false);
+  const [webhookIntakeOpen, setWebhookIntakeOpen] = useState(false);
   const [ownerIntakeTemplate, setOwnerIntakeTemplate] = useState<AddIntakeTemplate>();
   const [addPRFeedbackOpen, setAddPRFeedbackOpen] = useState(false);
   const [stageEditingLineId, setStageEditingLineId] = useState<string | null>(null);
@@ -472,7 +478,7 @@ export function LinesPage() {
   } = usePRFeedbackWorkOrderAttention(pullRequests, prFeedbackHandlers);
 
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const canUpdate = canAct("factories", "update");
+  const canUpdate = canAct("factories", "update") && !configurationReadOnly;
   const canUpdateWorkOrders = canAct("work_orders", "update");
   const canCreateWorkOrder = canAct("work_orders", "create");
   const visibleWorkOrders = useMemo(
@@ -508,8 +514,7 @@ export function LinesPage() {
     () => (selectedLineId ? (lines.find((line) => line.id === selectedLineId) ?? null) : null),
     [lines, selectedLineId],
   );
-  const stageEditing =
-    customStagesEnabled && canUpdate && Boolean(selectedLine?.id) && stageEditingLineId === selectedLine?.id;
+  const stageEditing = canUpdate && Boolean(selectedLine?.id) && stageEditingLineId === selectedLine?.id;
   const peekOrder = resolvePeekWorkOrder(
     permalink,
     routeOrderNumber,
@@ -556,13 +561,13 @@ export function LinesPage() {
         </div>
       );
     }
-    return <Navigate to={factoryHomePath(organizationId, routeSegment, firstFactoryLineId(factory))} replace />;
+    return <Navigate to={factoryOverviewPath(organizationId, routeSegment)} replace />;
   }
 
   if (isJiraIntakeSetupSearchOpen(search) && selectedLine.id) {
     return (
       <Navigate
-        to={factoryJiraIntakeSetupPath(organizationId, routeSegment, selectedLine.id, {
+        to={factoryJiraIntakeSetupPath(organizationId, routeSegment, {
           integrationId: jiraIntakeIntegrationIdFromSearch(search) || undefined,
         })}
         replace
@@ -581,8 +586,7 @@ export function LinesPage() {
     : {
         sources: configuredIntakes,
         showAddIntake: showAddIntakeControl,
-        onOpenSettings: (intake) =>
-          navigate(factoryIntakePath(organizationId, routeSegment, selectedLine.id, intake.intakeId)),
+        onOpenSettings: (intake) => navigate(factoryIntakePath(organizationId, routeSegment, intake.intakeId)),
         onAddIntake: () => setAddIntakeOpen(true),
       };
 
@@ -601,8 +605,7 @@ export function LinesPage() {
         needsRepairLabel: "Needs repair",
         settingsLabel: "Open PR feedback settings",
         testId: `lines-verify-listener-${handler.id}`,
-        onOpenSettings: () =>
-          navigate(factoryPRFeedbackPath(organizationId, routeSegment, selectedLine.id, undefined, handler.id)),
+        onOpenSettings: () => navigate(factoryPRFeedbackPath(organizationId, routeSegment, undefined, handler.id)),
       },
     ];
   });
@@ -629,7 +632,7 @@ export function LinesPage() {
     }
     if (template.id === CUSTOM_AUTOMATION_TEMPLATE_ID) {
       if (selectedLine.id) {
-        navigate(factoryCustomAutomationSetupPath(organizationId, routeSegment, selectedLine.id, undefined, "backlog"));
+        navigate(factoryCustomAutomationSetupPath(organizationId, routeSegment, undefined, "backlog"));
       }
       return;
     }
@@ -639,55 +642,56 @@ export function LinesPage() {
     }
     if (template.id === "github-issues") {
       if (selectedLine.id) {
-        navigate(factoryGitHubIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factoryGitHubIntakeSetupPath(organizationId, routeSegment));
       }
       return;
     }
     if (template.id === "sentry-exceptions") {
       if (selectedLine.id) {
-        navigate(factorySentryIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factorySentryIntakeSetupPath(organizationId, routeSegment));
       }
       return;
     }
     if (template.id === "dependabot-alerts") {
       if (selectedLine.id) {
-        navigate(factoryDependabotIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
-      }
-      return;
-    }
-    if (template.id === "productive-tasks") {
-      if (selectedLine.id) {
-        navigate(factoryProductiveIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factoryDependabotIntakeSetupPath(organizationId, routeSegment));
       }
       return;
     }
     if (template.id === "jira-issues") {
       if (selectedLine.id) {
-        navigate(factoryJiraIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factoryJiraIntakeSetupPath(organizationId, routeSegment));
       }
       return;
     }
     if (template.id === "datadog") {
       if (selectedLine.id) {
-        navigate(factoryDatadogIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factoryDatadogIntakeSetupPath(organizationId, routeSegment));
       }
       return;
     }
     if (template.id === "linear-issues") {
       if (selectedLine.id) {
-        navigate(factoryLinearIntakeSetupPath(organizationId, routeSegment, selectedLine.id));
+        navigate(factoryLinearIntakeSetupPath(organizationId, routeSegment));
       }
+      return;
+    }
+    if (template.id === "webhook") {
+      setWebhookIntakeOpen(true);
       return;
     }
     if (!isLineIntakeSourceId(template.id)) {
       showErrorToast("This intake template is not available yet.");
       return;
     }
-    if (factory?.onboarding?.codexSubscription) {
+    if (factory?.onboarding?.codexSubscription && !usesCodexRoundRobin(factory.onboarding)) {
       setOwnerIntakeTemplate(template);
       return;
     }
-    void createDefaultIntake(template.id).catch((error) => {
+    void createDefaultIntake(
+      template.id,
+      usesCodexRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
+    ).catch((error) => {
       showErrorToast(getApiErrorMessage(error, "Failed to create intake automation"));
     });
   };
@@ -720,17 +724,13 @@ export function LinesPage() {
 
   const closePeek = () => {
     setPeekHint(null);
-    navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id), { replace: true });
+    navigate(factoryHomePath(organizationId, routeSegment), { replace: true });
   };
 
   const viewedAutomation = factoryApps.find((app) => app.id === automationViewCanvasId);
-  const canDeleteViewedCustom =
-    canUpdate &&
-    (viewedAutomation?.columnKey === "backlog" ||
-      viewedAutomation?.columnKey === "verify" ||
-      viewedAutomation?.columnKey === "done");
-  const closeAutomationView = () => navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id));
-  const deleteViewedCustomAutomation = async () => {
+  const canDeleteViewedAutomation = canUpdate && Boolean(viewedAutomation?.id);
+  const closeAutomationView = () => navigate(factoryHomePath(organizationId, routeSegment));
+  const deleteViewedAutomation = async () => {
     if (!automationViewCanvasId) {
       return;
     }
@@ -757,7 +757,7 @@ export function LinesPage() {
           repository={factory?.onboarding?.backlogRepository}
           vcsIntegrationId={factory?.onboarding?.vcsIntegrationId}
           initialTab={isIntakeSettingsTab(intakeSettingsTab) ? intakeSettingsTab : "general"}
-          onClose={() => navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id))}
+          onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
         />
       ) : null}
       {ownerIntakeTemplate && isLineIntakeSourceId(ownerIntakeTemplate.id) ? (
@@ -777,8 +777,17 @@ export function LinesPage() {
           onClose={() => setScheduledIntakeOpen(false)}
           onCreated={(canvasId) => {
             setScheduledIntakeOpen(false);
-            navigate(factoryColumnAutomationViewPath(organizationId, routeSegment, selectedLine.id, canvasId));
+            navigate(factoryColumnAutomationViewPath(organizationId, routeSegment, canvasId));
           }}
+        />
+      ) : null}
+      {webhookIntakeOpen ? (
+        <WebhookIntakeSetupDialog
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={routeSegment}
+          onClose={() => setWebhookIntakeOpen(false)}
+          onCreated={() => setWebhookIntakeOpen(false)}
         />
       ) : null}
       <AddIntakePicker
@@ -805,21 +814,17 @@ export function LinesPage() {
           columnKey={viewedAutomation?.columnKey}
           title={viewedAutomation?.name?.trim() || "Automation"}
           onClose={closeAutomationView}
-          onDelete={canDeleteViewedCustom ? deleteViewedCustomAutomation : undefined}
+          onDelete={canDeleteViewedAutomation ? deleteViewedAutomation : undefined}
           deletePending={deleteAutomation.isPending}
         />
       ) : null}
-      {customAutomationAutomationId !== undefined && canUpdate && selectedLine.id ? (
+      {customAutomationAutomationId !== undefined && canAct("factories", "update") && selectedLine.id ? (
         <CustomAutomationSetupModal
           key={customAutomationAutomationId ?? "new"}
-          lineId={selectedLine.id}
-          yamlEnabled={
-            hasExperimentalFeature(FEATURE_FACTORY_CUSTOM_AUTOMATIONS) &&
-            hasExperimentalFeature(FEATURE_AUTOMATIONS_AS_CODE)
-          }
+          yamlEnabled
           automationId={customAutomationAutomationId ?? undefined}
           columnKey={customAutomationColumn(new URLSearchParams(search).get("automationColumn"))}
-          onClose={() => navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id))}
+          onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
         />
       ) : null}
       {planningOpen ? (
@@ -829,7 +834,7 @@ export function LinesPage() {
           factoryKey={routeSegment}
           lineId={selectedLine.id}
           initialTab={isPlanningSettingsTab(planningSettingsTab) ? planningSettingsTab : "general"}
-          onClose={() => navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id))}
+          onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
         />
       ) : null}
       {prFeedbackOpen ? (
@@ -841,16 +846,17 @@ export function LinesPage() {
           vcsProvider={vcsProvider}
           repository={appRepository}
           lineId={selectedLine.id}
-          canUpdate={canUpdate}
+          canUpdate={canAct("factories", "update")}
           handlerId={prFeedbackHandlerId}
           initialTab={isPRFeedbackSettingsTab(prFeedbackSettingsTab) ? prFeedbackSettingsTab : "general"}
-          onClose={() => navigate(factoryHomePath(organizationId, routeSegment, selectedLine.id))}
+          onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
         />
       ) : null}
       <div className={factoryKanbanPageClassName}>
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
+            routeSegment={routeSegment}
             workOrders={workOrders}
             factory={factory}
             state={listState}
@@ -866,21 +872,36 @@ export function LinesPage() {
             colorView={columnColorView}
             onColorViewChange={setColumnColorView}
             onEditStages={
-              customStagesEnabled && canUpdate && !stageEditing && selectedLine.id
+              canUpdate && !stageEditing && selectedLine.id
                 ? () => setStageEditingLineId(selectedLine.id ?? null)
                 : undefined
             }
           />
           <SubscriptionIntakeOwnerRecovery />
+          <WebhookFailuresNotice
+            organizationId={organizationId}
+            factoryId={factoryId}
+            integrationsBasePath={factorySettingsSectionPath(
+              organizationId,
+              routeSegment,
+              "organization",
+              "integrations",
+            )}
+          />
           {configuredIntakes
-            .filter((intake) => intake.source.id === "github-issues" && intake.health === "HEALTH_WEBHOOK_FAILED")
+            .filter(
+              (intake) =>
+                !canAct("integrations", "read") &&
+                intake.source.id === "github-issues" &&
+                intake.health === "HEALTH_WEBHOOK_FAILED",
+            )
             .map((intake) => (
               <IntakeWebhookFailureNotice
                 key={intake.intakeId}
                 message={intake.healthMessage}
                 repository={intake.resourceId}
                 host={githubHost}
-                retrying={intakeWebhookRetry.retrying}
+                retrying={intakeWebhookRetry.retrying || webhookSetupInProgress(intake.webhookSetupState)}
                 onRetry={() => intakeWebhookRetry.retryIntake(intake)}
               />
             ))}
@@ -915,7 +936,7 @@ export function LinesPage() {
             cardsPending={Boolean(isPlaceholderData)}
             canCreateWorkOrder={canCreateWorkOrder || permissionsLoading}
             canUpdate={canUpdate}
-            canManageStages={customStagesEnabled && canUpdate}
+            canManageStages={canUpdate}
             stageEditing={stageEditing}
             onExitStageEditing={() => setStageEditingLineId(null)}
             onCreateWorkOrder={openCreateWorkOrder}
@@ -956,7 +977,6 @@ export function LinesPage() {
               organizationId,
               factoryId,
               factoryKey: routeSegment,
-              factoryLines: lines,
               canDispatch: canUpdateWorkOrders,
               preferredLineName: selectedLine.name,
               canAssign: canUpdateWorkOrders,
@@ -982,6 +1002,7 @@ export function LinesPage() {
 
 function LineDetailHeader({
   organizationId,
+  routeSegment,
   workOrders,
   factory,
   state,
@@ -995,6 +1016,7 @@ function LineDetailHeader({
   onEditStages,
 }: {
   organizationId: string;
+  routeSegment: string;
   workOrders: FactoriesWorkOrder[];
   factory: FactoriesFactory | null;
   state: WorkOrderListState;
@@ -1033,13 +1055,19 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.onboarding?.codexSubscription || nextStepsRestore || hostedCreditHeaderKicker ? (
+          factory?.configurationSource?.enabled ||
+          factory?.onboarding?.codexSubscription ||
+          nextStepsRestore ||
+          hostedCreditHeaderKicker ? (
             <>
+              <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge variant="outline" tabIndex={0} className="font-normal">
-                      ChatGPT Subscription
+                    <Badge asChild variant="outline" className="font-normal">
+                      <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
+                        ChatGPT Subscription
+                      </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
@@ -1173,10 +1201,7 @@ function LineDetail({
     () => collectLineVerifyOrders(fullBoard, workOrders ?? [], line),
     [fullBoard, workOrders, line],
   );
-  const hasVerifyStage = useMemo(
-    () => orderedLineBoardStages(line).some((stage) => stage.kind === "STAGE_KIND_VERIFY"),
-    [line],
-  );
+  const hasVerifyStage = useMemo(() => orderedLineBoardStages(line).some((stage) => stage.key === "verify"), [line]);
   const board = useMemo(
     () => visibleLineStageColumns(fullBoard, verifyOrders, hasVerifyStage),
     [fullBoard, hasVerifyStage, verifyOrders],
@@ -1230,12 +1255,18 @@ function LineDetail({
         customAutomationTriggers: (() => {
           const triggers = customAutomationDetails.find(({ automationId }) => automationId === app.id)?.automation
             .settings?.triggers;
-          if (!triggers || triggers.length < 2) {
+          if (!triggers || triggers.length === 0) {
             return undefined;
           }
           return triggers.flatMap((trigger) =>
             trigger.startMode
-              ? [{ mode: customAutomationMode(trigger.startMode), cronExpression: trigger.schedule?.cronExpression }]
+              ? [
+                  {
+                    mode: customAutomationMode(trigger.startMode),
+                    cronExpression: trigger.schedule?.cronExpression,
+                    runContext: trigger.runContext,
+                  },
+                ]
               : [],
           );
         })(),
@@ -1245,6 +1276,8 @@ function LineDetail({
   const manualCustomAutomations = useMemo<ManualCustomAutomation[]>(
     () =>
       customAutomationDetails.flatMap(({ automationId, automation }) =>
+        // Required custom-stage work uses the dispatch's saved manual-start setting.
+        customAutomationColumn(automation.automation?.columnKey).startsWith("custom-") ||
         customAutomationAllowsManualStart(automation.settings)
           ? [
               {
@@ -1301,15 +1334,14 @@ function LineDetail({
     vcsProvider,
     automationsFor: (key) => automationsFor(key, columnTitleForKey(key, board)),
   });
-  const canAddColumnAutomation = showColumnAutomations && canUpdate && addAutomation.allowCustom;
-  const canAddVerifyAutomation = showColumnAutomations && canUpdate;
+  const canAddColumnAutomation = showColumnAutomations && canUpdate;
 
   const handleRowAction = (automation: ColumnAutomation, action: ColumnAutomationRowAction) => {
     if (action === "settings") {
       const href = columnAutomationOpenPath(automation, {
         organizationId,
         factoryKey,
-        lineId: line.id,
+        customEditingEnabled: canUpdate,
       });
       if (href) {
         navigate(href);
@@ -1334,7 +1366,7 @@ function LineDetail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="lines-detail">
-      {steps.length === 0 && backlogOrders.length === 0 && doneOrders.length === 0 ? (
+      {steps.length === 0 && !line.stages?.length && backlogOrders.length === 0 && doneOrders.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No phases yet. Edit this line to add app-driven phases.</p>
       ) : (
         <PhaseBoard
@@ -1375,7 +1407,7 @@ function LineDetail({
           automationsFor={automationsFor}
           workspaceAutomationKeys={workspaceAutomationKeys}
           onAutomationRowAction={handleRowAction}
-          onAddVerifyAutomation={canAddVerifyAutomation ? () => addAutomation.openPicker("verify") : undefined}
+          onAddVerifyAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("verify") : undefined}
           onAddImplementAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("phase-0") : undefined}
           onAddDoneAutomation={canAddColumnAutomation ? () => addAutomation.openPicker("done") : undefined}
           onAddStageAutomation={
@@ -1715,6 +1747,7 @@ function PhaseBoard({
   const [parallelismByStep, setParallelismByStep] = useState<Record<number, number>>({});
   const [stagePreview, setStagePreview] = useState<LineBoardStage[] | null>(null);
   const stagePreviewRef = useRef<LineBoardStage[] | null>(null);
+  const stagePreviewBaselineRef = useRef<string | undefined>(undefined);
   const [draggingStageId, setDraggingStageId] = useState<string | null>(null);
   const [draggingCard, setDraggingCard] = useState<ColumnAutomation | null>(null);
   const dragTargetId = useRef<string | null>(null);
@@ -1722,6 +1755,7 @@ function PhaseBoard({
     lineId: string | undefined;
     stages: LineBoardStage[];
     moves: Record<string, AutomationMove>;
+    baseline: string;
   } | null>(null);
   const [addStageOpen, setAddStageOpen] = useState(false);
   const [saveStagesOpen, setSaveStagesOpen] = useState(false);
@@ -1732,7 +1766,7 @@ function PhaseBoard({
   const stageElements = useRef(new Map<string, HTMLDivElement>());
   const updateLine = useUpdateFactoryLine(organizationId, factoryId);
   const lineId = line.id;
-  const scheduleRun = useBacklogScheduleRun(organizationId, factoryId, factoryKey, lineId);
+  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, factoryKey, lineId);
   const { canAct } = usePermissions();
 
   // The line query is the source of truth for persisted colors. Resync when
@@ -1783,7 +1817,7 @@ function PhaseBoard({
   const phaseNames = useMemo(() => new Map(columns.map((column) => [column.stepIndex, column.stepName])), [columns]);
   const orderedStages = useMemo(() => orderedLineBoardStages(line, phaseNames), [line, phaseNames]);
   const verifyOrderIds = useMemo(() => {
-    if (!orderedStages.some((stage) => stage.kind === "STAGE_KIND_VERIFY")) {
+    if (!orderedStages.some((stage) => stage.key === "verify")) {
       return new Set<string>();
     }
     return new Set(verifyOrders.flatMap((order) => (order.id ? [order.id] : [])));
@@ -1811,6 +1845,12 @@ function PhaseBoard({
   );
   const phaseByStep = useMemo(() => new Map(columns.map((column) => [column.stepIndex, column])), [columns]);
   const editingStages = canManageStages && stageEditing;
+  const savedStagesVersion = JSON.stringify(stagesForSave(orderedStages));
+  const currentStageDraft = stageDraft?.lineId === lineId ? stageDraft : null;
+  const hasNewerStages = Boolean(
+    editingStages && currentStageDraft && currentStageDraft.baseline !== savedStagesVersion,
+  );
+  const stageConflictMessage = "These stages changed. Your draft is kept. Reopen stage editing before saving.";
   const draftStages = editingStages
     ? stageDraft?.lineId === lineId
       ? (stageDraft?.stages ?? orderedStages)
@@ -1826,10 +1866,11 @@ function PhaseBoard({
   const stagesChanged = pendingMoves.length > 0 || (stageChanges ? hasLineStageChanges(stageChanges) : false);
   const stageSaveBusy = savingStages || updateLine.isPending;
   const canRenameCustomStages = canManageStages && !stageSaveBusy;
-  const setDraftStages = (stages: LineBoardStage[]) =>
+  const setDraftStages = (stages: LineBoardStage[], baseline = currentStageDraft?.baseline ?? savedStagesVersion) =>
     setStageDraft({
       lineId,
       stages,
+      baseline,
       moves: Object.fromEntries(
         Object.entries(moves).filter(([, move]) => stages.some((stage) => stage.key === move.destinationKey)),
       ),
@@ -1863,6 +1904,10 @@ function PhaseBoard({
   };
   const saveStages = async () => {
     if (!lineId || !draftStages || stageSaveInFlight.current || updateLine.isPending) return;
+    if (hasNewerStages) {
+      setStageSaveError(stageConflictMessage);
+      return;
+    }
     stageSaveInFlight.current = true;
     setSavingStages(true);
     setStageSaveError("");
@@ -1876,7 +1921,7 @@ function PhaseBoard({
       });
       const savedIds = new Set(orderedStages.map((stage) => stage.id));
       const created = orderedLineBoardStages(updated).find(
-        (stage) => stage.kind === "STAGE_KIND_CUSTOM" && !savedIds.has(stage.id),
+        (stage) => stage.key.startsWith("custom-") && !savedIds.has(stage.id),
       );
       exitStageEditing();
       onStagesSaved(pendingMoves.length ? undefined : created);
@@ -1915,11 +1960,7 @@ function PhaseBoard({
   }, [editingStages, stageDialogOpen, stagesChanged, onExitStageEditing]);
   const displayedStageOrder = stagePreview ?? baseStages;
   const visibleStages = useMemo(
-    () =>
-      displayedStageOrder.filter(
-        (stage) =>
-          stage.kind !== "STAGE_KIND_PHASE" || (stage.stepIndex !== undefined && phaseByStep.has(stage.stepIndex)),
-      ),
+    () => displayedStageOrder.filter((stage) => stage.stepIndex === undefined || phaseByStep.has(stage.stepIndex)),
     [displayedStageOrder, phaseByStep],
   );
   const reorderStagePreview = (stageId: string, targetId: string) => {
@@ -1954,17 +1995,20 @@ function PhaseBoard({
     event.dataTransfer.setData("text/plain", stage.id);
     dragTargetId.current = null;
     stagePreviewRef.current = baseStages;
+    stagePreviewBaselineRef.current = currentStageDraft?.baseline ?? savedStagesVersion;
     setStagePreview(baseStages);
     setDraggingStageId(stage.id);
   };
   const finishStageDrag = () => {
     const next = stagePreviewRef.current;
+    const baseline = stagePreviewBaselineRef.current;
     stagePreviewRef.current = null;
+    stagePreviewBaselineRef.current = undefined;
     dragTargetId.current = null;
     setStagePreview(null);
     setDraggingStageId(null);
     if (next && next !== baseStages) {
-      setDraftStages(next);
+      setDraftStages(next, baseline);
     }
   };
   const moveStageWithKeyboard = (event: KeyboardEvent<HTMLButtonElement>, stage: LineBoardStage) => {
@@ -2012,7 +2056,12 @@ function PhaseBoard({
     const next = { ...moves };
     if (source === stage.key) delete next[card.id];
     else next[card.id] = move;
-    setStageDraft({ lineId, stages: draftStages, moves: next });
+    setStageDraft({
+      lineId,
+      stages: draftStages,
+      moves: next,
+      baseline: currentStageDraft?.baseline ?? savedStagesVersion,
+    });
   };
   const moveCardWithKeyboard = (card: ColumnAutomation, direction: number) => {
     const stages = visibleStages.filter((stage) => supportsCard(stage, card));
@@ -2088,6 +2137,7 @@ function PhaseBoard({
           creditFailureLabels={creditFailureLabels}
           intakePanel={intakePanel}
           onAddIntake={onAddIntake}
+          onAddAutomation={onAddStageAutomation ? () => onAddStageAutomation("backlog", backlogTitle) : undefined}
           automations={backlogAutomations}
           automationRowCount={automationRowCount(backlogAutomations)}
           onAutomationRowAction={onAutomationRowAction}
@@ -2102,7 +2152,7 @@ function PhaseBoard({
       if (!column) {
         return null;
       }
-      const columnKey: ColumnKey = `phase-${column.stepIndex}`;
+      const columnKey = stage.key as ColumnKey;
       const automations = rowsFor(stage.key);
       return (
         <PhaseColumn
@@ -2110,6 +2160,7 @@ function PhaseBoard({
           factoryKey={factoryKey}
           lineId={lineId}
           column={column}
+          stageKey={stage.key}
           title={stageName(stage.key, column.stepName)}
           parallelism={parallelismByStep[column.stepIndex] ?? column.maxParallelism}
           onSaveParallelism={(value) => void saveParallelism(column.stepIndex, value)}
@@ -2132,7 +2183,7 @@ function PhaseBoard({
       );
     }
 
-    if (stage.kind === "STAGE_KIND_CUSTOM" && isDraftLineBoardStage(stage)) {
+    if (isDraftLineBoardStage(stage)) {
       return (
         <WorkOrderBoardLane
           title={stage.name}
@@ -2156,7 +2207,7 @@ function PhaseBoard({
       );
     }
 
-    if (stage.kind === "STAGE_KIND_CUSTOM") {
+    if (stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined && stage.key !== "verify") {
       const columnKey = isColumnKey(stage.key) ? stage.key : undefined;
       const automations = rowsFor(stage.key);
       return (
@@ -2189,7 +2240,7 @@ function PhaseBoard({
       );
     }
 
-    if (stage.kind === "STAGE_KIND_VERIFY") {
+    if (stage.key === "verify") {
       return (
         <VerifyColumn
           importPicker={
@@ -2267,6 +2318,11 @@ function PhaseBoard({
               setSaveStagesOpen(true);
             }}
           />
+          {hasNewerStages && !saveStagesOpen ? (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {stageConflictMessage}
+            </p>
+          ) : null}
           <AddLineStageDialog
             stages={draftStages}
             open={addStageOpen}
@@ -2280,7 +2336,7 @@ function PhaseBoard({
             moves={pendingMoves}
             changes={saveStagesOpen ? stageChanges : null}
             saving={savingStages}
-            error={stageSaveError}
+            error={hasNewerStages ? stageConflictMessage : stageSaveError}
             onCancel={() => setSaveStagesOpen(false)}
             onConfirm={() => void saveStages()}
           />
@@ -2291,81 +2347,95 @@ function PhaseBoard({
           />
         </>
       ) : null}
-      <AutomationRowContext.Provider
-        value={{
-          ...scheduleRun,
-          onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
-          move:
-            editingStages && showColumnAutomations
-              ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
-              : undefined,
-        }}
+      <StageRunsProvider
+        key={`${factoryId}:${lineId}`}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        factoryKey={factoryKey}
+        lineId={lineId}
+        stages={visibleStages}
+        onOpenWorkOrder={onOpenWorkOrder}
       >
-        <WorkOrderKanbanBoard testId="lines-phase-board">
-          {visibleStages.map((stage) => (
-            <div
-              key={stage.id}
-              ref={(element) => {
-                if (element) stageElements.current.set(stage.id, element);
-                else stageElements.current.delete(stage.id);
-              }}
-              data-testid={`lines-stage-shell-${stage.key}`}
-              className={cn(
-                "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
-                draggingStageId === stage.id && "z-10 opacity-60",
-                draggingCard &&
-                  supportsCard(stage, draggingCard) &&
-                  !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
-                  "ring-2 ring-primary/50",
-                workOrderKanbanLaneSizeClassName,
-              )}
-              onDragEnter={() => {
-                if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
-              }}
-              onDragOver={(event) => {
-                if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
-              }}
-              onDrop={(event) => {
-                if (!draggingCard) return;
-                event.preventDefault();
-                moveCard(draggingCard, stage);
-                setDraggingCard(null);
-              }}
-            >
-              {draftStages ? (
-                <LineStageEditStrip
-                  stage={stage}
-                  onDragStart={(event) => startStageDrag(event, stage)}
-                  onDragEnd={finishStageDrag}
-                  onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
-                  onDelete={() => requestDeleteStage(stage)}
-                />
-              ) : null}
-              {stage.kind === "STAGE_KIND_PHASE" ? (
-                <span
-                  className={cn(
-                    "absolute left-full z-[1] h-px w-3 bg-border",
-                    draftStages ? "top-[49px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {stage.kind === "STAGE_KIND_CUSTOM" ||
-              stage.kind === "STAGE_KIND_VERIFY" ||
-              stage.kind === "STAGE_KIND_DONE" ? (
-                <span
-                  className={cn(
-                    "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
-                    draftStages ? "top-[49px]" : "top-[21px]",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              {renderStage(stage)}
-            </div>
-          ))}
-        </WorkOrderKanbanBoard>
-      </AutomationRowContext.Provider>
+        <AutomationRowContext.Provider
+          value={{
+            ...scheduleRun,
+            onRun: canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
+            move:
+              editingStages && showColumnAutomations
+                ? { start: setDraggingCard, end: () => setDraggingCard(null), keyboard: moveCardWithKeyboard }
+                : undefined,
+          }}
+        >
+          <WorkOrderKanbanBoard testId="lines-phase-board">
+            {visibleStages.map((stage) => (
+              <div
+                key={stage.id}
+                ref={(element) => {
+                  if (element) stageElements.current.set(stage.id, element);
+                  else stageElements.current.delete(stage.id);
+                }}
+                data-testid={`lines-stage-shell-${stage.key}`}
+                className={cn(
+                  "relative flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1",
+                  draggingStageId === stage.id && "z-10 opacity-60",
+                  draggingCard &&
+                    supportsCard(stage, draggingCard) &&
+                    !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
+                    "ring-2 ring-primary/50",
+                  workOrderKanbanLaneSizeClassName,
+                )}
+                onDragEnter={() => {
+                  if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
+                }}
+                onDragOver={(event) => {
+                  if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  if (!draggingCard) return;
+                  event.preventDefault();
+                  moveCard(draggingCard, stage);
+                  setDraggingCard(null);
+                }}
+              >
+                {draftStages ? (
+                  <LineStageEditStrip
+                    stage={stage}
+                    onDragStart={(event) => startStageDrag(event, stage)}
+                    onDragEnd={finishStageDrag}
+                    onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
+                    onDelete={() => requestDeleteStage(stage)}
+                    onAutoAdvanceChange={(autoAdvance) =>
+                      setDraftStages(
+                        baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)),
+                      )
+                    }
+                  />
+                ) : null}
+                {stage.stepIndex !== undefined ? (
+                  <span
+                    className={cn(
+                      "absolute left-full z-[1] h-px w-3 bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {(stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined) ||
+                stage.kind === "STAGE_KIND_DONE" ? (
+                  <span
+                    className={cn(
+                      "absolute left-0 z-[1] h-px w-3 -translate-x-full bg-border",
+                      draftStages ? "top-[69px]" : "top-[21px]",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                {renderStage(stage)}
+              </div>
+            ))}
+          </WorkOrderKanbanBoard>
+        </AutomationRowContext.Provider>
+      </StageRunsProvider>
     </>
   );
 }
@@ -2411,6 +2481,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2450,6 +2521,8 @@ function CustomStageColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: stage.key,
+        stageRuns,
         disclosure,
         title: stage.name,
         automations,
@@ -2517,6 +2590,7 @@ function VerifyColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2575,6 +2649,8 @@ function VerifyColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "verify",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2651,6 +2727,7 @@ function DoneColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2695,6 +2772,8 @@ function DoneColumn({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: "done",
+        stageRuns,
         disclosure,
         title,
         automations,
@@ -2746,6 +2825,7 @@ function PhaseColumn({
   factoryKey,
   lineId,
   column,
+  stageKey,
   title,
   parallelism,
   onSaveParallelism,
@@ -2769,6 +2849,7 @@ function PhaseColumn({
   factoryKey: string;
   lineId?: string;
   column: LinePhaseColumn;
+  stageKey: string;
   title: string;
   parallelism: number;
   onSaveParallelism: (value: number) => void;
@@ -2789,6 +2870,7 @@ function PhaseColumn({
   cardsPending: boolean;
 }) {
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(
     lineId ? factoryBoardLaneScrollKey(factoryKey, lineId, `step-${column.stepIndex}`) : undefined,
     !cardsPending,
@@ -2826,6 +2908,8 @@ function PhaseColumn({
         testId={`lines-phase-column-${column.stepIndex}`}
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey,
+          stageRuns,
           disclosure,
           title,
           automations,

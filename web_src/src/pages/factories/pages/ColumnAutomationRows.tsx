@@ -1,6 +1,8 @@
 import { GripVertical, Loader2, Play, Plus, Settings2 } from "lucide-react";
-import { useContext, useRef, type HTMLAttributes } from "react";
+import { useContext, useRef, type ContextType, type HTMLAttributes } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
+import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -43,7 +45,12 @@ export function ColumnAutomationRows({
   const blankCount = Math.max(0, rowCount - Math.max(1, automations.length));
 
   return (
-    <div role="list" aria-label={`${title} automations`} className="flex flex-col gap-0.5" data-testid={testId}>
+    <div
+      role="list"
+      aria-label={`${title} automations`}
+      className="stage-automation-list flex flex-col gap-0.5"
+      data-testid={testId}
+    >
       {automations.length === 0 ? (
         <EmptyAutomationRow title={title} onAdd={onAdd} testId={testId} />
       ) : (
@@ -140,35 +147,20 @@ function ColumnAutomationRow({
 }) {
   const disabled = automation.health === "disabled";
   const board = useContext(AutomationRowContext);
+  const stageRuns = useStageRuns();
   const drag = useAutomationRowDrag(automation);
   const run = board.onRun ?? onRun;
-  const needsRepair = automation.health === "needs-repair";
-  const headline = columnAutomationHeadline(automation);
   const className = cn(
     ROW_CLASSNAME,
+    stageRuns && "stage-automation-row",
     "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
     board.move && "cursor-grab active:cursor-grabbing",
   );
-  const details = (
-    <>
-      <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
-        <ColumnAutomationGlyph automation={automation} className="size-3.5" />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{headline}</span>
-      {needsRepair ? (
-        <span
-          className="size-1.5 shrink-0 rounded-full bg-amber-500"
-          title={COLUMN_AUTOMATIONS_COPY.needsRepairLabel}
-          data-testid={`${testId}-needs-repair-${automation.id}`}
-        />
-      ) : null}
-    </>
-  );
+  const details = <AutomationRowDetails automation={automation} testId={testId} />;
   const showRun = Boolean(run && automation.canRunNow);
-  const runningId = board.runningAutomationId ?? runningAutomationId;
-  const starting = Boolean(runningId && runningId === automation.canvasId);
+  const starting = isRunStarting(board, automation, runningAutomationId);
 
   return (
     <div
@@ -202,7 +194,7 @@ function ColumnAutomationRow({
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
-            disabled={board.runPending ?? runPending}
+            disabled={isRunPending(board, automation, runPending)}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}
             onClick={(event) => {
@@ -211,11 +203,7 @@ function ColumnAutomationRow({
             }}
             className="size-4 shrink-0 p-0 text-muted-foreground hover:text-foreground"
           >
-            {starting ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            ) : (
-              <Play className="size-3.5" aria-hidden />
-            )}
+            <RunIcon starting={starting} stageRuns={Boolean(stageRuns)} />
           </Button>
         </span>
       ) : null}
@@ -233,10 +221,64 @@ function ColumnAutomationRow({
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          <Settings2 className="size-3.5" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
+          <SettingsIcon stageRuns={Boolean(stageRuns)} testId={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
+  );
+}
+
+/** Board-level pending state wins, so one automation's start does not block the others. */
+function isRunPending(
+  board: ContextType<typeof AutomationRowContext>,
+  automation: ColumnAutomation,
+  runPending: boolean,
+) {
+  return board.isRunPending?.(automation.canvasId ?? "") ?? board.runPending ?? runPending;
+}
+
+/** Boards can start several automations at once, so each row reads its own pending state. */
+function isRunStarting(
+  board: ContextType<typeof AutomationRowContext>,
+  automation: ColumnAutomation,
+  runningAutomationId?: string,
+) {
+  if (automation.canvasId && board.isRunPending) return board.isRunPending(automation.canvasId);
+  const runningId = board.runningAutomationId ?? runningAutomationId;
+  return Boolean(runningId && runningId === automation.canvasId);
+}
+
+function RunIcon({ starting, stageRuns }: { starting: boolean; stageRuns: boolean }) {
+  if (starting) return <Loader2 className="size-3.5 animate-spin" aria-hidden />;
+  const Icon = stageRuns ? AutomationPlay : Play;
+  return <Icon className="size-3.5" aria-hidden />;
+}
+
+function SettingsIcon({ stageRuns, testId }: { stageRuns: boolean; testId: string }) {
+  const Icon = stageRuns ? AutomationSettings : Settings2;
+  return <Icon className={stageRuns ? "size-[13px]" : "size-3.5"} aria-hidden data-testid={testId} />;
+}
+
+function AutomationRowDetails({ automation, testId }: { automation: ColumnAutomation; testId: string }) {
+  const stageRuns = useStageRuns();
+  return (
+    <>
+      <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
+        {stageRuns ? (
+          <StageAutomationGlyph automation={automation} />
+        ) : (
+          <ColumnAutomationGlyph automation={automation} className="size-3.5" />
+        )}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{columnAutomationHeadline(automation)}</span>
+      {automation.health === "needs-repair" ? (
+        <span
+          className="size-1.5 shrink-0 rounded-full bg-amber-500"
+          title={COLUMN_AUTOMATIONS_COPY.needsRepairLabel}
+          data-testid={`${testId}-needs-repair-${automation.id}`}
+        />
+      ) : null}
+    </>
   );
 }
 

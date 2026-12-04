@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { factoryVCSProvider } from "@/pages/home/factories";
 import { factoryAppsKey, useCreateFactoryAutomation } from "@/hooks/useFactoryData";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_CUSTOM_AUTOMATIONS, FEATURE_FACTORY_REVIEW_REQUEST } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_REVIEW_REQUEST } from "@/lib/experimentalFeatures";
 import { showErrorToast } from "@/lib/toast";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useInstallFactory } from "@/pages/home/useInstallFactory";
@@ -26,6 +26,7 @@ import {
   prFeedbackSetupKindFromSourceId,
 } from "../lib/factoryPagePaths";
 import { factoryCustomAutomationSetupPath } from "../lib/customAutomationPaths";
+import type { CustomAutomationColumn } from "../lib/customAutomation";
 
 export function useAddColumnAutomation(args: {
   organizationId: string;
@@ -47,20 +48,14 @@ export function useAddColumnAutomation(args: {
   const createAutomation = useCreateFactoryAutomation(args.organizationId, args.factoryId);
   const { installFactory, isInstalling } = useInstallFactory({ organizationId: args.organizationId });
   const experimentalFeatures = useExperimentalFeature(args.organizationId);
-  const allowCustom = experimentalFeatures.has(FEATURE_FACTORY_CUSTOM_AUTOMATIONS);
   const allowReviewRequest = experimentalFeatures.has(FEATURE_FACTORY_REVIEW_REQUEST);
-  const catalogOptions = { allowCustom, allowReviewRequest, vcsProvider: args.vcsProvider };
+  const catalogOptions = { allowReviewRequest, vcsProvider: args.vcsProvider };
 
   const pickerCatalog = column
     ? pickerCatalogForColumn(column, catalogOptions)
     : { catalog: [], unavailableReasons: {} };
   const catalog = pickerCatalog.catalog;
-  const takenIds = column
-    ? takenCatalogIds(
-        ["backlog", "phase-0", "verify", "done", column].flatMap((key) => args.automationsFor(key as ColumnKey)),
-        catalog,
-      )
-    : [];
+  const takenIds = column ? takenCatalogIds(installedPickerAutomations(column, args.automationsFor), catalog) : [];
 
   const closePicker = () => {
     setColumn(null);
@@ -73,10 +68,8 @@ export function useAddColumnAutomation(args: {
     const nextTaken = takenCatalogIds(args.automationsFor(key), nextCatalog);
     const setupColumn = customAutomationSetupColumn(key);
     const customStage = key.startsWith("custom-");
-    if (!customStage && setupColumn !== null && onlyCustomCatalogRemains(nextCatalog, nextTaken) && args.lineId) {
-      navigate(
-        factoryCustomAutomationSetupPath(args.organizationId, args.factoryKey, args.lineId, undefined, setupColumn),
-      );
+    if (setupColumn !== null && onlyCustomCatalogRemains(nextCatalog, nextTaken) && args.lineId) {
+      navigate(factoryCustomAutomationSetupPath(args.organizationId, args.factoryKey, undefined, setupColumn));
       return;
     }
     setColumn(key);
@@ -85,10 +78,10 @@ export function useAddColumnAutomation(args: {
   };
 
   const onSelect = async (entry: ColumnAutomationCatalogEntry) => {
-    if (!column || pickerCatalog.unavailableReasons[entry.id]) {
+    if (!column || pickerCatalog.unavailableReasons[entry.id] || takenIds.includes(entry.id)) {
       return;
     }
-    if (entry.kind === "pr-discussion" || entry.kind === "pr-checks" || entry.kind === "custom-verification") {
+    if (needsFocusedAutomationSetup(entry, column)) {
       openFocusedVerifySetup(entry, column, args, navigate, closePicker);
       return;
     }
@@ -109,14 +102,15 @@ export function useAddColumnAutomation(args: {
     if (entry.kind === "risk-score") {
       closePicker();
       if (args.lineId) {
-        navigate(factoryRiskScoreSetupPath(args.organizationId, args.factoryKey, args.lineId));
+        navigate(factoryRiskScoreSetupPath(args.organizationId, args.factoryKey));
       }
       return;
     }
-    if (entry.kind !== "custom") {
+    if (entry.kind === "analysis" || entry.kind === "agent-step") {
+      await restoreColumnAutomation(entry, column, args.lineId, createAutomation.mutateAsync, closePicker);
       return;
     }
-    setNaming(true);
+    if (entry.kind === "custom") setNaming(true);
   };
 
   const createNamed = async (name: string) => {
@@ -134,20 +128,55 @@ export function useAddColumnAutomation(args: {
   };
 
   return {
-    allowCustom,
     pickerColumn: column,
     pickerTitle: columnTitle ? `Add an automation for ${columnTitle}` : undefined,
     pickerOpen: column !== null && !naming,
     naming,
     openPicker,
     closePicker,
-    catalog,
+    catalog: catalog.filter((entry) => column !== "backlog" || entry.kind !== "intake"),
     takenIds,
     unavailableReasons: pickerCatalog.unavailableReasons,
     onSelect,
     createNamed,
     isPending: createAutomation.isPending || isInstalling,
   };
+}
+
+function installedPickerAutomations(column: ColumnKey, automationsFor: (key: ColumnKey) => ColumnAutomation[]) {
+  const keys: ColumnKey[] = ["backlog", "phase-0", "verify", "done", column];
+  // Built-in templates are workspace-wide, but each stage has its own agent slot.
+  return keys.flatMap((key) =>
+    automationsFor(key).filter((automation) => automation.kind !== "agent-step" || key === column),
+  );
+}
+
+async function restoreColumnAutomation(
+  entry: ColumnAutomationCatalogEntry,
+  column: ColumnKey,
+  lineId: string | undefined,
+  create: ReturnType<typeof useCreateFactoryAutomation>["mutateAsync"],
+  close: () => void,
+) {
+  try {
+    await create({
+      name: entry.name,
+      templateId: entry.kind === "analysis" ? "backlog" : "line-implementation",
+      installParams: { lineId: lineId ?? "", stageKey: column },
+    });
+    close();
+  } catch {
+    showErrorToast("Could not add automation. Try again.");
+  }
+}
+
+function needsFocusedAutomationSetup(entry: ColumnAutomationCatalogEntry, column: ColumnKey): boolean {
+  return (
+    entry.kind === "pr-discussion" ||
+    entry.kind === "pr-checks" ||
+    entry.kind === "custom-verification" ||
+    (entry.kind === "custom" && (column === "backlog" || column.startsWith("custom-")))
+  );
 }
 
 function githubVerifyTemplate(
@@ -168,7 +197,9 @@ function githubVerifyTemplate(
   };
 }
 
-function customAutomationSetupColumn(key: ColumnKey): "implement" | "verify" | "done" | undefined | null {
+function customAutomationSetupColumn(key: ColumnKey): CustomAutomationColumn | undefined | null {
+  if (key === "backlog") return "backlog";
+  if (key.startsWith("custom-")) return key as CustomAutomationColumn;
   if (key === "verify") return undefined;
   if (key === "done") return "done";
   if (key === "phase-0") return "implement";
@@ -199,22 +230,11 @@ function focusedVerifySetupPath(
   if (!args.lineId) {
     return undefined;
   }
-  if (entry.kind === "custom-verification") {
+  if (entry.kind === "custom-verification" || entry.kind === "custom") {
     const setupColumn = customAutomationSetupColumn(column);
-    return factoryCustomAutomationSetupPath(
-      args.organizationId,
-      args.factoryKey,
-      args.lineId,
-      undefined,
-      setupColumn ?? undefined,
-    );
+    return factoryCustomAutomationSetupPath(args.organizationId, args.factoryKey, undefined, setupColumn ?? undefined);
   }
-  return factoryPRFeedbackSetupPath(
-    args.organizationId,
-    args.factoryKey,
-    args.lineId,
-    prFeedbackSetupKindFromSourceId(sourceId),
-  );
+  return factoryPRFeedbackSetupPath(args.organizationId, args.factoryKey, prFeedbackSetupKindFromSourceId(sourceId));
 }
 
 async function installationName(organizationId: string, integrationId: string): Promise<string> {

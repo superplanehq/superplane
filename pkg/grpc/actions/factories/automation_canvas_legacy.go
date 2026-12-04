@@ -9,6 +9,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automations"
@@ -42,7 +43,7 @@ func (b CanvasAutomationBackend) ListLegacy(_ context.Context, tx *gorm.DB, plac
 	}
 	result := make([]automations.LegacyAutomation, 0)
 	for _, canvas := range canvases {
-		if spec, ok := specs[canvas.ID]; ok && models.FactoryAppTemplateID(spec.Nodes) == models.FactoryAppTemplateCustomAutomationID {
+		if spec, ok := specs[canvas.ID]; ok && (models.FactoryAppTemplateID(spec.Nodes) == models.FactoryAppTemplateCustomAutomationID || legacyCustomStageGraph(&canvas, &models.CanvasVersion{Nodes: spec.Nodes, Edges: spec.Edges})) {
 			result = append(result, legacyCanvasMetadata(&canvas))
 		}
 	}
@@ -101,6 +102,7 @@ func legacyFormPreservesCanvas(tx *gorm.DB, factory *models.Factory, canvas *mod
 	if err != nil || preserveCustomAutomationIdentities(version, expected) != nil {
 		return false
 	}
+	preserveCustomRunnerQueues(version, expected, settings.keepExistingRunLimits)
 	return equalAutomationExecutionGraph(version, expected)
 }
 
@@ -112,7 +114,7 @@ func canvasLegacyAutomation(tx *gorm.DB, canvas *models.Canvas) (automations.Leg
 	if err != nil {
 		return automations.LegacyAutomation{}, nil, err
 	}
-	if models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID {
+	if models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, version) {
 		return automations.LegacyAutomation{}, nil, gorm.ErrRecordNotFound
 	}
 	return legacyCanvasMetadata(canvas), version, nil
@@ -136,17 +138,16 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
 		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
-		RunsOnTask:        settings.RunsOnTask,
-		SkipSetupCommands: settings.SkipSetupCommands, SkipRepositoryCheckout: settings.SkipRepositoryCheckout,
+		Fleet: settings.GetFleetId(), MaxSimultaneousRuns: int(settings.GetMaxSimultaneousRuns()),
 	}
-	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes)
+	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
-	hasSchedule := slices.ContainsFunc(definition.Triggers, func(trigger automationspec.Trigger) bool {
-		return trigger.Use == automationspec.Scheduled
+	hasWorkspaceTrigger := slices.ContainsFunc(definition.Triggers, func(trigger automationspec.Trigger) bool {
+		return slices.Contains(trigger.ResolvedRunContext(), "workspace")
 	})
-	if *canvas.ColumnKey == models.CanvasColumnKeyBacklog && ((settings.RunsOnTask != nil && !*settings.RunsOnTask) || hasSchedule) {
+	if hasWorkspaceTrigger {
 		stripCustomAutomationBacklogPrompt(settings.Steps)
 	}
 	agent := intakeAgentFromCanvasNodes(version.Nodes)
@@ -154,10 +155,16 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err != nil {
 		return "", err
 	}
-	for _, step := range settings.GetSteps() {
-		item := automationspec.Step{
-			Name: step.GetName(), Secrets: step.GetSecrets(), WorkingDirectory: step.GetWorkingDirectory(),
+	if node := selectCustomAutomationAgent(version.Nodes); node != nil {
+		if value, ok := node.Configuration["additionalInstructions"].(string); ok {
+			definition.Agent.AdditionalInstructions = &value
 		}
+		definition.Agent.ThinkingLevel = configString(node.Configuration, "thinkingLevel")
+	}
+	definition.Agent.SkipSetupCommands = settings.SkipSetupCommands
+	definition.Agent.SkipRepositoryCheckout = settings.SkipRepositoryCheckout
+	for _, step := range settings.GetSteps() {
+		item := automationspec.Step{Name: step.GetName(), Secrets: step.GetSecrets()}
 		if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_BASH {
 			item.Bash = step.GetCommand()
 		} else {
@@ -173,29 +180,26 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
+	if legacyCustomStageGraph(canvas, version) {
+		// This graph has no event subscription. Keep its dispatch-owned start.
+		return source, nil
+	}
 
 	// Rebuild the supported graph and compare all execution settings and edges.
 	// Ignore presentation and metadata written by trigger setup.
-	agentSettings, err := automationAgentSettings(tx, factory, document)
-	if err != nil {
-		var diagnostic *automationspec.Diagnostic
-		if errors.As(err, &diagnostic) {
-			return "", unrepresentableAutomationCanvas()
-		}
-		return "", err
-	}
-	agent, err = customAutomationAgent(tx, factory, agentSettings)
-	if err != nil || agent == nil {
-		return "", unrepresentableAutomationCanvas()
-	}
-	if credentials := definition.Agent.Credentials; credentials != nil && credentials.Source == automationspec.Integration {
-		connection, err := models.FindIntegrationByName(tx, factory.OrganizationID, credentials.Name)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if definition.Agent.Harness == automationspec.SuperPlane && definition.Agent.Model != "" {
+		settings.Agent.Model, err = resolveAutomationHostedModel(tx, factory, document, "")
+		if err != nil {
+			var diagnostic *automationspec.Diagnostic
+			if errors.As(err, &diagnostic) {
+				return "", unrepresentableAutomationCanvas()
+			}
 			return "", err
 		}
-		if connection != nil && connection.AppName == models.CustomLLMAppName && agent.Component == "runnerOpenRouter" {
-			agent.LLMProvider = models.UsageProviderCustom
-		}
+	}
+	agent, err = customAutomationAgent(tx, factory, settings.Agent)
+	if err != nil || agent == nil {
+		return "", unrepresentableAutomationCanvas()
 	}
 	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent)
 	if err != nil {
@@ -208,6 +212,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err := preserveCustomAutomationIdentities(version, expected); err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
+	preserveCustomRunnerQueues(version, expected, definition.MaxSimultaneousRuns == 0)
 	if !equalAutomationExecutionGraph(version, expected) {
 		return "", unrepresentableAutomationCanvas()
 	}
@@ -215,15 +220,18 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if workspace != nil && workspace.Component == agent.Component && reflect.DeepEqual(workspace.Credentials, agent.Credentials) {
 		definition.Agent.Harness = ""
 		definition.Agent.Credentials = nil
-		if definition.Agent.Model == "" {
+		if definition.Agent.Model == workspace.Model || definition.Agent.Model == workspace.model() {
+			definition.Agent.Model = ""
+		}
+		if definition.Agent.Model == "" && definition.Agent.SkipSetupCommands == nil && definition.Agent.SkipRepositoryCheckout == nil && definition.Agent.AdditionalInstructions == nil && definition.Agent.ThinkingLevel == "" && definition.Agent.Timeout == "" {
 			definition.Agent = nil
 		}
 	}
 	return automationspec.Encode(definition)
 }
 
-func legacyAutomationTriggers(stage string, nodes []models.Node) ([]automationspec.Trigger, error) {
-	decoded, err := decodeCustomAutomationTriggers(nodes)
+func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.Edge) ([]automationspec.Trigger, error) {
+	decoded, err := decodeCustomAutomationTriggers(nodes, edges)
 	if err != nil {
 		return nil, err
 	}
@@ -231,20 +239,39 @@ func legacyAutomationTriggers(stage string, nodes []models.Node) ([]automationsp
 	for _, trigger := range decoded {
 		switch trigger.mode {
 		case pb.FactoryCustomAutomation_START_MODE_MANUAL:
-			result = append(result, automationspec.Trigger{Use: automationspec.Manual})
+			result = append(result, automationspec.Trigger{Uses: automationspec.Manual})
 		case pb.FactoryCustomAutomation_START_MODE_AUTOMATIC:
 			use := automationspec.TaskEntersStage
 			if stage == models.CanvasColumnKeyVerify {
 				use = automationspec.PullRequestUpdated
 			}
-			result = append(result, automationspec.Trigger{Use: use})
+			if customAutomationUsesDispatch(stage) {
+				use = automationspec.Manual
+			}
+			result = append(result, automationspec.Trigger{Uses: use})
 		case pb.FactoryCustomAutomation_START_MODE_ON_LEAVE:
-			result = append(result, automationspec.Trigger{Use: automationspec.TaskLeavesStage})
+			result = append(result, automationspec.Trigger{Uses: automationspec.TaskLeavesStage})
+		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
+			opened := automationspec.Trigger{Uses: automationspec.PullRequestOpened}
+			if trigger.includeDrafts != nil {
+				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts}
+			}
+			result = append(result, opened)
 		case pb.FactoryCustomAutomation_START_MODE_SCHEDULED:
 			result = append(result, automationspec.Trigger{
-				Use:    automationspec.Scheduled,
-				Config: &automationspec.Schedule{Cron: trigger.schedule.GetCronExpression(), UTCOffset: trigger.schedule.GetUtcOffset()},
+				Uses:   automationspec.Scheduled,
+				Config: &automationspec.TriggerConfig{Cron: trigger.schedule.GetCronExpression(), Timezone: strconv.FormatFloat(trigger.schedule.GetUtcOffset(), 'f', -1, 64)},
 			})
+		case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
+			result = append(result, automationspec.Trigger{
+				Uses:   automationspec.Webhook,
+				Config: &automationspec.TriggerConfig{WebhookID: trigger.webhookID},
+			})
+		}
+	}
+	for index, trigger := range decoded {
+		if !slices.Equal(trigger.RunContext, result[index].ResolvedRunContext()) {
+			result[index].RunContext = trigger.RunContext
 		}
 	}
 	return result, nil
@@ -299,6 +326,10 @@ func generatedTriggerKey(node models.Node) string {
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 		return fmt.Sprintf("schedule-%d", configInt(template, "triggerIndex"))
 	case "github.onPullRequest", "bitbucket.onPullRequest":
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+			return node.ComponentName() + ":opened"
+		}
 		return node.ComponentName()
 	default:
 		return ""
@@ -306,12 +337,34 @@ func generatedTriggerKey(node models.Node) string {
 }
 
 func executionNode(node models.Node) models.Node {
+	// A missing limit and an explicit limit of one produce the same runner queue.
+	if node.Concurrency != nil && node.Concurrency.Key == "" && node.Concurrency.EffectiveMax() == models.DefaultConcurrencyMax {
+		node.Concurrency = nil
+	}
 	node.Position = models.Position{}
 	node.IsCollapsed = false
 	node.ErrorMessage = nil
 	node.WarningMessage = nil
 
 	node.Configuration = maps.Clone(node.Configuration)
+	// A custom automation export omits retired step directory overrides.
+	if steps, ok := node.Configuration["steps"].([]any); ok && isFactoryAgentHarness(node.ComponentName()) {
+		// Older compilers left the runner's launch directory implicit.
+		switch node.Configuration["workingDirectory"] {
+		case "", ".":
+			delete(node.Configuration, "workingDirectory")
+		}
+		steps = slices.Clone(steps)
+		for i, value := range steps {
+			step, _ := value.(map[string]any)
+			if _, exists := step["workingDirectory"].(string); exists {
+				step = maps.Clone(step)
+				delete(step, "workingDirectory")
+				steps[i] = step
+			}
+		}
+		node.Configuration["steps"] = steps
+	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		// Compare hosted key spellings using the runner's own parser.
 		if hosted, err := models.ParseHostedLLMModelKey(configString(node.Configuration, "model")); err == nil && hosted.IsSet() {
@@ -343,6 +396,10 @@ func executionNode(node models.Node) models.Node {
 	}
 	if template, ok := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any); ok {
 		template = maps.Clone(template)
+		// Task context is the historical default for task and dispatch triggers.
+		if template["runsOnTask"] == true || node.ComponentName() == "start" || node.ComponentName() == "schedule" || template["startMode"] == "webhook" || template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+			delete(template, "runsOnTask")
+		}
 		delete(template, "automationTriggerId")
 		if configString(template, "icon") == automationspec.DefaultIcon {
 			delete(template, "icon")

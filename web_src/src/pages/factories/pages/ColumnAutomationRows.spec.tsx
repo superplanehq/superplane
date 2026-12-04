@@ -162,6 +162,24 @@ describe("ColumnAutomationRows", () => {
     expect(onRowAction).not.toHaveBeenCalled();
   });
 
+  it("shows every automation that is starting as busy", () => {
+    const first = { ...GITHUB_INTAKE, id: "first", name: "First", canvasId: "canvas-1", canRunNow: true };
+    const second = { ...GITHUB_INTAKE, id: "second", name: "Second", canvasId: "canvas-2", canRunNow: true };
+    const idle = { ...GITHUB_INTAKE, id: "idle", name: "Idle", canvasId: "canvas-3", canRunNow: true };
+    const pending = new Set(["canvas-1", "canvas-2"]);
+    render(
+      <AutomationRowContext.Provider
+        value={{ onRun: vi.fn(), runningAutomationId: "canvas-1", isRunPending: (id) => pending.has(id) }}
+      >
+        <ColumnAutomationRows title="Backlog" automations={[first, second, idle]} rowCount={3} testId="rows" />
+      </AutomationRowContext.Provider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Run First" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Run Second" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Run Idle" })).toHaveAttribute("aria-busy", "false");
+  });
+
   it("hides the settings icon when the row cannot open settings", () => {
     render(<ColumnAutomationRows title="Backlog" automations={[GITHUB_INTAKE]} rowCount={1} testId="rows" />);
 

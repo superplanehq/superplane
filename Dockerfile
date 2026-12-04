@@ -33,7 +33,9 @@ ENV PATH="${GOBIN}:${PATH}"
 ENV GOPROXY="https://proxy.golang.org|direct"
 ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 
-RUN apt-get update && \
+RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
+  -e 's|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list && \
+  apt-get update && \
   apt-get install -y --no-install-recommends bash ca-certificates git make unzip && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
@@ -79,6 +81,7 @@ FROM dev-base AS builder
 ARG BASE_URL=https://app.superplane.com
 ARG VITE_ASSET_BASE_URL=
 ARG FRONTEND_PREBUILT=0
+ARG GO_BUILD_TAGS=
 
 WORKDIR /app
 COPY pkg /app/pkg
@@ -106,7 +109,7 @@ RUN --mount=from=ci-go-mod,target=/mnt/ci-go-mod \
     if [ -n "$(ls -A /mnt/ci-go-build 2>/dev/null)" ]; then \
       cp -a /mnt/ci-go-build/. "${GOCACHE}/"; \
     fi && \
-    rm -rf build && CGO_ENABLED=0 go build -o build/superplane cmd/server/main.go
+    rm -rf build && CGO_ENABLED=0 go build -tags "${GO_BUILD_TAGS}" -o build/superplane cmd/server/main.go
 
 WORKDIR /app/web_src
 RUN if [ "$FRONTEND_PREBUILT" = "1" ]; then \
@@ -210,7 +213,7 @@ LABEL org.opencontainers.image.title="superplane" \
 
 # Use native client tools; Ubuntu executables depend on glibc.
 RUN apk add --no-cache bash ca-certificates curl postgresql17-client=17.12-r0 \
-  'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
+  'busybox>=1.37.0-r32' 'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
 
 # We don't need Docker health checks, since these containers
 # are intended to run in Kubernetes pods, which have probes.

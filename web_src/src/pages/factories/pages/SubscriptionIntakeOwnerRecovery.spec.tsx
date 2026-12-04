@@ -2,10 +2,13 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
 
 const mocks = vi.hoisted(() => ({
   subscription: true,
+  rotation: false,
+  yamlManaged: false,
   ownerId: "",
   members: [] as Array<{ userId: string; eligible: boolean }>,
   save: vi.fn(),
@@ -15,7 +18,10 @@ vi.mock("../layout/factoriesLayoutContext", () => ({
   useOptionalFactoriesLayout: () => ({
     organizationId: "org",
     factoryId: "factory",
-    factory: { onboarding: { codexSubscription: mocks.subscription } },
+    factory: {
+      onboarding: { codexSubscription: mocks.subscription, codexAssignmentMode: mocks.rotation ? "round_robin" : "" },
+      configurationSource: { enabled: mocks.yamlManaged },
+    },
   }),
 }));
 vi.mock("@/contexts/usePermissions", () => ({
@@ -78,6 +84,8 @@ vi.mock("../codex/CodexConnectionSetupDialog", () => ({
 
 beforeEach(() => {
   mocks.subscription = true;
+  mocks.rotation = false;
+  mocks.yamlManaged = false;
   mocks.ownerId = "";
   mocks.members = [{ userId: "alice", eligible: true }];
   mocks.save.mockReset();
@@ -88,7 +96,9 @@ beforeEach(() => {
 function showRecovery() {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <SubscriptionIntakeOwnerRecovery />
+      <TooltipProvider>
+        <SubscriptionIntakeOwnerRecovery />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -108,6 +118,12 @@ describe("Subscription intake owner recovery", () => {
     );
     expect(screen.queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
   });
+  it("does not replace saved intake owners while rotation is active", () => {
+    mocks.rotation = true;
+    showRecovery();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
   it("connects in a modal and returns to owner setup with the caller selected", async () => {
     mocks.members = [];
     showRecovery();
@@ -121,6 +137,24 @@ describe("Subscription intake owner recovery", () => {
       expect(mocks.save).toHaveBeenCalledWith({ intakeId: "intake", settings: { defaultOwnerId: "alice" } }),
     );
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
+  });
+  it("keeps Codex connection available while YAML owns the default owner", async () => {
+    mocks.yamlManaged = true;
+    mocks.members = [];
+    showRecovery();
+
+    const connect = screen.getByRole("button", { name: "Connect Codex" });
+    expect(connect).toBeEnabled();
+    fireEvent.click(connect);
+    fireEvent.click(screen.getByRole("button", { name: "Complete Codex sign-in" }));
+
+    const owner = await screen.findByRole("combobox", { name: /Default task owner/ });
+    expect(owner).toHaveTextContent("Alice");
+    expect(owner).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save default owner" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("button", { name: "Set default owner" })).toBeDisabled();
+    expect(mocks.save).not.toHaveBeenCalled();
   });
   it("keeps a failed save visible and retries with the selected owner", async () => {
     mocks.save.mockRejectedValueOnce(new Error("Save failed"));

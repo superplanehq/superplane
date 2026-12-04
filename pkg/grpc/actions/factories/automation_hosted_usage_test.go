@@ -15,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/superplane"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
@@ -29,8 +28,6 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureAutomationsAsCode))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	upsertHostedOnboardingProvider(t, db)
 	const model = "anthropic/claude-sonnet-4-6"
@@ -49,7 +46,7 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	for name, yamlModel := range map[string]string{"bare ID": model, "legacy key": "hosted::openrouter::" + model} {
 		t.Run(name, func(t *testing.T) {
 			source := "apiVersion: v2\nkind: Automation\nname: Inspect " + name + "\nagent: {model: " + yamlModel + "}\n" +
-				"triggers: [{use: manual}]\nsteps: [{name: Inspect, prompt: Inspect the changes.}]\n"
+				"triggers: [{uses: manual}]\nsteps: [{name: Inspect, prompt: Inspect the changes.}]\n"
 			created, err := service.Create(ctx, placement, r.User, source)
 			require.NoError(t, err)
 			live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)

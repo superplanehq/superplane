@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -43,6 +44,9 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 		if target == nil || move.DestinationKey == "" || !saved[move.SourceKey] {
 			return invalidArgument("Select a stage on this line.")
 		}
+		if target.Key == "backlog" && move.Type != "intake" {
+			return invalidArgument("Select a stage other than Backlog for this automation.")
+		}
 		if move.Type == "agent-step" {
 			stage := destinations[move.ExecutionKey]
 			if stage == nil || stage.StepIndex == nil || *stage.StepIndex < 0 || *stage.StepIndex >= len(line.Steps) || line.Steps[*stage.StepIndex].AppID != id {
@@ -69,6 +73,9 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 		}
 		if runtimeMoved {
 			origin = target.Key
+			if err := moveFactoryConfigurationContext(tx, canvas, line.ID, target.Key); err != nil {
+				return err
+			}
 		}
 		if destinations[origin] == nil {
 			return invalidArgument("Keep the execution stage for this automation.")
@@ -82,8 +89,15 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 			stages[i].AgentDisplayKey = ""
 		}
 	}
-	if saved["verify"] && destinations["verify"] == nil {
-		// Removing Verify must not orphan a workspace card displayed elsewhere.
+	hasRemovedStages := false
+	for key := range saved {
+		if destinations[key] == nil {
+			hasRemovedStages = true
+			break
+		}
+	}
+	if hasRemovedStages {
+		// Removing an execution stage must not orphan a card displayed elsewhere.
 		apps, err := factory.ListCanvases(tx)
 		if err != nil {
 			return err
@@ -97,12 +111,40 @@ func (b CanvasAutomationBackend) moveAutomationCards(ctx context.Context, tx *go
 			feedback[handler.CanvasID] = true
 		}
 		for _, app := range apps {
-			if app.DisplayColumnKey != "" && ((app.ColumnKey != nil && *app.ColumnKey == "verify") || feedback[app.ID]) {
-				return invalidArgument("Keep Verify for the moved automation.")
+			if app.DisplayColumnKey == "" {
+				continue
+			}
+			origin := ""
+			if app.ColumnKey != nil {
+				origin = *app.ColumnKey
+				if origin == "implement" {
+					origin = "phase-0"
+				}
+			}
+			if feedback[app.ID] {
+				origin = "verify"
+			}
+			if saved[origin] && destinations[origin] == nil {
+				return invalidArgument("Keep the execution stage for the moved automation.")
 			}
 		}
 	}
 	return nil
+}
+
+func moveFactoryConfigurationContext(tx *gorm.DB, canvas *models.Canvas, lineID uuid.UUID, stageKey string) error {
+	owner, err := models.FindFactoryConfigurationAutomationByCanvas(tx, canvas.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stageKey == "phase-0" {
+		stageKey = "implementation"
+	}
+	owner.LineID, owner.StageKey = lineID, stageKey
+	return owner.Save(tx)
 }
 
 func boardSource(display, origin string, saved map[string]bool) string {
@@ -185,7 +227,7 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	}
 	if strings.HasPrefix(*canvas.ColumnKey, "custom-") {
 		if !strings.HasPrefix(target, "custom-") {
-			return false, invalidArgument("Select a custom stage for this task automation.")
+			return false, nil
 		}
 		return true, canvas.SetColumnKey(tx, target)
 	}
@@ -199,14 +241,14 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID {
 		return false, nil
 	}
-	triggers, err := legacyAutomationTriggers(*canvas.ColumnKey, live.Nodes)
+	triggers, err := legacyAutomationTriggers(*canvas.ColumnKey, live.Nodes, live.Edges)
 	if err != nil {
 		return false, err
 	}
 	hasTask := false
 	for _, trigger := range triggers {
-		switch trigger.Use {
-		case automationspec.Scheduled, automationspec.PullRequestUpdated:
+		switch trigger.Uses {
+		case automationspec.Scheduled, automationspec.Webhook, automationspec.PullRequestUpdated, automationspec.PullRequestOpened:
 			return false, nil
 		case automationspec.TaskEntersStage, automationspec.TaskLeavesStage:
 			hasTask = true
@@ -217,6 +259,10 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	}
 	if target == "phase-0" {
 		target = "implement"
+	}
+	// Placement can differ from execution when the destination uses another trigger contract.
+	if !compatibleTaskAutomationDestination(triggers, target) {
+		return false, nil
 	}
 	authored, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil {
@@ -253,15 +299,43 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	return true, nil
 }
 
+func compatibleTaskAutomationDestination(triggers []automationspec.Trigger, target string) bool {
+	if strings.HasPrefix(target, "custom-") {
+		return len(triggers) == 1 && triggers[0].Uses == automationspec.TaskEntersStage
+	}
+	switch target {
+	case "implement", "done":
+		return true
+	case "verify":
+		for _, trigger := range triggers {
+			if trigger.Uses == automationspec.TaskEntersStage {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, live *models.CanvasVersion, authored *models.AutomationSource, triggers []automationspec.Trigger, target string, actor uuid.UUID) ([]models.Node, []models.Edge, error) {
 	if authored != nil {
 		if authored.ArtifactRevision != live.ID.String() {
 			return nil, nil, invalidArgument("The automation changed. Reload it before moving it.")
 		}
-		document, err := automationspec.Parse(authored.Source)
+		document, public, err := automationspec.ParseStored(authored.Source)
 		if err != nil {
-			return nil, nil, err
+			source, err := renderFactoryConfigurationCustom(tx, factory, canvas, live, *canvas.ColumnKey, authored)
+			if err != nil {
+				return nil, nil, err
+			}
+			document, err = automationspec.Parse(source)
+			if err != nil {
+				return nil, nil, err
+			}
+			public = source
 		}
+		authored.Source = public
 		if err := automationspec.ValidateStage(document, automationspec.Stage(target)); err != nil {
 			return nil, nil, invalidArgument(err.Error())
 		}

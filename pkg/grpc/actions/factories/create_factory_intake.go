@@ -117,19 +117,24 @@ func CreateFactoryIntake(
 		settings = defaultJiraIntakeSettings()
 	case models.FactoryIntakeSourceSentryExceptions:
 		settings = defaultSentryIntakeSettings()
-	case models.FactoryIntakeSourceProductiveTasks:
-		settings = defaultProductiveIntakeSettings()
 	case models.FactoryIntakeSourceDependabotAlerts:
 		settings = defaultDependabotIntakeSettings()
 	case models.FactoryIntakeSourceDatadog:
 		settings = defaultDatadogIntakeSettings()
 	case models.FactoryIntakeSourceLinearIssues:
 		settings = defaultLinearIntakeSettings()
+	case models.FactoryIntakeSourceWebhook:
+		settings = defaultWebhookIntakeSettings()
 	}
 
 	settings = parseIntakeSettings(settings, req.GetSettings())
 	if req.GetSettings() != nil && req.GetSettings().GetConfidencePct() == 0 {
 		settings.ConfidencePct = DefaultIntakeConfidencePct
+	}
+	if source == models.FactoryIntakeSourceWebhook {
+		if err := validateWebhookIntakeSettings(settings); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to create factory intake")
+		}
 	}
 	if source == models.FactoryIntakeSourceLinearIssues && len(settings.LinearProjectIDs) == 0 {
 		settings.LinearProjectIDs = linearProjectIDsFromResource(req.GetResourceId())
@@ -187,7 +192,8 @@ func CreateFactoryIntake(
 	// can distinguish an empty source from an import that did not run.
 	var seedResult intakeSeedResult
 	var seedErr error
-	if req.GetSkipInitialImport() {
+	// A webhook has no earlier requests to import.
+	if req.GetSkipInitialImport() || source == models.FactoryIntakeSourceWebhook {
 		seedResult = intakeSeedResult{skipped: true}
 	} else {
 		seedResult, seedErr = seedIntake(ctx, deps, db, canvasID, source, binding)
