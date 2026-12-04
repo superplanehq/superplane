@@ -106,11 +106,7 @@ export const deployReleaseMapper: ComponentBaseMapper = {
   },
 
   getExecutionDetails(context: ExecutionDetailsContext): Record<string, string> {
-    const outputs = context.execution.outputs as { success?: OutputPayload[]; failed?: OutputPayload[] } | undefined;
-    const result =
-      (outputs?.success?.[0]?.data as DeployReleaseOutput | undefined) ??
-      (outputs?.failed?.[0]?.data as DeployReleaseOutput | undefined);
-
+    const result = getDeployReleaseOutput(context.execution);
     const nodeMetadata = context.node.metadata as OctopusNodeMetadata | undefined;
 
     return {
@@ -130,6 +126,14 @@ export const deployReleaseMapper: ComponentBaseMapper = {
     return renderTimeAgo(new Date(context.execution.createdAt));
   },
 };
+
+function getDeployReleaseOutput(execution: ExecutionInfo): DeployReleaseOutput | undefined {
+  const outputs = execution.outputs as { success?: OutputPayload[]; failed?: OutputPayload[] } | undefined;
+  return (
+    (outputs?.success?.[0]?.data as DeployReleaseOutput | undefined) ??
+    (outputs?.failed?.[0]?.data as DeployReleaseOutput | undefined)
+  );
+}
 
 function deployReleaseMetadataList(node: NodeInfo): MetadataItem[] {
   const metadata: MetadataItem[] = [];
