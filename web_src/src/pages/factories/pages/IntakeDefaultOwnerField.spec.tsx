@@ -106,6 +106,16 @@ describe("IntakeDefaultOwnerField", () => {
     },
   );
 
+  it("offers Codex connection when only another member is eligible", () => {
+    eligibleMembers = [
+      { userId: "alice", eligible: false },
+      { userId: "bob", eligible: true },
+    ];
+    render(<IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="" required onChange={vi.fn()} />);
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Connect Codex" })).toBeInTheDocument();
+  });
+
   it.each([
     { pending: true, error: false, value: "removed" },
     { pending: true, error: false, value: "bob" },
@@ -122,6 +132,7 @@ describe("IntakeDefaultOwnerField", () => {
 
     expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
     expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
     if (error) {
       expect(screen.getByRole("alert")).toHaveTextContent("SuperPlane could not load connected members.");
     } else {
