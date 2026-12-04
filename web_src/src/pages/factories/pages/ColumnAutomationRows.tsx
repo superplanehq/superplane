@@ -1,11 +1,14 @@
-import { Loader2, Play, Plus, Settings2 } from "lucide-react";
+import { GripVertical, Loader2, Plus } from "lucide-react";
+import { useContext, useRef, type HTMLAttributes } from "react";
+import { AutomationRowContext } from "./AutomationRowContext";
+import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { columnAutomationHeadline } from "../lib/columnAutomationHeadline";
 import { COLUMN_AUTOMATIONS_COPY, type ColumnAutomation } from "../lib/columnAutomations";
-import { ColumnAutomationGlyph, type ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
+import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 
 const ROW_CLASSNAME =
   "flex h-6 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-0 text-left text-[12px] leading-4";
@@ -14,9 +17,8 @@ const ROW_HOVER_CLASSNAME = "transition-colors hover:bg-black/10 dark:hover:bg-b
 const ICON_SLOT_CLASSNAME = "flex size-3.5 shrink-0 items-center justify-center";
 
 /**
- * Header rows that name the automations behind a column. Every column on
- * the board reserves the same `rowCount`, so short columns pad with blank
- * slots and the card lists start at one height.
+ * Header rows that name the automations behind a column. Public boards can
+ * reserve a shared rowCount to align card lists with blank slots.
  */
 export function ColumnAutomationRows({
   title,
@@ -24,8 +26,7 @@ export function ColumnAutomationRows({
   rowCount,
   onRowAction,
   onRun,
-  runPending = false,
-  runningAutomationId,
+  isRunPending,
   onAdd,
   testId,
 }: {
@@ -34,15 +35,19 @@ export function ColumnAutomationRows({
   rowCount: number;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending?: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   onAdd?: () => void;
   testId: string;
 }) {
   const blankCount = Math.max(0, rowCount - Math.max(1, automations.length));
 
   return (
-    <div role="list" aria-label={`${title} automations`} className="flex flex-col gap-0.5" data-testid={testId}>
+    <div
+      role="list"
+      aria-label={`${title} automations`}
+      className="stage-automation-list flex flex-col gap-0.5"
+      data-testid={testId}
+    >
       {automations.length === 0 ? (
         <EmptyAutomationRow title={title} onAdd={onAdd} testId={testId} />
       ) : (
@@ -52,8 +57,7 @@ export function ColumnAutomationRows({
             automation={automation}
             onRowAction={onRowAction}
             onRun={onRun}
-            runPending={runPending}
-            runningAutomationId={runningAutomationId}
+            isRunPending={isRunPending}
             testId={testId}
           />
         ))
@@ -92,47 +96,64 @@ function EmptyAutomationRow({ title, onAdd, testId }: { title: string; onAdd?: (
   );
 }
 
+function useAutomationRowDrag(automation: ColumnAutomation): HTMLAttributes<HTMLDivElement> {
+  const { move } = useContext(AutomationRowContext);
+  const dragFromAction = useRef(false);
+  const dragging = useRef(false);
+  return {
+    draggable: Boolean(move),
+    onMouseDownCapture: (event) => {
+      // Include the Run wrapper because disabled buttons pass pointer events through.
+      dragFromAction.current = Boolean((event.target as Element).closest("[data-automation-action]"));
+    },
+    onDragStart: (event) => {
+      event.stopPropagation();
+      if (!move || dragFromAction.current) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-superplane-automation", automation.id);
+      dragging.current = true;
+      move.start(automation);
+    },
+    onDragEnd: (event) => {
+      event.stopPropagation();
+      if (!dragging.current) return;
+      dragging.current = false;
+      move?.end();
+    },
+  };
+}
+
 function ColumnAutomationRow({
   automation,
   onRowAction,
   onRun,
-  runPending,
-  runningAutomationId,
+  isRunPending,
   testId,
 }: {
   automation: ColumnAutomation;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   testId: string;
 }) {
   const disabled = automation.health === "disabled";
-  const needsRepair = automation.health === "needs-repair";
-  const headline = columnAutomationHeadline(automation);
+  const board = useContext(AutomationRowContext);
+  const drag = useAutomationRowDrag(automation);
+  const run = board.onRun ?? onRun;
   const className = cn(
     ROW_CLASSNAME,
+    "stage-automation-row",
     "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
+    board.move && "cursor-grab active:cursor-grabbing",
   );
-  const details = (
-    <>
-      <span className={ICON_SLOT_CLASSNAME}>
-        <ColumnAutomationGlyph automation={automation} className="size-3.5" />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{headline}</span>
-      {needsRepair ? (
-        <span
-          className="size-1.5 shrink-0 rounded-full bg-amber-500"
-          title={COLUMN_AUTOMATIONS_COPY.needsRepairLabel}
-          data-testid={`${testId}-needs-repair-${automation.id}`}
-        />
-      ) : null}
-    </>
-  );
-  const showRun = Boolean(onRun && automation.canRunNow);
-  const starting = Boolean(runningAutomationId && runningAutomationId === automation.canvasId);
+  const details = <AutomationRowDetails automation={automation} testId={testId} />;
+  const showRun = Boolean(run && automation.canRunNow);
+  const starting = Boolean(automation.canvasId && (board.isRunPending ?? isRunPending)?.(automation.canvasId));
 
   return (
     <div
@@ -140,14 +161,17 @@ function ColumnAutomationRow({
       title={`${automation.name}: ${automation.trigger} → ${automation.action}`}
       className={className}
       data-testid={`${testId}-row-${automation.id}`}
+      {...drag}
       onClick={onRowAction ? () => onRowAction(automation, "settings") : undefined}
     >
+      <AutomationMoveHandle automation={automation} />
       {onRowAction ? (
         <Button
           variant="ghost"
           size="xs"
           type="button"
           aria-label={`${COLUMN_AUTOMATIONS_COPY.rowMenu}: ${automation.name}`}
+          style={board.move ? { cursor: "inherit" } : undefined}
           className="h-auto min-w-0 flex-1 justify-start gap-1.5 rounded-none p-0 text-left text-[12px] font-normal hover:bg-transparent dark:hover:bg-transparent"
         >
           {details}
@@ -157,25 +181,25 @@ function ColumnAutomationRow({
       )}
       {showRun ? (
         // Disabled buttons ignore pointer events, so stop clicks on their enclosing area.
-        <span className="flex shrink-0" onClick={(event) => event.stopPropagation()}>
+        <span data-automation-action className="flex shrink-0" onClick={(event) => event.stopPropagation()}>
           <Button
             variant="ghost"
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
-            disabled={runPending}
+            disabled={starting}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}
             onClick={(event) => {
               event.stopPropagation();
-              onRun?.(automation);
+              run?.(automation);
             }}
             className="size-4 shrink-0 p-0 text-muted-foreground hover:text-foreground"
           >
             {starting ? (
               <Loader2 className="size-3.5 animate-spin" aria-hidden />
             ) : (
-              <Play className="size-3.5" aria-hidden />
+              <AutomationPlay className="size-3.5" aria-hidden />
             )}
           </Button>
         </span>
@@ -187,15 +211,61 @@ function ColumnAutomationRow({
           type="button"
           tabIndex={-1}
           aria-hidden
+          data-automation-action
           onClick={(event) => {
             event.stopPropagation();
             onRowAction(automation, "settings");
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          <Settings2 className="size-3.5" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
+          <AutomationSettings className="size-[13px]" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
+  );
+}
+
+function AutomationRowDetails({ automation, testId }: { automation: ColumnAutomation; testId: string }) {
+  return (
+    <>
+      <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
+        <StageAutomationGlyph automation={automation} />
+      </span>
+      <span className="min-w-0 flex-1 truncate">{columnAutomationHeadline(automation)}</span>
+      {automation.health === "needs-repair" ? (
+        <span
+          className="size-1.5 shrink-0 rounded-full bg-amber-500"
+          title={COLUMN_AUTOMATIONS_COPY.needsRepairLabel}
+          data-testid={`${testId}-needs-repair-${automation.id}`}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function AutomationMoveHandle({ automation }: { automation: ColumnAutomation }) {
+  const { move } = useContext(AutomationRowContext);
+  if (!move) return null;
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      className="size-4 shrink-0"
+      style={{ cursor: "inherit" }}
+      aria-label={`Move ${automation.name}`}
+      title="Drag to another stage, or use the left and right arrow keys."
+      data-automation-handle={automation.id}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          move.keyboard(automation, event.key === "ArrowLeft" ? -1 : 1);
+        }
+      }}
+    >
+      <GripVertical aria-hidden />
+    </Button>
   );
 }

@@ -15,7 +15,6 @@ import (
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -32,7 +31,6 @@ func TestRunnerTaskPullRequests(t *testing.T) {
 	db := database.DB(t.Context())
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMultiRepoTasks))
 	integrationID := uuid.NewString()
 	repository := "acme/api"
 	provider := models.ProviderGitHub
@@ -61,6 +59,13 @@ func TestRunnerTaskPullRequests(t *testing.T) {
 		`{"repository":"acme/other","head":"feature","base":"main","title":"Change other"}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "The pull request repository is not in this workspace.")
+
+	// The task credential reaches provider validation without an organization flag.
+	// This fixture has no stored GitHub credentials, so the provider rejects it.
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests",
+		`{"repository":"acme/api","head":"feature","base":"main","title":"Change"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "GitHub integration is not connected")
 
 	readOnly := runnerTokenWithScopes(t, token, runner.ScopePullRequestsRead)
 	rec = runnerRequest(t, server, http.MethodPost, readOnly, "/api/v1/runner/task/pull-requests",
@@ -108,7 +113,6 @@ func TestRunnerPublicationCredentialAuthorization(t *testing.T) {
 	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: common.SecretPAT, Value: "publication-test-token"}))
 	repository, integrationID := "acme/api", integration.ID.String()
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository, VCSIntegrationID: &integrationID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMultiRepoTasks))
 	for _, resource := range []struct {
 		repository, access string
 		enabled            bool
@@ -163,8 +167,6 @@ func TestRunnerPublicationCredentialAuthorization(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodPost, foreignToken, endpoint, body).Code)
 	}
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMultiRepoTasks))
-	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodPost, token, endpoint, `{"repository":"acme/write","host":"github.com"}`).Code)
 	require.NoError(t, db.Model(integration).Update("state", models.IntegrationStatePending).Error)
 	assert.Equal(t, http.StatusConflict, runnerRequest(t, server, http.MethodPost, token, endpoint, body).Code)
 	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)

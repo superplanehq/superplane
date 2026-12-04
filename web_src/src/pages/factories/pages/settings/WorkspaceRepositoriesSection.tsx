@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch, Trash2 } from "lucide-react";
 
 import { PermissionTooltip } from "@/components/PermissionGate";
@@ -22,10 +22,12 @@ import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
 import { navigateGitHubWindow, openGitHubWindow } from "../onboarding/useFirstRunGitHub";
 import { AGENT_RESOURCES_COPY } from "./agentResourceCopy";
 import { FactorySettingsCard } from "./FactorySettingsCard";
+import { PrimaryRepositoryListItem } from "./PrimaryRepositoryEditor";
 import { useRepositoryBranchesPrefetch, useRepositoryDefaultBranch } from "./useRepositoryDefaultBranch";
 import { useWorkspaceRepositoryChoices } from "./useWorkspaceRepositoryChoices";
 import { RepositoryAccessField, WorkspaceRepositoryFields } from "./WorkspaceRepositoryFields";
 import {
+  isWorkspaceMainRepository,
   workspaceRepositoryAccess,
   workspaceRepositorySummary,
   type WorkspaceRepositorySettings,
@@ -50,12 +52,6 @@ function workspaceDefaultBranch(factory: RepositoryWorkspace | null | undefined)
   return factory?.onboarding?.defaultBranch?.trim() ?? "";
 }
 
-function isWorkspaceMainRepository(name: string, appRepository: string | undefined): boolean {
-  const main = appRepository?.trim().toLowerCase() ?? "";
-  if (!main) return false;
-  return name.trim().toLowerCase() === main;
-}
-
 type ContextRepoResource = {
   id?: string | null;
   name?: string | null;
@@ -69,13 +65,12 @@ type CatalogRepositories = ReturnType<typeof useWorkspaceRepositoryChoices>["cat
 type ContextRepoListProps = {
   organizationId: string;
   integrationId: string;
-  primaryRepository: string;
-  primaryBranch: string;
   catalogRepositories: CatalogRepositories;
   resources: ContextRepoResource[];
   host: VcsHostId;
   canUpdate: boolean;
   isSaving: boolean;
+  primary: ReactNode;
   onRemove: (resourceId: string) => void;
   onUpdate: (resourceId: string, changed: Partial<WorkspaceRepositorySettings>) => void;
 };
@@ -87,19 +82,7 @@ function ContextRepoList(props: ContextRepoListProps) {
       className="divide-y divide-border overflow-hidden rounded-lg border border-border"
       data-testid="agent-cross-repo-list"
     >
-      {props.primaryRepository ? (
-        <li className="flex min-w-0 items-center gap-3 px-3 py-2.5" data-testid="agent-cross-repo-primary">
-          <IntegrationChoiceIcon name={props.host} />
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{props.primaryRepository}</span>
-          <span
-            className="shrink-0 truncate text-[12px] text-muted-foreground"
-            title={AGENT_RESOURCES_COPY.primaryRepositoryHint}
-          >
-            {props.primaryBranch ? `${props.primaryBranch} · ` : ""}
-            {AGENT_RESOURCES_COPY.primaryRepository}
-          </span>
-        </li>
-      ) : null}
+      {props.primary}
       {props.resources.map((resource) => (
         <ContextRepoRow
           key={resource.id ?? contextRepoName(resource)}
@@ -244,13 +227,12 @@ export function WorkspaceRepositoriesCard({
   const choices = useWorkspaceRepositoryChoices(organizationId, factory);
 
   const added = (contextRepos.data ?? []).map(contextRepoName).filter(Boolean);
-  const mainRepository = factory?.onboarding?.appRepository;
-  const primaryRepository = mainRepository?.trim() ?? "";
+  const primaryRepository = factory?.onboarding?.appRepository?.trim() ?? "";
   const otherRepos = (contextRepos.data ?? []).filter(
-    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), mainRepository),
+    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), primaryRepository),
   );
   const available = choices.repositories.filter(
-    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, mainRepository),
+    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, primaryRepository),
   );
   const isSaving = createResource.isPending || edits.isSaving;
 
@@ -306,8 +288,6 @@ export function WorkspaceRepositoriesCard({
           <ContextRepoList
             organizationId={organizationId}
             integrationId={choices.integrationId}
-            primaryRepository={primaryRepository}
-            primaryBranch={workspaceDefaultBranch(factory)}
             catalogRepositories={choices.catalogRepositories}
             resources={otherRepos}
             host={choices.host}
@@ -315,6 +295,16 @@ export function WorkspaceRepositoriesCard({
             isSaving={isSaving}
             onRemove={edits.remove}
             onUpdate={edits.update}
+            primary={
+              <PrimaryRepositoryListItem
+                organizationId={organizationId}
+                factoryId={factoryId}
+                repository={primaryRepository}
+                branch={workspaceDefaultBranch(factory)}
+                choices={choices}
+                canUpdate={canUpdate}
+              />
+            }
           />
         ) : null}
       </FactorySettingsCard>
@@ -326,7 +316,7 @@ export function WorkspaceRepositoriesCard({
         choices={choices}
         catalog={available}
         added={added}
-        mainRepository={mainRepository}
+        mainRepository={primaryRepository}
         disabled={!canUpdate || createResource.isPending}
         onAdd={create}
       />
@@ -455,7 +445,33 @@ function useGrantVcsAccess(organizationId: string, bitbucket: boolean) {
   return { grantAccess, granting };
 }
 
-function RepositoryChoice({
+export function RepositoryAccessFooter({
+  organizationId,
+  bitbucket,
+  disabled,
+}: {
+  organizationId: string;
+  bitbucket: boolean;
+  disabled: boolean;
+}) {
+  const { grantAccess, granting } = useGrantVcsAccess(organizationId, bitbucket);
+  return (
+    <FirstRunMissingAccessLine
+      hint={AGENT_RESOURCES_COPY.crossRepoMissingHint}
+      question={AGENT_RESOURCES_COPY.crossRepoMissingQuestion}
+      action={bitbucket ? AGENT_RESOURCES_COPY.crossRepoGrantBitbucket : AGENT_RESOURCES_COPY.crossRepoGrantGitHub}
+      disabled={disabled}
+      loading={granting}
+      loadingText={
+        bitbucket ? AGENT_RESOURCES_COPY.crossRepoOpeningBitbucket : AGENT_RESOURCES_COPY.crossRepoOpeningGitHub
+      }
+      onClick={() => void grantAccess()}
+      testId="agent-cross-repo-grant-access"
+    />
+  );
+}
+
+export function RepositoryChoice({
   organizationId,
   host,
   bitbucket,
@@ -476,7 +492,6 @@ function RepositoryChoice({
   disabled: boolean;
   onSelect: (name: string) => void;
 }) {
-  const { grantAccess, granting } = useGrantVcsAccess(organizationId, bitbucket);
   if (!connected) {
     return (
       <p className="text-[13px] text-muted-foreground">
@@ -497,18 +512,7 @@ function RepositoryChoice({
         disabled={disabled}
         listClassName="max-h-96 min-h-72"
       />
-      <FirstRunMissingAccessLine
-        hint={AGENT_RESOURCES_COPY.crossRepoMissingHint}
-        question={AGENT_RESOURCES_COPY.crossRepoMissingQuestion}
-        action={bitbucket ? AGENT_RESOURCES_COPY.crossRepoGrantBitbucket : AGENT_RESOURCES_COPY.crossRepoGrantGitHub}
-        disabled={disabled}
-        loading={granting}
-        loadingText={
-          bitbucket ? AGENT_RESOURCES_COPY.crossRepoOpeningBitbucket : AGENT_RESOURCES_COPY.crossRepoOpeningGitHub
-        }
-        onClick={() => void grantAccess()}
-        testId="agent-cross-repo-grant-access"
-      />
+      <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
       {error ? <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p> : null}
     </div>
   );

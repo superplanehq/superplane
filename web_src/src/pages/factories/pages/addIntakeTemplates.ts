@@ -4,14 +4,9 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import notionIcon from "@/assets/icons/integrations/notion.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
-import {
-  FEATURE_FACTORY_CUSTOM_AUTOMATIONS,
-  FEATURE_FACTORY_DATADOG_INTAKE,
-  FEATURE_FACTORY_PRODUCTIVE_INTAKE,
-  FEATURE_FACTORY_SCHEDULED_INTAKE,
-} from "@/lib/experimentalFeatures";
+import webhookIcon from "@/assets/icons/webhook.svg";
+import { FEATURE_FACTORY_DATADOG_INTAKE, FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 
 export interface AddIntakeTemplate {
   id: string;
@@ -43,7 +38,6 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
     iconName: "sparkles",
     name: "Build your own",
     description: "Run prompt and Bash steps, or create tasks on a schedule.",
-    featureId: FEATURE_FACTORY_CUSTOM_AUTOMATIONS,
   },
   {
     id: "scheduled-intake",
@@ -77,13 +71,6 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
     iconSrc: sentryIcon,
   },
   {
-    id: "productive-tasks",
-    name: "Productive tasks",
-    description: "Creates tasks from Productive tasks.",
-    iconSrc: productiveIcon,
-    featureId: FEATURE_FACTORY_PRODUCTIVE_INTAKE,
-  },
-  {
     id: "datadog",
     name: "Datadog errors",
     description: "Creates tasks from Datadog Error Tracking alerts.",
@@ -95,6 +82,12 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
     name: "Linear issues",
     description: "Create a task when a Linear issue is created in the selected team.",
     iconSrc: linearIcon,
+  },
+  {
+    id: "webhook",
+    name: "Webhook",
+    description: "Creates tasks from requests that other tools send.",
+    iconSrc: webhookIcon,
   },
   {
     id: "notion",

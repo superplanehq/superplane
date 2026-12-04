@@ -52,12 +52,13 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Notifications",
       "Codex",
       "General",
-      "Repository",
       "Models",
       "MCP Server",
+      "Webhooks",
       "Usage",
       "General",
       "Members",
+      "Single Sign-On",
       "Fleets",
       "Integrations",
       "Model status",
@@ -92,9 +93,9 @@ describe("filterFactorySettingsNavGroups", () => {
     const workspaceGroup = filtered.find((group) => group.id === "workspace");
     expect(workspaceGroup?.items.map((item) => item.id)).toEqual([
       "workspace-general",
-      "workspace-repository",
       "workspace-models",
       "workspace-superplane-mcp-server",
+      "workspace-webhooks",
       "workspace-usage",
     ]);
   });

@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useFactoryAgentResources } from "@/hooks/useFactoryAgentResources";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
@@ -50,6 +51,7 @@ function renderPopup(
     lines?: PlanningAutoStartLine[];
     onRetry?: () => void;
     initialPath?: string;
+    yamlManaged?: boolean;
   } = {},
 ) {
   const agentSlot = options.agent ? defaultAgentSlot(options.agent === true ? {} : options.agent) : undefined;
@@ -60,15 +62,26 @@ function renderPopup(
       <MemoryRouter initialEntries={[options.initialPath ?? "/"]}>
         <ThemeProvider>
           <TooltipProvider>
-            <PlanningSettingsPopup
-              settings={storedSettings}
-              lines={options.lines}
-              onSave={onSave}
-              onClose={onClose}
-              onRetryAutomation={options.onRetry}
-              fixed={false}
-              agent={agentSlot}
-            />
+            <FactoriesLayoutContext.Provider
+              value={{
+                organizationId: "org-1",
+                factoryId: "factory-1",
+                factoryKey: "RF",
+                factory: { configurationSource: { enabled: options.yamlManaged } },
+                factories: [],
+                openCreateWorkOrder: vi.fn(),
+              }}
+            >
+              <PlanningSettingsPopup
+                settings={storedSettings}
+                lines={options.lines}
+                onSave={onSave}
+                onClose={onClose}
+                onRetryAutomation={options.onRetry}
+                fixed={false}
+                agent={agentSlot}
+              />
+            </FactoriesLayoutContext.Provider>
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
@@ -79,6 +92,30 @@ function renderPopup(
 }
 
 describe("PlanningSettingsPopup", () => {
+  it("keeps Auto-start editable while YAML owns the agent settings", async () => {
+    const saveAgent = vi.fn();
+    const user = userEvent.setup();
+    const { onSave } = renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, {
+      yamlManaged: true,
+      agent: { onSave: saveAgent },
+      lines: [{ id: "main", name: "Main" }],
+    });
+    const model = screen.getByRole("combobox");
+    expect(model).toBeDisabled();
+    const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
+    expect(concurrency).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
+    const autoStart = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
+    expect(autoStart).toBeEnabled();
+    await user.hover(model);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    await user.hover(autoStart);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.click(autoStart);
+    await user.click(screen.getByTestId("planning-settings-save"));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));
+    expect(saveAgent).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.mocked(useExperimentalFeature).mockReturnValue({
       has: () => false,

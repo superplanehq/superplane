@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { client } from "@/api-client/client.gen";
-import { FEATURE_FACTORY_MULTI_REPO_TASKS } from "@/lib/experimentalFeatures";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import {
   defaultFactoriesFixture,
+  FACTORIES_ORGANIZATION_ID,
   PRIMARY_FACTORY_KEY,
   PRIMARY_FACTORY_ROUTE_SEGMENT,
 } from "../../__fixtures__/factoryPageResponses";
@@ -45,7 +45,7 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(within(index).getByTestId("factory-settings-nav-organization-members")).toHaveTextContent("Members");
     expect(within(index).getByTestId("factory-settings-mobile-index-back")).toHaveAttribute(
       "href",
-      expect.stringContaining(`/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/`),
+      `/${FACTORIES_ORGANIZATION_ID}/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   }, 10000);
 
@@ -73,26 +73,14 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(await screen.findByTestId("factory-settings-mobile-index")).toBeInTheDocument();
   }, 15000);
 
-  it.each([false, true])(
-    "keeps Repository in the mobile index only when multi-repo is off (enabled: %s)",
-    async (enabled) => {
-      render(
-        <FactoriesHarness
-          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`}
-          experimentalFeatures={enabled ? [FEATURE_FACTORY_MULTI_REPO_TASKS] : []}
-        />,
-      );
+  it("shows Agent instead of Repository in the mobile index", async () => {
+    render(<FactoriesHarness pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`} />);
 
-      const index = await screen.findByTestId("factory-settings-mobile-index");
-      expect(within(index).getByTestId("factory-settings-nav-workspace-models")).toBeInTheDocument();
-      const repository = within(index).queryByTestId("factory-settings-nav-workspace-repository");
-      if (enabled) {
-        expect(repository).not.toBeInTheDocument();
-      } else {
-        expect(repository).toBeInTheDocument();
-      }
-    },
-  );
+    const index = await screen.findByTestId("factory-settings-mobile-index");
+    expect(within(index).getByTestId("factory-settings-nav-workspace-models")).toBeInTheDocument();
+    const repository = within(index).queryByTestId("factory-settings-nav-workspace-repository");
+    expect(repository).not.toBeInTheDocument();
+  });
 
   it("filters the index from Find settings", async () => {
     const user = userEvent.setup();

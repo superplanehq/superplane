@@ -18,7 +18,8 @@ export function customAutomationColumnAutomation(
     customAutomationMode?: CustomAutomationMode;
     customAutomationIcon?: string;
     customAutomationCronExpression?: string;
-    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string }>;
+    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>;
+    customAutomationRunsOnTask?: boolean;
   },
   workOrders: FactoriesWorkOrder[],
   runningCountForApp: (appId: string | undefined, orders: FactoriesWorkOrder[]) => number,
@@ -37,6 +38,7 @@ export function customAutomationColumnAutomation(
   return {
     id: `custom-automation-${id}`,
     kind: "custom-verification",
+    taskStageTargets: customAutomationTaskStageTargets(primary, columnKey, hasSchedule),
     name: app.name?.trim() || "Custom automation",
     trigger,
     action: copy.action,
@@ -47,8 +49,39 @@ export function customAutomationColumnAutomation(
     runningCount: runningCountForApp(id, workOrders),
     catalogId: CUSTOM_AUTOMATION_CATALOG_ID,
     canvasId: id,
-    canRunNow: columnKey === "backlog" && hasSchedule ? true : undefined,
+    columnKey,
+    canRunNow:
+      (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(columnKey, app, listed) ? true : undefined,
   };
+}
+
+function canRunManuallyFromColumn(
+  column: CustomAutomationColumn,
+  app: { customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
+  triggers: Array<{ mode: CustomAutomationMode; runContext?: string[] }>,
+): boolean {
+  if (column !== "backlog" && column !== "verify") return false;
+  if (triggers.length > 0) {
+    return triggers.some(
+      (trigger) =>
+        trigger.mode === "manual" &&
+        (trigger.runContext?.length
+          ? trigger.runContext.includes("workspace")
+          : app.customAutomationRunsOnTask === false),
+    );
+  }
+  return app.customAutomationRunsOnTask === false && (app.customAutomationMode ?? "manual") === "manual";
+}
+
+function customAutomationTaskStageTargets(
+  mode: CustomAutomationMode,
+  columnKey: CustomAutomationColumn,
+  hasSchedule: boolean,
+): string[] | undefined {
+  if (hasSchedule) return undefined;
+  if (mode === "leave") return ["backlog", "phase-0", "verify", "done"];
+  if (mode === "automatic" && columnKey !== "verify") return ["backlog", "phase-0", "done"];
+  return undefined;
 }
 
 function primaryCustomAutomationMode(
@@ -58,15 +91,21 @@ function primaryCustomAutomationMode(
   if (listed.some((trigger) => trigger.mode === "automatic")) {
     return "automatic";
   }
+  if (listed.some((trigger) => trigger.mode === "leave")) {
+    return "leave";
+  }
   if (listed.some((trigger) => trigger.mode === "scheduled")) {
     return "scheduled";
+  }
+  if (listed.some((trigger) => trigger.mode === "webhook")) {
+    return "webhook";
   }
   return saved ?? "manual";
 }
 
 function customAutomationTriggerSummary(
   app: { customAutomationMode?: CustomAutomationMode; customAutomationCronExpression?: string },
-  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string }>,
+  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>,
   columnKey: CustomAutomationColumn,
   fallback: string,
 ): string {

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -27,63 +26,77 @@ import (
 )
 
 func Test__HandOffWorkOrder__ImplementWritesSpecAndStartsImplementation(t *testing.T) {
-	r := support.Setup(t)
-	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
-	db := database.DB(t.Context())
+	for _, compacted := range []bool{false, true} {
+		t.Run("compacted="+strconv.FormatBool(compacted), func(t *testing.T) {
+			r := support.Setup(t)
+			ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+			db := database.DB(t.Context())
 
-	factoryModel := seedHandOffFactory(t, r, db)
-	require.NoError(t, factoryModel.UpdatePlanning(db, models.FactoryPlanning{Enabled: true, Clarity: true, Confidence: true}))
-	backlog := createOnWorkOrderCanvas(t, r, factoryModel.ID)
+			factoryModel := seedHandOffFactory(t, r, db)
+			require.NoError(t, factoryModel.UpdatePlanning(db, models.FactoryPlanning{Enabled: true, Clarity: true, Confidence: true}))
+			backlog := createOnWorkOrderCanvas(t, r, factoryModel.ID)
 
-	planApp, planEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "plan", "start-plan")
-	implApp, implEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "implement", "start-impl")
-	require.NoError(t, implApp.StampFactoryAppTemplate(db, implEntry, "line-implementation", 1))
-	line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
-		{Type: models.FactoryLineStepTypeRunApp, AppID: planApp.ID, Entrypoint: planEntry},
-		{Type: models.FactoryLineStepTypeRunApp, AppID: implApp.ID, Entrypoint: implEntry},
-	})
-	require.NoError(t, err)
+			planApp, planEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "plan", "start-plan")
+			implApp, implEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "implement", "start-impl")
+			require.NoError(t, implApp.StampFactoryAppTemplate(db, implEntry, "line-implementation", 1))
+			line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
+				{Type: models.FactoryLineStepTypeRunApp, AppID: planApp.ID, Entrypoint: planEntry},
+				{Type: models.FactoryLineStepTypeRunApp, AppID: implApp.ID, Entrypoint: implEntry},
+			})
+			require.NoError(t, err)
 
-	result, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
-		FactoryID:     factoryModel.ID.String(),
-		Title:         "Ship refund retries",
-		Description:   "Stop double charges.",
-		Plan:          "# Retry refunds\n\nStop double charges.",
-		Column:        HandOffColumnImplement,
-		MCPClientID:   "superplane-local",
-		MCPClientName: "Cursor",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result.Order)
-	assert.Equal(t, HandOffColumnImplement, result.Column)
-	assert.Equal(t, pb.WorkOrder_STATE_OPEN, result.Order.GetState())
-	assert.Equal(t, "Cursor", result.Order.GetMcpClient().GetName())
-	assert.Equal(t, "superplane-local", result.Order.GetMcpClient().GetId())
+			// The implementation stage retains its key after the first phase is deleted.
+			wantStepIndex := int32(1)
+			if compacted {
+				stages := line.StagesValue()
+				stages[2].StepIndex = new(int)
+				stages = append(stages[:1], stages[2:]...)
+				require.NoError(t, line.UpdateConfiguration(db, nil, []models.FactoryLineStep{line.Steps[1]}, nil, stages))
+				wantStepIndex = 0
+			}
 
-	order, err := factoryModel.FindWorkOrder(db, uuid.MustParse(result.Order.GetId()))
-	require.NoError(t, err)
-	artifact, err := order.FindArtifactByKey(db, models.PlanningSpecArtifactKey+":"+order.ID.String())
-	require.NoError(t, err)
-	assert.Equal(t, "# Retry refunds\n\nStop double charges.", planningSpecBody(t, artifact))
+			result, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
+				FactoryID:     factoryModel.ID.String(),
+				Title:         "Ship refund retries",
+				Description:   "Stop double charges.",
+				Plan:          "# Retry refunds\n\nStop double charges.",
+				Column:        HandOffColumnImplement,
+				MCPClientID:   "superplane-local",
+				MCPClientName: "Cursor",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, result.Order)
+			assert.Equal(t, HandOffColumnImplement, result.Column)
+			assert.Equal(t, pb.WorkOrder_STATE_OPEN, result.Order.GetState())
+			assert.Equal(t, "Cursor", result.Order.GetMcpClient().GetName())
+			assert.Equal(t, "superplane-local", result.Order.GetMcpClient().GetId())
 
-	var backlogEvents []models.CanvasEvent
-	require.NoError(t, db.Where("workflow_id = ?", backlog.ID).Find(&backlogEvents).Error)
-	assert.Empty(t, backlogEvents)
+			order, err := factoryModel.FindWorkOrder(db, uuid.MustParse(result.Order.GetId()))
+			require.NoError(t, err)
+			artifact, err := order.FindArtifactByKey(db, models.PlanningSpecArtifactKey+":"+order.ID.String())
+			require.NoError(t, err)
+			assert.Equal(t, "# Retry refunds\n\nStop double charges.", planningSpecBody(t, artifact))
 
-	require.Len(t, result.Order.GetLineDispatches(), 1)
-	dispatch := result.Order.GetLineDispatches()[0]
-	assert.Equal(t, line.Name, dispatch.GetLine().GetName())
-	require.Len(t, dispatch.GetStepExecutions(), 1)
-	assert.Equal(t, int32(1), dispatch.GetStepExecutions()[0].GetStepIndex())
-	assert.Equal(t, pb.WorkOrderExecution_STATE_PENDING, dispatch.GetStepExecutions()[0].GetState())
-	assert.NotEmpty(t, dispatch.GetStepExecutions()[0].GetRun().GetId())
+			var backlogEvents []models.CanvasEvent
+			require.NoError(t, db.Where("workflow_id = ?", backlog.ID).Find(&backlogEvents).Error)
+			assert.Empty(t, backlogEvents)
 
-	var planRuns int64
-	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planApp.ID).Count(&planRuns).Error)
-	assert.Zero(t, planRuns)
-	var implRuns int64
-	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", implApp.ID).Count(&implRuns).Error)
-	assert.EqualValues(t, 1, implRuns)
+			require.Len(t, result.Order.GetLineDispatches(), 1)
+			dispatch := result.Order.GetLineDispatches()[0]
+			assert.Equal(t, line.Name, dispatch.GetLine().GetName())
+			require.Len(t, dispatch.GetStepExecutions(), 1)
+			assert.Equal(t, wantStepIndex, dispatch.GetStepExecutions()[0].GetStepIndex())
+			assert.Equal(t, pb.WorkOrderExecution_STATE_PENDING, dispatch.GetStepExecutions()[0].GetState())
+			assert.NotEmpty(t, dispatch.GetStepExecutions()[0].GetRun().GetId())
+
+			var planRuns int64
+			require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planApp.ID).Count(&planRuns).Error)
+			assert.Zero(t, planRuns)
+			var implRuns int64
+			require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", implApp.ID).Count(&implRuns).Error)
+			assert.EqualValues(t, 1, implRuns)
+		})
+	}
 }
 
 func Test__HandOffWorkOrder__ImplementStartsCustomStageWhenDoneFollows(t *testing.T) {
@@ -115,12 +128,92 @@ func Test__HandOffWorkOrder__ImplementStartsCustomStageWhenDoneFollows(t *testin
 	assert.Equal(t, pb.WorkOrderExecution_STATE_PENDING, result.Order.GetLineDispatches()[0].GetStepExecutions()[0].GetState())
 }
 
+func TestHandOffStartsBacklogLeaveAutomation(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		column string
+		resume bool
+	}{
+		{name: "implement", column: HandOffColumnImplement},
+		{name: "verify", column: HandOffColumnVerify},
+		{name: "resume implement", column: HandOffColumnImplement, resume: true},
+		{name: "resume verify", column: HandOffColumnVerify, resume: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			r := support.Setup(t)
+			ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+			db := database.DB(t.Context())
+			factoryModel := seedHandOffFactory(t, r, db)
+			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+			require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
+			if scenario.resume {
+				subscription := true
+				require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+			}
+			app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "ship-step", "start-ship")
+			_, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
+				{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry},
+			})
+			require.NoError(t, err)
+			created, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+				FactoryId: factoryModel.ID.String(),
+				Name:      "Note leaving Backlog",
+				ColumnKey: models.CanvasColumnKeyBacklog,
+				Settings: &pb.FactoryCustomAutomation_Settings{
+					StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE,
+					Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
+					Steps: []*pb.FactoryCustomAutomation_Step{
+						{Name: "Note", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "The task left Backlog."},
+					},
+				},
+			})
+			require.NoError(t, err)
+			canvasID := created.GetCustomAutomation().GetAutomation().GetId()
+			if scenario.column == HandOffColumnVerify {
+				useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
+			}
+
+			result, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
+				FactoryID:      factoryModel.ID.String(),
+				Title:          "Leave Backlog",
+				Plan:           "# Leave",
+				Column:         scenario.column,
+				PullRequestURL: "https://github.com/acme/app/pull/42",
+				MCPClientName:  "Codex",
+			})
+			require.NoError(t, err)
+
+			var events []models.CanvasEvent
+			require.NoError(t, db.Where("workflow_id = ?", canvasID).Find(&events).Error)
+			if scenario.resume {
+				require.Empty(t, events)
+				connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+				require.NoError(t, err)
+				require.NoError(t, db.Model(connection).Updates(map[string]any{
+					"status":             models.CodexConnectionStatusReady,
+					"credential_version": 1,
+					"bundle_ciphertext":  []byte("bundle"),
+				}).Error)
+				if scenario.column == HandOffColumnVerify {
+					useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
+				}
+				_, err = ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
+					FactoryId: factoryModel.ID.String(),
+					OrderId:   result.Order.GetId(),
+				})
+				require.NoError(t, err)
+				require.NoError(t, db.Where("workflow_id = ?", canvasID).Find(&events).Error)
+			}
+			require.Len(t, events, 1)
+		})
+	}
+}
+
 func Test__HandOffWorkOrder__ImplementStartsAutomaticCustomAutomation(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
 	factoryModel := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	customApp, customEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "custom", "start-custom")
@@ -136,7 +229,7 @@ func Test__HandOffWorkOrder__ImplementStartsAutomaticCustomAutomation(t *testing
 			StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
 			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 			Steps: []*pb.FactoryCustomAutomation_Step{
-				{Name: "Lint", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Lint the task.", WorkingDirectory: "repo"},
+				{Name: "Lint", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Lint the task."},
 			},
 		},
 	})
@@ -466,7 +559,6 @@ func Test__HandOffWorkOrder__VerifyRejectsUnsupportedPullRequestURL(t *testing.T
 
 func Test__HandOffWorkOrder__VerifyAttachesPullRequestsFromEveryWorkspaceRepository(t *testing.T) {
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMultiRepoTasks))
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
 
@@ -1031,4 +1123,26 @@ func TestSubscriptionHandOffRejectsInvalidPullRequestURLBeforeSaving(t *testing.
 			assert.Empty(t, bitbucketHTTP.Requests)
 		})
 	}
+}
+
+func TestExecutionPlanIndexForLineStepAccountsForCustomStages(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint,
+	}})
+	require.NoError(t, err)
+	stageID := uuid.New()
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	custom, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "QA", "start")
+	require.NoError(t, custom.SetColumnKey(db, stage.Key))
+
+	index, err := executionPlanIndexForLineStep(db, line, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, index)
 }

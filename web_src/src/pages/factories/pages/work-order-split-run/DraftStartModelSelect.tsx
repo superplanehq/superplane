@@ -1,6 +1,8 @@
-import { Bot, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,7 +15,12 @@ import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
 
-import { draftStartModelOptions, resolveDraftStartSelection, type DraftStartSelection } from "./draftStartModel";
+import {
+  draftStartDefaultLabels,
+  draftStartModelOptions,
+  resolveDraftStartSelection,
+  type DraftStartSelection,
+} from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
 
@@ -69,13 +76,16 @@ export function DraftStartModelSelect({
   appearance?: Appearance;
 }) {
   const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, true, orderId);
+  const catalog = models.data?.models;
+  const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
   const resolved = resolveDraftStartSelection(
     { model, thinkingLevel },
     defaults.values ?? {},
-    models.data?.models,
+    modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
   );
   const showName = appearance !== "icon";
+  const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
 
   return (
     <DropdownMenu>
@@ -87,14 +97,17 @@ export function DraftStartModelSelect({
           aria-label={resolved.accessibleLabel}
           data-testid="split-run-draft-model"
           disabled={disabled}
-          className={`${TRIGGER_CLASS[appearance]} min-w-0 max-w-full`}
+          className={cn(
+            TRIGGER_CLASS[appearance],
+            appearance === "ghost" && "gap-1 text-[13px] font-normal",
+            "min-w-0 max-w-full",
+          )}
         >
-          {appearance === "ghost" ? <Bot className="size-4" aria-hidden /> : null}
           {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
           <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="min-w-44">
+      <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
         {!defaults.values ? (
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
@@ -102,18 +115,24 @@ export function DraftStartModelSelect({
           label="Model"
           testId="split-run-draft-model-list"
           value={model ?? ""}
-          options={draftStartModelOptions(models.data?.models)}
+          displayedValue={resolved.modelLabel}
+          options={[{ value: "", label: defaultLabels.model }, ...modelOptions]}
           onValueChange={(nextModel) => onChange({ model: nextModel || undefined, thinkingLevel })}
         />
         <DropdownMenuValueSub
           label="Thinking"
           testId="split-run-draft-thinking"
           value={thinkingLevel ?? ""}
-          options={[{ value: "", label: "Implementation default" }, ...START_THINKING_LEVELS]}
+          displayedValue={resolved.thinkingLabel}
+          options={[{ value: "", label: defaultLabels.thinking }, ...START_THINKING_LEVELS]}
           onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
         />
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => onChange({})}>Use Implementation defaults</DropdownMenuItem>
+        {resolved.hasOverrides ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

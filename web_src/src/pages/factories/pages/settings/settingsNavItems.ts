@@ -3,7 +3,6 @@ import {
   Activity,
   BarChart3,
   Bell,
-  Blocks,
   CircleDollarSign,
   CircleUser,
   Cpu,
@@ -15,6 +14,7 @@ import {
   Server,
   Settings,
   Users,
+  Webhook,
 } from "lucide-react";
 
 import type { FactorySettingsScope } from "../../lib/factoryPagePaths";
@@ -35,10 +35,12 @@ export type FactorySettingsSection =
   | "usage"
   | "billing"
   | "members"
+  | "sso"
   | "fleets"
   | "integrations"
   | "api-keys"
-  | "secrets";
+  | "secrets"
+  | "webhooks";
 
 export interface FactorySettingsNavItem {
   id: string;
@@ -158,23 +160,6 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         ],
       },
       {
-        id: "workspace-repository",
-        label: "Repository",
-        Icon: Blocks,
-        scope: "workspace",
-        section: "repository",
-        permission: { resource: "factories", action: "update" },
-        keywords: [
-          "github repository",
-          "repo",
-          "git",
-          "github",
-          "issue intake",
-          "pull request automations",
-          "save repository",
-        ],
-      },
-      {
         id: "workspace-models",
         label: "Models",
         Icon: Cpu,
@@ -221,6 +206,15 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         ],
       },
       {
+        id: "workspace-webhooks",
+        label: "Webhooks",
+        Icon: Webhook,
+        scope: "workspace",
+        section: "webhooks",
+        permission: { resource: "factories", action: "read" },
+        keywords: ["webhook url", "secret", "signature", "bearer token", "jira", "intake", "trigger"],
+      },
+      {
         id: "workspace-usage",
         label: "Usage",
         Icon: Receipt,
@@ -252,6 +246,15 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         section: "members",
         permission: { resource: "members", action: "read" },
         keywords: ["invite", "copy link", "people", "team", "role", "email", "name", "remove", "owner", "admin"],
+      },
+      {
+        id: "organization-sso",
+        label: "Single Sign-On",
+        Icon: KeyRound,
+        scope: "organization",
+        section: "sso",
+        permission: { resource: "sso", action: "read" },
+        keywords: ["sso", "saml", "oidc", "okta", "scim", "single sign-on", "identity provider"],
       },
       {
         id: "organization-fleets",

@@ -11,9 +11,9 @@ import (
 	ghcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	ghdependabot "github.com/superplanehq/superplane/pkg/integrations/github/dependabot"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
-	"github.com/superplanehq/superplane/pkg/integrations/productive"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/models"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
@@ -27,6 +27,9 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 	if _, _, ok := grpcerrors.HandlerStatus(err); ok {
 		return err
 	}
+	if grpcerrors.Code(err) != codes.Unknown {
+		return err
+	}
 
 	var busy *models.CodexConnectionBusyError
 	if errors.As(err, &busy) {
@@ -38,7 +41,14 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, datadogAPIErr.Error())
 	}
 
+	var stageAutomationErr *models.FactoryLineStageAutomationError
+	if errors.As(err, &stageAutomationErr) {
+		return grpcerrors.FailedPrecondition(err, stageAutomationErr.Error())
+	}
+
 	switch {
+	case errors.Is(err, models.ErrFactoryCodexAssignmentModeInvalid), errors.Is(err, models.ErrFactoryCodexAssignmentMembersInvalid):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
 		return grpcerrors.FailedPreconditionWithReason("Connect your Codex account to take ownership of this task.", "CODEX_CONNECTION_REQUIRED")
 	case errors.Is(err, billing.ErrPaymentMethodRequired):
@@ -169,16 +179,10 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, joinedErrorMessage(err, "SuperPlane could not close a previous pull request."))
 	case errors.Is(err, errWorkOrderNotClosedForBacklog):
 		return grpcerrors.FailedPrecondition(err, "Only a closed task can move to the Backlog.")
-	case errors.Is(err, errFactoryPullRequestNotGitHub):
-		return grpcerrors.FailedPrecondition(err, "Only pull requests on the workspace Git host can merge from SuperPlane.")
+	case errors.Is(err, errFactoryPullRequestProviderMismatch):
+		return grpcerrors.FailedPrecondition(err, "The pull request provider must match the workspace Git host.")
 	case errors.Is(err, errFactoryPullRequestNotOpen):
 		return grpcerrors.FailedPrecondition(err, "The pull request is not open.")
-	case errors.Is(err, errFactoryPullRequestNotMergeable):
-		return grpcerrors.FailedPrecondition(err, joinedErrorMessage(err, "The pull request cannot merge."))
-	case errors.Is(err, errFactoryPullRequestMergeMethodNotAllowed):
-		return grpcerrors.FailedPrecondition(err, "The repository does not allow this merge method.")
-	case errors.Is(err, errFactoryPullRequestHeadMoved):
-		return grpcerrors.FailedPrecondition(err, "The pull request head changed. Review the pull request and try again.")
 	case errors.Is(err, models.ErrFactoryPlanningSessionNotFound):
 		return grpcerrors.NotFound(err, "planning session not found")
 	case errors.Is(err, models.ErrFactoryPlanningSessionInvalid):
@@ -269,16 +273,10 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, models.ErrFileQuotaExceeded):
 		return grpcerrors.FailedPrecondition(err, err.Error())
-	case errors.Is(err, errCustomAutomationsDisabled):
-		return grpcerrors.FailedPrecondition(err, "Custom automations are not enabled for this organization.")
 	case errors.Is(err, errFactoryAutomationReserved):
 		return grpcerrors.FailedPrecondition(err, "This canvas belongs to a factory intake, line, backlog, or PR feedback handler.")
-	case errors.Is(err, errFactoryPullRequestMergeDisabled):
-		return grpcerrors.FailedPrecondition(err, "Pull request merge is not enabled for this organization.")
 	case errors.Is(err, errWorkspaceSkillsDisabled):
 		return grpcerrors.FailedPrecondition(err, "Workspace skills are not enabled for this organization.")
-	case errors.Is(err, errMultiRepoTasksDisabled):
-		return grpcerrors.FailedPrecondition(err, "Multi-repo tasks are not enabled for this organization.")
 	case errors.Is(err, errSuperPlaneMCPServerDisabled):
 		return grpcerrors.FailedPrecondition(err, "MCP Server is not enabled for this organization.")
 	case errors.Is(err, models.ErrMCPOAuthRefreshNotFound):
@@ -310,14 +308,11 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 
 var errInvalidArgument = errors.New("invalid argument")
 var errCodexConnectionRequired = errors.New("connect your Codex account to continue")
-var errCustomAutomationsDisabled = errors.New("custom automations are not enabled")
 var errFactoryAutomationReserved = errors.New("factory automation is reserved")
 var errFactoryAgentResourceNotConnected = errors.New("connect this MCP server first")
 var errListMCPTools = errors.New("could not list MCP tools")
 var errMCPConnectionChanged = errors.New("mcp connection changed before tool defaults were saved")
-var errFactoryPullRequestMergeDisabled = errors.New("pull request merge is not enabled")
 var errWorkspaceSkillsDisabled = errors.New("workspace skills are not enabled")
-var errMultiRepoTasksDisabled = errors.New("multi-repo tasks are not enabled")
 var errSuperPlaneMCPServerDisabled = errors.New("superplane MCP server is not enabled")
 var errCannotCloseBitbucketPullRequest = errors.New("cannot close a bitbucket pull request")
 var errCannotClosePullRequest = errors.New("could not close a previous pull request")
@@ -358,7 +353,7 @@ func liveIntakeSourceStatus(err error) (int, bool) {
 	if status, ok := sentry.StatusCode(err); ok {
 		return status, true
 	}
-	return productive.StatusCode(err)
+	return 0, false
 }
 
 func invalidArgument(message string) error {

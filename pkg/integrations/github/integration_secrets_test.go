@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	contexts "github.com/superplanehq/superplane/test/support/contexts"
@@ -147,8 +147,6 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 	require.NoError(t, err)
 	other, err := models.CreateOrganization("org-"+uuid.NewString(), "")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(organization.ID, features.FeatureFactoryMultiRepoTasks))
-	require.NoError(t, models.EnableExperimentalFeature(other.ID, features.FeatureFactoryMultiRepoTasks))
 	t.Setenv(common.EnvGitHubAppID, "99")
 	t.Setenv(common.EnvGitHubAppSlug, "superplane")
 	t.Setenv(common.EnvGitHubAppPrivateKey, string(githubPrivateKeyPEM(t)))
@@ -170,9 +168,24 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 		{RepositoryID: 604, FullName: "acme/other"},
 		{RepositoryID: 605, FullName: "acme/bb"},
 		{RepositoryID: 606, FullName: "acme/docs"},
+		{RepositoryID: 607, FullName: "acme/config"},
 	}))
 
 	factory := createContextRepoWorkspace(t, organization.ID, integration.ID)
+	line, err := factory.CreateLine(database.DB(t.Context()), "Delivery", nil)
+	require.NoError(t, err)
+	source := &models.FactoryConfigurationSource{
+		OrganizationID: organization.ID,
+		FactoryID:      factory.ID,
+		LineID:         line.ID,
+		IntegrationID:  integration.ID,
+		InstallationID: 501,
+		RepositoryID:   607,
+		Repository:     "acme/config",
+		Branch:         "main",
+		ManifestPath:   ".superplane/workspace.yml",
+	}
+	require.NoError(t, source.SaveConfiguration(database.DB(t.Context()), time.Now()))
 	_, err = factory.CreateAgentResource(database.Conn(), models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
 		Repository: "acme/web",
 		Access:     models.FactoryContextRepoAccessWrite,
@@ -200,6 +213,7 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 	})
 	require.NoError(t, err)
 	require.NoError(t, models.SyncVCSProviderBindingRepositories(database.Conn(), integration.ID, models.ProviderGitHub))
+	require.NoError(t, database.DB(t.Context()).Transaction(source.ValidateAccess))
 
 	httpCtx := &contexts.HTTPContext{Responses: []*http.Response{
 		mocks.GitHubResponse(http.StatusCreated, `{"token":"ghs_write","expires_at":"2030-01-01T00:00:00Z"}`),
@@ -220,13 +234,34 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 	require.Len(t, httpCtx.Requests, 2)
 	assert.JSONEq(t, `{"repository_ids":[601,602]}`, readRequestBody(t, httpCtx.Requests[0]))
 	assert.JSONEq(t, `{"repository_ids":[606],"permissions":{"contents":"read","metadata":"read"}}`, readRequestBody(t, httpCtx.Requests[1]))
+
+	// Selecting the source repository for tasks also grants ordinary task access.
+	configRepositoryID := int64(607)
+	configRepository := "acme/config"
+	require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{
+		BacklogRepositoryID: &configRepositoryID,
+		BacklogRepository:   &configRepository,
+	}))
+	httpCtx = &contexts.HTTPContext{Responses: []*http.Response{
+		mocks.GitHubResponse(http.StatusCreated, `{"token":"ghs_write","expires_at":"2030-01-01T00:00:00Z"}`),
+		mocks.GitHubResponse(http.StatusCreated, `{"token":"ghs_read","expires_at":"2030-01-01T00:00:00Z"}`),
+	}}
+	_, err = (&GitHub{}).ResolveSecrets(core.IntegrationSecretContext{
+		HTTP: httpCtx,
+		Integration: &contexts.IntegrationContext{
+			IntegrationID: integration.ID.String(),
+			Metadata:      common.Metadata{HostedApp: true},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, httpCtx.Requests, 2)
+	assert.JSONEq(t, `{"repository_ids":[601,607,602]}`, readRequestBody(t, httpCtx.Requests[0]))
 }
 
 func TestGitHub__ResolveSecrets__HostedWriteTokenCoversContextRepositoriesWithoutGrants(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	organization, err := models.CreateOrganization("org-"+uuid.NewString(), "")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(organization.ID, features.FeatureFactoryMultiRepoTasks))
 	t.Setenv(common.EnvGitHubAppID, "99")
 	t.Setenv(common.EnvGitHubAppSlug, "superplane")
 	t.Setenv(common.EnvGitHubAppPrivateKey, string(githubPrivateKeyPEM(t)))

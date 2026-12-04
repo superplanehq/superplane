@@ -31,6 +31,7 @@ func serializeFactory(factory *models.Factory) *pb.Factory {
 	if factory.PublicBadgeToken != nil {
 		serialized.PublicBadgeToken = *factory.PublicBadgeToken
 	}
+	serialized.ConfigurationSource = &pb.FactoryConfigurationSource{Status: models.FactoryConfigurationSyncStatusDisabled}
 	serialized.VcsCapabilities = serializeFactoryVCSCapabilities(factory.OnboardingConfigValue().EffectiveVCSProvider())
 	return serialized
 }
@@ -110,35 +111,40 @@ func serializeFactoryWithLineMetrics(
 	factory *models.Factory,
 	lines []models.FactoryLine,
 ) (*pb.Factory, error) {
-	if len(lines) == 0 {
-		return serializeFactoryWithLines(factory, lines, nil), nil
+	var metricsByLine map[uuid.UUID]*pb.FactoryLineMetrics
+	var err error
+	if len(lines) > 0 {
+		metricsByLine, err = loadFactoryLineMetrics(tx, factory.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	metricsByLine, err := loadFactoryLineMetrics(tx, factory.ID)
-	if err != nil {
-		return nil, err
-	}
-	return serializeFactoryWithLines(factory, lines, metricsByLine), nil
+	serialized := serializeFactoryWithLines(factory, lines, metricsByLine)
+	serialized.ConfigurationSource, err = loadFactoryConfigurationSourceSummary(tx, factory, false)
+	return serialized, err
 }
 
 func serializeFactoryOnboarding(factory *models.Factory) *pb.FactoryOnboarding {
 	config := factory.OnboardingConfigValue()
 	onboarding := &pb.FactoryOnboarding{
-		VcsIntegrationId:        config.VCSIntegrationID,
-		AgentIntegrationId:      config.AgentIntegrationID,
-		AppRepository:           config.AppRepository,
-		AppRepositoryId:         config.AppRepositoryID,
-		AppRepositoryExternalId: config.AppRepositoryExternalID,
-		BacklogRepository:       config.BacklogRepository,
-		BacklogRepositoryId:     config.BacklogRepositoryID,
-		DefaultBranch:           config.DefaultBranch,
-		IssuesSource:            serializeFactoryOnboardingIssuesSource(config.IssuesSource),
-		AgentHarness:            serializeFactoryOnboardingAgentHarness(config.AgentHarness),
-		ProvisionedAppId:        config.ProvisionedAppID,
-		ProvisionedLineId:       config.ProvisionedLineID,
-		Initial:                 factory.IsInitialOnboarding(),
-		VcsProvider:             config.VCSProvider,
-		CodexSubscription:       config.CodexSubscription,
-		CodexDefaultOwnerId:     config.CodexDefaultOwnerID,
+		VcsIntegrationId:         config.VCSIntegrationID,
+		AgentIntegrationId:       config.AgentIntegrationID,
+		AppRepository:            config.AppRepository,
+		AppRepositoryId:          config.AppRepositoryID,
+		AppRepositoryExternalId:  config.AppRepositoryExternalID,
+		BacklogRepository:        config.BacklogRepository,
+		BacklogRepositoryId:      config.BacklogRepositoryID,
+		DefaultBranch:            config.DefaultBranch,
+		IssuesSource:             serializeFactoryOnboardingIssuesSource(config.IssuesSource),
+		AgentHarness:             serializeFactoryOnboardingAgentHarness(config.AgentHarness),
+		ProvisionedAppId:         config.ProvisionedAppID,
+		ProvisionedLineId:        config.ProvisionedLineID,
+		Initial:                  factory.IsInitialOnboarding(),
+		VcsProvider:              config.VCSProvider,
+		CodexSubscription:        config.CodexSubscription,
+		CodexDefaultOwnerId:      config.CodexDefaultOwnerID,
+		CodexAssignmentMode:      config.CodexAssignmentMode,
+		CodexAssignmentMemberIds: config.CodexAssignmentMemberIDs,
 	}
 
 	if factory.OnboardingCompletedAt != nil {
@@ -199,9 +205,10 @@ func serializeFactoryAutomations(canvases []models.Canvas) []*pb.Factory_Automat
 
 func serializeFactoryAutomation(canvas models.Canvas) *pb.Factory_Automation {
 	automation := &pb.Factory_Automation{
-		Id:          canvas.ID.String(),
-		Name:        canvas.Name,
-		Description: canvas.Description,
+		Id:               canvas.ID.String(),
+		Name:             canvas.Name,
+		Description:      canvas.Description,
+		DisplayColumnKey: canvas.DisplayColumnKey,
 	}
 	if canvas.ColumnKey != nil {
 		automation.ColumnKey = *canvas.ColumnKey
@@ -237,8 +244,16 @@ func serializeFactoryIntake(
 	graph := resolveIntakeGraph(intake.Source, spec)
 	health := intakeHealth(tx, intake, graph, spec, states)
 	healthMessage := ""
-	if intake.Source == models.FactoryIntakeSourceGitHubIssues && health == pb.FactoryIntake_HEALTH_WEBHOOK_FAILED {
-		_, healthMessage = githubIntakeWebhookFailure(tx, intake.CanvasID, graph.TriggerNodeID)
+	webhookSetupState := ""
+	if intake.Source == models.FactoryIntakeSourceGitHubIssues {
+		webhook := intakeTriggerWebhook(tx, intake.CanvasID, graph.TriggerNodeID)
+		if webhook != nil {
+			webhookSetupState = webhook.State
+			if health == pb.FactoryIntake_HEALTH_OK && webhook.HasSetupFailure() {
+				health = pb.FactoryIntake_HEALTH_WEBHOOK_FAILED
+				healthMessage = githubWebhookFailureMessage(webhook.SetupError())
+			}
+		}
 	}
 
 	serialized := &pb.FactoryIntake{
@@ -251,6 +266,7 @@ func serializeFactoryIntake(
 		Healthy:             health == pb.FactoryIntake_HEALTH_OK,
 		Health:              health,
 		HealthMessage:       healthMessage,
+		WebhookSetupState:   webhookSetupState,
 		IntegrationId:       graph.TriggerIntegrationID(spec),
 		ResourceId:          graph.TriggerResourceID(spec),
 		CreatedAt:           timestamppb.New(intake.CreatedAt),
@@ -322,8 +338,6 @@ func serializeFactoryIntakeSource(source string) pb.FactoryIntake_Source {
 		return pb.FactoryIntake_SOURCE_SENTRY_EXCEPTIONS
 	case models.FactoryIntakeSourcePagerDutyIncidents:
 		return pb.FactoryIntake_SOURCE_PAGERDUTY_INCIDENTS
-	case models.FactoryIntakeSourceProductiveTasks:
-		return pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS
 	case models.FactoryIntakeSourceJiraIssues:
 		return pb.FactoryIntake_SOURCE_JIRA_ISSUES
 	case models.FactoryIntakeSourceDependabotAlerts:
@@ -332,6 +346,8 @@ func serializeFactoryIntakeSource(source string) pb.FactoryIntake_Source {
 		return pb.FactoryIntake_SOURCE_DATADOG
 	case models.FactoryIntakeSourceLinearIssues:
 		return pb.FactoryIntake_SOURCE_LINEAR_ISSUES
+	case models.FactoryIntakeSourceWebhook:
+		return pb.FactoryIntake_SOURCE_WEBHOOK
 	default:
 		return pb.FactoryIntake_SOURCE_UNSPECIFIED
 	}
@@ -345,8 +361,6 @@ func parseFactoryIntakeSource(source pb.FactoryIntake_Source) (string, error) {
 		return models.FactoryIntakeSourceSentryExceptions, nil
 	case pb.FactoryIntake_SOURCE_PAGERDUTY_INCIDENTS:
 		return models.FactoryIntakeSourcePagerDutyIncidents, nil
-	case pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS:
-		return models.FactoryIntakeSourceProductiveTasks, nil
 	case pb.FactoryIntake_SOURCE_JIRA_ISSUES:
 		return models.FactoryIntakeSourceJiraIssues, nil
 	case pb.FactoryIntake_SOURCE_DEPENDABOT_ALERTS:
@@ -355,6 +369,8 @@ func parseFactoryIntakeSource(source pb.FactoryIntake_Source) (string, error) {
 		return models.FactoryIntakeSourceDatadog, nil
 	case pb.FactoryIntake_SOURCE_LINEAR_ISSUES:
 		return models.FactoryIntakeSourceLinearIssues, nil
+	case pb.FactoryIntake_SOURCE_WEBHOOK:
+		return models.FactoryIntakeSourceWebhook, nil
 	default:
 		return "", invalidArgument("intake source is required")
 	}
@@ -373,7 +389,8 @@ func serializeFactoryPRFeedbackHandler(tx *gorm.DB, orgID uuid.UUID, handler *mo
 	settings := prFeedbackSettingsFromGraph(graph, spec)
 	if settings.Repository == "" && tx != nil {
 		if factory, err := models.FindFactory(tx, orgID, handler.FactoryID); err == nil {
-			settings = settings.withPrimaryRepository(factory)
+			saved, _ := factoryConfigurationSavedBinding(tx, &models.Canvas{ID: handler.CanvasID})
+			settings = settings.withRepositoryDefaults(factory, saved)
 		}
 	}
 	if handler.MaximumAttempts != nil {
@@ -466,6 +483,40 @@ func serializeFactoryLine(line *models.FactoryLine) *pb.FactoryLine {
 		CreatedAt:    timestamppb.New(line.CreatedAt),
 		UpdatedAt:    timestamppb.New(line.UpdatedAt),
 		ColumnColors: line.ColumnColorsValue(),
+		Stages:       serializeFactoryLineStages(line.StagesValue()),
+	}
+}
+
+func serializeFactoryLineStages(stages []models.FactoryLineStage) []*pb.FactoryLine_Stage {
+	result := make([]*pb.FactoryLine_Stage, len(stages))
+	for index, stage := range stages {
+		result[index] = &pb.FactoryLine_Stage{
+			Id:              stage.ID.String(),
+			Key:             stage.Key,
+			Name:            stage.Name,
+			Kind:            serializeFactoryLineStageKind(stage.Kind),
+			AgentDisplayKey: stage.AgentDisplayKey,
+		}
+		autoAdvance := stage.AutoAdvanceEnabled()
+		result[index].AutoAdvance = &autoAdvance
+		if stage.StepIndex != nil {
+			stepIndex := int32(*stage.StepIndex)
+			result[index].StepIndex = &stepIndex
+		}
+	}
+	return result
+}
+
+func serializeFactoryLineStageKind(kind string) pb.FactoryLine_StageKind {
+	switch kind {
+	case models.FactoryLineStageBacklog:
+		return pb.FactoryLine_STAGE_KIND_BACKLOG
+	case models.FactoryLineStagePhase:
+		return pb.FactoryLine_STAGE_KIND_PHASE
+	case models.FactoryLineStageDone:
+		return pb.FactoryLine_STAGE_KIND_DONE
+	default:
+		return pb.FactoryLine_STAGE_KIND_UNSPECIFIED
 	}
 }
 
@@ -716,10 +767,11 @@ func serializeAutomationRef(ref *factory.AutomationRef) *pb.AutomationRef {
 		return nil
 	}
 	return &pb.AutomationRef{
-		NodeId:   ref.NodeID,
-		NodeName: ref.NodeName,
-		AppId:    ref.AppID.String(),
-		AppName:  ref.AppName,
+		NodeId:     ref.NodeID,
+		NodeName:   ref.NodeName,
+		AppId:      ref.AppID.String(),
+		AppName:    ref.AppName,
+		TemplateId: ref.TemplateID,
 	}
 }
 
@@ -773,13 +825,15 @@ func serializeWorkOrderLineDispatch(
 			Id:   dispatch.LineID.String(),
 			Name: dispatch.LineName,
 		},
-		Steps:          serializeExecutionSteps(dispatch.Steps, dispatch.Executions),
-		State:          serializeLineDispatchState(dispatch.State),
-		Result:         serializeLineDispatchResult(dispatch.Result),
-		CreatedAt:      timestamppb.New(dispatch.CreatedAt),
-		StepExecutions: serializeWorkOrderExecutions(dispatch.Executions, modelsByExecution),
-		Model:          dispatch.Model,
-		ThinkingLevel:  dispatch.ThinkingLevel,
+		Steps:           serializeExecutionSteps(dispatch.Steps, dispatch.Executions),
+		Stages:          serializeFactoryLineStages(dispatch.StagesValue()),
+		State:           serializeLineDispatchState(dispatch.State),
+		Result:          serializeLineDispatchResult(dispatch.Result),
+		CreatedAt:       timestamppb.New(dispatch.CreatedAt),
+		StepExecutions:  serializeWorkOrderExecutions(dispatch.Executions, dispatch.Steps, modelsByExecution),
+		Model:           dispatch.Model,
+		ThinkingLevel:   dispatch.ThinkingLevel,
+		CurrentStageKey: dispatch.CurrentStageKey,
 	}
 	if dispatch.FinishedAt != nil {
 		item.FinishedAt = timestamppb.New(*dispatch.FinishedAt)
@@ -800,9 +854,11 @@ func serializeWorkOrderQueueItem(
 		StepIndex: int32(item.StepIndex),
 		Position:  int32(item.Position),
 		CreatedAt: timestamppb.New(item.CreatedAt),
+		AppId:     item.AppID.String(),
+		StageKey:  item.StageKey,
 	}
-	if item.StepIndex >= 0 && item.StepIndex < len(steps) {
-		result.AppId = steps[item.StepIndex].AppID.String()
+	if result.StageKey == "" && item.StepIndex >= 0 && item.StepIndex < len(steps) {
+		result.StageKey = steps[item.StepIndex].StageKey
 	}
 	return result
 }
@@ -833,11 +889,16 @@ func serializeLineDispatchResult(result string) pb.WorkOrderLineDispatch_Result 
 
 func serializeWorkOrderExecutions(
 	executions []models.FactoryWorkOrderExecutionRecord,
+	steps []models.FactoryLineStep,
 	modelsByExecution map[uuid.UUID][]string,
 ) []*pb.WorkOrderExecution {
 	result := make([]*pb.WorkOrderExecution, 0, len(executions))
 	for _, execution := range executions {
-		result = append(result, serializeWorkOrderExecution(execution, modelsByExecution[execution.ID]))
+		item := serializeWorkOrderExecution(execution, modelsByExecution[execution.ID])
+		if execution.StepIndex >= 0 && execution.StepIndex < len(steps) {
+			item.StageKey = steps[execution.StepIndex].StageKey
+		}
+		result = append(result, item)
 	}
 	return result
 }
@@ -896,9 +957,16 @@ func serializeExecutionSteps(
 
 	result := make([]*pb.WorkOrderExecutionStep, len(steps))
 	for i := range steps {
+		name := nameByIndex[i]
+		if name == "" {
+			name = steps[i].StageName
+		}
 		result[i] = &pb.WorkOrderExecutionStep{
-			Name:      nameByIndex[i],
-			StepIndex: int32(i),
+			Name:        name,
+			StepIndex:   int32(i),
+			StageKey:    steps[i].StageKey,
+			AppId:       steps[i].AppID.String(),
+			ManualStart: steps[i].ManualStart || steps[i].StartMode == "manual",
 		}
 	}
 	return result

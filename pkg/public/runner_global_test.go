@@ -12,7 +12,6 @@ import (
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -26,11 +25,8 @@ func TestRunnerToolsFollowTheTokenScopes(t *testing.T) {
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
 
-	assert.Equal(t, everyGlobalRunnerTool, listRunnerTools(t, server, token))
-
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMultiRepoTasks))
-	multiRepoToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
-	assert.Equal(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests"), listRunnerTools(t, server, multiRepoToken))
+	assert.Equal(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), listRunnerTools(t, server, token))
+	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks/import-pull-request", "{}").Code)
 
 	scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
 	require.NoError(t, err)
@@ -113,7 +109,7 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 
 // everyGlobalRunnerTool lists the tools that every run receives.
 var everyGlobalRunnerTool = []string{
-	"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "create_task", "close_task",
+	"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "create_task", "close_task",
 	"list_checks", "add_checks", "remove_checks",
 	"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 }
