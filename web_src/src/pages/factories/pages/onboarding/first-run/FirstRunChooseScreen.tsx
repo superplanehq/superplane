@@ -41,6 +41,33 @@ function chooseSphere(
   return sphere ?? sphereFor("choose", selectedRepository);
 }
 
+function chooseDisplayState({
+  chosenOrganization,
+  clearOrganization,
+  loading,
+  chrome,
+  synchronizing,
+  busy,
+  appConfigured,
+}: {
+  chosenOrganization: string | null;
+  clearOrganization: () => void;
+  loading?: boolean;
+  chrome?: FirstRunChrome;
+  synchronizing: boolean;
+  busy: boolean;
+  appConfigured: boolean;
+}) {
+  const organization = loading ? null : chosenOrganization;
+  // In the repository step, Back returns to the organization step of this screen.
+  const screenChrome = organization && chrome ? { ...chrome, onBack: clearOrganization } : chrome;
+  const syncText = organization ? copy.synchronizing : copy.synchronizingOrganizations;
+  const syncStatus = synchronizing ? <RepositorySyncStatus text={syncText} /> : undefined;
+  const grantAccessDisabled = busy || !appConfigured;
+
+  return { organization, screenChrome, syncStatus, grantAccessDisabled };
+}
+
 export function FirstRunChooseScreen({
   repositories,
   selectedRepository,
@@ -89,12 +116,15 @@ export function FirstRunChooseScreen({
 }) {
   const busy = Boolean(loading || saving || grantingAccess || switchingGitHubAccount);
   const organizationChoice = useOrganizationChoice(repositories, selectedRepository, onClearRepository);
-  const organization = loading ? null : organizationChoice.organization;
-  // In the repository step, Back returns to the organization step of this screen.
-  const screenChrome = organization && chrome ? { ...chrome, onBack: organizationChoice.clear } : chrome;
-  const syncText = organization ? copy.synchronizing : copy.synchronizingOrganizations;
-  const syncStatus = synchronizing ? <RepositorySyncStatus text={syncText} /> : undefined;
-  const grantAccessDisabled = busy || !appConfigured;
+  const { organization, screenChrome, syncStatus, grantAccessDisabled } = chooseDisplayState({
+    chosenOrganization: organizationChoice.organization,
+    clearOrganization: organizationChoice.clear,
+    loading,
+    chrome,
+    synchronizing,
+    busy,
+    appConfigured,
+  });
 
   const displaySphere = chooseSphere(organization, selectedRepository, sphere);
 
