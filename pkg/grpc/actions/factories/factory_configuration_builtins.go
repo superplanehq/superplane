@@ -43,8 +43,8 @@ func factoryConfigurationBuiltInAlias(templateID string) (string, bool) {
 	}
 }
 
-// Only these public options cross the YAML boundary. Credentials, managed
-// prompts, trigger wiring, and other workspace settings remain in the graph.
+// These agent options map directly to node configuration. Fleet and concurrency
+// use separate logic to preserve installed values when older manifests omit them.
 var factoryConfigurationAgentFields = map[string]string{
 	"additional_instructions":  "additionalInstructions",
 	"model":                    "model",
@@ -161,6 +161,9 @@ func exportFactoryConfigurationBuiltIn(version *models.CanvasVersion, templateID
 			logical = fields
 		}
 	}
+	if len(agents) > 0 {
+		exportFactoryConfigurationRunnerSettings(logical, agents)
+	}
 	if err := exportFactoryConfigurationPublicSettings(version, templateID, settings); err != nil {
 		return nil, err
 	}
@@ -240,6 +243,30 @@ func copyFactoryConfigurationBuiltIn(version, defaults *models.CanvasVersion, te
 }
 
 func applyFactoryConfigurationAgentField(node *models.Node, field string, value any) error {
+	switch field {
+	case "fleet":
+		fleet, ok := value.(string)
+		if !ok || strings.TrimSpace(fleet) == "" {
+			return configurationSettingError(field, "Select an enabled runner fleet.")
+		}
+		if node.Configuration == nil {
+			node.Configuration = map[string]any{}
+		}
+		node.Configuration["machineType"] = fleet
+		return nil
+	case "max_simultaneous_runs":
+		max, ok := value.(int)
+		if !ok || max < 1 || max > math.MaxInt32 {
+			return configurationSettingError(field, "Use a whole number from 1 to 2147483647.")
+		}
+		if node.Concurrency.EffectiveMax() != max {
+			if node.Concurrency == nil {
+				node.Concurrency = &models.ConcurrencySpec{}
+			}
+			node.Concurrency.Max = &max
+		}
+		return nil
+	}
 	if err := validateFactoryConfigurationAgentField(node, field, value); err != nil {
 		return err
 	}

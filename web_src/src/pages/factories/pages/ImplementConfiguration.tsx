@@ -197,7 +197,7 @@ function ImplementConfigurationView({
           <ImplementSettingsFooter
             saving={saving}
             saveError={saveError}
-            disabled={saving || durationInvalid}
+            disabled={configurationReadOnly || saving || durationInvalid}
             onSave={onSave}
           />
         </div>

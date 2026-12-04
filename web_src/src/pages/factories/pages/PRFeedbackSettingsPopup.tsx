@@ -78,20 +78,18 @@ export function PRFeedbackSettingsPopup({
   const agentDraft = editedAgent ?? agent?.draft;
   const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
   const busy = saving || savePending;
-  const canSave = canEdit && (!agentUnavailable || (configurationReadOnly && settings.source === "checks"));
+  const canSave = canEdit && (configurationReadOnly ? settings.source === "checks" : !agentUnavailable);
 
   const save = async (next: PRFeedbackDraftSettings) => {
     if (!canSave || busy) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {
-      if (editedAgent) {
+      if (editedAgent && !configurationReadOnly) {
         if (!agent?.onSave) throw new Error(PR_FEEDBACK_SETTINGS_COPY.saveError);
         await agent.onSave(editedAgent);
       }
-      if (!configurationReadOnly || settings.source === "checks") {
-        await onSave(configurationReadOnly ? { ...settings, runnerIntegrationIds: next.runnerIntegrationIds } : next);
-      }
+      await onSave(configurationReadOnly ? { ...settings, runnerIntegrationIds: next.runnerIntegrationIds } : next);
     } catch (error) {
       setLocalSaveError(getApiErrorMessage(error, PR_FEEDBACK_SETTINGS_COPY.saveError));
       throw error;

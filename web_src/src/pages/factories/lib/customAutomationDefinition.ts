@@ -5,6 +5,8 @@ import type { PlanningReviewStep } from "../pages/planningReviewMockup";
 import {
   AUTOMATION_ICONS,
   customAutomationDraft,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSchedule,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
@@ -34,7 +36,6 @@ type AutomationStep = {
   bash?: string;
   prompt?: string;
   secrets?: string[];
-  working_directory?: string;
 };
 export type AutomationDefinition = {
   apiVersion: "v2";
@@ -43,6 +44,7 @@ export type AutomationDefinition = {
   icon?: string;
   timeout?: string;
   fleet?: string;
+  max_simultaneous_runs?: number;
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -87,6 +89,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "icon",
     "timeout",
     "fleet",
+    "max_simultaneous_runs",
     "agent",
     "triggers",
     "steps",
@@ -98,6 +101,8 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
   if (icon !== undefined && !AUTOMATION_ICONS.some((key) => key === icon)) {
     problem("icon", "Choose an icon from the automation icon picker.");
   }
+  const limit = document.max_simultaneous_runs;
+  if (limit !== undefined && !validAutomationRunLimit(limit)) problem("max_simultaneous_runs", RUN_LIMIT_ERROR);
   const timeout = optionalText(document.timeout, "timeout");
   automationTimeoutSeconds(timeout, "timeout");
   const triggers = nonemptyList(document.triggers, "triggers").map((trigger, index) =>
@@ -121,6 +126,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     icon,
     timeout,
     fleet: optionalText(document.fleet, "fleet"),
+    max_simultaneous_runs: limit,
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -313,20 +319,19 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets", "working_directory"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
   if ((bash === undefined) === (prompt === undefined)) {
     problem(path, "Enter either bash or prompt.");
   }
-  const working_directory = optionalText(entry.working_directory, `${path}.working_directory`);
-  if (entry.secrets === undefined) return { name, bash, prompt, working_directory };
+  if (entry.secrets === undefined) return { name, bash, prompt };
   if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets, working_directory };
+  return { name, bash, secrets };
 }
 
 function mapping(value: unknown, path: string, fields: string[]): Record<string, unknown> {
@@ -395,6 +400,7 @@ export function automationDefinitionCanvas(
       settings: {
         agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
         fleetId: definition.fleet,
+        maxSimultaneousRuns: definition.max_simultaneous_runs,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),
         skipSetupCommands: definition.agent?.skip_setup_commands,
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,
@@ -404,7 +410,6 @@ export function automationDefinitionCanvas(
           command: step.bash,
           prompt: step.prompt,
           secrets: step.secrets,
-          workingDirectory: step.working_directory,
         })),
       },
     },
@@ -475,6 +480,5 @@ export function automationDefinitionSteps(steps: PlanningReviewStep[]): Automati
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     secrets: step.type === "bash" ? step.secrets : undefined,
-    working_directory: step.workingDirectory,
   }));
 }

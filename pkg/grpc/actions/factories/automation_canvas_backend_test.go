@@ -268,7 +268,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 			if id == legacyCanvas.ID {
 				bashSource = strings.Replace(bashSource, "name: QA check", "name: Existing QA", 1)
 			}
-			withSettings := strings.Replace(bashSource, "triggers:", "agent:\n  additional_instructions: Keep task details.\n  thinking_level: low\n  skip_setup_commands: true\n  skip_repository_checkout: true\ntriggers:", 1)
+			withSettings := strings.Replace(bashSource, "triggers:", "max_simultaneous_runs: 6\nagent:\n  additional_instructions: Keep task details.\n  thinking_level: low\n  skip_setup_commands: true\n  skip_repository_checkout: true\ntriggers:", 1)
 			withSettings = strings.Replace(withSettings, "bash: make lint", "bash: make lint\n    secrets: [retired-secret, kept-secret]", 1)
 			_, err := service.Update(ctx, r.Organization.ID, id, r.User, withSettings, nil)
 			require.NoError(t, err)
@@ -276,6 +276,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 			require.NoError(t, err)
 			agent := selectCustomAutomationAgent(version.Nodes)
 			require.NotNil(t, agent)
+			require.Equal(t, 6, agent.Concurrency.EffectiveMax())
 			require.Equal(t, "Keep task details.", agent.Configuration["additionalInstructions"])
 			require.Equal(t, "low", agent.Configuration["thinkingLevel"])
 			form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
@@ -307,6 +308,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 			for i := range version.Nodes {
 				node := &version.Nodes[i]
 				if node.ID == "stage-run" || node.ID == "existing-agent" {
+					node.Concurrency.Key = "team"
 					node.Configuration["environmentFrom"] = append(node.Configuration["environmentFrom"].([]any), map[string]any{"source": runner.EnvironmentFromSourceSecret, "secret": map[string]any{"secret": "canvas-secret"}})
 				}
 			}
@@ -334,6 +336,8 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 				require.NotContains(t, secrets, "retired-secret")
 				require.Contains(t, secrets, "kept-secret")
 				if node.ID == "stage-run" || node.ID == "existing-agent" {
+					require.Equal(t, 1, node.Concurrency.EffectiveMax())
+					require.Equal(t, "team", node.Concurrency.Key)
 					require.Contains(t, secrets, "canvas-secret")
 				}
 			}
@@ -505,8 +509,7 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	require.Len(t, current.Nodes, 3)
 	runnerNode := selectCustomAutomationAgent(current.Nodes)
 	require.NotNil(t, runnerNode)
-	require.NotNil(t, runnerNode.Concurrency)
-	require.Equal(t, 1, *runnerNode.Concurrency.Max)
+	require.Equal(t, 1, runnerNode.Concurrency.EffectiveMax())
 	environment := environmentVars(t, runnerNode.Configuration["environment"])
 	require.Equal(t, `{{ root().data.workOrder?.repository ?? "superplanehq/superplane" }}`, environment["REPO"])
 	require.Equal(t, `{{ root().data.workOrder?.repository_url ?? "https://github.com/superplanehq/superplane.git" }}`, environment["REPO_URL"])
@@ -515,6 +518,15 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 		require.Equal(t, runnerNode.ID, edge.TargetID)
 	}
 	require.Nil(t, customAutomationNode(current.Nodes, customAutomationColumnStartID), "schedule Run now must not add a workspace manual trigger")
+
+	// An old authored definition has no limit, but the canvas can have a local queue.
+	runnerNode.Concurrency = &models.ConcurrencySpec{Max: new(3), Key: "team"}
+	require.NoError(t, db.Save(current).Error)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(reopened.YAML, "Review the e2e tests.", "Run the tests.", 1), nil)
+	require.NoError(t, err)
+	current, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Equal(t, runnerNode.Concurrency, selectCustomAutomationAgent(current.Nodes).Concurrency)
 }
 
 func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
@@ -559,11 +571,12 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 					Triggers:               triggers,
 					RunsOnTask:             &runsOnTask,
 					FleetId:                "team-builds",
+					MaxSimultaneousRuns:    new(int32(4)),
 					SkipRepositoryCheckout: &skip,
 					SkipSetupCommands:      &skip,
 					Agent:                  &pb.FactoryAppTemplateAgent{Component: models.SuperPlaneRunnerComponent, Model: "hosted::anthropic::sonnet"},
 					Steps: []*pb.FactoryCustomAutomation_Step{
-						{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt, WorkingDirectory: "/tmp"},
+						{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: prompt},
 					},
 				},
 			})
@@ -577,6 +590,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			doc, err := automationspec.Parse(source)
 			require.NoError(t, err)
 			require.Equal(t, "team-builds", doc.Fleet)
+			require.Equal(t, 4, doc.MaxSimultaneousRuns)
 			require.Equal(t, "sonnet", doc.Agent.Model)
 			context := "workspace"
 			if tc.runsOnTask {
@@ -591,7 +605,6 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				wantPrompt = strings.TrimSpace(prompt)
 			}
 			require.Equal(t, wantPrompt, doc.Steps[0].Prompt)
-			require.Equal(t, "/tmp", doc.Steps[0].WorkingDirectory)
 			require.Equal(t, &skip, doc.Agent.SkipSetupCommands)
 			require.Equal(t, &skip, doc.Agent.SkipRepositoryCheckout)
 			version, err := models.FindLiveCanvasVersionInTransaction(db, id)
@@ -605,10 +618,18 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			delete(customAutomationAgentForRunner(version.Nodes, customAutomationRunnerID).Configuration, "extraCustomSetting")
 			require.NoError(t, db.Save(version).Error)
 			service := automations.Service{Backend: backend}
+			source = strings.Replace(source, "max_simultaneous_runs: 4", "max_simultaneous_runs: 8", 1)
 			adopted, err := service.Update(ctx, r.Organization.ID, id, r.User, source, nil)
 			require.NoError(t, err)
 			require.Equal(t, id, adopted.ID)
 			require.Equal(t, int64(1), adopted.Revision)
+			version, err = models.FindLiveCanvasVersionInTransaction(db, id)
+			require.NoError(t, err)
+			for _, node := range version.Nodes {
+				if isFactoryAgentHarness(node.ComponentName()) {
+					require.Equal(t, 8, node.Concurrency.EffectiveMax())
+				}
+			}
 			if tc.mode == pb.FactoryCustomAutomation_START_MODE_MANUAL {
 				started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
 					FactoryId: factory.ID.String(), AutomationId: id.String(),
@@ -619,6 +640,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 
 			settings := created.GetCustomAutomation().GetSettings()
 			settings.FleetId = "team-tests"
+			settings.MaxSimultaneousRuns = nil // Older form clients omit this setting.
 			skipWorkspaceSetup := false
 			settings.SkipSetupCommands = &skipWorkspaceSetup
 			settings.SkipRepositoryCheckout = &skipWorkspaceSetup
@@ -633,6 +655,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			doc, err = automationspec.Parse(reopened.YAML)
 			require.NoError(t, err)
 			require.Equal(t, "team-tests", doc.Fleet)
+			require.Equal(t, 8, doc.MaxSimultaneousRuns)
 			require.Equal(t, "Inspect latest task", reopened.Name)
 			require.Equal(t, strings.TrimSpace(newPrompt), updated.GetCustomAutomation().GetSettings().Steps[0].Prompt)
 			wantPrompt = newPrompt

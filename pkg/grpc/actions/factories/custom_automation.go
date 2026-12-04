@@ -283,6 +283,7 @@ func UpdateFactoryCustomAutomation(
 		if err := preserveCustomAutomationIdentities(live, doc); err != nil {
 			return err
 		}
+		preserveCustomRunnerQueues(live, doc, settings.keepExistingRunLimits)
 		nodes, edges, err := doc.ParseInTransaction(deps.Registry, orgID.String(), tx)
 		if err != nil {
 			return err
@@ -329,6 +330,8 @@ type customAutomationTrigger struct {
 }
 
 type customAutomationSettings struct {
+	keepExistingRunLimits   bool
+	MaxSimultaneousRuns     int
 	FleetID                 string
 	AdditionalInstructions  *string
 	ThinkingLevel           string
@@ -457,9 +460,8 @@ func parseCustomAutomationSettings(
 	steps := make([]runner.AgentStep, 0, len(input.GetSteps()))
 	for _, step := range input.GetSteps() {
 		parsed := runner.AgentStep{
-			Name:             strings.TrimSpace(step.GetName()),
-			WorkingDirectory: strings.TrimSpace(step.GetWorkingDirectory()),
-			Secrets:          step.GetSecrets(),
+			Name:    strings.TrimSpace(step.GetName()),
+			Secrets: step.GetSecrets(),
 		}
 		switch step.GetType() {
 		case pb.FactoryCustomAutomation_Step_TYPE_PROMPT:
@@ -478,12 +480,17 @@ func parseCustomAutomationSettings(
 	if err := runner.ValidateAgentSteps(steps); err != nil {
 		return nil, invalidArgument(err.Error())
 	}
+	if input.MaxSimultaneousRuns != nil && input.GetMaxSimultaneousRuns() < 1 {
+		return nil, invalidArgument("Maximum simultaneous runs must be at least 1.")
+	}
 	timeout := int(input.GetExecutionTimeoutSeconds())
 	if timeout <= 0 {
 		timeout = prFeedbackTimeoutSeconds
 	}
 	return &customAutomationSettings{
 		FleetID:                 strings.TrimSpace(input.GetFleetId()),
+		keepExistingRunLimits:   input.MaxSimultaneousRuns == nil,
+		MaxSimultaneousRuns:     int(input.GetMaxSimultaneousRuns()),
 		StartMode:               startMode,
 		Schedule:                scheduleSettings,
 		Triggers:                triggers,
@@ -819,14 +826,7 @@ func buildCustomAutomationCanvas(
 					Metadata:      metadata,
 					Position:      yaml.Position{X: 120, Y: 240},
 				},
-				{
-					ID:            customAutomationRunnerID,
-					Name:          "Verify",
-					Type:          yaml.NodeTypeAction,
-					Component:     settings.Agent.component(),
-					Configuration: runnerConfiguration,
-					Position:      yaml.Position{X: 520, Y: 240},
-				},
+				customAutomationRunnerNode(customAutomationRunnerID, "Verify", settings, runnerConfiguration, 240),
 			},
 			Edges: []yaml.Edge{
 				{SourceID: triggerID, TargetID: customAutomationRunnerID, Channel: "default"},
@@ -1193,7 +1193,7 @@ func customAutomationRunnerNode(
 	configuration map[string]any,
 	y int,
 ) yaml.Node {
-	return yaml.Node{
+	node := yaml.Node{
 		ID:            id,
 		Name:          name,
 		Type:          yaml.NodeTypeAction,
@@ -1201,6 +1201,10 @@ func customAutomationRunnerNode(
 		Configuration: configuration,
 		Position:      yaml.Position{X: 520, Y: y},
 	}
+	if settings.MaxSimultaneousRuns > 0 {
+		node.Concurrency = &yaml.ConcurrencySpec{Max: &settings.MaxSimultaneousRuns}
+	}
+	return node
 }
 
 func customAutomationRunnerConfiguration(
@@ -1224,10 +1228,10 @@ func customAutomationRunnerConfiguration(
 	configuration := map[string]any{
 		"machineType":             settings.fleetID(),
 		"executionTimeoutSeconds": settings.ExecutionTimeoutSeconds,
-		"steps":                   customAutomationStepConfiguration(settings.Steps),
 		"environmentFrom":         environmentFrom,
 		"environment":             environment,
 	}
+	setCustomAutomationSteps(configuration, settings.Steps)
 	if credentials := settings.Agent.credentials(); credentials != nil && settings.Agent.component() != models.SuperPlaneRunnerComponent {
 		configuration["credentials"] = credentials
 	}
@@ -1311,8 +1315,6 @@ func attachBacklogScheduleTask(doc *yaml.Canvas, runnerID, provider, icon string
 	}
 	runner.Name = backlogTaskRunnerName
 	markNoTaskRunner(runner, provider, icon)
-	max := 1
-	runner.Concurrency = &yaml.ConcurrencySpec{Max: &max}
 	runnerConfiguration["steps"] = backlogTaskSteps(runnerConfiguration["steps"])
 	if !customAutomationDocHasNode(doc, customAutomationTaskTriggerID) {
 		doc.Metadata.Description = "Run prompt and Bash steps on a schedule. The agent creates a task."
@@ -1433,13 +1435,12 @@ func checkoutEnvironmentVar(name, value string) map[string]any {
 	}
 }
 
-func customAutomationStepConfiguration(steps []runner.AgentStep) []any {
+func setCustomAutomationSteps(configuration map[string]any, steps []runner.AgentStep) {
 	values := make([]any, 0, len(steps))
 	for _, step := range steps {
 		value := map[string]any{
-			"name":             step.Name,
-			"type":             step.Type,
-			"workingDirectory": step.WorkingDirectory,
+			"name": step.Name,
+			"type": step.Type,
 		}
 		if step.Prompt != nil {
 			value["prompt"] = *step.Prompt
@@ -1456,7 +1457,9 @@ func customAutomationStepConfiguration(steps []runner.AgentStep) []any {
 		}
 		values = append(values, value)
 	}
-	return values
+	// A persistent runner shell can retain a Bash step's cd. Reset it before every step.
+	configuration["workingDirectory"] = "."
+	configuration["steps"] = values
 }
 
 func customAutomationSecrets(steps []runner.AgentStep) []string {
@@ -1495,6 +1498,35 @@ func findCustomAutomationCanvas(tx *gorm.DB, factory *models.Factory, rawID stri
 		return nil, invalidArgument("automation is not a custom automation")
 	}
 	return canvas, nil
+}
+
+// Legacy form clients can omit the limit. Preserve each runner's original
+// limit on those requests. The concurrency key is always canvas-owned.
+func preserveCustomRunnerQueues(live *models.CanvasVersion, doc *yaml.Canvas, keepLimits bool) {
+	for i := range doc.Spec.Nodes {
+		node := &doc.Spec.Nodes[i]
+		if !isFactoryAgentHarness(node.Component) {
+			continue
+		}
+		previous := findIntakeNode(live.Nodes, node.ID)
+		if previous == nil && strings.HasPrefix(node.ID, customAutomationRunnerID+"-") {
+			previous = customAutomationAgentForRunner(live.Nodes, customAutomationRunnerID)
+		}
+		if previous == nil || !isFactoryAgentHarness(previous.ComponentName()) {
+			continue
+		}
+		if keepLimits {
+			node.Concurrency = nil
+			if previous.Concurrency != nil {
+				node.Concurrency = &yaml.ConcurrencySpec{Key: previous.Concurrency.Key, Max: previous.Concurrency.Max}
+			}
+		} else if previous.Concurrency != nil && previous.Concurrency.Key != "" {
+			if node.Concurrency == nil {
+				node.Concurrency = &yaml.ConcurrencySpec{}
+			}
+			node.Concurrency.Key = previous.Concurrency.Key
+		}
+	}
 }
 
 func preserveCustomAutomationIdentities(version *models.CanvasVersion, doc *yaml.Canvas) error {
@@ -1827,6 +1859,11 @@ func readCustomAutomationVersion(
 		ExecutionTimeoutSeconds: int32(configInt(agent.Configuration, "executionTimeoutSeconds")),
 		RunsOnTask:              runsOnTask,
 	}
+	if agent.Concurrency != nil && agent.Concurrency.Max != nil && !slices.ContainsFunc(version.Nodes, func(node models.Node) bool {
+		return isFactoryAgentHarness(node.ComponentName()) && node.Concurrency.EffectiveMax() != agent.Concurrency.EffectiveMax()
+	}) {
+		settings.MaxSimultaneousRuns = new(int32(*agent.Concurrency.Max))
+	}
 	if skipSetup, ok := agent.Configuration[runner.SkipSetupCommandsField].(bool); ok {
 		settings.SkipSetupCommands = &skipSetup
 	}
@@ -1914,9 +1951,8 @@ func customAutomationProtoSteps(raw any) ([]*pb.FactoryCustomAutomation_Step, er
 	result := make([]*pb.FactoryCustomAutomation_Step, 0, len(steps))
 	for _, step := range steps {
 		value := &pb.FactoryCustomAutomation_Step{
-			Name:             step.Name,
-			WorkingDirectory: step.WorkingDirectory,
-			Secrets:          step.Secrets,
+			Name:    step.Name,
+			Secrets: step.Secrets,
 		}
 		if runner.NormalizeAgentStepType(step.Type) == runner.AgentStepBash {
 			value.Type = pb.FactoryCustomAutomation_Step_TYPE_BASH

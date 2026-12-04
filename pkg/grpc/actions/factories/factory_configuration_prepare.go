@@ -90,6 +90,9 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	if err := validateFactoryConfigurationBuiltInSettingSections(templateID, automation.With); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
+	if err := validateFactoryConfigurationRequestedFleet(tx, target.factory, automation.With); err != nil {
+		return nil, err
+	}
 	if current := automation.current; current != nil && strings.HasPrefix(templateID, "intake:") && (current.binding.IntegrationID == "" || templateID == intakeTemplateID(models.FactoryIntakeSourceWebhook)) {
 		return prepareInstalledIntakeWithoutConnection(tx, deps, target.factory, automation)
 	}
@@ -158,6 +161,9 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 		preserveDiscussionAgentConnections(current.version, document)
 	}
 	version := &models.CanvasVersion{Nodes: document.Nodes(), Edges: document.Edges()}
+	if current != nil {
+		preserveFactoryConfigurationRunnerSettings(current.version, version.Nodes)
+	}
 	prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(version, version, templateID, automation.With)
 	if err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)

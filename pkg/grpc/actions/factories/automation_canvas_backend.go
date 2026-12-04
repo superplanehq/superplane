@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	yamlv3 "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -172,6 +173,12 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
+	if live != nil && source.MaxSimultaneousRuns == 0 {
+		settings.keepExistingRunLimits, err = customRunLimitWasOmitted(tx, factory, live.WorkflowID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := validateCustomAutomationWebhooks(tx, factory, settings.Triggers); err != nil {
 		return nil, nil, source.Diagnostic("triggers", grpcerrors.StatusMessage(err))
 	}
@@ -193,6 +200,7 @@ func (b CanvasAutomationBackend) compile(
 		if err := preserveCustomAutomationIdentities(live, graph); err != nil {
 			return nil, nil, err
 		}
+		preserveCustomRunnerQueues(live, graph, settings.keepExistingRunLimits)
 	}
 	var nodes []models.Node
 	var edges []models.Edge
@@ -226,6 +234,31 @@ func (b CanvasAutomationBackend) compile(
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
 	return nodes, edges, nil
+}
+
+// Manifests written before the field existed inherit their installed limits.
+// Removing an explicit limit from authored YAML restores the runner default.
+func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID) (bool, error) {
+	var stored *models.AutomationSource
+	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.configurationMetadata != nil {
+		stored = reads.configurationMetadata[canvasID].source
+	} else {
+		var err error
+		stored, err = models.FindAutomationSourceByArtifact(tx, factory.OrganizationID, canvasID.String())
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+	if stored == nil || stored.FactoryID != factory.ID {
+		return true, nil
+	}
+	var previous struct {
+		MaxSimultaneousRuns int `yaml:"max_simultaneous_runs"`
+	}
+	if err := yamlv3.Unmarshal([]byte(stored.Source), &previous); err != nil {
+		return false, err
+	}
+	return previous.MaxSimultaneousRuns == 0, nil
 }
 
 func validateAutomationCanvasPlacement(source *automationspec.Document, stage string) error {
@@ -336,12 +369,8 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
-	for index, step := range source.Steps {
-		directory := strings.TrimSpace(step.WorkingDirectory)
-		if err := runner.ValidateStepWorkingDirectory(directory); err != nil {
-			return nil, source.Diagnostic(fmt.Sprintf("steps[%d].working_directory", index), "The working directory "+err.Error()+".")
-		}
-		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets, WorkingDirectory: directory}
+	for _, step := range source.Steps {
+		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets}
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
 			translated.Command = &step.Bash
@@ -372,6 +401,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 	}
 	return &customAutomationSettings{
 		FleetID:                source.Fleet,
+		MaxSimultaneousRuns:    source.MaxSimultaneousRuns,
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,

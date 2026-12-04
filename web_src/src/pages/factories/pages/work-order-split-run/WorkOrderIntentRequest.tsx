@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp } from "lucide-react";
 
-import type { FilesFile } from "@/api-client";
+import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { SkillSlashFieldOverlay } from "@/components/AgentSidebar/SkillSlashFieldOverlay";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
@@ -17,9 +17,6 @@ import { CreateWorkOrderRequestPreviewRow } from "../../CreateWorkOrderRequestAt
 import { DictateButton } from "../../DictateButton";
 
 import { appendUploadedWorkOrderImages } from "../../lib/createWorkOrderRequestImages";
-import { WorkOrderDescription } from "../../WorkOrderDescription";
-import { FALLBACK_COLLAPSED_MAX_HEIGHT_PX } from "../../workOrderDescriptionOverflow";
-import { REQUEST_CARD_CLASSNAME, REQUEST_CARD_FADE_CLASSNAME } from "./chatBubbleStyle";
 import { AnalysisPlanControls } from "./AnalysisPlanControls";
 import { PlanningImplementationControls } from "./PlanningImplementationControls";
 import { PlanningFailureAlert } from "./PlanningFailureAlert";
@@ -44,8 +41,10 @@ import { hasPendingPlanningQuestions } from "./planningReviewState";
 import { WorkOrderIntentSurvey } from "./WorkOrderIntentSurvey";
 import { ChatMessageTimestamp } from "./ChatMessageTimestamp";
 import { WorkOrderIntentTranscript } from "./WorkOrderIntentTranscript";
-import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
+import { RequestMessage } from "./WorkOrderIntentRequestMessage";
+import { TaskRunRows } from "./taskRuns/TaskRunRow";
+import type { ChatRunPlacement } from "./taskRuns/taskRuns";
+import { useChatRunPlacement } from "./taskRuns/taskRunsContext";
 
 export type { IntentAnalysisChat };
 
@@ -118,6 +117,8 @@ function AnalysisRequestChat({
     markdown: analysis.composer ?? "",
   });
   const transcriptFiles = mergeAnalysisTranscriptFiles(files, images.transcriptFiles);
+  const runPlacement = useChatRunPlacement(analysis.view.messages);
+  const surveyPinned = runPlacement !== null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="split-run-intent-chat">
@@ -133,12 +134,14 @@ function AnalysisRequestChat({
             <ChatMessageTimestamp createdAt={analysis.requestCreatedAt} align="end">
               <RequestMessage description={description} files={files} source={source} asChat />
             </ChatMessageTimestamp>
+            <ChatTaskRuns placement={runPlacement} slot="beforeMessages" />
             <WorkOrderIntentTranscript
               messages={analysis.view.messages}
               organizationId={analysis.organizationId}
               streaming={state.active}
               files={transcriptFiles}
               activities={analysis.view.activities}
+              afterMessage={runsAfterMessage(runPlacement)}
             />
             {state.active || analysis.view.machineStatus === "queued" ? (
               <AnalysisLiveWork
@@ -159,19 +162,15 @@ function AnalysisRequestChat({
               hasSession={analysis.planningSessionExists}
             />
             <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
-            {state.showSurvey && analysis.view.survey ? (
-              <WorkOrderIntentSurvey
-                survey={analysis.view.survey}
-                onSubmit={analysis.onSubmitSurvey}
-                disabled={!analysis.canSend}
-              />
-            ) : null}
+            <ChatTaskRuns placement={runPlacement} slot="trailing" />
+            {surveyPinned ? null : <ChatSurvey analysis={analysis} show={state.showSurvey} />}
           </div>
         </div>
         {follow.showJumpToLatest ? (
           <JumpToLatestPill onJumpToLatest={() => follow.setFollowing(true)} testId="split-run-intent-older" />
         ) : null}
       </div>
+      {surveyPinned ? <PinnedChatSurvey analysis={analysis} show={state.showSurvey} chatSolo={chatSolo} /> : null}
       {!state.showSurvey ? (
         <AnalysisComposer
           analysis={analysis}
@@ -427,64 +426,58 @@ function AnalysisComposerAddons({
   );
 }
 
-function RequestMessage({
-  description,
-  files,
-  source,
-  asChat = false,
-}: {
-  description: string;
-  files?: FilesFile[];
-  source?: SplitRunSource;
-  asChat?: boolean;
-}) {
-  const body = description.trim() ? (
-    <WorkOrderDescription
-      description={description}
-      files={files}
-      previewHeight={FALLBACK_COLLAPSED_MAX_HEIGHT_PX}
-      fadeClassName={asChat ? REQUEST_CARD_FADE_CLASSNAME : undefined}
-    />
-  ) : (
-    <p className="text-[13px] text-muted-foreground">No request yet.</p>
-  );
-
-  if (!asChat) {
-    return (
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <div className="max-w-[92%]">
-          <div
-            className="rounded-2xl border bg-card px-3.5 py-3"
-            data-testid="split-run-description"
-            aria-label="Request"
-          >
-            {body}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+function ChatSurvey({ analysis, show }: { analysis: IntentAnalysisChat; show: boolean }) {
+  if (!show || !analysis.view.survey) return null;
   return (
-    <div className="mb-2 flex w-full justify-end" data-testid="split-run-description">
-      <div className={cn(REQUEST_CARD_CLASSNAME, "max-w-[85%]")}>
-        {source ? (
-          <div className="mb-2">
-            <WorkOrderSplitRunSource source={source} compact />
-          </div>
-        ) : null}
-        {body}
-        {source?.run ? <RequestSourceRun source={source} /> : null}
-      </div>
+    <WorkOrderIntentSurvey
+      survey={analysis.view.survey}
+      onSubmit={analysis.onSubmitSurvey}
+      disabled={!analysis.canSend}
+    />
+  );
+}
+
+/** The stage board design pins the survey in the composer slot; the classic chat keeps it in the log. */
+function PinnedChatSurvey({
+  analysis,
+  show,
+  chatSolo,
+}: {
+  analysis: IntentAnalysisChat;
+  show: boolean;
+  chatSolo: boolean;
+}) {
+  if (!show) return null;
+  return (
+    <div
+      className={cn(
+        SPLIT_RUN_CHAT_COLUMN_CLASSNAME,
+        SPLIT_RUN_CHAT_SCROLLBAR_GUTTER_CLASSNAME,
+        "max-h-[50vh] shrink-0 overflow-y-auto",
+        chatSolo ? "pb-4" : "pb-2",
+      )}
+      data-testid="split-run-intent-survey-slot"
+    >
+      <ChatSurvey analysis={analysis} show />
     </div>
   );
 }
 
-function RequestSourceRun({ source }: { source: SplitRunSource }) {
-  if (!useStageRunDesign()) return null;
-  return (
-    <div className="mt-3 border-t pt-2.5">
-      <WorkOrderSourceRun source={source} />
-    </div>
-  );
+function ChatTaskRuns({
+  runs,
+  placement,
+  slot,
+}: {
+  runs?: FactoriesFactoryStageRun[];
+  placement?: ChatRunPlacement | null;
+  slot?: "beforeMessages" | "trailing";
+}) {
+  const shown = slot ? placement?.[slot] : runs;
+  if (!shown?.length) return null;
+  return <TaskRunRows runs={shown} variant="chat" />;
+}
+
+function runsAfterMessage(placement: ChatRunPlacement | null) {
+  if (!placement) return undefined;
+  return (messageId: string) => <ChatTaskRuns runs={placement.afterMessage.get(messageId)} />;
 }

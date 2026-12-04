@@ -1577,8 +1577,7 @@ message FactoryCustomAutomation {
     Type type = 2;
     string prompt = 3;
     string command = 4;
-    string working_directory = 5;
-    repeated string secrets = 6;
+    repeated string secrets = 5;
   }
 
   message Schedule {
@@ -1608,6 +1607,7 @@ message FactoryCustomAutomation {
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
     string fleet_id = 11;
+    optional int32 max_simultaneous_runs = 12;
   }
 
   Factory.Automation automation = 1;
@@ -4003,6 +4003,11 @@ message FactoryStageRun {
   string outcome_summary = 10;
   string status = 11;
   string template_id = 12;
+  // Set only for task run lists: the GitHub issue comment that the run posted.
+  string github_comment_url = 13;
+  google.protobuf.Timestamp github_comment_at = 14;
+  // The task that the run event names. Empty for runs attached to a task after they started.
+  string work_order_id = 15;
 }
 message ListFactoryStageRunSummariesRequest {
   string factory_id = 1;
@@ -4025,6 +4030,7 @@ message ListFactoryStageRunsRequest {
   string search = 6;
   uint32 limit = 7;
   string cursor = 8;
+  string work_order_id = 9;
 }
 message ListFactoryStageRunsResponse {
   repeated FactoryStageRun runs = 1;
