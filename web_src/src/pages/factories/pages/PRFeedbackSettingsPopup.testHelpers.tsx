@@ -11,7 +11,7 @@ import { TooltipProvider } from "@/ui/tooltip";
 
 import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 import { PRFeedbackSettingsPopup } from "./PRFeedbackSettingsPopup";
-import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
+import { PLANNING_REVIEW_DRAFT, type PlanningReviewDraft } from "./planningReviewMockup";
 import type { PRFeedbackDraftSettings, PRFeedbackSettingsTab } from "./prFeedbackSettingsModel";
 import type { IntakeAutomationGraph } from "./useIntakeAutomationCanvas";
 
@@ -102,6 +102,31 @@ export function renderChecksPopup(
 
 const automationGraph = prFeedbackGraph();
 
+export const prFeedbackRunHistory = {
+  data: {
+    pages: [
+      {
+        runs: [
+          {
+            id: "run-pr-1",
+            canvasId: "app-pr-feedback",
+            state: "STATE_FINISHED",
+            result: "RESULT_PASSED",
+            createdAt: "2026-05-01T12:00:00Z",
+            rootEvent: { nodeId: "comment", customName: "Please fix the lint error" },
+          },
+        ],
+      },
+    ],
+  },
+  isPending: false,
+  isError: false,
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  fetchNextPage: vi.fn(),
+  refetch: vi.fn(),
+};
+
 function prFeedbackGraph(): IntakeAutomationGraph {
   const { nodes, edges } = prepareData({
     workflow: {
@@ -173,6 +198,7 @@ export function renderAgentSettingsPopup(
     initialTab = "general",
     withAgent = true,
     agentLoading = false,
+    agentDraft = PLANNING_REVIEW_DRAFT,
     yamlManaged = false,
     probe,
   }: {
@@ -180,6 +206,7 @@ export function renderAgentSettingsPopup(
     initialTab?: PRFeedbackSettingsTab;
     withAgent?: boolean;
     agentLoading?: boolean;
+    agentDraft?: PlanningReviewDraft | null;
     yamlManaged?: boolean;
     probe?: ReactNode;
   } = {},
@@ -187,38 +214,53 @@ export function renderAgentSettingsPopup(
   const onAgentSave = vi.fn<(draft: typeof PLANNING_REVIEW_DRAFT) => Promise<void>>(async () => {});
   const onSave = vi.fn();
   const onClose = vi.fn();
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <FactorySettingsLayoutContext.Provider
-          value={{
-            organizationId: "org-1",
-            factoryId: "factory-1",
-            factory: { configurationSource: { enabled: yamlManaged } },
-          }}
-        >
-          <PRFeedbackSettingsPopup
-            settings={settings}
-            automationGraph={automationGraph}
-            agent={
-              withAgent
-                ? {
-                    draft: agentLoading ? undefined : PLANNING_REVIEW_DRAFT,
-                    isLoading: agentLoading,
-                    organizationId: "org-1",
-                    onSave: onAgentSave,
-                  }
-                : undefined
+  const popup = (
+    nextSettings: PRFeedbackDraftSettings,
+    nextAgentDraft: PlanningReviewDraft | null,
+    nextAgentLoading: boolean,
+  ) => (
+    <PRFeedbackSettingsPopup
+      settings={nextSettings}
+      automationGraph={automationGraph}
+      agent={
+        withAgent
+          ? {
+              draft: nextAgentDraft ?? undefined,
+              isLoading: nextAgentLoading,
+              organizationId: "org-1",
+              onSave: onAgentSave,
             }
-            onSave={onSave}
-            onClose={onClose}
-            initialTab={initialTab}
-            fixed={false}
-          />
-        </FactorySettingsLayoutContext.Provider>
-        {probe}
-      </MemoryRouter>
-    </QueryClientProvider>,
+          : undefined
+      }
+      onSave={onSave}
+      onClose={onClose}
+      initialTab={initialTab}
+      fixed={false}
+    />
   );
-  return { onAgentSave, onSave, onClose };
+  const { rerender } = render(popup(settings, agentDraft, agentLoading), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <FactorySettingsLayoutContext.Provider
+            value={{
+              organizationId: "org-1",
+              factoryId: "factory-1",
+              factory: { configurationSource: { enabled: yamlManaged } },
+            }}
+          >
+            {children}
+          </FactorySettingsLayoutContext.Provider>
+          {probe}
+        </MemoryRouter>
+      </QueryClientProvider>
+    ),
+  });
+  return {
+    onAgentSave,
+    onSave,
+    onClose,
+    rerender: (nextSettings = settings, nextAgentDraft = agentDraft, nextAgentLoading = agentLoading) =>
+      rerender(popup(nextSettings, nextAgentDraft, nextAgentLoading)),
+  };
 }

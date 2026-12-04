@@ -70,15 +70,15 @@ export function PRFeedbackSettingsPopup({
 }: PRFeedbackSettingsPopupProps) {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
   const onDelete = configurationReadOnly || !canEdit ? undefined : deleteHandler;
-  const [draft, setDraft] = useState(settings);
+  const { draft, update, editedAgent, setEditedAgent, agentDraft, agentUnavailable } = usePRFeedbackDraft(
+    settings,
+    agent,
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
   const [saving, setSaving] = useState(false);
   const [localSaveError, setLocalSaveError] = useState<string>();
-  const agentDraft = editedAgent ?? agent?.draft;
-  const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
   const busy = saving || savePending;
-  const canSave = canEdit && (configurationReadOnly ? settings.source === "checks" : !agentUnavailable);
+  const canSave = canSavePRFeedback(settings.source, canEdit, configurationReadOnly, agentUnavailable);
 
   const save = async (next: PRFeedbackDraftSettings) => {
     if (!canSave || busy) return;
@@ -106,32 +106,20 @@ export function PRFeedbackSettingsPopup({
     initialTab,
     hasAgent: false,
   });
-  const { tab, setTab } = history;
-  const settingsKey = JSON.stringify(settings);
-  const syncedSettingsKey = useRef(settingsKey);
-  useEffect(() => {
-    if (syncedSettingsKey.current === settingsKey) return;
-    syncedSettingsKey.current = settingsKey;
-    setDraft(settings);
-  }, [settings, settingsKey]);
-
-  function update<K extends keyof PRFeedbackDraftSettings>(key: K, value: PRFeedbackDraftSettings[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
-  }
 
   return (
     <PopupShell testId="pr-feedback-settings" canvas fixed={fixed} onDismiss={onClose}>
       <PopupHeader title={settings.name} onClose={onClose}>
         <FactoryAutomationSettingsTabs
-          tab={tab}
-          onTabChange={setTab}
+          tab={history.tab}
+          onTabChange={history.setTab}
           hasAgent={false}
           historyEnabled={history.enabled}
           label={PR_FEEDBACK_SETTINGS_COPY.tabsLabel}
           testId="pr-feedback-settings"
         />
       </PopupHeader>
-      {tab === "runs" ? (
+      {history.tab === "runs" ? (
         <FactoryAutomationHistory
           organizationId={history.organizationId}
           factoryId={history.factoryId}
@@ -156,14 +144,14 @@ export function PRFeedbackSettingsPopup({
           savePending={busy}
           deletePending={deletePending}
           saveError={localSaveError || saveError}
-          onUpdate={(key, value) => update(key, value)}
+          onUpdate={update}
           onSave={save}
           onDelete={onDelete}
           onConfirmDelete={(next) => setConfirmDelete(next)}
           onClose={onClose}
         />
       )}
-      {tab === "runs" && onDelete ? (
+      {history.tab === "runs" && onDelete ? (
         <PRFeedbackSettingsFooter
           draft={draft}
           confirmDelete={confirmDelete}
@@ -179,6 +167,36 @@ export function PRFeedbackSettingsPopup({
       ) : null}
     </PopupShell>
   );
+}
+
+function canSavePRFeedback(
+  source: PRFeedbackDraftSettings["source"],
+  canEdit: boolean,
+  configurationReadOnly: boolean,
+  agentUnavailable: boolean,
+) {
+  return canEdit && (configurationReadOnly ? source === "checks" : !agentUnavailable);
+}
+
+function usePRFeedbackDraft(settings: PRFeedbackDraftSettings, agent?: PlanningReviewAgentSlot) {
+  const [draft, setDraft] = useState(settings);
+  const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
+  const settingsKey = JSON.stringify(settings);
+  const syncedSettingsKey = useRef(settingsKey);
+  useEffect(() => {
+    if (syncedSettingsKey.current === settingsKey) return;
+    syncedSettingsKey.current = settingsKey;
+    setDraft(settings);
+  }, [settings, settingsKey]);
+
+  const agentDraft = editedAgent ?? agent?.draft;
+  const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
+
+  function update<K extends keyof PRFeedbackDraftSettings>(key: K, value: PRFeedbackDraftSettings[K]) {
+    setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  return { draft, update, editedAgent, setEditedAgent, agentDraft, agentUnavailable };
 }
 
 function PRFeedbackGeneralTab({
