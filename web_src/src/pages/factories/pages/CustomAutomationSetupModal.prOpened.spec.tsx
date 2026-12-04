@@ -53,4 +53,8 @@ it.each([true, false])("saves and reopens the PR-opened draft setting %s in Veri
   mountAutomation();
   const reopened = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Include draft pull requests" });
   expect(reopened.checked).toBe(includeDrafts);
+  await user.click(screen.getByRole("button", { name: "Remove Every pull request commit" }));
+  expect(
+    screen.getByRole("button", { name: "Trigger On PR opened Starts a workspace run when a pull request opens." }),
+  ).toBeInTheDocument();
 });
