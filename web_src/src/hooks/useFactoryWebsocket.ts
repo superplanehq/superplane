@@ -8,6 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys } from "./useFactoryData";
+import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
 import { invalidateSubscriptionState, invalidateWorkspaceModelQueries } from "./workspaceModelQueries";
 import {
   applyWorkOrderToListCaches,
@@ -465,7 +466,8 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       refreshVersion.current.set(orderId, version);
       const isCurrent = () => refreshVersion.current.get(orderId) === version;
       void refreshUpdatedWorkOrder(queryClient, organizationId, factoryId, orderId, isCurrent).catch((error) => {
-        if (isExpiredSessionError(error)) {
+        // Keep cached tasks through transport failures; later events or reconnects refresh them.
+        if (isExpiredSessionError(error) || isBrowserTransportError(error)) {
           return;
         }
         if (!isMissingWorkOrderError(error)) {
