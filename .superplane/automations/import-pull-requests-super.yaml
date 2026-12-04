@@ -1,0 +1,17 @@
+apiVersion: v2
+kind: Automation
+name: Import new pull requests into Verify
+agent:
+  skip_repository_checkout: true
+  skip_setup_commands: true
+triggers:
+  - uses: pull_request_opened
+    config:
+      include_drafts: false
+steps:
+  - name: Import the pull request
+    bash: |-
+      set -eu
+      superplane task import-pull-request \
+        --pull-request "$PR_URL" \
+        --line "9f2a291c-057d-4159-8eba-b4c59a125df2"
