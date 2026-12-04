@@ -151,6 +151,15 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
   }
 
+  provisioner "file" {
+    source      = "${path.root}/../audit"
+    destination = "/tmp"
+  }
+
+  provisioner "shell" {
+    inline = ["sudo bash /tmp/audit/install.sh aws", "rm -rf /tmp/audit"]
+  }
+
   post-processor "manifest" {
     output     = "${path.root}/manifest.json"
     strip_path = true

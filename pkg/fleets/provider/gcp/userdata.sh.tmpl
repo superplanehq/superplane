@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euxo pipefail
 
+if command -v configure-superplane-runner-audit >/dev/null; then
+  configure-superplane-runner-audit gcp {{shellQuote .RunnerID}} {{shellQuote .FleetID}} '{{.AuditLogs}}' ||
+    logger -p daemon.err -t superplane-audit 'Audit setup failed'
+else
+  logger -p daemon.warning -t superplane-audit 'Runner image does not support audit capture'
+fi
+
 bundle_dir=$(mktemp -d)
 trap 'rm -rf "$bundle_dir"' EXIT
 

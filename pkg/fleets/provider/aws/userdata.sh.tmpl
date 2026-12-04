@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euxo pipefail
 
+if command -v configure-superplane-runner-audit >/dev/null; then
+  configure-superplane-runner-audit aws {{shellQuote .RunnerID}} {{shellQuote .FleetID}} ||
+    logger -p daemon.err -t superplane-audit 'Audit setup failed'
+else
+  logger -p daemon.warning -t superplane-audit 'Runner image does not support audit capture'
+fi
+
 {{if .CloudWatchAgentConfig -}}
 configure_cloudwatch() {
   local runner_log=/var/log/superplane-runner.log

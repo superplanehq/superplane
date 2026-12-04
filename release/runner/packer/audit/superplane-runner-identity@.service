@@ -1,0 +1,8 @@
+[Unit]
+Description=Record SuperPlane runner identity for PID %i
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3s
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/superplane-audit/identity.py %i

@@ -576,6 +576,8 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 					"zones":[" us-central1-a ",""],
 					"image":"projects/my-project/global/images/family/superplane-runner-amd64",
 					"architecture":"AMD64",
+					"auditLogs":true,
+					"serviceAccountEmail":" runner@my-project.iam.gserviceaccount.com ",
 					"subnetwork":"projects/my-project/regions/us-central1/subnetworks/superplane-runners"
 				}
 			},
@@ -606,6 +608,9 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 	}
 	if len(amd64.Zones) != 1 || amd64.Zones[0] != "us-central1-a" {
 		t.Fatalf("zones = %#v", amd64.Zones)
+	}
+	if !amd64.AuditLogs || amd64.ServiceAccountEmail != "runner@my-project.iam.gserviceaccount.com" {
+		t.Fatalf("GCP audit identity was not loaded: %#v", amd64)
 	}
 	if config.Fleets[1].GCP.MachineType != "t2a-standard-4" {
 		t.Fatalf("arm64 machine type = %q", config.Fleets[1].GCP.MachineType)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,8 +145,17 @@ func TestCreateAttachesConfiguredServiceAccount(t *testing.T) {
 	}
 
 	accounts := client.inserts[0].instance.ServiceAccounts
-	if len(accounts) != 1 || accounts[0].Email != "runner@my-project.iam.gserviceaccount.com" {
+	if len(accounts) != 1 || accounts[0].Email != "runner@my-project.iam.gserviceaccount.com" ||
+		!slices.Contains(accounts[0].Scopes, compute.CloudPlatformScope) {
 		t.Fatalf("service accounts = %#v", accounts)
+	}
+}
+
+func TestNewRequiresVMServiceAccountForAuditExport(t *testing.T) {
+	config := testConfig()
+	config.AuditLogs = true
+	if _, err := New(&fakeCompute{}, config, nil); err == nil || !strings.Contains(err.Error(), "serviceAccountEmail") {
+		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -333,7 +343,10 @@ func TestNewRejectsInvalidLabels(t *testing.T) {
 }
 
 func TestBuildBootstrapRendersValidShellScript(t *testing.T) {
-	gcpProvider := newTestProvider(t, &fakeCompute{}, nil)
+	gcpProvider := newTestProvider(t, &fakeCompute{}, func(config *Config) {
+		config.AuditLogs = true
+		config.ServiceAccountEmail = "runner@my-project.iam.gserviceaccount.com"
+	})
 	sha := strings.Repeat("a", 64)
 
 	body, err := gcpProvider.BuildBootstrap(provider.RunnerBootstrap{
@@ -359,6 +372,7 @@ func TestBuildBootstrapRendersValidShellScript(t *testing.T) {
 		`RUNNER_REGISTRATION_TOKEN='registration-token'`,
 		`RUNNER_TAGS='fleet_manager_id=manager-a'`,
 		`RUNNER_TAGS_FROM_GCP_METADATA=true`,
+		"configure-superplane-runner-audit gcp '" + testRunnerID + "' 'e1-large-amd64' 'true'",
 	} {
 		if !strings.Contains(script, expected) {
 			t.Fatalf("bootstrap is missing %q:\n%s", expected, script)

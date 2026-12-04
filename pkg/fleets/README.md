@@ -87,6 +87,9 @@ instance profile that permits `logs:CreateLogStream`, `logs:DescribeLogGroups`,
 example configuration uses a placeholder profile name with this expected
 access.
 
+For runner VM signal capture, cloud destinations, and rollout instructions,
+see [Runner signal audit](../../release/runner/packer/audit/README.md).
+
 The same instance profile enables Session Manager access when its EC2 role
 allows `ssm:UpdateInstanceInformation` and the
 `ssmmessages:CreateControlChannel`, `ssmmessages:CreateDataChannel`,
