@@ -170,6 +170,10 @@ func customAutomationWorkOrderID(tx *gorm.DB, factoryModel *models.Factory, even
 	if event == nil {
 		return uuid.Nil, ErrArtifactRunScopeNotFound
 	}
+	// A PR-opened run is taskless even if the PR is already tracked.
+	if event.DedupKey != nil && strings.HasPrefix(*event.DedupKey, models.FactoryPROpenedEventKeyPrefix) {
+		return uuid.Nil, ErrArtifactRunScopeNotFound
+	}
 	payload, ok := objectMap(models.RootEventSourcePayload(event.Data.Data()))
 	if !ok {
 		return uuid.Nil, ErrArtifactRunScopeNotFound

@@ -61,7 +61,7 @@ func (d *Document) validateSemantics() error {
 			webhooks[id.String()] = true
 			continue
 		}
-		if trigger.Config != nil {
+		if trigger.Uses == Scheduled && trigger.Config != nil {
 			cron := strings.TrimSpace(trigger.Config.Cron)
 			offset := trigger.Config.Timezone
 			if offset == "" {

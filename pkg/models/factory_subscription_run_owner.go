@@ -3,11 +3,35 @@ package models
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// TasklessCreationAssignees selects the subscription owner for a task created by a run.
+func (f *Factory) TasklessCreationAssignees(tx *gorm.DB, runID uuid.UUID) ([]uuid.UUID, error) {
+	config := f.OnboardingConfigValue()
+	if !config.CodexSubscription {
+		return nil, nil
+	}
+	ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, runID, false)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		owner := strings.TrimSpace(config.CodexDefaultOwnerID)
+		if owner == "" {
+			return nil, ErrSubscriptionOwnerRequired
+		}
+		ownerID, err = uuid.Parse(owner)
+		if err != nil || ownerID == uuid.Nil {
+			return nil, ErrSubscriptionOwnerInvalid
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []uuid.UUID{ownerID}, nil
+}
 
 // SubscriptionAssigneeForCreatedTask shares a taskless run's reserved turn with
 // its first new task. The caller inserts that task in the same transaction.
