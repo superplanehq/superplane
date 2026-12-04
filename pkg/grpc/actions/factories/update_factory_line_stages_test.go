@@ -247,9 +247,8 @@ func TestUpdateFactoryLineStages(t *testing.T) {
 		require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
 		ctx, deps := onboardingContext(r), onboardingDeps(r)
 		service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
-		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 		for _, origin := range []string{stage.Key, "implement"} {
-			created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: origin}, r.User, "apiVersion: v2\nkind: Automation\nname: Inspect "+origin+"\ntriggers:\n  - use: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: pwd\n")
+			created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: origin}, r.User, "apiVersion: v2\nkind: Automation\nname: Inspect "+origin+"\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: pwd\n")
 			require.NoError(t, err)
 			id := created.ID
 			before, err := models.FindCanvasInTransaction(db, r.Organization.ID, id)
@@ -542,6 +541,14 @@ func TestUpdateFactoryLineStages(t *testing.T) {
 		require.NoError(t, displayOnly.SetDisplayColumn(db, removedKey))
 		moved := support.CreateFactoryCanvas(t, r, factory.ID, "moved")
 		require.NoError(t, moved.SetColumnKey(db, removedKey))
+		for _, automation := range []*models.Canvas{canvas, displayOnly, moved} {
+			owner := models.FactoryConfigurationAutomation{
+				OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+				StageKey: *automation.ColumnKey, ManifestID: automation.Name, CanvasID: automation.ID,
+				Binding: datatypes.JSONMap{"resource_id": "acme/pinned"},
+			}
+			require.NoError(t, owner.Save(db))
+		}
 		other, _ := newLine(t)
 		foreign := support.CreateFactoryCanvas(t, r, other.ID, "foreign")
 		require.NoError(t, foreign.SetColumnKey(db, removedKey))
@@ -570,6 +577,14 @@ func TestUpdateFactoryLineStages(t *testing.T) {
 		require.NoError(t, db.Unscoped().First(&deleted, canvas.ID).Error)
 		assert.True(t, deleted.DeletedAt.Valid)
 		assert.NotEqual(t, originalName, deleted.Name)
+		_, err = models.FindFactoryConfigurationAutomationByCanvas(db, canvas.ID)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		for _, survivor := range []*models.Canvas{displayOnly, moved} {
+			owner := configurationMapping(t, survivor)
+			require.Equal(t, survivor.Name, owner.ManifestID)
+			require.Equal(t, datatypes.JSONMap{"resource_id": "acme/pinned"}, owner.Binding)
+		}
+		require.Equal(t, retainedKey, configurationMapping(t, moved).StageKey)
 		_, err = models.FindAutomationSourceByArtifact(db, r.Organization.ID, canvas.ID.String())
 		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		found, err := models.FindCanvasByName(db, r.Organization.ID, &factory.ID, originalName)

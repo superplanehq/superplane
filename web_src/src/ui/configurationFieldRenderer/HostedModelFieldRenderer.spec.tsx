@@ -219,7 +219,7 @@ describe("HostedModelFieldRenderer", () => {
     { name: "read-only model-only with no options", readOnly: true, modelOnly: true, hasOptions: false },
     { name: "model-and-thinking with no options", readOnly: false, modelOnly: false, hasOptions: false },
   ])("disables a saved model picker: $name", ({ readOnly, modelOnly, hasOptions }) => {
-    mockSelectableModels(hasOptions ? [selectableModel("byok", "anthropic", "claude-sonnet-4-6")] : []);
+    if (!hasOptions) mockSelectableModels([]);
     renderField(
       <HostedModelFieldRenderer
         field={createField()}
@@ -231,6 +231,8 @@ describe("HostedModelFieldRenderer", () => {
       />,
     );
     expect(screen.getByTestId("field-model-hosted-model")).toBeDisabled();
+    fireEvent.pointerDown(screen.getByText(/^sonnet 4-6/), { button: 0, ctrlKey: false });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("clears a saved model with no options in model-only mode and preserves thinking", async () => {

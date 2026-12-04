@@ -103,6 +103,8 @@ export const factoryQueryKeys = {
   pullRequestMergeability: (organizationId: string, factoryId: string, pullRequestId: string) =>
     ["factories", organizationId, factoryId, "pull-requests", pullRequestId, "mergeability"] as const,
   apps: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId, "apps"] as const,
+  configurationSource: (organizationId: string, factoryId: string) =>
+    ["factory-configuration-source", organizationId, factoryId] as const,
   velocity: (
     organizationId: string,
     factoryId: string,
@@ -1034,6 +1036,8 @@ export function useCreateFactoryAutomation(organizationId: string, factoryId: st
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: factoryDetailKey(organizationId, factoryId) });
     },
   });
 }
@@ -1052,6 +1056,8 @@ export function useDeleteFactoryAutomation(organizationId: string, factoryId: st
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: factoryDetailKey(organizationId, factoryId) });
     },
   });
 }
@@ -1112,6 +1118,7 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
     },
     onSuccess: (line, input) => {
       if (input.stageConfiguration) {
+        void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
         void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
         void queryClient.invalidateQueries({
           queryKey: ["factories", organizationId, factoryId, "custom-automations"],
@@ -1135,6 +1142,13 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
 }
 
 export type { FactoryAutomation, FactoriesFactoryLine, FactoriesFactoryLineStep as FactoryLineStep };
+
+export {
+  useFactoryConfigurationSource,
+  useConfigureFactoryConfigurationSource,
+  useSyncFactoryConfigurationNow,
+  useDisableFactoryConfigurationSource,
+} from "./useFactoryConfigurationSource";
 
 export function useFactorySchedulePreview(
   organizationId: string,

@@ -26,6 +26,7 @@ func TestRunnerToolsFollowTheTokenScopes(t *testing.T) {
 	require.NotEmpty(t, token)
 
 	assert.Equal(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), listRunnerTools(t, server, token))
+	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks/import-pull-request", "{}").Code)
 
 	scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
 	require.NoError(t, err)
@@ -108,7 +109,7 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 
 // everyGlobalRunnerTool lists the tools that every run receives.
 var everyGlobalRunnerTool = []string{
-	"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "create_task", "close_task",
+	"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "create_task", "close_task",
 	"list_checks", "add_checks", "remove_checks",
 	"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 }

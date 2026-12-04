@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -156,6 +157,15 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 	if err != nil {
 		return BuiltInAutomationReset{}, err
 	}
+	// Match push enqueue order before any canvas or shared binding locks.
+	slices.SortFunc(factoryList, func(a, b models.Factory) int {
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	for i := range factoryList {
+		if err := factoryList[i].LockForUpdate(tx); err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+	}
 
 	var result BuiltInAutomationReset
 	for i := range factoryList {
@@ -163,8 +173,13 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 		if err != nil {
 			return BuiltInAutomationReset{}, err
 		}
+		bindings, err := factoryConfigurationSavedBindings(tx, &factoryList[i])
+		if err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+		factoryTx := tx.WithContext(context.WithValue(tx.Statement.Context, factoryConfigurationSavedBindingsKey{}, bindings))
 		for j := range canvasesForFactory {
-			saved, err := resetBuiltInAutomation(ctx, tx, &factoryList[i], &canvasesForFactory[j], templateID, deps)
+			saved, err := resetBuiltInAutomation(ctx, factoryTx, &factoryList[i], &canvasesForFactory[j], templateID, deps)
 			if err != nil {
 				return BuiltInAutomationReset{}, fmt.Errorf("reset %q in factory %q: %w", canvasesForFactory[j].Name, factoryList[i].Name, err)
 			}

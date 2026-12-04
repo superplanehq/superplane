@@ -5,6 +5,8 @@ import { Link } from "@/components/Link/link";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
+import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
+import { FactoryConfigurationSyncError } from "../components/FactoryConfigurationSyncError";
 import { useFactoryWebsocket } from "@/hooks/useFactoryWebsocket";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useWorkspaceLoading } from "@/hooks/useWorkspaceLoading";
@@ -19,7 +21,7 @@ import {
   replaceFactoryKeySegment,
   resolveFactoryByKey,
 } from "../lib/factoryKeyResolution";
-import { factoryListPath, firstFactoryLineId } from "../lib/factoryPagePaths";
+import { factoryAgentPath, factoryListPath, firstFactoryLineId } from "../lib/factoryPagePaths";
 import { clearLastVisitedFactory, recordLastVisitedFactory } from "../lib/lastVisitedFactory";
 import { useFactoriesThemeClass } from "../lib/useFactoriesThemeClass";
 import { useOnboardingStorybook } from "../pages/onboarding/useOnboardingStorybook";
@@ -38,6 +40,13 @@ function workspaceLayoutKeys(factory: { key?: string; urlId?: string } | null | 
     slug: factory?.key ?? fallbackKey,
     routeSegment: factoryRouteSegment(factory) || fallbackKey,
   };
+}
+
+function useWorkspaceActivityRoute() {
+  const board = useMatch("/:organizationId/workspaces/:factoryKey");
+  const legacyBoard = useMatch("/:organizationId/workspaces/:factoryKey/lines/:lineId");
+  const task = useMatch("/:organizationId/workspaces/:factoryKey/task/:orderNumber");
+  return Boolean(board || legacyBoard || task);
 }
 
 /**
@@ -145,14 +154,13 @@ function FactoriesLayoutContent({
   const { canAct } = usePermissions();
   const { data: describedFactory, error: factoryError } = useFactory(organizationId, factoryId);
   const factory = describedFactory ?? factories.find((item) => item.id === factoryId);
+  const configurationSource = useWorkspaceConfigurationStatus(organizationId, factoryId, factory);
   const { slug, routeSegment } = workspaceLayoutKeys(factory, factoryKey);
-  const boardRoute = useMatch("/:organizationId/workspaces/:factoryKey");
-  const legacyBoardRoute = useMatch("/:organizationId/workspaces/:factoryKey/lines/:lineId");
-  const taskRoute = useMatch("/:organizationId/workspaces/:factoryKey/task/:orderNumber");
   const brokenIntegrationsBanner = useBrokenIntegrationsBanner(
     organizationId,
+    factoryId,
     routeSegment,
-    Boolean(boardRoute || legacyBoardRoute || taskRoute),
+    useWorkspaceActivityRoute(),
   );
   const { createWorkOrderOpen, openCreateWorkOrder, closeCreateWorkOrder, completeCreateWorkOrder } =
     useCreateWorkOrderDialogState(
@@ -200,10 +208,11 @@ function FactoriesLayoutContent({
       factoryKey: slug,
       routeSegment,
       factory: factory ?? null,
+      configurationSource,
       factories,
       openCreateWorkOrder,
     }),
-    [organizationId, factoryId, slug, routeSegment, factory, factories, openCreateWorkOrder],
+    [organizationId, factoryId, slug, routeSegment, factory, factories, openCreateWorkOrder, configurationSource],
   );
 
   if (factoryError) {
@@ -237,6 +246,10 @@ function FactoriesLayoutContent({
             />
           )}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <FactoryConfigurationSyncError
+              source={configurationSource}
+              settingsUrl={`${factoryAgentPath(organizationId, routeSegment)}#github-sync`}
+            />
             {brokenIntegrationsBanner ? <div className="shrink-0 p-4">{brokenIntegrationsBanner}</div> : null}
             <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
               {children ?? <Outlet />}

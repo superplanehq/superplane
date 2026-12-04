@@ -1,3 +1,4 @@
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Button } from "@/components/ui/button";
 import {
   useCreateFactoryPRFeedbackHandler,
@@ -7,7 +8,6 @@ import {
 } from "@/hooks/useFactoryPRFeedbackData";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
 import { getApiErrorMessage } from "@/lib/errors";
-import { showErrorToast } from "@/lib/toast";
 import { factoryVCSProvider } from "@/pages/home/factories";
 import { useState } from "react";
 import { useNavigate } from "react-router";
@@ -62,6 +62,7 @@ export function PRFeedbackSettingsHost({
   initialTab = "general",
   onClose,
 }: PRFeedbackSettingsHostProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const navigate = useNavigate();
   const handlersQuery = useFactoryPRFeedbackHandlers(organizationId, factoryId);
   const createHandler = useCreateFactoryPRFeedbackHandler(organizationId, factoryId);
@@ -116,7 +117,7 @@ export function PRFeedbackSettingsHost({
           <PopupHeader title="PR feedback" onClose={onClose} />
           <div className="flex min-h-0 flex-1 flex-col items-start gap-3 px-6 py-6">
             <p className="workspace-body-text text-muted-foreground">{PR_FEEDBACK_SETTINGS_COPY.emptyBody}</p>
-            {canUpdate ? (
+            {canUpdate && !configurationReadOnly ? (
               <Button
                 type="button"
                 disabled={createHandler.isPending}
@@ -193,6 +194,7 @@ function PRFeedbackSettingsLoaded({
   return (
     <PRFeedbackSettingsPopup
       factoryId={factoryId}
+      canEdit={canUpdate}
       organizationId={organizationId}
       githubIntegrationId={githubIntegrationId}
       vcsProvider={vcsProvider}
@@ -225,7 +227,8 @@ function PRFeedbackSettingsLoaded({
                 await deleteHandler.mutateAsync(handlerId);
                 onClose();
               } catch (error) {
-                showErrorToast(getApiErrorMessage(error, PR_FEEDBACK_SETTINGS_COPY.saveError));
+                setSaveError(getApiErrorMessage(error, "Could not delete automation. Try again."));
+                throw error;
               }
             }
           : undefined

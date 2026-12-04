@@ -13,22 +13,33 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/yaml"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
+type configurationCustomAgentState struct {
+	Agent        *intakeAgent
+	ConnectionID uuid.UUID
+}
+
 type factoryConfigurationTarget struct {
-	reads      *factoryAutomationReadInputs
-	validation *factoryConfigurationValidationInputs
-	factory    *models.Factory
-	line       *models.FactoryLine
-	stages     []*factoryConfigurationStageTarget
+	newCustomAgents []configurationCustomAgentState
+	removed         map[uuid.UUID]bool
+	reads           *factoryAutomationReadInputs
+	validation      *factoryConfigurationValidationInputs
+	factory         *models.Factory
+	line            *models.FactoryLine
+	stages          []*factoryConfigurationStageTarget
+	ownership       []models.FactoryConfigurationAutomation
+	repositories    *factoryConfigurationRepositories
 }
 
 type factoryConfigurationStageTarget struct {
 	stage       models.FactoryLineStage
 	key         string
 	run         string
+	runner      *factoryConfigurationAutomationTarget
 	automations []*factoryConfigurationAutomationTarget
 }
 
@@ -50,16 +61,6 @@ func (m factoryConfigurationAutomationMetadata) forFactory(factory *models.Facto
 	return m
 }
 
-func (m factoryConfigurationAutomationMetadata) materializeDefaults(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) (*materializedFactoryTemplate, error) {
-	if m.intake != nil {
-		return materializeIntakeDefaults(tx, canvas, version, m.intake, nil)
-	}
-	if m.handler != nil {
-		return materializePRFeedbackDefaults(tx, factory, canvas, version, m.handler, nil)
-	}
-	return materializeFactoryAppGraphDefaults(tx, factory, canvas, version, nil)
-}
-
 type factoryConfigurationAutomationTarget struct {
 	metadata        factoryConfigurationAutomationMetadata
 	canvas          *models.Canvas
@@ -72,22 +73,25 @@ type factoryConfigurationAutomationTarget struct {
 	defaults        *models.CanvasVersion
 	defaultSettings map[string]any
 	source          string
+	stepDirectories []publishedStepDirectory
 	sourceID        uuid.UUID
+	binding         factoryConfigurationBinding
+	exportedBinding *factoryConfigurationBinding
 }
 
-func requireFactoryAsCode(tx *gorm.DB, orgID uuid.UUID) error {
-	enabled, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories, features.FeatureFactoryAsCode)
+func requireFactoryConfigurationAccess(tx *gorm.DB, orgID uuid.UUID) error {
+	enabled, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories)
 	if err != nil {
 		return err
 	}
 	if !enabled {
-		return grpcerrors.FailedPrecondition(nil, "Factory-as-Code is not enabled for this organization.")
+		return grpcerrors.FailedPrecondition(nil, "Factories is not enabled for this organization.")
 	}
 	return nil
 }
 
 func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
-	if err := requireFactoryAsCode(tx, orgID); err != nil {
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 		return nil, err
 	}
 	factory, err := findFactory(tx, orgID, factoryRef)
@@ -119,16 +123,19 @@ func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	return inspectFactoryConfigurationTarget(tx, factory, line, canvases, lines)
 }
 
-func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
+func prepareFactoryConfigurationExport(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
+		return nil, err
+	}
 	factory, err := findFactory(tx, orgID, factoryRef)
 	if err != nil {
 		return nil, err
 	}
-	// Lock the workspace before its line and canvases. The row lock also
-	// keeps new workspace attachments from appearing during application.
 	if err := factory.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
+	// Export uses read committed so every read after waiting for this lock
+	// includes mappings and attachments committed by the previous writer.
 	lines, err := factory.ListLines(tx)
 	if err != nil {
 		return nil, err
@@ -141,19 +148,47 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	if err != nil {
 		return nil, err
 	}
-	canvases, err := factory.ListCanvases(tx)
+	if err := line.AssignConfigurationIDs(tx); err != nil {
+		return nil, err
+	}
+	if err := factory.AssignConfigurationAutomationIDs(tx); err != nil {
+		return nil, err
+	}
+	return lockFactoryConfigurationTarget(tx, orgID, factoryRef, lineRef)
+}
+
+func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
+	factory, err := findFactory(tx, orgID, factoryRef)
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(canvases, func(a, b models.Canvas) int { return strings.Compare(a.ID.String(), b.ID.String()) })
-	for i := range canvases {
-		canvas, err := models.LockCanvasForUpdate(tx, orgID, canvases[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		canvases[i] = *canvas
+	// Lock the workspace before its line and canvases. The row lock also
+	// keeps new workspace attachments from appearing during application.
+	if err := factory.LockForUpdate(tx); err != nil {
+		return nil, err
 	}
-	if err := requireFactoryAsCode(tx, orgID); err != nil {
+	// Hold every admission lock before locking canvases or deleting queued work.
+	lines, err := factory.ListLines(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
+	if err != nil {
+		return nil, err
+	}
+	lineID, err := resolveConfigurationLineID(factory, lines, lineRef)
+	if err != nil {
+		return nil, err
+	}
+	line, err := factory.FindLineForUpdate(tx, lineID)
+	if err != nil {
+		return nil, err
+	}
+	canvases, err := factory.ListCanvases(tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Reorder: true}))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := factory.ListContextRepos(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
+		return nil, err
+	}
+	if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 		return nil, err
 	}
 	return inspectFactoryConfigurationTarget(tx, factory, line, canvases, lines)
@@ -190,12 +225,19 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	if err := validateFactoryLineSystemStages(stages); err != nil {
 		return nil, err
 	}
-	target := &factoryConfigurationTarget{factory: factory, line: line}
+	owners, err := models.ListFactoryConfigurationAutomations(tx, factory.OrganizationID, factory.ID)
+	if err != nil {
+		return nil, err
+	}
+	target := &factoryConfigurationTarget{factory: factory, line: line, ownership: owners}
 	byKey := make(map[string]*factoryConfigurationStageTarget, len(stages))
 	for _, stage := range stages {
 		key := stage.Key
 		if key == "phase-0" {
 			key = "implementation"
+		}
+		if stage.ConfigurationID == "" {
+			return nil, unsupportedConfigurationTarget("Export this workspace before planning or applying YAML to assign missing public IDs.")
 		}
 		entry := &factoryConfigurationStageTarget{stage: stage, key: key}
 		target.stages = append(target.stages, entry)
@@ -263,8 +305,13 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	if err != nil {
 		return nil, err
 	}
+	reads.configurationMetadata = metadata
 	target.reads = reads
 	tx = withFactoryAutomationReadInputs(tx, reads)
+	if err := loadFactoryConfigurationRepositories(tx, target); err != nil {
+		return nil, err
+	}
+	phaseRunners := map[uuid.UUID]*factoryConfigurationAutomationTarget{}
 	for _, stage := range target.stages {
 		if stage.stage.Kind != models.FactoryLineStagePhase || stage.stage.StepIndex == nil {
 			continue
@@ -278,15 +325,20 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 		if step.Type != models.FactoryLineStepTypeRunApp || canvas == nil {
 			return nil, unsupportedConfigurationTarget("A phase must have a workspace automation runner.")
 		}
-		automation, err := inspectConfigurationAutomation(tx, factory, canvas, versions[canvas.ID], metadata[canvas.ID], "phase-"+strconv.Itoa(*index))
-		if err != nil {
-			return nil, err
+		automation := phaseRunners[canvas.ID]
+		if automation == nil {
+			automation, err = inspectConfigurationAutomation(tx, factory, canvas, versions[canvas.ID], metadata[canvas.ID], "phase-"+strconv.Itoa(*index))
+			if err != nil {
+				return nil, err
+			}
+			phaseRunners[canvas.ID] = automation
+			stage.automations = append(stage.automations, automation)
 		}
 		trigger := findIntakeNode(automation.version.Nodes, step.Entrypoint)
 		if trigger == nil || trigger.Type != models.NodeTypeTrigger || trigger.ComponentName() != "onRun" {
 			return nil, unsupportedConfigurationTarget(fmt.Sprintf("Automation %q must use its On Run trigger.", canvas.Name))
 		}
-		stage.automations = append(stage.automations, automation)
+		stage.runner = automation
 	}
 	for i := range canvases {
 		canvas := &canvases[i]
@@ -321,9 +373,14 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 		}
 		// A phase runner can also execute in an attached custom stage. Keep
 		// both bindings, while listing the runner only once in its own phase.
-		if slices.ContainsFunc(stage.automations, func(automation *factoryConfigurationAutomationTarget) bool {
-			return automation.canvas.ID == canvas.ID
-		}) {
+		alreadyListed := false
+		for _, existingStage := range target.stages {
+			if slices.ContainsFunc(existingStage.automations, func(automation *factoryConfigurationAutomationTarget) bool { return automation.canvas.ID == canvas.ID }) {
+				alreadyListed = true
+				break
+			}
+		}
+		if alreadyListed {
 			continue
 		}
 		compilerPlacement := placement
@@ -338,8 +395,11 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	}
 	customPaths := map[uuid.UUID]string{}
 	usedPaths := map[string]bool{}
+	ownersByCanvas := make(map[uuid.UUID]models.FactoryConfigurationAutomation, len(owners))
+	for _, owner := range owners {
+		ownersByCanvas[owner.CanvasID] = owner
+	}
 	for _, stage := range target.stages {
-		counts := map[string]int{}
 		for _, automation := range stage.automations {
 			if automation.templateID == "" {
 				reference, exists := customPaths[automation.canvas.ID]
@@ -354,18 +414,37 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				}
 				automation.uses = reference
 			}
-			counts[configurationAutomationKey(automation)]++
 		}
-		for i, automation := range stage.automations {
-			id := configurationAutomationKey(automation)
-			if automation.templateID != "" && counts[id] > 1 {
-				id += "-" + configurationCanvasKey(automation.canvas.ID)
+		for _, automation := range stage.automations {
+			owner, mapped := ownersByCanvas[automation.canvas.ID]
+			if !mapped {
+				return nil, unsupportedConfigurationTarget("Export this workspace before planning or applying YAML to assign missing public IDs.")
 			}
-			automation.id = id
-			if i == 0 && stage.stage.StepIndex != nil {
-				stage.run = id
+
+			// A legacy pin can apply to a workspace-scoped trigger. Provider
+			// intakes and PR feedback repositories use the settings on their live trigger.
+			if !workspaceconfig.AllowsResourceBinding(automation.uses) {
+				if id, ok := owner.Binding["integration_id"].(string); ok && id != "" {
+					automation.binding.IntegrationID = id
+				}
+				if automation.metadata.handler != nil {
+					spec := models.LiveCanvasSpec{Nodes: automation.version.Nodes, Edges: automation.version.Edges}
+					settings := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec)
+					automation.binding.ResourceID = settings.withRepositoryDefaults(factory, owner.Binding).Repository
+				} else if repo, ok := owner.Binding["resource_id"].(string); ok && repo != "" {
+					automation.binding.ResourceID = repo
+				}
 			}
+			automation.id = owner.ManifestID
 		}
+	}
+	for _, stage := range target.stages {
+		if stage.runner != nil {
+			stage.run = stage.runner.id
+		}
+	}
+	if err := exportFactoryConfigurationDependencies(target); err != nil {
+		return nil, err
 	}
 	return target, nil
 }
@@ -387,34 +466,35 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 			return nil, unsupportedConfigurationTarget(fmt.Sprintf("Automation %q uses an unsupported built-in template %q.", canvas.Name, template))
 		}
 		automation.templateID, automation.uses = template, alias
-		defaults, defaultErr := metadata.materializeDefaults(tx, factory, canvas, version)
-		if defaultErr != nil {
-			return nil, defaultErr
+		automation.binding = configurationBuiltInDefaultBinding(factory, template)
+		selected := factoryConfigurationBindingFromGraph(version, template)
+		if selected.IntegrationID != "" {
+			automation.binding.IntegrationID = selected.IntegrationID
 		}
-		document, defaultErr := yaml.CanvasFromYAML([]byte(defaults.canvasYAML))
-		if defaultErr != nil {
-			return nil, defaultErr
+		if selected.ResourceID != "" {
+			automation.binding.ResourceID = selected.ResourceID
 		}
-		// Reset preserves installed models; YAML defaults use the workspace model.
-		agent := resolveIntakeAgent(tx, factory)
-		for i := range document.Spec.Nodes {
-			node := &document.Spec.Nodes[i]
-			if agent == nil || !isFactoryAgentHarness(node.Component) {
-				continue
-			}
-			if model := agent.model(); model != "" {
-				node.Configuration["model"] = model
-				continue
-			}
-			delete(node.Configuration, "model")
+		if selected.TeamID != "" {
+			automation.binding.TeamID = selected.TeamID
 		}
-		automation.defaults = &models.CanvasVersion{Nodes: document.Nodes()}
+		if workspaceconfig.AllowsResourceBinding(alias) && (selected.ResourceID != "" || selected.TeamID != "") {
+			automation.exportedBinding = &factoryConfigurationBinding{ResourceID: selected.ResourceID, TeamID: selected.TeamID}
+		}
+		automation.defaults, err = buildFreshFactoryConfigurationBuiltInDefaults(tx, factory, automation)
+		if err != nil {
+			return nil, err
+		}
+
 		automation.defaultSettings, err = exportFactoryConfigurationBuiltIn(automation.defaults, template)
 		if err != nil {
 			return nil, err
 		}
 		automation.settings, err = exportFactoryConfigurationBuiltIn(version, template)
+		if err == nil {
+			supplementFactoryConfigurationRecordSettings(automation, metadata)
+		}
 	} else {
+		automation.stepDirectories = publishedCustomStepDirectories(version.Nodes)
 		automation.source, err = renderFactoryConfigurationCustom(tx, factory, canvas, version, placement, metadata.source)
 	}
 	if err != nil {
@@ -435,45 +515,69 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 	return automation, nil
 }
 
-func configurationCanvasKey(canvasID uuid.UUID) string {
-	digest := sha256.Sum256([]byte(canvasID.String()))
-	return hex.EncodeToString(digest[:8])
-}
-
-func configurationAutomationKey(automation *factoryConfigurationAutomationTarget) string {
-	if automation.templateID == "" {
-		// Keep manifest identity stable when the display name and filename change.
-		return configurationCanvasKey(automation.canvas.ID)
-	}
-	return strings.ReplaceAll(strings.TrimPrefix(automation.uses, "@superplane/"), "/", "-")
-}
-
 func unsupportedConfigurationTarget(message string) error {
 	return grpcerrors.FailedPrecondition(nil, message)
 }
 
 func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) (string, error) {
+	type placement struct {
+		Canvas  uuid.UUID
+		Stage   *string
+		Display string
+	}
+	placements := make([]placement, 0, len(target.reads.canvases))
+	for _, canvas := range target.reads.canvases {
+		placements = append(placements, placement{canvas.ID, canvas.ColumnKey, canvas.DisplayColumnKey})
+	}
+	slices.SortFunc(placements, func(a, b placement) int { return strings.Compare(a.Canvas.String(), b.Canvas.String()) })
 	type revision struct {
 		Canvas    uuid.UUID
 		Version   uuid.UUID
 		Placement string
+		Defaults  map[string]any
 	}
 	revisions := []revision{}
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			revisions = append(revisions, revision{automation.canvas.ID, automation.version.ID, automation.placement})
+			revisions = append(revisions, revision{automation.canvas.ID, automation.version.ID, automation.placement, automation.defaultSettings})
+		}
+	}
+	dependencies := []any{}
+	for _, stage := range manifest.Stages {
+		for _, automation := range stage.Automations {
+			if automation.prepared != nil {
+				console := ""
+				if template, exists := lookupFactoryAppTemplate(automation.prepared.TemplateID, factoryVCSProviderOrDefault(target.factory)); exists {
+					var err error
+					console, err = materializeFactoryConsole(template, factoryCanvasIDPlaceholder, automation.Name)
+					if err != nil {
+						return "", err
+					}
+				}
+				dependencies = append(dependencies, struct {
+					State   any
+					Nodes   []models.Node
+					Edges   []models.Edge
+					Console string
+				}{automation.prepared.State, configurationTokenNodes(automation.prepared.Nodes), automation.prepared.Edges, console})
+			}
 		}
 	}
 	state := struct {
+		Repositories *factoryConfigurationRepositories
 		Organization uuid.UUID
 		Factory      uuid.UUID
 		Line         uuid.UUID
 		Steps        []models.FactoryLineStep
 		Stages       []models.FactoryLineStage
+		Placements   []placement
 		Live         factoryConfigurationManifest
 		Revisions    []revision
+		Mappings     []models.FactoryConfigurationAutomation
 		Desired      *factoryConfigurationManifest
-	}{target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, exportFactoryConfigurationManifest(target), revisions, manifest}
+		Dependencies []any
+		CustomAgents []configurationCustomAgentState
+	}{target.repositories, target.factory.OrganizationID, target.factory.ID, target.line.ID, target.line.Steps, target.line.Stages, placements, exportFactoryConfigurationManifest(target), revisions, target.ownership, manifest, dependencies, target.newCustomAgents}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return "", fmt.Errorf("encode configuration base state: %w", err)

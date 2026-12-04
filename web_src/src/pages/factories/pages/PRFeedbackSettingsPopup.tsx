@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { PRFeedbackSettingsFooter } from "./PRFeedbackSettingsChrome";
-import { PRFeedbackChecksFields, PRFeedbackDiscussionFields } from "./PRFeedbackSettingsFields";
+import {
+  PRFeedbackChecksFields,
+  PRFeedbackDiscussionFields,
+  PRFeedbackIntegrationsField,
+} from "./PRFeedbackSettingsFields";
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import { PlanningReviewForm } from "./PlanningReviewForm";
 import type { PlanningReviewDraft } from "./planningReviewMockup";
@@ -19,6 +25,7 @@ import type { IntakeAutomationGraph } from "./useIntakeAutomationCanvas";
 
 interface PRFeedbackSettingsPopupProps {
   organizationId?: string;
+  canEdit?: boolean;
   factoryId?: string;
   githubIntegrationId?: string;
   vcsProvider?: string;
@@ -41,6 +48,7 @@ interface PRFeedbackSettingsPopupProps {
 
 export function PRFeedbackSettingsPopup({
   organizationId,
+  canEdit = true,
   factoryId,
   githubIntegrationId,
   vcsProvider,
@@ -50,7 +58,7 @@ export function PRFeedbackSettingsPopup({
   automationError = false,
   onRetryAutomation,
   onSave,
-  onDelete,
+  onDelete: deleteHandler,
   savePending = false,
   deletePending = false,
   saveError,
@@ -60,6 +68,8 @@ export function PRFeedbackSettingsPopup({
   fixed = true,
   initialTab = "general",
 }: PRFeedbackSettingsPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const onDelete = configurationReadOnly || !canEdit ? undefined : deleteHandler;
   const [draft, setDraft] = useState(settings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
@@ -68,17 +78,18 @@ export function PRFeedbackSettingsPopup({
   const agentDraft = editedAgent ?? agent?.draft;
   const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
   const busy = saving || savePending;
+  const canSave = canEdit && (configurationReadOnly ? settings.source === "checks" : !agentUnavailable);
 
   const save = async (next: PRFeedbackDraftSettings) => {
-    if (busy || agentUnavailable) return;
+    if (!canSave || busy) return;
     setSaving(true);
     setLocalSaveError(undefined);
     try {
-      if (editedAgent) {
+      if (editedAgent && !configurationReadOnly) {
         if (!agent?.onSave) throw new Error(PR_FEEDBACK_SETTINGS_COPY.saveError);
         await agent.onSave(editedAgent);
       }
-      await onSave(next);
+      await onSave(configurationReadOnly ? { ...settings, runnerIntegrationIds: next.runnerIntegrationIds } : next);
     } catch (error) {
       setLocalSaveError(getApiErrorMessage(error, PR_FEEDBACK_SETTINGS_COPY.saveError));
       throw error;
@@ -141,7 +152,7 @@ export function PRFeedbackSettingsPopup({
           agent={agent}
           agentDraft={agentDraft}
           onAgentChange={setEditedAgent}
-          saveDisabled={agentUnavailable}
+          saveDisabled={!canSave}
           savePending={busy}
           deletePending={deletePending}
           saveError={localSaveError || saveError}
@@ -152,6 +163,20 @@ export function PRFeedbackSettingsPopup({
           onClose={onClose}
         />
       )}
+      {tab === "runs" && onDelete ? (
+        <PRFeedbackSettingsFooter
+          draft={draft}
+          confirmDelete={confirmDelete}
+          deletePending={deletePending}
+          saveError={saveError}
+          onDelete={onDelete}
+          onConfirmDelete={setConfirmDelete}
+          onSave={save}
+          saveDisabled
+          historyOnly
+          onClose={onClose}
+        />
+      ) : null}
     </PopupShell>
   );
 }
@@ -193,51 +218,67 @@ function PRFeedbackGeneralTab({
   onConfirmDelete: (next: boolean) => void;
   onClose: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const checks = draft.source === "checks";
 
   return (
     <>
-      <div inert={savePending || undefined} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-          {agent?.isLoading ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              Loading model settings...
-            </p>
-          ) : agentDraft?.components.length ? (
-            <PlanningReviewForm
-              draft={agentDraft}
-              onChange={onAgentChange}
-              organizationId={agent?.organizationId}
-              factoryId={agent?.factoryId}
-              appearance="fields"
-              view="pr-feedback"
-              showResources={false}
-              showConcurrency={false}
-              disabled={savePending}
-            />
-          ) : agent ? (
-            <p role="alert" className="text-sm text-destructive">
-              Could not load model settings.
-            </p>
-          ) : null}
-          {checks ? (
-            <PRFeedbackChecksFields
-              organizationId={organizationId}
-              githubIntegrationId={githubIntegrationId}
-              draft={draft}
-              onUpdate={onUpdate}
-            />
-          ) : (
-            <PRFeedbackDiscussionFields
-              organizationId={organizationId}
-              githubIntegrationId={githubIntegrationId}
-              vcsProvider={vcsProvider}
-              draft={draft}
-              onUpdate={onUpdate}
-            />
-          )}
+      <FactoryConfigurationReadOnlyTooltip>
+        <div inert={savePending || undefined} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+          <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+            <fieldset disabled={saveDisabled} className="flex min-w-0 flex-col gap-6 border-0 p-0">
+              {agent?.isLoading ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Loading model settings...
+                </p>
+              ) : agentDraft?.components.length ? (
+                <PlanningReviewForm
+                  draft={agentDraft}
+                  onChange={onAgentChange}
+                  organizationId={agent?.organizationId}
+                  factoryId={agent?.factoryId}
+                  appearance="fields"
+                  view="pr-feedback"
+                  showResources={false}
+                  showConcurrency={false}
+                  disabled={savePending || saveDisabled}
+                />
+              ) : agent ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Could not load model settings.
+                </p>
+              ) : null}
+              <fieldset disabled={configurationReadOnly} className="border-0 p-0">
+                {checks ? (
+                  <PRFeedbackChecksFields
+                    organizationId={organizationId}
+                    githubIntegrationId={githubIntegrationId}
+                    draft={draft}
+                    onUpdate={onUpdate}
+                  />
+                ) : (
+                  <PRFeedbackDiscussionFields
+                    organizationId={organizationId}
+                    githubIntegrationId={githubIntegrationId}
+                    vcsProvider={vcsProvider}
+                    draft={draft}
+                    onUpdate={onUpdate}
+                  />
+                )}
+              </fieldset>
+            </fieldset>
+            {checks ? (
+              <fieldset disabled={saveDisabled} className="border-0 p-0">
+                <PRFeedbackIntegrationsField
+                  organizationId={organizationId}
+                  value={draft.runnerIntegrationIds}
+                  onChange={(value) => onUpdate("runnerIntegrationIds", value)}
+                />
+              </fieldset>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </FactoryConfigurationReadOnlyTooltip>
       <PRFeedbackSettingsFooter
         draft={draft}
         confirmDelete={confirmDelete}

@@ -9,16 +9,16 @@ import (
 func TestAllowedRunnerTools(t *testing.T) {
 	assert.Equal(t,
 		[]string{"assign_task_owner", "suggest_task_owner"},
-		AllowedRunnerTools([]RunnerToolScope{ScopeOwnerWrite, ScopeOwnerRead}),
+		AllowedRunnerTools(RunnerFlowTask, []RunnerToolScope{ScopeOwnerWrite, ScopeOwnerRead}),
 	)
-	assert.Equal(t, []string{"suggest_task_owner"}, AllowedRunnerTools([]RunnerToolScope{ScopeOwnerRead}))
-	assert.Empty(t, AllowedRunnerTools(nil))
+	assert.Equal(t, []string{"suggest_task_owner"}, AllowedRunnerTools(RunnerFlowTask, []RunnerToolScope{ScopeOwnerRead}))
+	assert.Empty(t, AllowedRunnerTools(RunnerFlowTask, nil))
 }
 
 func TestFlowTools(t *testing.T) {
 	// The agent tools docs page lists these tools for every run.
 	shared := []string{
-		"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "create_task", "close_task",
+		"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "create_task", "close_task",
 		"list_checks", "add_checks", "remove_checks",
 		"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 	}
@@ -27,10 +27,10 @@ func TestFlowTools(t *testing.T) {
 		RunnerFlowTask:            {"move_task"},
 		RunnerFlowMergeConfidence: {"report_merge_check", "move_task"},
 	} {
-		assert.Equal(t, append(append([]string{}, shared...), extra...), AllowedRunnerTools(ScopesForFlow(flow)), flow)
+		assert.Equal(t, append(append([]string{}, shared...), extra...), AllowedRunnerTools(flow, ScopesForFlow(flow)), flow)
 	}
 	assert.Empty(t, ScopesForFlow("deploy"))
-	assert.Equal(t, []string{"list_tasks", "create_task"}, AllowedRunnerTools(ScopesForFlow(RunnerFlowSchedule)))
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
 }
 
 func TestTaskCapabilityScopes(t *testing.T) {

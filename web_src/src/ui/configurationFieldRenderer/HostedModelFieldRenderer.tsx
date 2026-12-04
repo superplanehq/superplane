@@ -272,11 +272,13 @@ function ModelThinkingSelect({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+        <DropdownMenuTrigger
+          asChild
+          disabled={isModelPickerDisabled(readOnly, options.length, modelOnly, committedModel)}
+        >
           <Button
             type="button"
             variant="outline"
-            disabled={isModelPickerDisabled(readOnly, options.length, modelOnly, committedModel)}
             aria-invalid={(unavailable && unavailableSeverity === "error") || undefined}
             data-testid={modelFieldTestId(fieldName, "model")}
             className={cn(

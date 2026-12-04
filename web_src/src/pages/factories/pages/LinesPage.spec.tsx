@@ -16,10 +16,8 @@ import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
-  FEATURE_FACTORY_AS_CODE,
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
-  FEATURE_FACTORY_WEBHOOK_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -69,7 +67,13 @@ import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
-import { canvasQuery, canvasWithoutAgent, implementerCanvas } from "./linesPageCanvasFixtures";
+import {
+  canvasQuery,
+  canvasWithoutAgent,
+  closureCanvas,
+  implementerCanvas,
+  mergeConfidenceCanvas,
+} from "./linesPageCanvasFixtures";
 import { REVIEW_CANDIDATE_WORK_ORDERS } from "./onboarding/first-run/reviewCandidates";
 
 function withBoardChecks(orders: FactoriesWorkOrder[]): FactoriesWorkOrderSummary[] {
@@ -377,6 +381,8 @@ async function resetLinesBoardMocks() {
     if (canvasId === "app-refund-implementer") {
       return canvasQuery(implementerCanvas);
     }
+    if (canvasId === "app-pr-closure") return canvasQuery(closureCanvas);
+    if (canvasId === "app-risk-score") return canvasQuery(mergeConfidenceCanvas);
     return canvasQuery(canvasWithoutAgent);
   });
   updateCanvasVersionMutateAsync.mockReset().mockResolvedValue({});
@@ -481,6 +487,11 @@ describe("LinesPage custom Backlog runs", () => {
   it("explains unavailable custom history and retries without hiding cached runs", async () => {
     const [order] = REVIEW_CANDIDATE_WORK_ORDERS;
     const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockRejectedValue(new Error("History unavailable"));
+    const listStageRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRunSummaries").mockResolvedValue({
+      data: { stages: [] },
+      request: new Request("http://localhost/stage-runs/summary"),
+      response: new Response(),
+    });
     try {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: { ...order, checks: [] } });
@@ -514,6 +525,7 @@ describe("LinesPage custom Backlog runs", () => {
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
+      listStageRuns.mockRestore();
     }
   });
 });
@@ -521,6 +533,47 @@ describe("LinesPage custom Backlog runs", () => {
 describe("LinesPage board", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
+  });
+
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -821,6 +874,25 @@ describe("LinesPage board", () => {
   });
 });
 
+const customStageFactory = (name = "QA"): FactoriesFactory => ({
+  ...REFUND_FACTORY,
+  lines: (REFUND_FACTORY.lines ?? []).map((line) =>
+    line.id === REFUND_LINE_PLAN_ID
+      ? {
+          ...line,
+          columnColors: { "custom-qa": "blue" },
+          stages: [
+            { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+            { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
+            { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
+            { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+            { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+          ],
+        }
+      : line,
+  ),
+});
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
@@ -889,46 +961,87 @@ describe("LinesPage board stages", () => {
     expect(screen.getByTestId("lines-custom-stage-custom-docs")).not.toHaveTextContent("Docs stage passed");
   });
 
-  const customStageFactory = (name = "QA"): FactoriesFactory => ({
-    ...REFUND_FACTORY,
-    lines: (REFUND_FACTORY.lines ?? []).map((line) =>
-      line.id === REFUND_LINE_PLAN_ID
-        ? {
-            ...line,
-            columnColors: { "custom-qa": "blue" },
-            stages: [
-              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
-              { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
-              { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
-              { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
-              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
-            ],
-          }
-        : line,
-    ),
-  });
   const renameCustomStage = (name: string, titleId = "lines-column-title-custom-qa") => {
     fireEvent.click(screen.getByTestId(titleId));
     const input = screen.getByTestId(`${titleId}-input`);
     fireEvent.change(input, { target: { value: name } });
     fireEvent.keyDown(input, { key: "Enter" });
   };
-  it.each([false, true])(
-    "opens custom-stage automation configuration from a saved board row (YAML: %s)",
-    async (yamlEnabled) => {
-      const fetch = yamlEnabled
-        ? vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-            Response.json({
-              id: "app-qa",
-              factory_id: PRIMARY_FACTORY_ID,
-              stage: "custom-qa",
-              name: "Check QA",
-              revision: 1,
-              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - use: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
-            }),
-          )
-        : undefined;
-      if (yamlEnabled) enabledExperimentalFeatures.add(FEATURE_FACTORY_AS_CODE);
+  it("keeps saved manual custom-stage work runnable after the automation becomes automatic", async () => {
+    const automation = {
+      id: "app-qa",
+      name: "Check QA",
+      columnKey: "custom-qa",
+      templateId: "custom-verification",
+    };
+    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+      data: {
+        customAutomation: {
+          automation,
+          settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+        },
+      },
+      request: new Request("http://localhost/automation"),
+      response: new Response(),
+    });
+    const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+      data: { runId: "manual-qa-run" },
+      request: new Request("http://localhost/automation/run"),
+      response: new Response(),
+    });
+    const order: FactoriesWorkOrder = {
+      id: "wo-manual-qa",
+      number: "123",
+      title: "Review QA",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          id: "dispatch-manual-qa",
+          line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
+          state: "STATE_ACTIVE",
+          currentStageKey: "custom-qa",
+          steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
+        },
+      ],
+    };
+    try {
+      useFactoryAutomations.mockReturnValue({ data: [automation] });
+      useFactoryWorkOrders.mockReturnValue({ data: [order] });
+      useWorkOrder.mockReturnValue({ data: order });
+      renderLinesBoard(undefined, vi.fn(), customStageFactory());
+      await waitFor(() => expect(describeAutomation).toHaveBeenCalled());
+      expect(screen.queryByRole("button", { name: "Run automation" })).not.toBeInTheDocument();
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
+      const popup = await screen.findByTestId("work-order-split-run");
+      const run = await within(popup).findByRole("button", { name: "Run" });
+      expect(run).toBeEnabled();
+      await userEvent.setup().click(run);
+      await waitFor(() =>
+        expect(runAutomation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: { factoryId: PRIMARY_FACTORY_ID, automationId: automation.id },
+            body: { workOrderId: order.id },
+          }),
+        ),
+      );
+    } finally {
+      describeAutomation.mockRestore();
+      runAutomation.mockRestore();
+    }
+  });
+  it("opens custom-stage YAML editing without separate enrollment", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        id: "app-qa",
+        factory_id: PRIMARY_FACTORY_ID,
+        stage: "custom-qa",
+        name: "Check QA",
+        revision: 1,
+        yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
+      }),
+    );
+    try {
       useFactoryAutomations.mockReturnValue({ data: [{ id: "app-qa", name: "Check QA", columnKey: "custom-qa" }] });
       renderLinesBoard(undefined, vi.fn(), customStageFactory());
       await userEvent
@@ -938,16 +1051,15 @@ describe("LinesPage board stages", () => {
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("customAutomation=app-qa");
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=custom-qa");
       expect(updateCanvasVersionMutateAsync).not.toHaveBeenCalled();
-      if (yamlEnabled) {
-        await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
-        expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
-        await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
-        expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
-        expect(fetch?.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-        fetch?.mockRestore();
-      }
-    },
-  );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
+      expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
+      expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   const editStages = async () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("lines-board-view-menu"));
@@ -1725,7 +1837,7 @@ describe("LinesPage board extras", () => {
     await resetLinesBoardMocks();
   });
 
-  it("hides Add automation on Backlog and shows it on Verify and Done", async () => {
+  it("offers Add automation on Backlog, Verify, and Done", async () => {
     useFactoryPRFeedbackHandlers.mockReturnValue({
       data: [{ id: "handler-discussion", source: "SOURCE_PULL_REQUEST_DISCUSSION", healthy: true }],
       isPending: false,
@@ -1734,7 +1846,7 @@ describe("LinesPage board extras", () => {
     renderLinesBoard();
 
     await user.click(screen.getByTestId("lines-backlog-menu"));
-    expect(screen.queryByRole("menuitem", { name: "Add automation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Add automation" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
     await user.click(screen.getByTestId("lines-verify-menu"));
@@ -1845,22 +1957,134 @@ describe("LinesPage board extras", () => {
     expect(screen.queryByLabelText("What should the agent look for?")).not.toBeInTheDocument();
   });
 
-  it("deletes a custom Verify automation from the view modal", async () => {
-    useFactoryAutomations.mockReturnValue({
-      data: [{ id: "app-create-env", name: "Create env", columnKey: "verify" }],
+  it.each([
+    {
+      id: "app-create-env",
+      name: "Create env",
+      columnKey: "verify",
+      row: "lines-verify-automation-rows-row-custom-app-create-env",
+      templateId: undefined,
+    },
+    {
+      id: "app-pr-closure",
+      name: "PR Closure",
+      columnKey: undefined,
+      row: "lines-done-automation-rows-row-closure-app-pr-closure",
+      templateId: "pr-closure",
+    },
+    {
+      id: "app-risk-score",
+      name: "Merge confidence",
+      columnKey: "verify",
+      row: "lines-verify-automation-rows-row-risk-score-app-risk-score",
+      templateId: "risk-score",
+    },
+  ])("deletes $name from the view modal", async ({ id, name, columnKey, row, templateId }) => {
+    const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/runs"),
+      response: new Response(),
     });
-    deleteFactoryAutomationMutateAsync.mockResolvedValueOnce(undefined);
+    try {
+      useFactoryAutomations.mockReturnValue({
+        data: [{ id, name, columnKey, templateId }],
+      });
+      let completeDeletion = () => {};
+      const deletion = new Promise<void>((resolve) => {
+        completeDeletion = resolve;
+      });
+      deleteFactoryAutomationMutateAsync.mockImplementationOnce(async () => {
+        await deletion;
+        useFactoryAutomations.mockReturnValue({ data: [] });
+      });
+      const user = userEvent.setup();
+      renderLinesBoard();
+
+      await user.click(screen.getByTestId(row));
+      const popup = screen.getByTestId(templateId ? "merge-confidence-config" : "column-automation-view");
+      const deleteTestId = templateId ? "merge-confidence-config-delete" : "column-automation-view-delete";
+      expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
+      if (templateId === "pr-closure") {
+        expect(within(popup).queryByRole("tab")).not.toBeInTheDocument();
+        expect(await within(popup).findByText("No runs yet")).toBeInTheDocument();
+      }
+      if (templateId === "risk-score") {
+        await user.click(within(popup).getByRole("tab", { name: "Runs" }));
+        expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
+      }
+      await user.click(within(popup).getByTestId(deleteTestId));
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+      const cancellation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(cancellation).getByRole("button", { name: "Keep automation" }));
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+      expect(popup).toBeInTheDocument();
+      await user.click(within(popup).getByTestId(deleteTestId));
+      const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
+      expect(popup).toBeInTheDocument();
+      completeDeletion();
+
+      await waitFor(() => {
+        expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith(id);
+        expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledTimes(1);
+        // Poll a boolean to avoid formatting the Happy DOM tree before unmount.
+        expect(popup.isConnected).toBe(false);
+      });
+      if (id === "app-pr-closure") {
+        await user.click(await screen.findByTestId("lines-done-menu"));
+        await user.click(screen.getByTestId("lines-done-menu-add-automation"));
+        expect(screen.getByTestId("add-column-automation-template-pr-closure")).toBeEnabled();
+      }
+    } finally {
+      listRuns.mockRestore();
+    }
+  });
+
+  it.each(["app-pr-closure", "app-risk-score"])(
+    "hides deletion without workspace update permission for %s",
+    async (id) => {
+      permissions.canUpdateFactories = false;
+      useFactoryAutomations.mockReturnValue({ data: [{ id, name: id }] });
+      renderLinesBoard(factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, id));
+      const popup = await screen.findByTestId("merge-confidence-config");
+      expect(within(popup).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps PR Closure available when deletion fails", async () => {
+    const { showErrorToast } = await import("@/lib/toast");
+    const deletionError = new Error("Deletion unavailable");
+    deleteFactoryAutomationMutateAsync.mockRejectedValueOnce(deletionError);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    renderLinesBoard();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("lines-done-automation-rows-row-closure-app-pr-closure"));
+    const popup = screen.getByTestId("merge-confidence-config");
+    await user.click(within(popup).getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete automation" }));
+    await waitFor(() => expect(showErrorToast).toHaveBeenCalledWith(deletionError.message));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep automation" }));
+    expect(popup).toBeInTheDocument();
+    expect(screen.getByTestId("lines-done-automation-rows-row-closure-app-pr-closure")).toBeInTheDocument();
+  });
+
+  it("readds task analysis through the Backlog automation picker", async () => {
+    createFactoryAutomationMutateAsync.mockResolvedValueOnce({ id: "new-analysis" });
     const user = userEvent.setup();
     renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-verify-automation-rows-row-custom-app-create-env"));
-    expect(screen.getByTestId("column-automation-view")).toBeInTheDocument();
-    await user.click(screen.getByTestId("column-automation-view-delete"));
-    await user.click(screen.getByTestId("column-automation-view-delete-confirm"));
-
-    await waitFor(() => {
-      expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith("app-create-env");
-    });
+    await user.click(screen.getByTestId("lines-backlog-menu"));
+    await user.click(screen.getByTestId("lines-backlog-menu-add-automation"));
+    await user.click(screen.getByTestId("add-column-automation-template-analysis"));
+    await waitFor(() =>
+      expect(createFactoryAutomationMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ templateId: "backlog" }),
+      ),
+    );
+    expect(screen.queryByTestId("add-column-automation-picker")).not.toBeInTheDocument();
   });
 
   it("lists two intakes on the same source", () => {
@@ -1878,19 +2102,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("line-intake-source-intake-triage")).toHaveTextContent("Listening to Triage issues");
   });
 
-  it("hides webhook intake when the organization feature is off", async () => {
-    const user = userEvent.setup();
-    renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-backlog-menu"));
-    await user.click(screen.getByTestId("lines-backlog-menu-add-intake"));
-
-    expect(screen.getByTestId("add-intake-template-github-issues")).toBeInTheDocument();
-    expect(screen.queryByTestId("add-intake-template-webhook")).not.toBeInTheDocument();
-  });
-
-  it("opens webhook intake setup in a modal on the board", async () => {
-    enabledExperimentalFeatures.add(FEATURE_FACTORY_WEBHOOK_INTAKE);
+  it("opens webhook intake setup without optional features in a modal on the board", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
     const location = screen.getByTestId("lines-test-location").textContent;
@@ -2329,6 +2541,68 @@ describe("LinesPage stage editing", () => {
     await waitFor(() => expect(screen.queryByTestId("line-stage-edit-toolbar")).not.toBeInTheDocument());
   });
 
+  it.each(["keyboard", "drag"])(
+    "keeps a %s draft and blocks confirmation after the saved stages change",
+    async (interaction) => {
+      const user = userEvent.setup();
+      const view = renderLinesBoard();
+      await enterStageEditing(user);
+      if (interaction === "keyboard")
+        await user.type(screen.getByTestId("lines-stage-reorder-phase-0"), "{ArrowRight}");
+      const handle = screen.getByTestId("lines-stage-reorder-phase-0");
+      if (interaction === "drag") {
+        // Start the first drag before the saved stages refresh.
+        fireEvent.dragStart(handle, { dataTransfer: { effectAllowed: "none", setData: vi.fn() } });
+        fireEvent.dragEnter(screen.getByTestId("lines-stage-shell-phase-1"));
+      }
+      const draftOrder = stageShellOrder();
+      if (interaction === "keyboard") await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+      const updatedFactory: FactoriesFactory = {
+        ...REFUND_FACTORY,
+        lines: REFUND_FACTORY.lines?.map((line) =>
+          line.id === REFUND_LINE_PLAN_ID
+            ? {
+                ...line,
+                stages: [
+                  { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG", autoAdvance: true },
+                  {
+                    id: "phase-0",
+                    key: "phase-0",
+                    name: "Synced implementation",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 0,
+                    autoAdvance: true,
+                  },
+                  {
+                    id: "phase-1",
+                    key: "phase-1",
+                    name: "Verify changes",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 1,
+                    autoAdvance: true,
+                  },
+                  { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+                  { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE", autoAdvance: true },
+                ] satisfies FactoryLineStage[],
+              }
+            : line,
+        ),
+      };
+      view.rerender(<LinesBoardSpecHarness factory={updatedFactory} />);
+      if (interaction === "drag") {
+        fireEvent.dragEnd(handle);
+        await user.click(screen.getByRole("button", { name: "Save changes" }));
+      }
+      const confirmation = within(screen.getByTestId("save-line-stages-dialog"));
+      await user.click(confirmation.getByRole("button", { name: "Save changes" }));
+
+      expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+      expect(confirmation.getByRole("alert")).toBeVisible();
+      expect(stageShellOrder()).toEqual(draftOrder);
+    },
+  );
+
   it("restores the saved order when changes are discarded", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
@@ -2530,10 +2804,10 @@ describe("LinesPage board editing", () => {
     expect(screen.queryByTestId("lines-backlog-menu-edit-automation")).not.toBeInTheDocument();
   });
 
-  it("opens Set parallelism and saves a new cap", async () => {
+  it.each([false, true])("saves a new parallelism cap with YAML management set to %s", async (yamlManaged) => {
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     const user = userEvent.setup();
-    renderLinesBoard();
+    renderLinesBoard(undefined, undefined, { ...REFUND_FACTORY, configurationSource: { enabled: yamlManaged } });
 
     await user.click(screen.getByTestId("lines-phase-menu-0"));
     expect(screen.getByTestId("lines-phase-menu-0-parallelism")).toHaveTextContent("Set parallelism (10)");

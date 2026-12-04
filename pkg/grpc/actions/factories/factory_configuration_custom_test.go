@@ -24,19 +24,19 @@ func TestFactoryConfigurationCustomDispatchRoundTrip(t *testing.T) {
 		t.Run(placement, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
+			seedAutomationTestFleets(t, "e1-large-amd64")
 			factory := seedHandOffFactory(t, r, db)
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
 			support.AssignOpenSystemTrial(t, r.Organization.ID)
 			upsertHostedOnboardingProvider(t, db)
 			ctx, deps := onboardingContext(r), onboardingDeps(r)
-			feature := features.FeatureFactoryAsCode
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
+			feature := features.FeatureFactories
 			source := `apiVersion: v2
 kind: Automation
 name: Inspect task
 triggers:
-  - use: manual
+  - uses: manual
 steps:
   - name: Inspect
     prompt: Inspect the task.
@@ -46,7 +46,7 @@ steps:
 				require.NoError(t, err)
 				stage := models.FactoryLineStage{ID: uuid.New(), Key: placement, Name: "QA", Kind: models.FactoryLineStagePhase}
 				require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, append(line.StagesValue(), stage)))
-				source = strings.Replace(source, "use: manual", "use: task_enters_stage", 1)
+				source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 			}
 			document, err := automationspec.Parse(source)
 			require.NoError(t, err)
@@ -92,7 +92,7 @@ steps:
 			require.ErrorContains(t, err, feature)
 			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, feature))
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-				_, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, edited, r.User)
+				_, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, placement, edited, r.User)
 				return err
 			}))
 			live, err = models.FindLiveCanvasVersionInTransaction(db, id)
@@ -107,7 +107,7 @@ steps:
 			require.NoError(t, err)
 			require.Equal(t, live.ID.String(), stored.ArtifactRevision)
 			_, err = validateFactoryConfigurationCustom(ctx, db, deps, target, current, placement,
-				strings.Replace(edited, "use: "+string(document.Triggers[0].Use), "use: task_leaves_stage", 1))
+				strings.Replace(edited, "uses: "+string(document.Triggers[0].Uses), "uses: task_leaves_stage", 1))
 			require.Error(t, err)
 			_, err = validateFactoryConfigurationCustom(ctx, db, deps, target, current, placement,
 				strings.Replace(edited, "prompt: Review the task.", "bash: echo ready\n    secrets: [missing-secret]", 1))
@@ -124,6 +124,7 @@ steps:
 func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	f := newConfigurationFixture(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	deps := testIntakeDependencies(f.r)
 	vcsID := createReadyOnboardingIntegration(t, f.r.Organization.ID, models.ProviderGitHub)
 	repository, branch := "acme/app", "main"
@@ -142,9 +143,9 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	placements := []string{"backlog", "implement", "verify", "done", "phase-1", customStage.Key}
 	canvasesByPlacement := make(map[string]*models.Canvas, len(placements))
 	for _, placement := range placements {
-		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\nruns_on_task: true\ntriggers:\n  - use: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect " + placement + "\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
 		if placement == customStage.Key {
-			source = strings.Replace(source, "use: manual", "use: task_enters_stage", 1)
+			source = strings.Replace(source, "uses: manual", "uses: task_enters_stage", 1)
 		}
 		document, err := automationspec.Parse(source)
 		require.NoError(t, err)
@@ -166,6 +167,12 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	steps := append([]models.FactoryLineStep{}, f.line.Steps...)
 	steps = append(steps, models.FactoryLineStep{Type: models.FactoryLineStepTypeRunApp, AppID: canvasesByPlacement["phase-1"].ID, Entrypoint: "on-run"})
 	require.NoError(t, f.line.Update(db, nil, steps, nil))
+	// A phase runner can also execute from a board stage without changing its On Run binding.
+	require.NoError(t, canvasesByPlacement["phase-1"].SetColumnKey(db, customStage.Key))
+	revisions := map[uuid.UUID]int64{}
+	for _, canvas := range canvasesByPlacement {
+		revisions[canvas.ID] = configurationRevisionCount(t, canvas)
+	}
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
 	})
@@ -180,6 +187,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, unchanged.Changed)
 	require.Equal(t, before, configurationResourceCounts(t))
+	for _, canvas := range canvasesByPlacement {
+		require.NotEmpty(t, configurationMapping(t, canvas).ManifestID)
+		require.Equal(t, revisions[canvas.ID], configurationRevisionCount(t, canvas))
+	}
 	desiredSources := map[string]string{}
 	for _, file := range bundle.Files[1:] {
 		require.Contains(t, file.Content, "Inspect the task.")
@@ -201,6 +212,10 @@ func TestFactoryConfigurationCustomBundleCoversEveryPlacement(t *testing.T) {
 	after := configurationResourceCounts(t)
 	require.Equal(t, before["workflow_versions"]+int64(len(placements)), after["workflow_versions"])
 	require.Equal(t, before["automations_as_code"]+int64(len(placements)), after["automations_as_code"])
+	phaseRunner, err := models.FindCanvasInTransaction(db, f.r.Organization.ID, canvasesByPlacement["phase-1"].ID)
+	require.NoError(t, err)
+	require.Equal(t, customStage.Key, *phaseRunner.ColumnKey)
+	require.Equal(t, "onRun", findIntakeNode(resetTestLiveVersion(t, phaseRunner).Nodes, "on-run").ComponentName())
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
@@ -237,6 +252,63 @@ func TestFactoryConfigurationExportDisambiguatesCustomFilenames(t *testing.T) {
 	require.Equal(t, ".superplane/automations/inspect-task-2.yaml", bundle.Files[1].Path)
 	require.Equal(t, ".superplane/automations/inspect-task.yaml", bundle.Files[2].Path)
 	plan = f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+}
+
+func TestFactoryConfigurationRemovesPublishedStepDirectory(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "inspect", "Inspect")
+	bundle.Files[1].Content += "  - name: Print\n    bash: pwd\n"
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, "Inspect")
+	require.NoError(t, err)
+	published := resetTestLiveVersion(t, canvas)
+	agent := selectCustomAutomationAgent(published.Nodes)
+	delete(agent.Configuration, "workingDirectory")
+	steps := agent.Configuration["steps"].([]any)
+	steps[0].(map[string]any)["workingDirectory"] = "repo/web"
+	steps[1].(map[string]any)["workingDirectory"] = ""
+	require.NoError(t, canvases.PublishGeneratedCanvasNodes(f.ctx, db, canvas, f.r.User, "Publish historical steps",
+		published.Nodes, published.Edges, intakePublisherOptions(testIntakeDependencies(f.r), f.factory.OrganizationID)))
+	published = resetTestLiveVersion(t, canvas)
+	authored, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, canvas.ID.String())
+	require.NoError(t, err)
+	authored.ArtifactRevision = published.ID.String()
+	authored.Source = "# Check the workspace\n" + strings.Replace(authored.Source, "    prompt:", "    working_directory: repo/web\n    prompt:", 1)
+	require.NoError(t, authored.Save(db))
+
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.Key})
+	require.NoError(t, err)
+	file := exported.Bundle.Files[1]
+	require.Contains(t, file.Content, "# Check the workspace")
+	require.NotContains(t, file.Content, "working_directory")
+	plan = f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Len(t, plan.Changes, 1)
+	require.Contains(t, plan.Changes[0].FieldPath, "steps[0].working_directory")
+	require.Equal(t, "repo/web", plan.Changes[0].PreviousValue)
+	require.Equal(t, "null", plan.Changes[0].RequestedValue)
+	applied, err := f.apply(exported.Bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.True(t, applied.Changed)
+	current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, published.ID, current.ID)
+	agent = selectCustomAutomationAgent(current.Nodes)
+	require.Equal(t, ".", agent.Configuration["workingDirectory"])
+	step := agent.Configuration["steps"].([]any)[0]
+	require.NotContains(t, step, "workingDirectory")
+	original, err := models.FindCanvasVersionInTransaction(db, canvas.ID, published.ID)
+	require.NoError(t, err)
+	originalStep := selectCustomAutomationAgent(original.Nodes).Configuration["steps"].([]any)[0]
+	require.Equal(t, "repo/web", originalStep.(map[string]any)["workingDirectory"])
+	plan = f.plan(t, exported.Bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
 }

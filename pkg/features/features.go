@@ -32,10 +32,6 @@ const FeatureFactoryDatadogIntake = "factory_datadog_intake"
 
 const FeatureFactoryScheduledIntake = "factory_scheduled_intake"
 
-// FeatureFactoryWebhookIntake gates new webhook intakes. Existing webhook
-// intakes continue to create tasks when the organization disables it.
-const FeatureFactoryWebhookIntake = "factory_webhook_intake"
-
 // FeatureFactoryReviewRequest gates new reviewer-request automations. Existing
 // automations continue to run when the organization disables discovery.
 const FeatureFactoryReviewRequest = "factory_review_request"
@@ -51,15 +47,15 @@ const FeatureModelStatus = "model_status"
 // organization Models page. It requires FeatureOrganizationBYOK as well.
 const FeatureOrganizationBYOKCustomProvider = "organization_byok_custom_provider"
 
-// FeatureFactoryAsCode gates YAML custom automations and workspace configuration.
+// FeatureFactoryAsCode is released. YAML automations and workspace configuration
+// are available to every organization with Factories enabled.
 const FeatureFactoryAsCode = "factory-as-code"
 
 // FeatureWorkspaceSkills gates workspace skill settings, skill APIs, and skill attach.
 const FeatureWorkspaceSkills = "workspace_skills"
 
-// FeatureFactoryPullRequestMerge gates the Mergeable chip on task cards and
-// the Merge button on pull request review until the feature is generally
-// available.
+// FeatureFactoryPullRequestMerge gates pull request status displays and the
+// Mergeable chip on task cards. Keep the existing ID and organization access.
 const FeatureFactoryPullRequestMerge = "factory_pull_request_merge"
 
 // FeatureSuperPlaneMCPServer is released. Every organization can authorize
@@ -78,6 +74,11 @@ const FeatureFactoryStepActions = "factory_step_actions"
 
 const FeatureOrganizationRunners = "organization_runners"
 
+// FeatureFactoryStageRuns shows the redesigned board: stage runs, run history,
+// run toasts, and the restyled task cards. Run data is recorded for every
+// organization.
+const FeatureFactoryStageRuns = "factory_stage_runs"
+
 func released() *bool {
 	v := true
 	return &v
@@ -91,15 +92,15 @@ var registry = []Feature{
 	{ID: FeatureFactoryScheduledIntake, Label: "Scheduled Intake", Description: "Propose backlog tasks on a schedule"},
 	{ID: FeatureFactoryReviewRequest, Label: "Review request", Description: "Request human reviews after Merge confidence completes"},
 	{ID: FeatureFactoryDatadogIntake, Label: "Factory Datadog Intake", Description: "Add Datadog intake from the Backlog column menu"},
-	{ID: FeatureFactoryWebhookIntake, Label: "Factory Webhook Intake", Description: "Add webhook intake from the Backlog column menu"},
 	{ID: FeatureOrganizationBYOK, Label: "Organization BYOK", Description: "Show the organization Models settings page"},
 	{ID: FeatureModelStatus, Label: "Model status", Description: "Show the hosted Model status page in organization settings"},
 	{ID: FeatureOrganizationBYOKCustomProvider, Label: "Organization BYOK Custom Provider", Description: "Add a custom model provider with a URL, token, and API type"},
-	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML"},
+	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML", Released: released()},
 	{ID: FeatureWorkspaceSkills, Label: "Workspace Skills", Description: "Add skills for workspace agents"},
-	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Merge", Description: "Show the Mergeable chip on task cards and the Merge button on pull request review"},
+	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
+	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show the redesigned board: stage runs, run history, run notifications, and new task card styles"},
 }
 
 func All() []Feature {
