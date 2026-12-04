@@ -31,5 +31,6 @@ fleets:
       subnetId: /subscriptions/example/subnets/runners
       networkSecurityGroupId: /subscriptions/example/networkSecurityGroups/runners
       identityId: /subscriptions/example/userAssignedIdentities/runner
+      auditLogsIngestionUrl: https://runner-audit.eastus-1.ingest.monitor.azure.com/dataCollectionRules/dcr-1234567890abcdef1234567890abcdef/streams/Custom-RunnerAudit
       zones: ["1"]
       diskSizeGb: 30

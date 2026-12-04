@@ -291,6 +291,7 @@ func TestCreateRetriesNextZoneWhenAzureCapacityIsUnavailable(t *testing.T) {
 
 func TestBuildBootstrapDownloadsPublicArtifact(t *testing.T) {
 	azureProvider := newTestProvider(t, &fakeCompute{})
+	azureProvider.config.AuditLogsIngestionURL = "https://runner-logs.eastus-1.ingest.monitor.azure.com/dataCollectionRules/dcr-1234567890abcdef1234567890abcdef/streams/Custom-RunnerAudit"
 	script, err := azureProvider.BuildBootstrap(provider.RunnerBootstrap{
 		RunnerID:          "runner-1",
 		FleetID:           "fleet-a",
@@ -312,6 +313,7 @@ func TestBuildBootstrapDownloadsPublicArtifact(t *testing.T) {
 		"--extract",
 		"--gzip",
 		"set +x",
+		"configure-superplane-runner-audit azure 'runner-1' 'fleet-a' '" + azureProvider.config.AuditLogsIngestionURL + "' '/identities/runner'",
 		`RUNNER_API_URL='https://superplane.example' \`,
 		`RUNNER_REGISTRATION_TOKEN='short-lived-registration-token' \`,
 		`RUNNER_TAGS='fleet_manager_id=manager-a' \`,
@@ -328,6 +330,14 @@ func TestBuildBootstrapDownloadsPublicArtifact(t *testing.T) {
 	command.Stdin = strings.NewReader(body)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
+	}
+}
+
+func TestNewRejectsUnexpectedAuditIngestionHost(t *testing.T) {
+	config := newTestProvider(t, &fakeCompute{}).config
+	config.AuditLogsIngestionURL = "https://example.org/dataCollectionRules/dcr-1234567890abcdef1234567890abcdef/streams/Custom-RunnerAudit"
+	if _, err := New(&fakeCompute{}, config, nil); err == nil || !strings.Contains(err.Error(), "auditLogsIngestionUrl") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

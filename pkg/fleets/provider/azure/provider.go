@@ -40,6 +40,7 @@ const (
 var (
 	communityGalleryImagePattern = regexp.MustCompile(`(?i)^/communitygalleries/[^/]+/images/[^/]+/versions/[^/]+$`)
 	sharedGalleryImagePattern    = regexp.MustCompile(`(?i)^/sharedgalleries/[^/]+/images/[^/]+/versions/[^/]+$`)
+	auditIngestionURLPattern     = regexp.MustCompile(`^https://[a-z0-9.-]+\.ingest\.monitor\.azure\.com/dataCollectionRules/dcr-[a-f0-9]{32}/streams/Custom-[A-Za-z0-9_]+$`)
 )
 
 type Config struct {
@@ -53,6 +54,7 @@ type Config struct {
 	SubnetID               string
 	NetworkSecurityGroupID string
 	IdentityID             string
+	AuditLogsIngestionURL  string
 	Zones                  []string
 	DiskSizeGB             int32
 	EphemeralOSDisk        bool
@@ -77,6 +79,7 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	config.SubnetID = strings.TrimSpace(config.SubnetID)
 	config.NetworkSecurityGroupID = strings.TrimSpace(config.NetworkSecurityGroupID)
 	config.IdentityID = strings.TrimSpace(config.IdentityID)
+	config.AuditLogsIngestionURL = strings.TrimSpace(config.AuditLogsIngestionURL)
 	config.Zones = nonEmpty(config.Zones)
 	switch {
 	case config.FleetManagerID == "":
@@ -99,6 +102,8 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 		return nil, fmt.Errorf("Azure network security group ID is required")
 	case config.IdentityID == "":
 		return nil, fmt.Errorf("Azure identity ID is required")
+	case config.AuditLogsIngestionURL != "" && !auditIngestionURLPattern.MatchString(config.AuditLogsIngestionURL):
+		return nil, fmt.Errorf("azure.auditLogsIngestionUrl must be an Azure Monitor HTTPS ingestion URL with a DCR ID and custom stream")
 	case client == nil:
 		return nil, fmt.Errorf("Azure compute client is required")
 	}
@@ -220,7 +225,7 @@ func vmNameFromNIC(name string) (string, bool) {
 }
 
 func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, error) {
-	return buildUserData(request)
+	return buildUserData(request, p.config.AuditLogsIngestionURL, p.config.IdentityID)
 }
 
 func (p *Provider) Create(

@@ -56,6 +56,7 @@ type Config struct {
 	Architecture        string
 	Subnetwork          string
 	ServiceAccountEmail string
+	AuditLogs           bool
 	NetworkTags         []string
 	DiskSizeGB          int64
 	DiskType            string
@@ -94,6 +95,8 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 		return nil, fmt.Errorf("GCP architecture must be amd64 or arm64")
 	case config.Subnetwork == "":
 		return nil, fmt.Errorf("GCP subnetwork is required")
+	case config.AuditLogs && config.ServiceAccountEmail == "":
+		return nil, fmt.Errorf("gcp.serviceAccountEmail is required when gcp.auditLogs is enabled")
 	case client == nil:
 		return nil, fmt.Errorf("Compute Engine client is required")
 	}
@@ -151,7 +154,7 @@ func (p *Provider) List(ctx context.Context, fleetID string) ([]provider.Resourc
 }
 
 func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, error) {
-	return buildUserData(request)
+	return buildUserData(request, p.config.AuditLogs)
 }
 
 func (p *Provider) Create(

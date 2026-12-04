@@ -87,3 +87,8 @@ bash -n \
 
 node --check release/component-release.js
 node --check release/superplane-helm-chart/update-component-release-defaults.js
+
+for script in release/runner/packer/audit/*.sh; do
+  bash -n "$script"
+done
+python3 -B -m unittest discover -s release/runner/packer/audit -p '*_test.py'

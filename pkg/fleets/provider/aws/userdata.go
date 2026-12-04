@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"text/template"
 
@@ -16,7 +15,9 @@ import (
 var userDataTemplateSource string
 
 var userDataTemplate = template.Must(template.New("userdata").Funcs(template.FuncMap{
-	"shellQuote": strconv.Quote,
+	"shellQuote": func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+	},
 }).Parse(userDataTemplateSource))
 
 type userData struct {
@@ -35,7 +36,8 @@ type cloudWatchAgentSettings struct {
 }
 
 type cloudWatchLogs struct {
-	LogsCollected cloudWatchLogsCollected `json:"logs_collected"`
+	LogsCollected      cloudWatchLogsCollected `json:"logs_collected"`
+	ForceFlushInterval int                     `json:"force_flush_interval"`
 }
 
 type cloudWatchLogsCollected struct {
@@ -82,12 +84,21 @@ func buildUserData(
 		config := cloudWatchAgentConfig{
 			Agent: cloudWatchAgentSettings{Region: cloudWatchRegion},
 			Logs: cloudWatchLogs{
+				ForceFlushInterval: 1,
 				LogsCollected: cloudWatchLogsCollected{
 					Files: cloudWatchLogFiles{
 						CollectList: []cloudWatchLogFile{{
 							FilePath:      "/var/log/superplane-runner.log",
 							LogGroupName:  cloudWatchLogGroup,
 							LogStreamName: "{instance_id}",
+						}, {
+							FilePath:      "/var/log/superplane-audit/signals.jsonl",
+							LogGroupName:  cloudWatchLogGroup,
+							LogStreamName: "{instance_id}/audit",
+						}, {
+							FilePath:      "/var/log/superplane-audit/identity.jsonl",
+							LogGroupName:  cloudWatchLogGroup,
+							LogStreamName: "{instance_id}/identity",
 						}},
 					},
 				},

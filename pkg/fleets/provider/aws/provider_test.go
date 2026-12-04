@@ -3,6 +3,7 @@ package awsprovider
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -229,15 +230,36 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 		"configure_cloudwatch()",
 		"CloudWatch Agent setup failed; runner installation will continue",
 		"set +x",
-		`RUNNER_API_URL="https://superplane.example" \`,
-		`RUNNER_REGISTRATION_TOKEN="short-lived-registration-token" \`,
-		`RUNNER_TAGS="fleet_manager_id=manager-a" \`,
+		`configure-superplane-runner-audit aws 'runner-1' 'fleet-a'`,
+		`RUNNER_API_URL='https://superplane.example' \`,
+		`RUNNER_REGISTRATION_TOKEN='short-lived-registration-token' \`,
+		`RUNNER_TAGS='fleet_manager_id=manager-a' \`,
 		`RUNNER_TAGS_FROM_EC2_METADATA=true \`,
 		`"$bundle_dir/install.sh"`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("bootstrap does not contain %q:\n%s", expected, body)
 		}
+	}
+	_, configBody, _ := strings.Cut(body, "<<'CLOUDWATCH_AGENT_CONFIG' || return 1\n")
+	configBody, _, _ = strings.Cut(configBody, "\nCLOUDWATCH_AGENT_CONFIG\n")
+	var config cloudWatchAgentConfig
+	if err := json.Unmarshal([]byte(configBody), &config); err != nil {
+		t.Fatal(err)
+	}
+	wantStreams := map[string]string{
+		"/var/log/superplane-runner.log":           "{instance_id}",
+		"/var/log/superplane-audit/signals.jsonl":  "{instance_id}/audit",
+		"/var/log/superplane-audit/identity.jsonl": "{instance_id}/identity",
+	}
+	for _, file := range config.Logs.LogsCollected.Files.CollectList {
+		if file.LogGroupName != "/superplane/runners" || wantStreams[file.FilePath] != file.LogStreamName {
+			t.Fatalf("unexpected CloudWatch destination: %+v", file)
+		}
+		delete(wantStreams, file.FilePath)
+	}
+	if len(wantStreams) != 0 {
+		t.Fatalf("missing CloudWatch streams: %v", wantStreams)
 	}
 	agentStart := strings.Index(body, "amazon-cloudwatch-agent-ctl")
 	runnerStart := strings.Index(body, `"$bundle_dir/install.sh"`)
