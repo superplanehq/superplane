@@ -127,7 +127,7 @@ func Test__RunFinalizer_FinalizesRunAfterQueueItemDeleted(t *testing.T) {
 	assert.NotNil(t, updatedRun.FinishedAt)
 }
 
-func Test__RunFinalizer_NotifiesTaskWhenRunFailsDespitePassedExecution(t *testing.T) {
+func Test__RunFinalizer_RetriesTaskNotificationWhenRunFailsDespitePassedExecution(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 	db := database.Conn()
@@ -157,14 +157,34 @@ func Test__RunFinalizer_NotifiesTaskWhenRunFailsDespitePassedExecution(t *testin
 	require.Len(t, events, 1)
 	require.NoError(t, router.LockAndProcessEvent(finalizer.logger, events[0], time.Now()))
 
-	published := captureWorkOrderNotifications(t)
+	var published []messages.FactoryWorkOrderNotificationMessage
+	brokerUnavailable := true
+	t.Cleanup(messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		if brokerUnavailable && message.OrderID == attached.ID.String() {
+			return fmt.Errorf("broker unavailable")
+		}
+		published = append(published, message)
+		return nil
+	}))
 	require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
-	require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerSweep))
 	updatedRun, err := models.FindUnscopedCanvasRun(db, run.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.CanvasRunResultFailed, updatedRun.Result)
+	now := time.Now()
+	require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), now))
+	require.Len(t, published, 1)
+	require.Equal(t, order.ID.String(), published[0].OrderID)
+
+	brokerUnavailable = false
+	// A fresh worker can recover the pending notification without finalizing the run again.
+	restarted := NewRunFinalizer(amqpURL, r.Registry)
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(30*time.Second)))
+	require.Len(t, published, 1)
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(2*time.Minute)))
+	require.NoError(t, restarted.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerSweep))
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(3*time.Minute)))
 	var notifiedOrders []string
-	for _, message := range *published {
+	for _, message := range published {
 		notifiedOrders = append(notifiedOrders, message.OrderID)
 		assert.Equal(t, factoryevents.EventTypeOrderRunFailed, message.EventType)
 		assert.Equal(t, run.ID.String(), message.RunID)
@@ -243,6 +263,7 @@ func Test__RunFinalizer_NotifiesOnlyCommittedFailedInvocations(t *testing.T) {
 			assert.Equal(t, scenario.result, stored.Result)
 		})
 	}
+	require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), time.Now()))
 	require.Empty(t, *published)
 
 	// A distinct invocation for the same task gets its own notification.
@@ -253,6 +274,7 @@ func Test__RunFinalizer_NotifiesOnlyCommittedFailedInvocations(t *testing.T) {
 	for _, run := range []*models.CanvasRun{visible, rerun} {
 		require.NoError(t, run.AddError(db, "run error", config.MaxPayloadSize()))
 		require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+		require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), time.Now()))
 	}
 	require.Len(t, *published, 2)
 	assert.Equal(t, visible.ID.String(), (*published)[0].RunID)

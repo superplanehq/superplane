@@ -1,9 +1,15 @@
 package messages
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/renderedtext/go-tackle"
+	"github.com/superplanehq/superplane/pkg/models/factory"
+)
 
 // FactoryWorkOrderNotificationRoutingKey: work order activity -> FactoryNotificationConsumer -> notification emails.
 const FactoryWorkOrderNotificationRoutingKey = "factory-work-order-notification"
+const FactoryNotificationServiceName = "superplane." + CanvasExchange + "." + FactoryWorkOrderNotificationRoutingKey + ".worker-consumer"
 
 // FactoryWorkOrderNotificationMessage carries the notification payload for
 // one work order event. Publishers emit it after the database transaction
@@ -52,5 +58,11 @@ func (m FactoryWorkOrderNotificationMessage) Publish() error {
 		return err
 	}
 
+	if m.EventType == factory.EventTypeOrderRunFailed {
+		// Route directly to the notification queue. Other consumers share the
+		// work order routing key and could mask a missing notification queue.
+		options := tackle.Options{Service: FactoryNotificationServiceName, RoutingKey: FactoryWorkOrderNotificationRoutingKey}
+		return publishConfirmedToQueue(options.GetQueueName(), body)
+	}
 	return Publish(CanvasExchange, FactoryWorkOrderNotificationRoutingKey, body)
 }

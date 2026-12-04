@@ -3,61 +3,59 @@ package messages
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
-	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/gorm"
 )
 
-// PublishFactoryRunFailure sends task notifications for a newly committed failed run.
-func PublishFactoryRunFailure(db *gorm.DB, run *models.CanvasRun) {
-	if run.Result != models.CanvasRunResultFailed {
-		return
-	}
-	logger := log.WithField("run_id", run.ID)
-	if run.ParentRunID != nil {
-		visible, err := models.FactoryRunForNotification(db, run.ID)
-		if err != nil {
-			logger.WithError(err).Warn("Failed to resolve the visible invocation")
-			return
-		}
-		if visible == nil || visible.ID != run.ID {
-			return
-		}
+// EnqueueFactoryRunFailure saves task notifications in the run finish transaction.
+func EnqueueFactoryRunFailure(tx *gorm.DB, run *models.CanvasRun) error {
+	if run.Result != models.CanvasRunResultFailed || (run.ParentRunID != nil && run.FactoryContext == nil) {
+		return nil
 	}
 
-	canvas, err := models.FindUnscopedCanvasInTransaction(db, run.WorkflowID)
+	canvas, err := models.FindUnscopedCanvasInTransaction(tx, run.WorkflowID)
 	if err != nil {
-		logger.WithError(err).Warn("Failed to load the automation for a run failure notification")
-		return
+		return fmt.Errorf("load automation for run failure notification: %w", err)
 	}
-	orders, err := runFailureWorkOrders(db, canvas, run)
+	orders, err := runFailureWorkOrders(tx, canvas, run)
 	if err != nil {
-		logger.WithError(err).Warn("Failed to resolve tasks for a run failure notification")
-		return
+		return fmt.Errorf("resolve tasks for run failure notification: %w", err)
 	}
 	name := canvas.Name
 	if run.FactoryContext != nil && run.FactoryContext.Data().AutomationName != "" {
 		name = run.FactoryContext.Data().AutomationName
 	}
+	notifications := make([]models.FactoryRunFailureNotification, 0, len(orders))
+	now := time.Now()
 	for _, order := range orders {
 		if order.IsArchived() || order.OrganizationID != canvas.OrganizationID {
 			continue
 		}
-		message := FactoryWorkOrderNotificationMessage{
-			OrganizationID: order.OrganizationID.String(),
-			FactoryID:      order.FactoryID.String(),
-			OrderID:        order.ID.String(),
-			EventType:      factory.EventTypeOrderRunFailed,
-			RunID:          run.ID.String(),
+		notifications = append(notifications, models.FactoryRunFailureNotification{
+			OrganizationID: order.OrganizationID,
+			FactoryID:      order.FactoryID,
+			WorkOrderID:    order.ID,
+			RunID:          run.ID,
 			AutomationName: name,
-		}
-		if err := publishWorkOrderNotification(message); err != nil {
-			logger.WithError(err).WithField("work_order_id", order.ID).Warn("Failed to publish run failure notification")
-		}
+			NextAttemptAt:  now,
+		})
 	}
+	return models.CreateFactoryRunFailureNotifications(tx, notifications)
+}
+
+func PublishQueuedFactoryRunFailure(notification *models.FactoryRunFailureNotification) error {
+	return publishWorkOrderNotification(FactoryWorkOrderNotificationMessage{
+		OrganizationID: notification.OrganizationID.String(),
+		FactoryID:      notification.FactoryID.String(),
+		OrderID:        notification.WorkOrderID.String(),
+		EventType:      factory.EventTypeOrderRunFailed,
+		RunID:          notification.RunID.String(),
+		AutomationName: notification.AutomationName,
+	})
 }
 
 func runFailureWorkOrders(db *gorm.DB, canvas *models.Canvas, run *models.CanvasRun) (map[uuid.UUID]models.FactoryWorkOrder, error) {

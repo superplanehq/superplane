@@ -19,7 +19,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const FactoryNotificationServiceName = "superplane" + "." + messages.CanvasExchange + "." + messages.FactoryWorkOrderNotificationRoutingKey + ".worker-consumer"
 const FactoryNotificationConnectionName = "superplane"
 
 const workOrderNotificationDetailMaxRunes = 280
@@ -56,7 +55,7 @@ func (c *FactoryNotificationConsumer) Start() error {
 	options := tackle.Options{
 		URL:            c.RabbitMQURL,
 		ConnectionName: FactoryNotificationConnectionName,
-		Service:        FactoryNotificationServiceName,
+		Service:        messages.FactoryNotificationServiceName,
 		RemoteExchange: messages.CanvasExchange,
 		RoutingKey:     messages.FactoryWorkOrderNotificationRoutingKey,
 	}

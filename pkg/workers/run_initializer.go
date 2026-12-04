@@ -168,7 +168,7 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 
 	stateUpdated := false
 	alreadyInitialized := false
-	var failedBeforeStart *models.CanvasRun
+	failedBeforeStart := false
 	var pendingFactoryRuns []factoryLinePendingRun
 	var factoryOrderUpdates []factoryWorkOrderUpdate
 	db := database.DB(context.Background())
@@ -209,10 +209,10 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 			if failErr != nil {
 				return failErr
 			}
-			failedBeforeStart = locked
+			failedBeforeStart = true
 			pendingFactoryRuns, factoryOrderUpdates = factoryAdmissionOutcomes(admitted)
 			stateUpdated = true
-			return nil
+			return messages.EnqueueFactoryRunFailure(tx, locked)
 		}
 
 		//
@@ -237,10 +237,7 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 		return err
 	}
 
-	if failedBeforeStart != nil {
-		messages.PublishFactoryRunFailure(db, failedBeforeStart)
-	}
-	if alreadyInitialized || failedBeforeStart != nil {
+	if alreadyInitialized || failedBeforeStart {
 		rollUpFactoryUsageBestEffort(logger, db, runID)
 	}
 

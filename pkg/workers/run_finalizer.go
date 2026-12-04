@@ -70,6 +70,7 @@ func (w *RunFinalizer) Start(ctx context.Context) {
 	go w.startExecutionFinishedConsumer(ctx)
 	go w.startEventTerminalConsumer(ctx)
 	go w.startQueueItemDeletedConsumer(ctx)
+	go w.runFailureNotificationPoller(ctx)
 
 	//
 	// The database poller is supposed to catch runs that weren't finalized properly,
@@ -404,7 +405,7 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			factoryOrderUpdates = append(factoryOrderUpdates, *activityUpdate)
 		}
 		mergeabilityRefresh = activityMergeability
-		return nil
+		return messages.EnqueueFactoryRunFailure(tx, finishedRun)
 	})
 
 	if err != nil {
@@ -412,10 +413,6 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 		outcome = executorOutcomeFailed
 		reason = classifyProcessError(err)
 		return err
-	}
-
-	if finishedRun != nil {
-		messages.PublishFactoryRunFailure(db, finishedRun)
 	}
 
 	// Retry cached spend after the finish transaction. A rollup error must not
