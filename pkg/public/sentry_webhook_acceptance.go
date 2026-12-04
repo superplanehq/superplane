@@ -74,11 +74,7 @@ func (s *Server) acceptSentryWebhook(w http.ResponseWriter, r *http.Request, bod
 		return nil
 	})
 	if err != nil {
-		logging.LogSentryWebhookError("failed to persist Sentry webhook", log.Fields{
-			"hook_resource": strings.TrimSpace(resource),
-		}, err)
-		captureSentryWebhookErrorToSentry(r, err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeSentryWebhookDatabaseError(w, r, err, "failed to persist Sentry webhook", nil)
 		return
 	}
 
@@ -119,16 +115,18 @@ func (s *Server) acceptSentryIntegrationWebhook(w http.ResponseWriter, r *http.R
 	integrationCtx := contexts.NewIntegrationContext(database.DB(r.Context()), nil, integration, s.encryptor, s.registry, nil)
 	err = sentryintegration.AuthenticateIntegrationWebhook(integrationCtx, r.Header.Get("Sentry-Hook-Signature"), body)
 	if err != nil {
-		status := http.StatusForbidden
 		if !errors.Is(err, sentryintegration.ErrWebhookNotAuthenticated) {
-			status = http.StatusInternalServerError
+			writeSentryWebhookDatabaseError(w, r, err, "failed to authenticate Sentry webhook", map[string]string{
+				"integration_id": integration.ID.String(),
+			})
+			return
 		}
 		logging.LogSentryWebhookWarn("Sentry webhook was rejected", log.Fields{
 			"integration_id": integration.ID.String(),
 			"hook_resource":  strings.TrimSpace(r.Header.Get("Sentry-Hook-Resource")),
-			"status":         status,
+			"status":         http.StatusForbidden,
 		})
-		http.Error(w, http.StatusText(status), status)
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
 

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,13 +14,13 @@ import (
 
 	"github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/config"
-	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"gorm.io/datatypes"
 )
 
@@ -100,36 +102,47 @@ func Test__isHostedSentryAppBrowserCallback(t *testing.T) {
 	assert.False(t, isHostedSentryAppBrowserCallback(webhook, hosted))
 }
 
-func Test__applySentryWebhookErrorTags_setsTagsOnEvent(t *testing.T) {
-	transport := &captureTransport{}
-	client, err := sentry.NewClient(sentry.ClientOptions{
-		Dsn:              "https://examplePublicKey@o0.ingest.sentry.io/0",
-		Transport:        transport,
-		AttachStacktrace: false,
-	})
-	require.NoError(t, err)
-	defer client.Flush(0)
+func TestWriteSentryWebhookDatabaseError(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelDeadline := context.WithTimeout(context.Background(), 0)
+	defer cancelDeadline()
 
-	hub := sentry.NewHub(client, sentry.NewScope())
+	for _, tt := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		status int
+	}{
+		{"wrapped request cancellation", canceled, fmt.Errorf("store receipt: %w", context.Canceled), statusClientClosedRequest},
+		{"cancellation with live request", context.Background(), context.Canceled, http.StatusInternalServerError},
+		{"independent failure after cancellation", canceled, errors.New("receipt write failed"), http.StatusInternalServerError},
+		{"request deadline expired", expired, context.DeadlineExceeded, http.StatusInternalServerError},
+		{"operation deadline after request cancellation", canceled, context.DeadlineExceeded, http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := bindSentryWebhookTestClient(t)
+			req := httptest.NewRequestWithContext(tt.ctx, http.MethodPost, "/api/v1/sentry/app/webhook", nil)
+			req.Header.Set("Sentry-Hook-Resource", "issue")
+			rec := httptest.NewRecorder()
+			writeSentryWebhookDatabaseError(rec, req, tt.err, "failed to list Sentry app integrations", map[string]string{
+				"installation_uuid": "inst-abc",
+			})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sentry/app/webhook", nil)
-	req.Header.Set("Sentry-Hook-Resource", "issue")
-
-	hub.WithScope(func(scope *sentry.Scope) {
-		applySentryWebhookErrorTags(scope, req, []string{
-			"installation_uuid", "inst-abc",
-			"integration_id", "int-123",
-			"inner_status", "500",
+			assert.Equal(t, tt.status, rec.Code)
+			if tt.status == statusClientClosedRequest {
+				assert.Nil(t, transport.lastEvent)
+				return
+			}
+			require.NotNil(t, transport.lastEvent)
+			require.NotEmpty(t, transport.lastEvent.Exception)
+			assert.Equal(t, tt.err.Error(), transport.lastEvent.Exception[0].Value)
+			assert.Equal(t, "inst-abc", transport.lastEvent.Tags["installation_uuid"])
+			assert.Equal(t, "issue", transport.lastEvent.Tags["hook_resource"])
+			require.NotNil(t, transport.lastEvent.Request)
+			assert.Equal(t, http.MethodPost, transport.lastEvent.Request.Method)
 		})
-		hub.CaptureException(errors.New("test error"))
-	})
-	hub.Flush(0)
-
-	require.NotNil(t, transport.lastEvent)
-	assert.Equal(t, "inst-abc", transport.lastEvent.Tags["installation_uuid"])
-	assert.Equal(t, "int-123", transport.lastEvent.Tags["integration_id"])
-	assert.Equal(t, "500", transport.lastEvent.Tags["inner_status"])
-	assert.Equal(t, "issue", transport.lastEvent.Tags["hook_resource"])
+	}
 }
 
 func Test__applySentryWebhookErrorTags_noRequestAddsOnlyManualTags(t *testing.T) {
@@ -145,7 +158,7 @@ func Test__applySentryWebhookErrorTags_noRequestAddsOnlyManualTags(t *testing.T)
 	hub := sentry.NewHub(client, sentry.NewScope())
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		applySentryWebhookErrorTags(scope, nil, []string{"installation_uuid", "inst-abc"})
+		applySentryWebhookErrorTags(scope, nil, map[string]string{"installation_uuid": "inst-abc"})
 		hub.CaptureException(errors.New("test error"))
 	})
 	hub.Flush(0)
@@ -156,31 +169,39 @@ func Test__applySentryWebhookErrorTags_noRequestAddsOnlyManualTags(t *testing.T)
 	assert.False(t, hasHookResource)
 }
 
-func TestHandleSentryAppWebhook_canceledCommitReturnsServerError(t *testing.T) {
-	t.Setenv(config.EnvSentryAppSlug, "superplane")
-	t.Setenv(config.EnvSentryAppClientID, "cid")
-	t.Setenv(config.EnvSentryAppClientSecret, "csecret")
-
-	r := support.Setup(t)
-	signer := jwt.NewSigner("test-client-secret")
-	server, err := NewServer(
-		r.Encryptor, r.Registry, signer, support.NewOIDCProvider(),
-		"", "", "", "test", "/app/templates", r.AuthService, false,
-		nil,
-	)
-	require.NoError(t, err)
-
-	body := []byte(`{"action":"created","installation":{"uuid":"install-1"},"data":{"issue":{"id":"1"}}}`)
-	req := signedSentryRequest("/api/v1/sentry/app/webhook", body, "csecret")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	req = req.WithContext(ctx)
+func TestHandleSentryAppWebhook_canceledIntegrationLookup(t *testing.T) {
+	_, server := sentryAdmissionServer(t)
+	transport := bindSentryWebhookTestClient(t)
+	req := signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "csecret")
 
 	rec := httptest.NewRecorder()
-	server.HandleSentryAppWebhook(rec, req)
+	serveCanceledSentryWebhook(rec, req, server.HandleSentryAppWebhook)
 
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, statusClientClosedRequest, rec.Code)
+	assert.Nil(t, transport.lastEvent)
+}
+
+func serveCanceledSentryWebhook(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) {
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	logger := log.New()
+	logger.SetOutput(io.Discard)
+	middleware.LoggingMiddleware(logger)(handler).ServeHTTP(w, r.WithContext(ctx))
+}
+
+func bindSentryWebhookTestClient(t *testing.T) *captureTransport {
+	t.Helper()
+	transport := &captureTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Dsn:       "https://examplePublicKey@o0.ingest.sentry.io/0",
+		Transport: transport,
+	})
+	require.NoError(t, err)
+	hub := sentry.CurrentHub()
+	previous := hub.Client()
+	hub.BindClient(client)
+	t.Cleanup(func() { hub.BindClient(previous) })
+	return transport
 }
 
 type captureTransport struct {
