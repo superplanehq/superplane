@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { cn } from "@/lib/utils";
 import { ExternalLink, FileText, GitBranch, Link as LinkIcon } from "lucide-react";
@@ -63,9 +64,14 @@ export function WorkOrderArtifactInline({ artifact, className, githubHost }: Wor
         title={label}
         src={safeUrl}
         trigger={
-          <button type="button" className={cn(artifactInlineClassName, artifactPreviewTriggerClassName, className)}>
+          <Button
+            type="button"
+            variant="link"
+            size={null}
+            className={cn(artifactInlineClassName, "shrink cursor-pointer justify-start p-0 text-left", className)}
+          >
             {content}
-          </button>
+          </Button>
         }
       />
     );
