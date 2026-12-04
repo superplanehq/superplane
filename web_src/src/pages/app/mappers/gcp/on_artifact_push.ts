@@ -109,25 +109,7 @@ function shortArtifactRef(uri?: string): string | undefined {
   }
 
   const imageWithRef = pathParts.slice(2).join("/");
-  let imagePath = imageWithRef;
-  let ref = "";
-  let refSeparator = "";
-
-  const atIndex = imageWithRef.indexOf("@");
-  if (atIndex >= 0) {
-    imagePath = imageWithRef.slice(0, atIndex);
-    ref = imageWithRef.slice(atIndex + 1);
-    refSeparator = "@";
-  } else {
-    const lastSlash = imageWithRef.lastIndexOf("/");
-    const lastColon = imageWithRef.lastIndexOf(":");
-    if (lastColon > lastSlash) {
-      imagePath = imageWithRef.slice(0, lastColon);
-      ref = imageWithRef.slice(lastColon + 1);
-      refSeparator = ":";
-    }
-  }
-
+  const { imagePath, ref, refSeparator } = splitArtifactReference(imageWithRef);
   const imageName = imagePath.split("/").pop() || imagePath;
   if (!ref) {
     return imageName || path;
@@ -138,11 +120,35 @@ function shortArtifactRef(uri?: string): string | undefined {
     return `${imageName}@${digest.slice(0, 8)}`;
   }
 
-  if (ref.length > 12) {
-    ref = `${ref.slice(0, 12)}...`;
+  const shortenedRef = ref.length > 12 ? `${ref.slice(0, 12)}...` : ref;
+  return `${imageName}${refSeparator}${shortenedRef}`;
+}
+
+function splitArtifactReference(imageWithRef: string): {
+  imagePath: string;
+  ref: string;
+  refSeparator: "" | "@" | ":";
+} {
+  const atIndex = imageWithRef.indexOf("@");
+  if (atIndex >= 0) {
+    return {
+      imagePath: imageWithRef.slice(0, atIndex),
+      ref: imageWithRef.slice(atIndex + 1),
+      refSeparator: "@",
+    };
   }
 
-  return `${imageName}${refSeparator}${ref}`;
+  const lastSlash = imageWithRef.lastIndexOf("/");
+  const lastColon = imageWithRef.lastIndexOf(":");
+  if (lastColon > lastSlash) {
+    return {
+      imagePath: imageWithRef.slice(0, lastColon),
+      ref: imageWithRef.slice(lastColon + 1),
+      refSeparator: ":",
+    };
+  }
+
+  return { imagePath: imageWithRef, ref: "", refSeparator: "" };
 }
 
 function formatPushAction(action: string): string {
