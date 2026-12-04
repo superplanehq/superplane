@@ -24,6 +24,10 @@ func CreateToken(ctx context.Context, req *pb.CreateTokenRequest) (*pb.CreateTok
 		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
 	}
 
+	if err := requireUnscopedPersonalTokenMutation(ctx); err != nil {
+		return nil, err
+	}
+
 	name := strings.TrimSpace(req.GetName())
 	if name == "" {
 		return nil, grpcerrors.InvalidArgument(nil, "name is required")
