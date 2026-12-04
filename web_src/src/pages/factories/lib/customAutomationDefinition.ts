@@ -179,16 +179,9 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
       return { ...parseScheduleTrigger(trigger.config, id, path), run_context };
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
-    case "pull_request_opened": {
+    case "pull_request_opened":
       if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
-      const config =
-        trigger.config === undefined ? undefined : mapping(trigger.config, `${path}.config`, ["include_drafts"]);
-      const includeDrafts = config?.include_drafts;
-      if (includeDrafts !== undefined && typeof includeDrafts !== "boolean") {
-        problem(`${path}.config.include_drafts`, "Use true or false.");
-      }
-      return { id, uses: trigger.uses, run_context, config: config && { include_drafts: includeDrafts } };
-    }
+      return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
       if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
@@ -205,6 +198,15 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
   }
   if (trigger.config !== undefined) problem(`${path}.config`, "This trigger does not support configuration.");
   return { id, uses: trigger.uses, run_context };
+}
+
+function parsePullRequestOpenedConfig(value: unknown, path: string) {
+  if (value === undefined) return undefined;
+  const { include_drafts } = mapping(value, `${path}.config`, ["include_drafts"]);
+  if (include_drafts !== undefined && typeof include_drafts !== "boolean") {
+    problem(`${path}.config.include_drafts`, "Use true or false.");
+  }
+  return { include_drafts };
 }
 
 function parseTriggerContexts(
@@ -477,12 +479,7 @@ export function automationDefinitionTriggers(
       return {
         ...fields,
         uses: "pull_request_opened",
-        config:
-          includeDrafts === undefined && previous?.uses === "pull_request_opened"
-            ? previous.config
-            : includeDrafts === undefined
-              ? undefined
-              : { include_drafts: includeDrafts },
+        config: pullRequestOpenedConfig(includeDrafts, previous),
       };
     }
     if (mode === "scheduled") {
@@ -502,6 +499,11 @@ export function automationDefinitionTriggers(
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
     return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
   });
+}
+
+function pullRequestOpenedConfig(includeDrafts: boolean | undefined, previous?: AutomationTrigger) {
+  if (includeDrafts !== undefined) return { include_drafts: includeDrafts };
+  return previous?.uses === "pull_request_opened" ? previous.config : undefined;
 }
 
 export function automationDefinitionSteps(steps: PlanningReviewStep[]): AutomationStep[] {

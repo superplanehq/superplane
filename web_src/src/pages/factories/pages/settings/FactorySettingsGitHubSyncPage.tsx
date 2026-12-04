@@ -5,6 +5,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { usePermissions } from "@/contexts/usePermissions";
 import {
   useConfigureFactoryConfigurationSource,
+  useCreateWorkOrder,
   useDisableFactoryConfigurationSource,
   useFactoryConfigurationSource,
   useSyncFactoryConfigurationNow,
@@ -12,10 +13,12 @@ import {
 import { getApiErrorMessage } from "@/lib/errors";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { useState, type ReactNode } from "react";
-import { factoryConfigurationFailure } from "../../lib/factoryConfigurationSource";
+import { useNavigate } from "react-router";
+import { factoryConfigurationFailure, factoryConfigurationSourceProvider } from "../../lib/factoryConfigurationSource";
+import { factoryConfigurationRepairTask } from "../../lib/factoryConfigurationRepairTask";
 
-import { factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
-import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
+import { factoryRouteSegment, factorySettingsSectionPath, workOrderOpenPath } from "../../lib/factoryPagePaths";
+import { useConfigurationSourceRepositories } from "./useConfigurationSourceRepositories";
 import { IntegrationChoiceIcon } from "../onboarding/onboardingSteps";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
@@ -26,28 +29,33 @@ import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncS
 export type { GitHubSyncSelection } from "./githubSyncSettingsTypes";
 
 export function WorkspaceGitHubSyncSection() {
+  const navigate = useNavigate();
   const { organizationId, factoryId, factory, configurationSource } = useFactoriesLayout();
   const savedSource = configurationSource ?? factory?.configurationSource;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const status = useFactoryConfigurationSource(organizationId, factoryId);
-  const catalog = useGitHubOnboarding(organizationId, { poll: false, pollWhileSynchronizing: true });
+  const repositories = useConfigurationSourceRepositories(organizationId, savedSource?.source);
   const configure = useConfigureFactoryConfigurationSource(organizationId, factoryId);
   const sync = useSyncFactoryConfigurationNow(organizationId, factoryId);
   const disable = useDisableFactoryConfigurationSource(organizationId, factoryId);
+  const createTask = useCreateWorkOrder(organizationId, factoryId);
+  const source = status.data ?? savedSource;
 
   return (
     <GitHubSyncSettings
       organizationId={organizationId}
       factoryId={factoryId}
-      source={status.data ?? savedSource}
+      source={source}
       loading={status.isPending}
       statusError={status.isError ? getApiErrorMessage(status.error, "Could not load sync status.") : undefined}
       onRefreshStatus={() => void status.refetch()}
-      {...repositoryCatalogProps(catalog)}
+      {...repositories}
       canUpdate={!permissionsLoading && canAct("factories", "update")}
+      canCreateTask={!permissionsLoading && canAct("work_orders", "create")}
       saving={configure.isPending}
       syncing={sync.isPending}
       disabling={disable.isPending}
+      fixing={createTask.isPending}
       onConfigure={(selection) =>
         configure.mutateAsync({
           ...selection,
@@ -56,6 +64,11 @@ export function WorkspaceGitHubSyncSection() {
       }
       onSync={() => sync.mutateAsync()}
       onDisable={() => disable.mutateAsync()}
+      onFix={async () => {
+        if (!source || !factoryConfigurationFailure(source)) return;
+        const task = await createTask.mutateAsync(factoryConfigurationRepairTask(source));
+        navigate(workOrderOpenPath(organizationId, factoryRouteSegment(factory), task.number));
+      }}
       connectionsHref={factorySettingsSectionPath(
         organizationId,
         factoryRouteSegment(factory),
@@ -66,31 +79,25 @@ export function WorkspaceGitHubSyncSection() {
   );
 }
 
-function repositoryCatalogProps(catalog: ReturnType<typeof useGitHubOnboarding>) {
-  return {
-    repositories: catalog.data?.repositories ?? [],
-    repositoriesLoading: catalog.isPending,
-    repositoriesUnavailable: catalog.isError || !catalog.data?.repositories?.length,
-    repositoriesError: catalog.refresh.isError
-      ? getApiErrorMessage(catalog.refresh.error, "Could not refresh repositories. Try again.")
-      : undefined,
-    refreshingRepositories: catalog.refresh.isPending || catalog.data?.synchronizing,
-    onRefreshRepositories: () => void catalog.refresh.mutate(undefined),
-  };
-}
-
-async function runAction(action: () => Promise<unknown>, setError: (message: string) => void) {
+async function runAction(
+  action: () => Promise<unknown>,
+  setError: (message: string) => void,
+  fallback = "Could not update configuration sync. Try again.",
+) {
   setError("");
   try {
     await action();
   } catch (error) {
-    setError(getApiErrorMessage(error, "Could not update GitHub sync. Try again."));
+    setError(getApiErrorMessage(error, fallback));
   }
 }
 
 function canEditSync(props: GitHubSyncSettingsProps): boolean {
-  const busy = Boolean(props.saving || props.syncing || props.disabling);
-  return props.canUpdate && !busy && !props.loading;
+  return props.canUpdate && !syncActionPending(props) && !props.loading;
+}
+
+function syncActionPending(props: GitHubSyncSettingsProps): boolean {
+  return Boolean(props.saving || props.syncing || props.disabling || props.fixing);
 }
 
 export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
@@ -100,6 +107,7 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   const [sourceError, setSourceError] = useState("");
   const [syncError, setSyncError] = useState("");
   const savedSource = props.source?.source;
+  const onFix = props.onFix;
   const repository = savedSource?.repository;
   const sourceEditor = (
     <GitHubSyncSourceEditor
@@ -120,9 +128,9 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
   return (
     <FactorySettingsCard
       id="github-sync"
-      title="GitHub sync"
+      title="Repository sync"
       titleClassName="text-sm font-semibold"
-      description="Sync workspace configuration from a GitHub YAML file."
+      description="Sync workspace configuration from a GitHub or Bitbucket YAML file."
       icon={<GitBranch className="size-4" strokeWidth={1.75} aria-hidden />}
       iconClassName="border-border bg-muted/60 text-foreground"
       className="shadow-sm"
@@ -149,7 +157,7 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
         <div className="space-y-2">
           <GitHubSyncDisclosure
             title="Configuration source"
-            icon={<IntegrationChoiceIcon name="github" size={16} />}
+            icon={<IntegrationChoiceIcon name={factoryConfigurationSourceProvider(savedSource)} size={16} />}
             summary={
               <span className="block truncate">{[repository, savedSource?.branch].filter(Boolean).join(" · ")}</span>
             }
@@ -167,6 +175,11 @@ export function GitHubSyncSettings(props: GitHubSyncSettingsProps) {
               actionError={syncError}
               onSync={() => void runAction(props.onSync, setSyncError)}
               onDisable={() => void runAction(props.onDisable, setSyncError)}
+              onFix={
+                onFix
+                  ? () => void runAction(onFix, setSyncError, "Could not create a repair task. Try again.")
+                  : undefined
+              }
             />
           </GitHubSyncDisclosure>
         </div>
@@ -297,6 +310,7 @@ type SyncControlsProps = {
   settings: GitHubSyncSettingsProps;
   onSync: () => void;
   onDisable: () => void;
+  onFix?: () => void;
 };
 
 function SyncActionError({ message }: { message: string }) {
@@ -322,12 +336,37 @@ function GitHubSyncStatusCard({ actionError, ...controls }: SyncControlsProps & 
   );
 }
 
-function GitHubSyncRecoveryControls({ settings, onSync, onDisable }: SyncControlsProps) {
+function GitHubSyncRecoveryControls({ settings, onSync, onDisable, onFix }: SyncControlsProps) {
   const canEdit = canEditSync(settings);
   const syncInProgress = settings.source?.status === "pending" || settings.source?.status === "syncing";
+  const showFix = Boolean(onFix && factoryConfigurationFailure(settings.source));
+  const canCreateRepairTask =
+    settings.canCreateTask &&
+    !settings.loading &&
+    !settings.statusError &&
+    !syncActionPending(settings) &&
+    !syncInProgress;
   return (
     <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
-      <LoadingButton size="sm" loading={settings.syncing} disabled={!canEdit || syncInProgress} onClick={onSync}>
+      {showFix ? (
+        <>
+          <p className="basis-full text-muted-foreground">
+            Create a task in this workspace with the YAML source and sync errors.
+          </p>
+          <PermissionTooltip allowed={Boolean(settings.canCreateTask)} message="You need permission to create tasks.">
+            <LoadingButton size="sm" loading={settings.fixing} disabled={!canCreateRepairTask} onClick={onFix}>
+              Fix now
+            </LoadingButton>
+          </PermissionTooltip>
+        </>
+      ) : null}
+      <LoadingButton
+        size="sm"
+        variant={showFix ? "outline" : "default"}
+        loading={settings.syncing}
+        disabled={!canEdit || syncInProgress}
+        onClick={onSync}
+      >
         Sync now
       </LoadingButton>
       <LoadingButton size="sm" variant="outline" loading={settings.disabling} disabled={!canEdit} onClick={onDisable}>

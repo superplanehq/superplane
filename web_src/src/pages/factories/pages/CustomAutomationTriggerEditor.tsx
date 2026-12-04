@@ -428,21 +428,19 @@ function triggerTitle(
   return "Manual";
 }
 
+const triggerOptionIcons = {
+  automatic: GitCommitHorizontal,
+  leave: LogOut,
+  manual: MousePointerClick,
+  pr_opened: GitPullRequest,
+  scheduled: AlarmClock,
+  webhook: Webhook,
+};
+
 function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; columnKey: CustomAutomationColumn }) {
   const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened";
   const stageLabel = useCustomAutomationStageLabel(columnKey);
-  const Icon =
-    mode === "scheduled"
-      ? AlarmClock
-      : mode === "webhook"
-        ? Webhook
-        : mode === "leave"
-          ? LogOut
-          : mode === "pr_opened"
-            ? GitPullRequest
-            : automatic
-              ? GitCommitHorizontal
-              : MousePointerClick;
+  const Icon = triggerOptionIcons[mode];
   return (
     <span className="flex min-w-0 items-center gap-3 text-left">
       <span
