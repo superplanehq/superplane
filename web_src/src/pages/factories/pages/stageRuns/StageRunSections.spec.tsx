@@ -1,13 +1,17 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, mock } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router";
+import { factoryStageRunsKey } from "@/hooks/useFactoryStageRuns";
 import { columnAutomationRowsSubheader } from "../columnAutomationRowsSubheader";
 import { StageRunSections } from "./StageRunSections";
 import { StageRunResults } from "./StageRunSummary";
 import { StageRunsProvider } from "./StageRunsProvider";
 import { StageRunsContext, type StageRunsContextValue } from "./stageRunsContext";
 
-const stageRunDesign = { current: false };
-mock.module("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
+function LocationProbe() {
+  return <output data-testid="location">{useLocation().search}</output>;
+}
 
 function context(): StageRunsContextValue {
   return {
@@ -125,22 +129,32 @@ describe("stage execution navigation", () => {
     expect(toggle).toBeDisabled();
   });
 
-  it("keeps the previous board when the stage runs flag is off", () => {
-    stageRunDesign.current = false;
+  it("shows active runs and opens stage history by default", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    client.setQueryData([...factoryStageRunsKey("org", "factory"), "summary", undefined], {
+      stages: [{ stageKey: "backlog", activeCount: 1, runs: [{ run: { id: "run" }, automationName: "ESLint" }] }],
+    });
     render(
-      <StageRunsProvider
-        organizationId="org"
-        factoryId="factory"
-        factoryKey="workspace"
-        stages={[]}
-        onOpenWorkOrder={mock()}
-      >
-        <StageRunSections title="Backlog" stageKey="backlog" count={1}>
-          <p>Automation rows</p>
-        </StageRunSections>
-      </StageRunsProvider>,
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StageRunsProvider
+            organizationId="org"
+            factoryId="factory"
+            factoryKey="workspace"
+            stages={[]}
+            onOpenWorkOrder={mock()}
+          >
+            <StageRunSections title="Backlog" stageKey="backlog" count={1}>
+              <p>Automation rows</p>
+            </StageRunSections>
+          </StageRunsProvider>
+          <LocationProbe />
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
     expect(screen.getByText("Automation rows")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Backlog run history" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Open ESLint run/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Backlog run history" }));
+    expect(new URLSearchParams(screen.getByTestId("location").textContent ?? "").get("stageHistory")).toBe("backlog");
   });
 });

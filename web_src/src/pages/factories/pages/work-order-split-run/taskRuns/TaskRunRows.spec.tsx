@@ -68,17 +68,16 @@ function LocationProbe() {
   return <output data-testid="location">{location.search}</output>;
 }
 
-function renderRows({ enabled = true, canRetry = true } = {}) {
+function renderRows({ orderId = "task-11", canRetry = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/acme/workspaces/payments/task/11?tab=automations"]}>
         <TaskRunsProvider
-          enabled={enabled}
           organizationId="org-1"
           factoryId="factory-1"
           factoryKey="payments"
-          orderId="task-11"
+          orderId={orderId}
           orderNumber="11"
           phases={[]}
           canRetry={canRetry}
@@ -104,7 +103,7 @@ beforeEach(() => {
 });
 
 describe("task automation runs", () => {
-  it("lists only the runs of this task, oldest first", async () => {
+  it("loads only this task's runs by default, oldest first", async () => {
     renderRows();
 
     const rows = await screen.findAllByTestId(/^task-run-row-/);
@@ -204,8 +203,8 @@ describe("task automation runs", () => {
     expect(screen.queryByRole("button", { name: "Retry run" })).not.toBeInTheDocument();
   });
 
-  it("does not load runs when the stage board redesign is off", () => {
-    renderRows({ enabled: false });
+  it("does not load runs without a task ID", () => {
+    renderRows({ orderId: "" });
 
     expect(listStageRuns).not.toHaveBeenCalled();
     expect(screen.queryByTestId("task-runs-timeline")).not.toBeInTheDocument();

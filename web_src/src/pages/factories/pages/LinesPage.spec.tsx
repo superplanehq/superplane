@@ -392,9 +392,18 @@ async function resetLinesBoardMocks() {
 }
 
 describe("LinesPage custom Backlog runs", () => {
+  let listTaskRuns: ReturnType<typeof vi.spyOn<typeof apiClient, "factoriesListFactoryStageRuns">>;
+
   beforeEach(async () => {
     await resetLinesBoardMocks();
+    listTaskRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/stage-runs"),
+      response: new Response(),
+    });
   });
+
+  afterEach(() => listTaskRuns.mockRestore());
 
   it.each(["STATE_STARTED", "STATE_CANCELLING"] as const)(
     "refreshes older %s task-entry runs without reloading cached pages",
@@ -439,6 +448,8 @@ describe("LinesPage custom Backlog runs", () => {
             listRuns.mock.calls.some(([options]) => options.path.canvasId === "inspect-task" && options.query?.before),
           ).toBe(true),
         );
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         const stage = await screen.findByTestId("redesign-console-automation-inspect-task-inspect-task");
         expect(stage).toHaveTextContent("Inspect task");
         if (state !== "STATE_CANCELLING") {
@@ -447,9 +458,9 @@ describe("LinesPage custom Backlog runs", () => {
         expect(stage).toHaveTextContent("1 agent run");
         expect(screen.getByTestId("split-run-intent-document")).toBeInTheDocument();
 
-        const user = userEvent.setup();
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toHaveAttribute(
             "aria-expanded",
@@ -470,6 +481,7 @@ describe("LinesPage custom Backlog runs", () => {
         );
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByTestId("redesign-console-automation-inspect-task-inspect-task")).toHaveTextContent(
             "2 agent runs",
@@ -499,7 +511,8 @@ describe("LinesPage custom Backlog runs", () => {
         data: [{ id: "inspect-task", name: "Inspect task", columnKey: "backlog", templateId: "custom-verification" }],
       });
       renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/842`);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      const historyError = await screen.findByRole("alert");
+      expect(historyError).toHaveTextContent("Could not load Backlog automation runs.");
       listRuns.mockResolvedValue({
         data: {
           runs: [
@@ -515,13 +528,15 @@ describe("LinesPage custom Backlog runs", () => {
         response: new Response(),
       });
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await user.click(within(historyError).getByRole("button", { name: "Retry" }));
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(await screen.findByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       listRuns.mockRejectedValue(new Error("Refresh unavailable"));
       await user.click(screen.getByRole("button", { name: "Close" }));
       await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();

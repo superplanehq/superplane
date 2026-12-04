@@ -49,7 +49,6 @@ type TaskRunsProps = {
 function TaskRuns({ scene, phases, children }: TaskRunsProps) {
   return (
     <TaskRunsProvider
-      enabled
       organizationId="org"
       factoryId="factory"
       factoryKey="payments"
