@@ -170,7 +170,10 @@ func customAutomationWorkOrderID(tx *gorm.DB, factoryModel *models.Factory, even
 	if event == nil {
 		return uuid.Nil, ErrArtifactRunScopeNotFound
 	}
-	// A PR-opened run is taskless even if the PR is already tracked.
+	// Workspace pull request triggers remain taskless even if the PR is tracked.
+	if envelope, ok := objectMap(event.Data.Data()); ok && envelope["type"] == "github.pullRequestActivity" {
+		return uuid.Nil, ErrArtifactRunScopeNotFound
+	}
 	if event.DedupKey != nil && strings.HasPrefix(*event.DedupKey, models.FactoryPROpenedEventKeyPrefix) {
 		return uuid.Nil, ErrArtifactRunScopeNotFound
 	}

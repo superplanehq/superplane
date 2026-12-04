@@ -66,6 +66,7 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 		), 480)
 	markNoTaskRunner(&webhookRunner, provider, settings.Icon)
 	appendCustomAutomationPromptInstructions(webhookRunner.Configuration, webhookPayloadInstructions)
+	setGitHubPullRequestPayloadEnv(webhookRunner.Configuration, settings.hasGitHubPullRequestActivity())
 	doc.Spec.Nodes = append(doc.Spec.Nodes, webhookRunner)
 	offset := 0
 	for _, trigger := range settings.Triggers {
@@ -73,7 +74,7 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			continue
 		}
 		offset++
-		node := customAutomationWebhookNode(provider, settings, trigger, 80+offset*180)
+		node := customAutomationWebhookNode(provider, factory.OnboardingConfigValue().VCSIntegrationID, settings, trigger, 80+offset*180)
 		doc.Spec.Nodes = append(doc.Spec.Nodes, node)
 		doc.Spec.Edges = append(doc.Spec.Edges, yaml.Edge{SourceID: node.ID, TargetID: customStageWebhookRunnerID, Channel: "default"})
 	}
@@ -273,6 +274,7 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 			node = *saved
 			editCustomStageRunner(&node, customStageWebhookRunnerID, settings)
 			appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
+			setGitHubPullRequestPayloadEnv(node.Configuration, settings.hasGitHubPullRequestActivity())
 		}
 		if isFactoryAgentHarness(node.ComponentName()) {
 			runnerID = node.ID
@@ -332,7 +334,7 @@ func customStageCore(version *models.CanvasVersion) *models.CanvasVersion {
 
 func customStageWebhookPart(node models.Node) bool {
 	return node.ID == customStageWebhookRunnerID || strings.HasPrefix(node.ID, customStageWebhookRunnerID+"-") ||
-		node.ComponentName() == factorycomponent.OnWebhookTriggerName
+		node.ComponentName() == factorycomponent.OnWebhookTriggerName || (node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true)
 }
 
 func checkCustomStageFormGraph(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) error {
