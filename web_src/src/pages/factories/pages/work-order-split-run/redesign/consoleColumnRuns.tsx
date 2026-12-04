@@ -1,38 +1,49 @@
 import type { ReactNode } from "react";
 import type { FactoriesFactoryStageRun } from "@/api-client";
 import { Frame, FrameHeader } from "@/components/reui/frame";
+import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
 import type { ManualCustomAutomation } from "../../../lib/customAutomation";
 import { CustomAutomationRunAction } from "../../CustomAutomationRunAction";
 import { BacklogRunsSummary, type BacklogRunsLead } from "../taskRuns/BacklogRunsSummary";
 import { TaskRunRows } from "../taskRuns/TaskRunRow";
 import { taskRunPhaseStatus } from "../taskRuns/taskRuns";
 import type { ConsoleAutomation } from "./automationsViewModel";
+import { plainRunTitle } from "./consoleCardText";
 import { cn } from "@/lib/utils";
 import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 import { NodeIcon } from "./redesignShared";
 import { STAGE_CARD, STAGE_TITLE } from "./stageBoardTone";
 
+function hasActiveColumnRuns(automations: ConsoleAutomation[], taskRuns: FactoriesFactoryStageRun[]): boolean {
+  return (
+    taskRuns.some(isActiveStageRun) ||
+    automations.some((automation) =>
+      automation.runs.some((run) => run.status === "running" || run.status === "waiting" || run.status === "pending"),
+    )
+  );
+}
+
 /** Agent cards first, then one row per automation run. */
 export function ColumnRunList({
   automations,
   taskRuns,
-  collapsed,
+  summaryRunCount,
   renderCard,
 }: {
   automations: ConsoleAutomation[];
   taskRuns: FactoriesFactoryStageRun[];
-  collapsed: boolean;
+  summaryRunCount?: number;
   renderCard: (automation: ConsoleAutomation) => ReactNode;
 }) {
   const list = (
     <>
       {automations.map(renderCard)}
-      <TaskRunRows runs={taskRuns} variant="timeline" belowCard={automations.length > 0} />
+      <TaskRunRows runs={taskRuns} variant="timeline" />
     </>
   );
-  if (!collapsed) return list;
+  if (summaryRunCount === undefined || summaryRunCount < 2 || hasActiveColumnRuns(automations, taskRuns)) return list;
   return (
-    <BacklogRunsSummary lead={earliestRun(automations, taskRuns)} total={automations.length + taskRuns.length}>
+    <BacklogRunsSummary lead={earliestRun(automations, taskRuns)} total={summaryRunCount}>
       {list}
     </BacklogRunsSummary>
   );
@@ -40,19 +51,25 @@ export function ColumnRunList({
 
 function earliestRun(automations: ConsoleAutomation[], taskRuns: FactoriesFactoryStageRun[]): BacklogRunsLead {
   const leads: BacklogRunsLead[] = [
-    ...automations.map((automation) => ({
-      name: automation.name,
-      startedAt: automation.runs[0]?.startedAt ?? automation.latest.startedAt,
-      status: automation.latest.status,
-    })),
+    ...automations.flatMap((automation) =>
+      automation.runs.map((run) => ({
+        name: run.name.trim() ? plainRunTitle(run.name) : automation.name,
+        startedAt: run.startedAt,
+        status: run.status,
+      })),
+    ),
     ...taskRuns.map((run) => ({
       name: run.automationName || "Automation",
       startedAt: run.run?.createdAt,
       status: taskRunPhaseStatus(run.status),
     })),
   ];
-  const startedAt = (lead: BacklogRunsLead) => Date.parse(lead.startedAt ?? "") || Infinity;
-  return leads.reduce((first, lead) => (startedAt(lead) < startedAt(first) ? lead : first));
+  return leads.reduce((first, lead) => (runStartTime(lead) < runStartTime(first) ? lead : first));
+}
+
+function runStartTime(run: BacklogRunsLead): number {
+  const timestamp = Date.parse(run.startedAt ?? "");
+  return Number.isNaN(timestamp) ? Infinity : timestamp;
 }
 
 export function IdleManualAutomation({

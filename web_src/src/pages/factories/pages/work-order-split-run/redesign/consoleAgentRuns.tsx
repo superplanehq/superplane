@@ -10,6 +10,7 @@ import { splitRunPhaseRunHref } from "../splitRunPopupModel";
 import type { SplitRunPhase, SplitRunPhaseStatus } from "../splitRunMocks";
 import { useSplitRunLiveCanvas } from "../useSplitRunLiveCanvas";
 import type { AutomationStage } from "./automationsViewModel";
+import { plainRunTitle } from "./consoleCardText";
 import { LiveAgentSteps } from "./LiveAgentSteps";
 import { formatClock, META_TEXT_CLASSNAME } from "./redesignFormat";
 import { StaticStatusGlyph } from "./redesignShared";
@@ -443,11 +444,6 @@ function RunDescription({ description }: { description?: string }) {
       ) : null}
     </div>
   );
-}
-
-/** Markdown links reduced to their text, for aria labels. */
-function plainRunTitle(name: string): string {
-  return name.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim() || "run";
 }
 
 function runHrefFor(

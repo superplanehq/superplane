@@ -42,7 +42,7 @@ import { consoleColumnList } from "./consoleColumns";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
 import { CLASSIC_COLUMN_LAYOUT, STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
 import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
-import { backlogCollapsed, taskRunsForColumn } from "../taskRuns/taskRuns";
+import { taskRunsForColumn } from "../taskRuns/taskRuns";
 import { ColumnRunList, IdleManualAutomation } from "./consoleColumnRuns";
 import { useStageBoardLayout, useTaskRunsContext } from "../taskRuns/taskRunsContext";
 
@@ -363,11 +363,17 @@ function ColumnTimelineItem({
   const runAppIds = new Set(
     column.automations.flatMap((automation) => automation.runs.flatMap((run) => run.appId ?? [])),
   );
-  const idleManualAutomations = eligibleManualAutomations.filter((automation) => !runAppIds.has(automation.id));
-  const automationCount = column.automations.length + idleManualAutomations.length + column.taskRuns.length;
-  const runCount = column.automations.length + column.taskRuns.length;
   const canRunManual = Boolean(canStopRun && organizationId && factoryId && orderId);
+  const idleManualAutomations = eligibleManualAutomations.filter((automation) => !runAppIds.has(automation.id));
   const inlineRuns = useStageBoardLayout();
+  const runCount = column.automations.reduce(
+    (total, automation) => total + automation.runs.length,
+    column.taskRuns.length,
+  );
+  const entryCount = inlineRuns
+    ? runCount + (canRunManual ? idleManualAutomations.length : 0)
+    : column.automations.length + idleManualAutomations.length;
+  const isPastBacklog = inlineRuns && column.id === "backlog" && index + 1 < currentColumn;
   const layout = inlineRuns ? STAGE_COLUMN_LAYOUT : CLASSIC_COLUMN_LAYOUT;
   return (
     <TimelineItem
@@ -379,15 +385,15 @@ function ColumnTimelineItem({
         <TimelineSeparator className={layout.rail} />
         <ColumnStatusIndicator marker={marker} columnId={column.id} tinted={inlineRuns} />
         <TimelineTitle className={layout.title}>{column.title}</TimelineTitle>
-        {automationCount > 0 ? (
+        {entryCount > 0 ? (
           <Badge variant="secondary" className={layout.badge}>
-            {automationCount}
+            {entryCount}
           </Badge>
         ) : null}
         {layout.timing ? <ColumnTimingMeta columnId={column.id} timing={timing} /> : null}
       </TimelineHeader>
       <TimelineContent className={cn("flex flex-col gap-3 text-foreground", layout.content)}>
-        {automationCount === 0 ? (
+        {entryCount === 0 ? (
           emptyCopy ? (
             <span className={META_TEXT_CLASSNAME}>{emptyCopy}</span>
           ) : null
@@ -395,7 +401,7 @@ function ColumnTimelineItem({
           <ColumnRunList
             automations={column.automations}
             taskRuns={column.taskRuns}
-            collapsed={inlineRuns && backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
+            summaryRunCount={isPastBacklog ? runCount : undefined}
             renderCard={(automation) => (
               <ConsoleAutomationRunCard
                 key={automation.id}
