@@ -105,6 +105,13 @@ func TestDirectoryKeepsAConfirmedWorkspaceWhenRepositoryListingFails(t *testing.
 	assert.Equal(t, "install-confirmed", catalog.Workspaces[0].ID)
 	assert.Equal(t, "acme", catalog.Workspaces[0].WorkspaceSlug)
 	assert.Empty(t, catalog.Repositories)
+	_, err = directory.RepositoriesVisibleTo(context.Background(), testAccountID, []InstallationRef{
+		{ID: "install-confirmed", WorkspaceSlug: "acme"},
+		{ID: "install-hidden", WorkspaceSlug: "other"},
+	}, func(string) (string, error) { return "system-token", nil })
+	var api *APIError
+	require.ErrorAs(t, err, &api)
+	assert.Equal(t, http.StatusInternalServerError, api.StatusCode)
 }
 
 func TestDirectoryReportsUnavailableTokensInsteadOfMissingInstallations(t *testing.T) {

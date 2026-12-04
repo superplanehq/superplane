@@ -44,26 +44,15 @@ function renderSettings(
 
 describe("ImplementConfiguration", () => {
   it.each(["implement", "merge-confidence"] as const)(
-    "saves workspace concurrency for %s while YAML-owned fields stay locked",
-    async (kind) => {
-      const onSave = vi.fn();
+    "locks the run limits for a YAML-managed %s automation",
+    (kind) => {
       const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])
         .specNodes![1];
-      renderSettings(agent, onSave, true, kind);
+      renderSettings(agent, vi.fn(), true, kind);
       expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
       expect(screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" })).toBeDisabled();
-      const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
-      expect(concurrency).toBeEnabled();
-      fireEvent.change(concurrency, { target: { value: "3" } });
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() =>
-        expect(onSave).toHaveBeenCalledWith(
-          expect.objectContaining({
-            concurrency: expect.objectContaining({ max: 3 }),
-            configuration: agent.configuration,
-          }),
-        ),
-      );
+      expect(screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     },
   );
 

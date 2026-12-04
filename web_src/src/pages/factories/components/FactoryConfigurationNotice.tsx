@@ -2,14 +2,15 @@ import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { useOptionalFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+import { factoryConfigurationSourceProviderName } from "../lib/factoryConfigurationSource";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { cn } from "@/lib/utils";
 import { useState, type ComponentProps, type PointerEvent, type ReactElement, type SyntheticEvent } from "react";
 
-const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
+const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
 
 const LOCKED_CONTROLS = [
   "fieldset[disabled] button,fieldset[disabled] input,fieldset[disabled] select,fieldset[disabled] textarea",
@@ -68,6 +69,12 @@ export function FactoryConfigurationReadOnlyTooltip({ children }: { children: Re
       <TooltipTrigger
         asChild
         className="disabled:!pointer-events-auto [&_:disabled]:!pointer-events-auto"
+        onPointerDownCapture={(event: PointerEvent<HTMLElement>) => {
+          // Keep hover available, but do not let a disabled button open a menu on pointer down.
+          if (event.target instanceof Element && event.target.closest(LOCKED_CONTROLS)?.matches("button")) {
+            event.stopPropagation();
+          }
+        }}
         onPointerOver={(event: PointerEvent<HTMLElement>) => {
           if (event.pointerType !== "touch") showControl(event);
         }}
@@ -95,30 +102,34 @@ export function FactoryConfigurationReadOnlyTooltip({ children }: { children: Re
   );
 }
 
+function resolveGitHubSyncSettingsUrl(
+  organizationId: string | undefined,
+  workspace: FactoriesFactory | null | undefined,
+  context: ResolvedFactoriesLayout | null,
+): string {
+  return `${factoryAgentPath(
+    organizationId ?? context?.organizationId ?? "",
+    context?.routeSegment ?? factoryRouteSegment(workspace),
+  )}#github-sync`;
+}
+
 export function FactoryConfigurationNotice({
   factory,
   organizationId,
 }: { factory?: FactoriesFactory | null; organizationId?: string } = {}) {
-  const {
-    factory: contextFactory,
-    configurationSource,
-    organizationId: contextOrganizationId,
-    routeSegment,
-  } = useOptionalFactoriesLayout() ?? {};
-  const workspace = factory ?? contextFactory;
-  const source = factory?.configurationSource ?? configurationSource ?? workspace?.configurationSource;
+  const context = useOptionalFactoriesLayout();
+  const workspace = factory ?? context?.factory;
+  const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
+  const providerName = factoryConfigurationSourceProviderName(source.source);
 
-  const settingsUrl = `${factoryAgentPath(
-    organizationId ?? contextOrganizationId ?? "",
-    routeSegment ?? factoryRouteSegment(workspace),
-  )}#github-sync`;
+  const settingsUrl = resolveGitHubSyncSettingsUrl(organizationId, workspace, context);
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Badge asChild variant="outline" className="font-normal">
-          <Link href={settingsUrl}>GitHub sync</Link>
+          <Link href={settingsUrl}>{providerName} sync</Link>
         </Badge>
       </TooltipTrigger>
       <TooltipContent side="bottom" align="start" className="max-w-sm break-words">

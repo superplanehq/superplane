@@ -136,7 +136,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     process.stdout.write(JSON.stringify({ id: request.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1900000000 } } } }) + "\n");
   }
   if (request.method === "model/list") {
-    process.stdout.write(JSON.stringify({ id: request.id, result: { data: [{ id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }] } }) + "\n");
+    const model = { id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true,
+      serviceTiers: [], additionalSpeedTiers: ["fast"] };
+    process.stdout.write(JSON.stringify({ id: request.id, result: { data: [model] } }) + "\n");
   }
 });
 `), 0o755))
@@ -166,6 +168,9 @@ reportUsage().catch((err) => { process.stderr.write(err.message + "\n"); process
 	usage, ok := body["usage"].(map[string]any)
 	require.True(t, ok)
 	assert.NotEmpty(t, usage["limits"])
+	models := usage["models"].([]any)
+	require.Len(t, models, 1)
+	assert.Equal(t, true, models[0].(map[string]any)["supportsFastMode"])
 	unavailable.Store(true)
 	cmd = exec.Command("node", filepath.Join(filepath.Dir(callerFile), "codex_subscription.js"), "usage")
 	cmd.Env = append(os.Environ(),

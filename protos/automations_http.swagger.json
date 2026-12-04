@@ -169,6 +169,7 @@
         "icon": { "type": "string", "default": "sparkles" },
         "timeout": { "type": "string" },
         "fleet": { "type": "string" },
+        "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
         "agent": {
           "type": "object",
           "description": "Choose a model from the configured source. New automations use the workspace source. Existing automations use their current source.",
@@ -207,9 +208,9 @@
         },
         "steps": {
           "type": "array", "items": {
-            "type": "object", "required": ["name"],
+            "type": "object", "additionalProperties": false, "required": ["name"],
             "properties": {
-              "name": { "type": "string" }, "working_directory": { "type": "string" },
+              "name": { "type": "string" },
               "bash": { "type": "string" }, "prompt": { "type": "string" },
               "secrets": { "type": "array", "items": { "type": "string" } }
             }

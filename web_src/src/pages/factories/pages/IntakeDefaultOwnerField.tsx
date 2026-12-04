@@ -162,20 +162,14 @@ function ConnectedOwnerSelect({
             ))}
         </SelectContent>
       </Select>
-      {!eligibility.isPending && !eligibility.isError && !hasConnectedMembers ? (
-        <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
-      ) : null}
-      {eligibility.isError ? (
-        <p role="alert" className="text-sm text-destructive">
-          SuperPlane could not load connected members.{" "}
-          <Button variant="link" onClick={() => void eligibility.refetch()}>
-            Try again
-          </Button>
-        </p>
-      ) : null}
-      {value && selected && !selected.eligible ? (
-        <p className="text-sm text-muted-foreground">This owner must reconnect Codex before tasks can run.</p>
-      ) : null}
+      <ConnectedOwnerStatusNotices
+        isPending={eligibility.isPending}
+        isError={eligibility.isError}
+        hasConnectedMembers={hasConnectedMembers}
+        value={value}
+        selected={selected}
+        onRetry={() => void eligibility.refetch()}
+      />
       {!eligibility.isPending &&
       !eligibility.isError &&
       !members.some((member) => member.userId === currentUserId && member.eligible) ? (
@@ -189,6 +183,41 @@ function ConnectedOwnerSelect({
             if (currentUserId) onChange(currentUserId);
           }}
         />
+      ) : null}
+    </>
+  );
+}
+
+function ConnectedOwnerStatusNotices({
+  isPending,
+  isError,
+  hasConnectedMembers,
+  value,
+  selected,
+  onRetry,
+}: {
+  isPending: boolean;
+  isError: boolean;
+  hasConnectedMembers: boolean;
+  value: string;
+  selected: { eligible?: boolean } | undefined;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      {!isPending && !isError && !hasConnectedMembers ? (
+        <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
+      ) : null}
+      {isError ? (
+        <p role="alert" className="text-sm text-destructive">
+          SuperPlane could not load connected members.{" "}
+          <Button variant="link" onClick={onRetry}>
+            Try again
+          </Button>
+        </p>
+      ) : null}
+      {value && selected && !selected.eligible ? (
+        <p className="text-sm text-muted-foreground">This owner must reconnect Codex before tasks can run.</p>
       ) : null}
     </>
   );

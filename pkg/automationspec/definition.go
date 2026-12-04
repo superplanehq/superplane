@@ -20,16 +20,17 @@ const (
 )
 
 type Definition struct {
-	APIVersion     string    `yaml:"apiVersion" json:"apiVersion"`
-	Kind           string    `yaml:"kind" json:"kind"`
-	Name           string    `yaml:"name" json:"name"`
-	Icon           string    `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Timeout        string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Fleet          string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	Agent          *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
-	Triggers       []Trigger `yaml:"triggers" json:"triggers"`
-	Steps          []Step    `yaml:"steps" json:"steps"`
-	TimeoutSeconds int       `yaml:"-" json:"-"`
+	APIVersion          string    `yaml:"apiVersion" json:"apiVersion"`
+	Kind                string    `yaml:"kind" json:"kind"`
+	Name                string    `yaml:"name" json:"name"`
+	Icon                string    `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Timeout             string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxSimultaneousRuns int       `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
+	Fleet               string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
+	Agent               *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Triggers            []Trigger `yaml:"triggers" json:"triggers"`
+	Steps               []Step    `yaml:"steps" json:"steps"`
+	TimeoutSeconds      int       `yaml:"-" json:"-"`
 }
 
 type Trigger struct {
@@ -81,11 +82,10 @@ type TriggerConfig struct {
 }
 
 type Step struct {
-	Name             string   `yaml:"name" json:"name"`
-	WorkingDirectory string   `yaml:"working_directory,omitempty" json:"working_directory,omitempty"`
-	Bash             string   `yaml:"bash,omitempty" json:"bash,omitempty"`
-	Prompt           string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Secrets          []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	Name    string   `yaml:"name" json:"name"`
+	Bash    string   `yaml:"bash,omitempty" json:"bash,omitempty"`
+	Prompt  string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Secrets []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 type Agent struct {

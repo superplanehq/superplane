@@ -56,7 +56,7 @@ beforeEach(() => {
 });
 
 describe("Merge confidence configuration", () => {
-  it("saves workspace concurrency while YAML-owned settings remain locked", async () => {
+  it("locks YAML-managed checks and publishing settings", async () => {
     const { onSave } = renderSettings(
       steps,
       vi.fn(),
@@ -73,29 +73,9 @@ describe("Merge confidence configuration", () => {
     expect(security).toBeChecked();
     expect(security).toBeDisabled();
     expect(screen.getByRole("switch", { name: "Publish results" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await userEvent.click(security);
     expect(security).toBeChecked();
     expect(onSave).not.toHaveBeenCalled();
-    const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
-    expect(concurrency).toBeEnabled();
-    fireEvent.change(concurrency, { target: { value: "3" } });
-    fireEvent.blur(concurrency);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(onSave).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({
-          nodeId: "assess-risk",
-          concurrency: { max: 3, key: "pr" },
-          configuration: expect.objectContaining({ model: "sonnet", steps }),
-        }),
-        expect.objectContaining({
-          nodeId: "publish-merge-confidence",
-          configuration: expect.objectContaining({ enabled: true }),
-        }),
-      ]),
-    );
   });
   it.each(["granted", "missing", "unavailable"])(
     "checks GitHub access before enabling PR checks: %s",

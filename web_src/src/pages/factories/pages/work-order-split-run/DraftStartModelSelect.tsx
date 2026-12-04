@@ -2,6 +2,7 @@ import { Bot, ChevronDown } from "lucide-react";
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +25,7 @@ import {
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
 import { TaskFastModeMenuItem } from "../../TaskFastModeMenuItem";
+import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -38,6 +40,13 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
   labeled: "!rounded-none h-7 gap-1.5 border-0 bg-background text-xs shadow-none",
   ghost: "gap-1.5 text-muted-foreground hover:text-foreground",
 };
+
+/** The stage board footer drops the bot icon and matches the footer text size. */
+function triggerLook(appearance: Appearance, stageBoard: boolean) {
+  if (appearance !== "ghost") return { className: TRIGGER_CLASS[appearance], showBot: false };
+  if (stageBoard) return { className: cn(TRIGGER_CLASS.ghost, "gap-1 text-[13px] font-normal"), showBot: false };
+  return { className: TRIGGER_CLASS.ghost, showBot: true };
+}
 
 const START_THINKING_LEVELS = [
   { value: THINKING_LEVEL_LOW, label: "Low" },
@@ -86,6 +95,7 @@ export function DraftStartModelSelect({
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
   );
   const showName = appearance !== "icon";
+  const trigger = triggerLook(appearance, useStageBoardLayout());
   const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
   const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, models.data);
 
@@ -99,9 +109,9 @@ export function DraftStartModelSelect({
           aria-label={resolved.accessibleLabel}
           data-testid="split-run-draft-model"
           disabled={disabled}
-          className={`${TRIGGER_CLASS[appearance]} min-w-0 max-w-full`}
+          className={cn(trigger.className, "min-w-0 max-w-full")}
         >
-          {appearance === "ghost" ? <Bot className="size-4" aria-hidden /> : null}
+          {trigger.showBot ? <Bot className="size-4" aria-hidden /> : null}
           {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
           <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
         </Button>

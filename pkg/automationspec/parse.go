@@ -77,19 +77,32 @@ func parse(source string, stored bool) (*Document, string, error) {
 	document := &Document{root: root}
 	agent := mappingProperty(root, "agent").value
 	credentials := mappingProperty(agent, "credentials")
+	changed := false
 	if selection := mappingProperty(credentials.value, "source").value; selection != nil && selection.Value == "integration" {
 		if !stored {
 			return nil, source, at("agent.credentials.source", selection, "Open Models in workspace settings to change the model source.")
 		}
 		i := slices.Index(agent.Content, credentials.key)
 		agent.Content = slices.Delete(agent.Content, i, i+2)
+		changed = true
+	} else if name := mappingProperty(credentials.value, "name").value; name != nil {
+		return nil, source, at("agent.credentials.name", name, "Open Models in workspace settings to change the model source.")
+	}
+	if steps := mappingProperty(root, "steps").value; stored && steps != nil && steps.Kind == yaml.SequenceNode {
+		for _, step := range steps.Content {
+			if key := mappingProperty(step, "working_directory").key; key != nil {
+				i := slices.Index(step.Content, key)
+				step.Content = slices.Delete(step.Content, i, i+2)
+				changed = true
+			}
+		}
+	}
+	if changed {
 		public, err := encodeYAML(root)
 		if err != nil {
 			return nil, source, err
 		}
 		source = public
-	} else if name := mappingProperty(credentials.value, "name").value; name != nil {
-		return nil, source, at("agent.credentials.name", name, "Open Models in workspace settings to change the model source.")
 	}
 	value, err := document.readValue(nil, root)
 	if err != nil {

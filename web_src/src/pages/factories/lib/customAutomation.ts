@@ -10,6 +10,12 @@ import type {
 
 import type { PlanningReviewDraft, PlanningReviewStep } from "../pages/planningReviewMockup";
 
+export const RUN_LIMIT_ERROR = "Enter a whole number from 1 to 2147483647 for maximum simultaneous runs.";
+
+export function validAutomationRunLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 2147483647;
+}
+
 export const CUSTOM_AUTOMATION_TEMPLATE_ID = "custom-verification";
 
 export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook";
@@ -306,7 +312,7 @@ export function customAutomationDraft(
           skipSetupCommands: skipSetupCommands === true,
           skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
-        concurrency: { max: "5", key: "" },
+        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
   };
@@ -333,6 +339,7 @@ export function customAutomationSettings(
     startMode: CUSTOM_AUTOMATION_START_MODES[mode],
     ...(mode === "scheduled" ? { schedule } : {}),
     icon,
+    maxSimultaneousRuns: Number(component?.concurrency.max || 1),
     fleetId: typeof configuration.machineType === "string" ? configuration.machineType : undefined,
     executionTimeoutSeconds: customAutomationTimeout(configuration.executionTimeoutSeconds),
     skipSetupCommands: configuration.skipSetupCommands === true,
@@ -361,7 +368,6 @@ function customAutomationDraftSteps(
       name: "Hello world",
       type: "bash",
       command: 'echo "hello world"',
-      workingDirectory: "repo",
     },
   ];
 }
@@ -376,7 +382,6 @@ function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReview
     type: step.type === "TYPE_BASH" ? "bash" : "prompt",
     prompt: step.prompt,
     command: step.command,
-    workingDirectory: step.workingDirectory,
     secrets: step.secrets,
   };
 }
@@ -416,7 +421,6 @@ function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationSt
     type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     command: step.type === "bash" ? (step.command ?? "") : undefined,
-    workingDirectory: step.workingDirectory,
     secrets: step.secrets,
   };
 }

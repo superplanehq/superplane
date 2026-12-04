@@ -1,5 +1,6 @@
 import {
   factoryConfigurationFailure,
+  factoryConfigurationSourceProviderName,
   factoryConfigurationWebhookError,
   factoryConfigurationWebhookStatus,
   type FactoryConfigurationSourceState,
@@ -20,14 +21,21 @@ export function FactoryConfigurationSyncError({
   const webhookMissing = factoryConfigurationWebhookStatus(source) === "missing";
   const needsWebhookSetup = Boolean(webhookError || webhookMissing);
   if (!failure && !needsWebhookSetup) return null;
+  const providerName = factoryConfigurationSourceProviderName(
+    needsWebhookSetup ? source?.source : (failure?.source ?? source?.source),
+  );
   const diagnostic = failure?.diagnostics?.[0];
   return (
     <div className="shrink-0 p-3">
       <WorkspaceWarning
-        title={needsWebhookSetup ? "GitHub automatic sync is unavailable" : "GitHub configuration sync failed"}
+        title={
+          needsWebhookSetup
+            ? `${providerName} automatic sync is unavailable`
+            : `${providerName} configuration sync failed`
+        }
         description={
           needsWebhookSetup
-            ? "Select Sync now in GitHub sync settings to set up automatic sync. Manual YAML sync remains available."
+            ? "Select Sync now in Repository sync settings to set up automatic sync. Manual YAML sync remains available."
             : "The failed attempt did not change this workspace. You can continue editing."
         }
       >

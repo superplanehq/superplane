@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/automationspec"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
@@ -87,13 +86,8 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 	if current.templateID != "" {
 		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
 	}
-	previous, err := automationspec.Parse(current.source)
-	if err != nil {
-		return true
-	}
-	requested := manifest.Definitions[manifest.automationPath(desired.Uses)]
-	previous.Definition.Name = requested.Name
-	return !equalCanvasJSON(previous.Definition, requested)
+	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
+	return err != nil || changed
 }
 
 func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) []*pb.FactoryConfigurationChange {
@@ -160,7 +154,13 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
-			changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
+			for _, override := range current.stepDirectories {
+				field := fmt.Sprintf("%s:steps[%d].working_directory", filePath, override.step)
+				changes = append(changes, configurationChange(resource, field, override.directory, nil))
+			}
+			if len(current.stepDirectories) == 0 || current.source != manifest.Sources[filePath] {
+				changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
+			}
 		}
 	}
 	retainedStages := factoryConfigurationStagesByKey(manifest)
