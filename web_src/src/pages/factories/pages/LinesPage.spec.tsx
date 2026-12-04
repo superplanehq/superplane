@@ -392,15 +392,17 @@ async function resetLinesBoardMocks() {
 }
 
 describe("LinesPage custom Backlog runs", () => {
-  let listTaskRuns: ReturnType<typeof vi.spyOn<typeof apiClient, "factoriesListFactoryStageRuns">>;
-
-  beforeEach(async () => {
-    await resetLinesBoardMocks();
-    listTaskRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
+  const mockEmptyTaskRuns = () =>
+    vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
       data: { runs: [] },
       request: new Request("http://localhost/stage-runs"),
       response: new Response(),
     });
+  let listTaskRuns: ReturnType<typeof mockEmptyTaskRuns>;
+
+  beforeEach(async () => {
+    await resetLinesBoardMocks();
+    listTaskRuns = mockEmptyTaskRuns();
   });
 
   afterEach(() => listTaskRuns.mockRestore());
