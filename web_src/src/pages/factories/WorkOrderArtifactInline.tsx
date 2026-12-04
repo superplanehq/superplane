@@ -14,6 +14,7 @@ import {
   extractArtifactUrl,
   fileArtifactIcon,
 } from "./lib/workOrderArtifact";
+import { WorkOrderImageArtifactDialog } from "./WorkOrderImageArtifactDialog";
 import { WorkOrderMarkdownArtifactDialog } from "./WorkOrderMarkdownArtifactDialog";
 
 export interface WorkOrderArtifactPresentation {
@@ -30,6 +31,8 @@ interface WorkOrderArtifactInlineProps {
 
 const artifactInlineClassName =
   "inline-flex min-w-0 max-w-full items-center gap-1.5 text-[13px] font-medium tracking-[-0.01em] text-foreground";
+const artifactPreviewTriggerClassName =
+  "cursor-pointer justify-start border-0 bg-transparent p-0 text-left hover:underline";
 
 export function WorkOrderArtifactInline({ artifact, className, githubHost }: WorkOrderArtifactInlineProps) {
   const kind = normalizeArtifactKind(artifact.type);
@@ -46,7 +49,6 @@ export function WorkOrderArtifactInline({ artifact, className, githubHost }: Wor
       <span className="truncate" title={fullLabel === label ? undefined : fullLabel}>
         {label}
       </span>
-      {safeUrl ? <ExternalLink className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
     </>
   );
   const classes = cn(artifactInlineClassName, className);
@@ -55,9 +57,24 @@ export function WorkOrderArtifactInline({ artifact, className, githubHost }: Wor
     return <span className={classes}>{content}</span>;
   }
 
+  if (kind === "file" && extractArtifactContentType(artifact.data)?.startsWith("image/")) {
+    return (
+      <WorkOrderImageArtifactDialog
+        title={label}
+        src={safeUrl}
+        trigger={
+          <button type="button" className={cn(artifactInlineClassName, artifactPreviewTriggerClassName, className)}>
+            {content}
+          </button>
+        }
+      />
+    );
+  }
+
   return (
     <a href={safeUrl} target="_blank" rel="noopener noreferrer" className={cn(classes, "hover:underline")}>
       {content}
+      <ExternalLink className="size-3 shrink-0 text-muted-foreground" aria-hidden />
     </a>
   );
 }
@@ -78,11 +95,7 @@ function MarkdownArtifactInline({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={cn(
-          artifactInlineClassName,
-          "cursor-pointer justify-start border-0 bg-transparent p-0 text-left hover:underline",
-          className,
-        )}
+        className={cn(artifactInlineClassName, artifactPreviewTriggerClassName, className)}
       >
         <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate">{label}</span>
