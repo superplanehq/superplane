@@ -277,6 +277,51 @@ func TestRefreshFactoryPullRequestMergeabilitySkipsTemporarySentryReport(t *test
 			err:        &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}},
 			wantReport: true,
 		},
+		{
+			name:       "installation forbidden",
+			err:        fmt.Errorf("refresh token: %w", &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusForbidden}}),
+			wantReport: true,
+		},
+		{
+			name: "wrapped primary rate limit",
+			err:  fmt.Errorf("lookup: %w", &github.RateLimitError{Response: githubRateLimitedResponse(), Message: "rate limit exceeded"}),
+		},
+		{
+			name: "wrapped secondary rate limit",
+			err:  fmt.Errorf("lookup: %w", &github.AbuseRateLimitError{Response: githubRateLimitedResponse(), Message: "secondary rate limit"}),
+		},
+		{
+			name: "GitHub too many requests",
+			err:  fmt.Errorf("lookup: %w", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}),
+		},
+		{
+			name: "GitHub forbidden with retry after",
+			err: fmt.Errorf("lookup: %w", &github.ErrorResponse{Response: &http.Response{
+				StatusCode: http.StatusForbidden, Header: http.Header{"Retry-After": {"60"}},
+			}}),
+		},
+		{
+			name: "GitHub forbidden with exhausted quota",
+			err: fmt.Errorf("lookup: %w", &github.ErrorResponse{Response: &http.Response{
+				StatusCode: http.StatusForbidden, Header: http.Header{"X-Ratelimit-Remaining": {"0"}},
+			}}),
+		},
+		{
+			name: "installation too many requests",
+			err:  fmt.Errorf("refresh token: %w", &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}),
+		},
+		{
+			name: "installation forbidden with retry after",
+			err: fmt.Errorf("refresh token: %w", &ghinstallation.HTTPError{Response: &http.Response{
+				StatusCode: http.StatusForbidden, Header: http.Header{"Retry-After": {"60"}},
+			}}),
+		},
+		{
+			name: "installation forbidden with exhausted quota",
+			err: fmt.Errorf("refresh token: %w", &ghinstallation.HTTPError{Response: &http.Response{
+				StatusCode: http.StatusForbidden, Header: http.Header{"X-Ratelimit-Remaining": {"0"}},
+			}}),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := support.Setup(t)
