@@ -69,11 +69,6 @@ function taskRunColumnId(stageKey: string | undefined, columnIds: string[]) {
   return undefined;
 }
 
-/** Planning happens in chat, so Backlog reads as one row once a later stage starts. */
-export function backlogCollapsed(columnId: string, laterStageReached: boolean, itemCount: number) {
-  return columnId === BACKLOG_STAGE_KEY && laterStageReached && itemCount > 1;
-}
-
 export type ChatRunPlacement = {
   beforeMessages: FactoriesFactoryStageRun[];
   afterMessage: Map<string, FactoriesFactoryStageRun[]>;

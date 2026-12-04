@@ -1,4 +1,5 @@
 import { Frame, FrameHeader, FramePanel } from "@/components/reui/frame";
+import { useTickingNow } from "@/hooks/useTickingNow";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { ChevronRight } from "lucide-react";
@@ -388,19 +389,6 @@ function AgentQueueProbe({
     onQueue(phase.id, { queued, workStartedAt, workEndedAt, completedWorkMs, openStartedAt });
   }, [completedWorkMs, live.agentQueue, onQueue, openStartedAt, phase.id, queued, workEndedAt, workStartedAt]);
   return null;
-}
-
-function useTickingNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) {
-      return;
-    }
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [active]);
-  return now;
 }
 
 function mixedQueueSummary(runs: ConsoleAutomation["runs"], queuedIds: ReadonlySet<string>): string {

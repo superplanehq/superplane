@@ -26,6 +26,8 @@ function taskRun({ id, stageKey, automationName, customName, minutesAgo, status 
       canvasId: `${id}-app`,
       versionId: `${id}-version`,
       createdAt,
+      state: status === "running" ? "STATE_STARTED" : "STATE_FINISHED",
+      finishedAt: status === "running" ? undefined : new Date(Date.parse(createdAt) + 91_000).toISOString(),
       rootEvent: { id: `${id}-event`, nodeId: "on-webhook", customName },
       executions: [],
     },
@@ -100,7 +102,7 @@ export function taskInlineRuns(scene: TaskInlineRunsScene): FactoriesFactoryStag
   if (scene === 4) return [...backlogHistory, ticket];
   const failed = scene === 6;
   return [
-    ...backlogHistory,
+    ...(failed ? backlogHistory : backlogHistory.slice(0, 2)),
     ticket,
     previewRun("preview-201", "Preview 201", 6),
     previewRun("preview-202", "Preview 202", 4, failed ? "failed" : "running"),
