@@ -4,9 +4,8 @@ import { describe, expect, it, vi } from "bun:test";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 
-import type { FactoriesFactoryConfigurationSource } from "@/api-client";
 import { GitHubSyncSettings } from "./FactorySettingsGitHubSyncPage";
-import type { GitHubSyncSelection, GitHubSyncSettingsProps } from "./githubSyncSettingsTypes";
+import type { GitHubSyncSelection } from "./githubSyncSettingsTypes";
 
 const { listBranches, startInstallation } = vi.hoisted(() => ({
   listBranches: vi.fn(async ({ query }: { query?: { repositoryId?: string } }) => ({
@@ -20,56 +19,7 @@ vi.mock("@/api-client", () => ({
   meStartVcsProviderInstallation: startInstallation,
 }));
 
-const source: FactoriesFactoryConfigurationSource = {
-  enabled: true,
-  status: "failed",
-  webhookStatus: "ready",
-  source: {
-    repository: "acme/config",
-    repositoryId: "42",
-    installationId: "12",
-    integrationId: "connection",
-    branch: "release/config",
-    manifestPath: ".superplane/team.yaml",
-  },
-  successfulSource: { repository: "acme/previous" },
-  successfulCommit: "11111111abcdef",
-  successfulAt: new Date(Date.now() - 60_000).toISOString(),
-  attemptedCommit: "22222222abcdef",
-  latestAttempt: { commit: "22222222abcdef", source: { repository: "acme/config", branch: "release/config" } },
-  diagnostics: [
-    { path: "shared/review task.yaml", field: "steps[0].prompt", line: 12, column: 4, message: "Prompt is required." },
-  ],
-};
-
-function props() {
-  return {
-    organizationId: "org",
-    factoryId: "workspace",
-    source,
-    repositories: [
-      { fullName: "acme/config", repositoryId: "42", installationId: "12", defaultBranch: "main" },
-      { fullName: "acme/another", repositoryId: "77", defaultBranch: "main" },
-    ],
-    canUpdate: true,
-    onRefreshStatus: vi.fn(),
-    onRefreshRepositories: vi.fn(),
-    onConfigure: vi.fn(async () => {}),
-    onSync: vi.fn(async () => {}),
-    onDisable: vi.fn(async () => {}),
-    connectionsHref: "/connections",
-  };
-}
-
-function renderSettings(input: GitHubSyncSettingsProps = props()) {
-  return render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter>
-        <GitHubSyncSettings {...input} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-}
+import { source, props, renderSettings } from "./factorySyncTestSupport";
 
 function sourceToggle() {
   return screen.getByRole("button", { name: /^Configuration source/ });
@@ -88,6 +38,61 @@ function openStatus() {
 }
 
 describe("GitHub sync settings", () => {
+  it("creates a repair task and permits retry after a rejected request", async () => {
+    const input = props();
+    input.onFix.mockRejectedValueOnce(new Error("The backlog is full."));
+    renderSettings(input);
+    openStatus();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fix now" })));
+    expect(screen.getByText("The backlog is full.")).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Fix now" })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fix now" })));
+    expect(input.onFix).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("The backlog is full.")).not.toBeInTheDocument();
+  });
+
+  for (const blocked of [
+    { canCreateTask: false },
+    { fixing: true },
+    { saving: true },
+    { syncing: true },
+    { disabling: true },
+    { loading: true },
+    { statusError: "Could not load sync status." },
+  ]) {
+    it(`blocks repair task creation while ${Object.keys(blocked)[0]} applies`, () => {
+      const input = { ...props(), ...blocked };
+      renderSettings(input);
+      openStatus();
+      const fix = screen.getByRole("button", { name: "Fix now" });
+      expect(fix).toBeDisabled();
+      fireEvent.click(fix);
+      expect(input.onFix).not.toHaveBeenCalled();
+      if ("fixing" in blocked) {
+        expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Disable sync" })).toBeDisabled();
+      }
+    });
+  }
+
+  it("permits task creation without workspace edit permission", () => {
+    renderSettings({ ...props(), canUpdate: false });
+    openStatus();
+    expect(screen.getByRole("button", { name: "Fix now" })).toBeEnabled();
+  });
+
+  for (const state of [
+    { ...source, enabled: false },
+    { ...source, status: "successful", diagnostics: [] },
+  ]) {
+    it(`hides repair after ${state.enabled ? "successful sync" : "disabling sync"}`, () => {
+      renderSettings({ ...props(), source: state });
+      openStatus();
+      expect(screen.queryByRole("button", { name: "Fix now" })).not.toBeInTheDocument();
+    });
+  }
+
   it("opens the source editor and sync actions independently", () => {
     renderSettings();
     const row = sourceToggle();
@@ -499,6 +504,7 @@ describe("GitHub sync settings", () => {
         "https://github.com/acme/config/blob/22222222abcdef/shared/review%20task.yaml#L12",
       );
       expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Fix now" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
     });
   }
