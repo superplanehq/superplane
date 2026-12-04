@@ -38,6 +38,7 @@ const (
 type RunnerTool struct {
 	Name  string
 	Scope RunnerToolScope
+	Flow  RunnerFlow
 }
 
 var runnerTools = []RunnerTool{
@@ -47,6 +48,7 @@ var runnerTools = []RunnerTool{
 	{Name: "list_tasks", Scope: ScopeTasksRead},
 	{Name: "get_task", Scope: ScopeTasksRead},
 	{Name: "create_task", Scope: ScopeTasksCreate},
+	{Name: "import_pull_request", Scope: ScopeTasksCreate, Flow: RunnerFlowSchedule},
 	{Name: "close_task", Scope: ScopeTasksClose},
 	{Name: "list_checks", Scope: ScopeChecksRead},
 	{Name: "add_checks", Scope: ScopeChecksWrite},
@@ -115,10 +117,10 @@ func TaskCapabilityScopes(environment []TaskEnvironmentVariable) []RunnerToolSco
 
 // AllowedRunnerTools returns the tool names that the scopes allow, in catalog
 // order.
-func AllowedRunnerTools(scopes []RunnerToolScope) []string {
+func AllowedRunnerTools(flow RunnerFlow, scopes []RunnerToolScope) []string {
 	names := []string{}
 	for _, tool := range runnerTools {
-		if slices.Contains(scopes, tool.Scope) {
+		if (tool.Flow == "" || tool.Flow == flow) && slices.Contains(scopes, tool.Scope) {
 			names = append(names, tool.Name)
 		}
 	}
