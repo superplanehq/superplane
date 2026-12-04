@@ -130,7 +130,9 @@ func IsRetryableAPIError(err error) bool {
 	message := err.Error()
 	return strings.Contains(message, "error executing request") ||
 		strings.Contains(message, "error reading body") ||
-		strings.Contains(message, "error reading request body")
+		strings.Contains(message, "error reading request body") ||
+		strings.Contains(message, "error exchanging token") ||
+		strings.Contains(message, "error reading token response")
 }
 
 // recoverFromUnauthorized refreshes the access token after a 401. Atlassian's refresh tokens are

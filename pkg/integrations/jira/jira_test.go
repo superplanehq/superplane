@@ -46,6 +46,26 @@ func (h *raceSimulatingHTTPContext) Do(req *http.Request) (*http.Response, error
 	return resp, nil
 }
 
+type stubHTTPContext struct {
+	do func(*http.Request) (*http.Response, error)
+}
+
+func (s *stubHTTPContext) Do(req *http.Request) (*http.Response, error) {
+	return s.do(req)
+}
+
+type failingReadCloser struct {
+	err error
+}
+
+func (f failingReadCloser) Read([]byte) (int, error) {
+	return 0, f.err
+}
+
+func (f failingReadCloser) Close() error {
+	return nil
+}
+
 func Test__Jira__Sync(t *testing.T) {
 	t.Setenv("SUPERPLANE_JIRA_OAUTH_CLIENT_ID", "")
 	t.Setenv("SUPERPLANE_JIRA_OAUTH_CLIENT_SECRET", "")
@@ -444,6 +464,96 @@ func Test__Jira__Sync(t *testing.T) {
 		refreshToken, _ := findSecret(integrationContext, SecretOAuthRefreshToken)
 		assert.Empty(t, accessToken)
 		assert.Empty(t, refreshToken)
+	})
+
+	t.Run("transient transport error with an expired token preserves credentials and schedules resync", func(t *testing.T) {
+		integrationContext := newAuthorizedIntegrationWithMetadata(Metadata{
+			CloudID:                     testCloudID,
+			AccessTokenExpiresAt:        time.Now().Add(-time.Minute).Format(time.RFC3339),
+			IssueWebhookScopesRequested: true,
+		})
+		integrationContext.Configuration = map[string]any{"clientId": "client-1", "clientSecret": "secret-1"}
+
+		httpContext := &stubHTTPContext{
+			do: func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("dial tcp: lookup auth.atlassian.com: no such host")
+			},
+		}
+
+		err := integration.Sync(core.SyncContext{
+			BaseURL:     "https://sp.example.com",
+			HTTP:        httpContext,
+			Integration: integrationContext,
+			Logger:      newLogger(),
+		})
+
+		require.ErrorContains(t, err, "failed to refresh token")
+		require.True(t, IsRetryableAPIError(err))
+		accessToken, _ := findSecret(integrationContext, SecretOAuthAccessToken)
+		refreshToken, _ := findSecret(integrationContext, SecretOAuthRefreshToken)
+		assert.Equal(t, testAccessToken, accessToken)
+		assert.Equal(t, testRefreshToken, refreshToken)
+		require.Equal(t, []time.Duration{time.Minute}, integrationContext.ResyncRequests)
+	})
+
+	t.Run("transient token response read error with an expired token preserves credentials and schedules resync", func(t *testing.T) {
+		integrationContext := newAuthorizedIntegrationWithMetadata(Metadata{
+			CloudID:                     testCloudID,
+			AccessTokenExpiresAt:        time.Now().Add(-time.Minute).Format(time.RFC3339),
+			IssueWebhookScopesRequested: true,
+		})
+		integrationContext.Configuration = map[string]any{"clientId": "client-1", "clientSecret": "secret-1"}
+
+		httpContext := &contexts.HTTPContext{
+			Responses: []*http.Response{
+				{StatusCode: http.StatusOK, Body: failingReadCloser{err: io.ErrUnexpectedEOF}},
+			},
+		}
+
+		err := integration.Sync(core.SyncContext{
+			BaseURL:     "https://sp.example.com",
+			HTTP:        httpContext,
+			Integration: integrationContext,
+			Logger:      newLogger(),
+		})
+
+		require.ErrorContains(t, err, "failed to refresh token")
+		require.True(t, IsRetryableAPIError(err))
+		accessToken, _ := findSecret(integrationContext, SecretOAuthAccessToken)
+		refreshToken, _ := findSecret(integrationContext, SecretOAuthRefreshToken)
+		assert.Equal(t, testAccessToken, accessToken)
+		assert.Equal(t, testRefreshToken, refreshToken)
+		require.Equal(t, []time.Duration{time.Minute}, integrationContext.ResyncRequests)
+	})
+
+	t.Run("transient upstream 503 with an expired token preserves credentials and schedules resync", func(t *testing.T) {
+		integrationContext := newAuthorizedIntegrationWithMetadata(Metadata{
+			CloudID:                     testCloudID,
+			AccessTokenExpiresAt:        time.Now().Add(-time.Minute).Format(time.RFC3339),
+			IssueWebhookScopesRequested: true,
+		})
+		integrationContext.Configuration = map[string]any{"clientId": "client-1", "clientSecret": "secret-1"}
+
+		httpContext := &contexts.HTTPContext{
+			Responses: []*http.Response{
+				{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"error":"unavailable"}`))},
+			},
+		}
+
+		err := integration.Sync(core.SyncContext{
+			BaseURL:     "https://sp.example.com",
+			HTTP:        httpContext,
+			Integration: integrationContext,
+			Logger:      newLogger(),
+		})
+
+		require.ErrorContains(t, err, "failed to refresh token")
+		require.True(t, IsRetryableAPIError(err))
+		accessToken, _ := findSecret(integrationContext, SecretOAuthAccessToken)
+		refreshToken, _ := findSecret(integrationContext, SecretOAuthRefreshToken)
+		assert.Equal(t, testAccessToken, accessToken)
+		assert.Equal(t, testRefreshToken, refreshToken)
+		require.Equal(t, []time.Duration{time.Minute}, integrationContext.ResyncRequests)
 	})
 
 	// Regression test: near/past expiry is exactly when a concurrent Sync or 401-driven refresh
