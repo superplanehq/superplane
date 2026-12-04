@@ -75,11 +75,11 @@ async function listTaskRuns(organizationId: string, factoryId: string, workOrder
 
 // Automation runs that belong to one task, oldest first. Line steps and
 // planning sessions are excluded on the server.
-export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string) {
+export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string, canReadRuns: boolean) {
   return useQuery({
     queryKey: [...factoryStageRunsKey(organizationId, factoryId), "task", workOrderId],
     queryFn: () => listTaskRuns(organizationId, factoryId, workOrderId),
-    enabled: Boolean(organizationId && factoryId && workOrderId),
+    enabled: canReadRuns && Boolean(organizationId && factoryId && workOrderId),
     refetchInterval: (query) => (query.state.data?.some(isActiveStageRun) ? 3000 : 15000),
     refetchOnWindowFocus: true,
   });

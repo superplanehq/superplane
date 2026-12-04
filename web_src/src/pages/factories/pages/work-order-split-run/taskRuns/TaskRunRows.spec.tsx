@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type * as ApiClientModule from "@/api-client";
 import type { FactoriesFactoryStageRun } from "@/api-client";
+import { PermissionsContext } from "@/contexts/permissionsContextState";
 import type * as CanvasDataModule from "@/hooks/useCanvasData";
 import type * as ComponentDataModule from "@/hooks/useComponentData";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -70,25 +71,36 @@ function LocationProbe() {
 
 function renderRows({ orderId = "task-11", canRetry = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const canReadCanvases = (resource: string, action: string) => resource === "canvases" && action === "read";
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/acme/workspaces/payments/task/11?tab=automations"]}>
-        <TaskRunsProvider
-          organizationId="org-1"
-          factoryId="factory-1"
-          factoryKey="payments"
-          orderId={orderId}
-          orderNumber="11"
-          phases={[]}
-          canRetry={canRetry}
+        <PermissionsContext.Provider
+          value={{
+            permissions: [{ resource: "canvases", action: "read" }],
+            isLoading: false,
+            canAct: canReadCanvases,
+            hasPermission: canReadCanvases,
+            browserNotificationPreferences: { enabled: false, showWhileViewing: true },
+          }}
         >
-          {(runs) => (
-            <>
-              <TaskRunsLoadError />
-              <TaskRunRows runs={runs} variant="timeline" />
-            </>
-          )}
-        </TaskRunsProvider>
+          <TaskRunsProvider
+            organizationId="org-1"
+            factoryId="factory-1"
+            factoryKey="payments"
+            orderId={orderId}
+            orderNumber="11"
+            phases={[]}
+            canRetry={canRetry}
+          >
+            {(runs) => (
+              <>
+                <TaskRunsLoadError />
+                <TaskRunRows runs={runs} variant="timeline" />
+              </>
+            )}
+          </TaskRunsProvider>
+        </PermissionsContext.Provider>
         <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,

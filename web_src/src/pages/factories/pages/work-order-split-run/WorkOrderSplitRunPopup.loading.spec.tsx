@@ -1,10 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
+import { PermissionsContext } from "@/contexts/permissionsContextState";
+import { usePermissions } from "@/contexts/usePermissions";
 import type * as ApiClient from "@/api-client";
 import type { FactoriesFactoryStageRun } from "@/api-client";
 import type * as FactoryData from "@/hooks/useFactoryData";
@@ -95,10 +98,23 @@ vi.mock("./useSplitRunPopupData", () => ({
   }),
 }));
 
+function TaskReaderPermissions({ canReadCanvases, children }: { canReadCanvases: boolean; children: ReactNode }) {
+  const permissions = usePermissions();
+  const canAct = (resource: string, action: string) =>
+    action === "read" &&
+    (resource === "factories" || resource === "work_orders" || (canReadCanvases && resource === "canvases"));
+  return (
+    <PermissionsContext.Provider value={{ ...permissions, canAct, hasPermission: canAct }}>
+      {children}
+    </PermissionsContext.Provider>
+  );
+}
+
 function renderPopup(
   onClose?: () => void,
   fixture = splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
   onDispatch?: (model?: string, thinking?: string) => Promise<void>,
+  canReadCanvases = true,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(canvasKeys.detail("organization-1", "app-refund-implementer"), {
@@ -119,16 +135,18 @@ function renderPopup(
         <ThemeProvider>
           <TooltipProvider>
             {open && (
-              <WorkOrderSplitRunPopup
-                organizationId="organization-1"
-                factoryId="factory-1"
-                orderId="work-order-1"
-                lineId={REFUND_FACTORY_LINES[0].id}
-                canDispatch
-                onDispatch={onDispatch}
-                fixture={fixture}
-                onClose={onClose}
-              />
+              <TaskReaderPermissions canReadCanvases={canReadCanvases}>
+                <WorkOrderSplitRunPopup
+                  organizationId="organization-1"
+                  factoryId="factory-1"
+                  orderId="work-order-1"
+                  lineId={REFUND_FACTORY_LINES[0].id}
+                  canDispatch
+                  onDispatch={onDispatch}
+                  fixture={fixture}
+                  onClose={onClose}
+                />
+              </TaskReaderPermissions>
             )}
           </TooltipProvider>
         </ThemeProvider>
@@ -176,6 +194,16 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     renderPopup(undefined, splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER));
 
     expect(await screen.findByRole("button", { name: /Preview deployment/ })).toBeVisible();
+  });
+
+  it("opens tasks without requesting automation runs when canvas read access is missing", () => {
+    listTaskRuns.mockRejectedValue(new Error("Forbidden"));
+    renderPopup(undefined, splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER), undefined, false);
+
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(listTaskRuns).not.toHaveBeenCalled();
+    expect(screen.queryByRole("group", { name: "Automation runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
   it.each([false, true])("keeps one connected dialog through delayed data (full screen: %s)", (fullPage) => {

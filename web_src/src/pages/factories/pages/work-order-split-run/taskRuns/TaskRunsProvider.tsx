@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import type { FactoriesFactoryStageRun } from "@/api-client";
+import { usePermissions } from "@/contexts/usePermissions";
 import { useTaskRuns } from "@/hooks/useFactoryStageRuns";
 import { factoryAutomationRunHistoryPath } from "../../../lib/factoryAutomationRunHistoryPath";
 import type { SplitRunPhase } from "../splitRunMocks";
@@ -33,9 +34,11 @@ export function TaskRunsProvider({
   canRetry,
   children,
 }: TaskRunsProviderProps) {
-  const query = useTaskRuns(organizationId, factoryId, orderId);
+  const { canAct } = usePermissions();
+  const canReadRuns = canAct("canvases", "read");
+  const query = useTaskRuns(organizationId, factoryId, orderId, canReadRuns);
   const [, setParams] = useSearchParams();
-  const allRuns = query.data ?? NO_RUNS;
+  const allRuns = (canReadRuns ? query.data : undefined) ?? NO_RUNS;
   const openRun = useCallback(
     (runId: string) =>
       setParams((current) => {
@@ -48,7 +51,9 @@ export function TaskRunsProvider({
   const refetch = query.refetch;
   const loadFailed = query.isError;
   const refreshing = query.isFetching;
-  const value = useMemo<TaskRunsValue>(() => {
+  const value = useMemo<TaskRunsValue | null>(() => {
+    if (!canReadRuns) return null;
+
     const acknowledgment = taskRunAcknowledgment(allRuns);
     return {
       organizationId,
@@ -82,6 +87,7 @@ export function TaskRunsProvider({
     loadFailed,
     refreshing,
     canRetry,
+    canReadRuns,
     openRun,
     refetch,
   ]);
