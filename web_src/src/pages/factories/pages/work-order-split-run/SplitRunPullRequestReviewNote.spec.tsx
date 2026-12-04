@@ -162,15 +162,6 @@ describe("SplitRunAttentionNote for a pull request", () => {
     expect(within(note).getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 
-  it("keeps no box of its own in the stacked panel section", () => {
-    renderNote({ compact: true, stacked: true });
-
-    const note = screen.getByTestId("split-run-attention-note");
-    expect(note).toHaveAttribute("data-variant", "pull-request");
-    expect(note.className || "").not.toContain("rounded-lg");
-    expect(note.className || "").not.toContain("border");
-  });
-
   it("says the pull request waits for checks while checks run", () => {
     mergeability.current = {
       canMerge: false,

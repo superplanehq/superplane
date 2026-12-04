@@ -1,6 +1,5 @@
 import { http, HttpResponse } from "msw";
 import type { FactoriesFactoryStageRun } from "@/api-client";
-import { FEATURE_FACTORY_STAGE_RUNS } from "@/lib/experimentalFeatures";
 
 export type TaskInlineRunsScene = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -110,16 +109,6 @@ export function taskInlineRuns(scene: TaskInlineRunsScene): FactoriesFactoryStag
 export function taskInlineRunsHandlers(scene: TaskInlineRunsScene) {
   const runs = taskInlineRuns(scene);
   return [
-    http.get("*/account/experimental-features", () =>
-      HttpResponse.json({
-        features: [{ id: FEATURE_FACTORY_STAGE_RUNS, label: "Stage board redesign", released: false }],
-      }),
-    ),
-    http.get("*/api/v1/organizations/:organizationId", () =>
-      HttpResponse.json({
-        organization: { metadata: { id: "org" }, spec: { enabledExperimentalFeatures: [FEATURE_FACTORY_STAGE_RUNS] } },
-      }),
-    ),
     http.get("*/api/v1/me", () => HttpResponse.json({ user: { id: "me", name: "Alex" } })),
     http.get("*/api/v1/factories/:factoryId/stage-runs", () => HttpResponse.json({ runs, totalCount: runs.length })),
     http.get("*/api/v1/canvases/:canvasId/versions/:versionId", () =>
