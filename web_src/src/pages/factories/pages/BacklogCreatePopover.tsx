@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { useBacklogCreateConnection } from "./useBacklogCreateConnection";
+import { CreateGhostCard } from "./BacklogCreateGhostCard";
 
 import {
   BACKLOG_CREATE_COPY,
@@ -43,63 +44,6 @@ function CreateTriggerButton({
         )}
       >
         <Plus className="size-3.5" aria-hidden />
-      </button>
-    </PermissionTooltip>
-  );
-}
-
-function GhostCardOutline() {
-  return (
-    <svg
-      className={cn(
-        "pointer-events-none absolute inset-0 size-full text-border transition-colors group-hover/create-ghost:text-foreground/40",
-        "group-data-[open]/create-ghost:text-foreground/40",
-      )}
-      aria-hidden
-    >
-      <rect
-        x="1"
-        y="1"
-        width="calc(100% - 2px)"
-        height="calc(100% - 2px)"
-        rx="6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray="12 8"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
-function CreateGhostCard({
-  canAdd,
-  atCapacity,
-  open = false,
-}: {
-  canAdd: boolean;
-  atCapacity: boolean;
-  open?: boolean;
-}) {
-  return (
-    <PermissionTooltip allowed={canAdd} message="You do not have permission to create tasks." className="w-full">
-      <button
-        type="button"
-        disabled={!canAdd}
-        aria-label={BACKLOG_CREATE_COPY.createWorkOrder}
-        title={atCapacity ? "The backlog is full." : BACKLOG_CREATE_COPY.createWorkOrder}
-        data-testid="lines-backlog-create-ghost"
-        data-open={open ? "true" : undefined}
-        className={cn(
-          "group/create-ghost relative flex min-h-[4.5rem] w-full flex-col items-center justify-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-5 text-[13px] font-medium tracking-[-0.01em] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-60",
-          open && "bg-muted/70 text-foreground",
-        )}
-      >
-        <GhostCardOutline />
-        <Plus className="size-4" aria-hidden />
-        {BACKLOG_CREATE_COPY.createWorkOrder}
       </button>
     </PermissionTooltip>
   );

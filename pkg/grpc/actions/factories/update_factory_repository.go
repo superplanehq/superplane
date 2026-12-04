@@ -400,6 +400,15 @@ func reconcileFactoryRepository(
 			}
 		}
 		isCustomAutomation := models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID
+		if isCustomAutomation {
+			for _, node := range nodes {
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+					managedVCSNodeIDs[node.ID] = true
+					managedRunnerNodeIDs[customAutomationPROpenedRunnerID] = true
+				}
+			}
+		}
 		if isCustomAutomation && !pinnedRepository {
 			changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousApp, repository, previousDefaultBranch, nextBranch, previousGitHubHost, nextGitHubHost) || changed
 		}

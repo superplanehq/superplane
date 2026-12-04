@@ -19,12 +19,8 @@ func loadFactoryConfigurationValidationInputs(tx *gorm.DB, target *factoryConfig
 	inputs := &factoryConfigurationValidationInputs{sources: map[uuid.UUID]*models.AutomationSource{}, existingArtifacts: map[uuid.UUID]bool{}, secrets: map[string]bool{}}
 	var sourceIDs []uuid.UUID
 	var secretNames []string
-	byKey := configurationStagesByKey(target)
 	for _, stage := range manifest.Stages {
-		live := byKey[stage.Key]
-		if live == nil {
-			continue
-		}
+		live := stage.resolved
 		for _, automation := range stage.Automations {
 			current := automation.current
 			if current == nil && !strings.HasPrefix(automation.Uses, "@superplane/") {
@@ -33,7 +29,7 @@ func loadFactoryConfigurationValidationInputs(tx *gorm.DB, target *factoryConfig
 			if current != nil && (current.templateID != "" || !factoryConfigurationAutomationContentChanged(current, automation, manifest)) {
 				continue
 			}
-			for _, step := range manifest.Definitions[configurationAutomationPath(automation.Uses)].Steps {
+			for _, step := range manifest.Definitions[manifest.automationPath(automation.Uses)].Steps {
 				secretNames = append(secretNames, step.Secrets...)
 			}
 		}

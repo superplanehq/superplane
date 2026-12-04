@@ -1,11 +1,10 @@
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/reui/alert";
-import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame";
+import { Frame, FrameDescription, FrameHeader, FramePanel } from "@/components/reui/frame";
 import { Button } from "@/components/ui/button";
 import { overlayHeaderSpend } from "@/lib/overlayHeaderSpend";
 import type { OrgUserDisplay } from "@/lib/orgUserDisplay";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { cn } from "@/lib/utils";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { type ReactNode } from "react";
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrderArtifact } from "@/api-client";
@@ -22,20 +21,21 @@ import { splitRunDecisionTone } from "../splitRunFooter";
 import { attentionToneClassName } from "../splitRunNoteActionStyle";
 import { toArtifactDataRecord } from "../../../lib/workOrderArtifact";
 import { pullRequestLabel, pullRequestRepositoryLabel } from "../../../lib/workOrderPullRequest";
-import { OrgUserReference, EmptyOwnerMark } from "../../../OrgUserReference";
-import { OwnerAssignTrigger } from "../../../WorkOrderAssigneesPopover";
 import { WorkOrderArtifactInline } from "../../../WorkOrderArtifactInline";
 import { WorkOrderMergeableChip, WorkOrderPullRequestChip } from "../../../workOrders/WorkOrderPullRequestChip";
-import { OwnerSpendValue } from "../../work-order-popup-redesign/popupShared";
+import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import { useLiveHeaderSpendOverlay } from "../liveHeaderSpendContext";
-import { ConsoleCheckRows, PullRequestConfidence } from "./consoleCheckRows";
+import { ConsoleCheckRows, PullRequestConfidence, StageReviewConfidence } from "./consoleCheckRows";
+import { ConsoleSummaryContext } from "./consoleSummaryContext";
 import { PullRequestChecksContext, PullRequestAssessmentFailuresContext } from "./pullRequestChecksContext";
 import type { SplitRunFixture } from "../splitRunMocks";
 import { splitRunPanelArtifacts } from "../splitRunPopupModel";
 import { isPullRequestReviewFooter, openReviewPullRequests, pullRequestReviewNote } from "../splitRunPullRequestReview";
 import type { SplitRunSource } from "../splitRunSource";
 import type { AutomationStage, outcomeSummary } from "./automationsViewModel";
-import { StaticStatusGlyph } from "./redesignShared";
+import { PanelStatusTitle } from "./redesignShared";
+import { STAGE_PANEL } from "./stageBoardTone";
+import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 
 /**
  * Reads top to bottom by priority: the decision, then what the run
@@ -93,16 +93,19 @@ export function ConsoleSummaryPanel({
   });
   const shownOwner = owner ?? outcome.owner;
   const shownAssigneeIds = assigneeIds ?? fixture.assigneeIds;
+  const stageBoard = useStageBoardLayout();
   return (
     <aside className="lg:sticky lg:top-0 lg:self-start" data-testid="redesign-console-summary">
       <PullRequestAssessmentFailuresContext.Provider value={panel.failedRepositories}>
         <PullRequestChecksContext.Provider value={panel.pullRequestChecks}>
-          <Frame variant="default" spacing="sm" stacked className="[--frame-radius:var(--radius-lg)]">
+          <Frame
+            variant="default"
+            spacing="sm"
+            stacked
+            className={stageBoard ? STAGE_PANEL : "[--frame-radius:var(--radius-lg)]"}
+          >
             <FrameHeader>
-              <FrameTitle className="flex items-center gap-2">
-                <StaticStatusGlyph status={outcome.status} />
-                {outcome.statusLabel}
-              </FrameTitle>
+              <PanelStatusTitle status={outcome.status} label={outcome.statusLabel} />
               {panel.showsStrip ? null : (
                 <FrameDescription className="text-[12.5px]">{outcome.headline}</FrameDescription>
               )}
@@ -110,12 +113,16 @@ export function ConsoleSummaryPanel({
             <SummaryDecisionStrip
               hasDecision={panel.hasDecision}
               panelReview={panelReview}
-              decisionClassName={panel.decisionClassName}
+              decisionClassName={decisionStripClassName(stageBoard, fixture.footer, panel.decisionClassName)}
               isLive={panel.isLive}
               liveStage={panel.liveStage}
               footer={fixture.footer}
               actionBusy={actionBusy}
               onStop={onStopLiveRun}
+            />
+            <StageReviewConfidence
+              pullRequests={panel.reviewedPullRequests}
+              showRepository={panel.showsPullRequestRepository}
             />
             <PanelPullRequests
               pullRequests={panel.panelPullRequests}
@@ -152,28 +159,17 @@ export function ConsoleSummaryPanel({
                 ))}
               </FramePanel>
             ) : null}
-            <FramePanel className="flex flex-col gap-2 py-3" data-testid="redesign-console-context">
-              <SummaryRow label="Owner" truncate={false}>
-                <OwnerSummaryValue
-                  organizationId={organizationId}
-                  assigneeIds={shownAssigneeIds}
-                  owner={shownOwner}
-                  canEditOwner={canEditOwner}
-                  ownerBusy={ownerBusy}
-                  onOwnerSave={onOwnerSave}
-                />
-              </SummaryRow>
-              <StartSummaryRow fixture={fixture} />
-              {panel.duration ? <SummaryRow label="Duration">{panel.duration}</SummaryRow> : null}
-              <SummaryRow label="Spend">
-                <OwnerSpendValue
-                  costUsd={spend.costUsd}
-                  usageByModel={fixture.usageByModel}
-                  usageByMachineType={fixture.usageByMachineType}
-                />{" "}
-                <span className="text-muted-foreground">· {spend.tokensLabel}</span>
-              </SummaryRow>
-            </FramePanel>
+            <ConsoleSummaryContext
+              fixture={fixture}
+              duration={panel.duration}
+              spend={spend}
+              organizationId={organizationId}
+              assigneeIds={shownAssigneeIds}
+              owner={shownOwner}
+              canEditOwner={canEditOwner}
+              ownerBusy={ownerBusy}
+              onOwnerSave={onOwnerSave}
+            />
           </Frame>
         </PullRequestChecksContext.Provider>
       </PullRequestAssessmentFailuresContext.Provider>
@@ -199,31 +195,6 @@ function PanelPullRequests({
         <PanelPullRequest key={pullRequest.id ?? pullRequest.url ?? index} pullRequest={pullRequest} {...row} />
       ))}
     </FramePanel>
-  );
-}
-
-function StartSummaryRow({ fixture }: { fixture: SplitRunFixture }) {
-  return (
-    <SummaryRow label={fixture.autoStarted ? "Auto-started" : "Started"} truncate={false}>
-      <span className="inline-flex items-center gap-1.5 tabular-nums">
-        {fixture.startedBy && !fixture.autoStarted ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span
-                tabIndex={0}
-                role="img"
-                aria-label={`Started by ${fixture.startedBy.name}`}
-                className="inline-flex shrink-0"
-              >
-                <OrgUserReference display={fixture.startedBy} size="xs" showName={false} />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>Started by {fixture.startedBy.name}</TooltipContent>
-          </Tooltip>
-        ) : null}
-        {fixture.startedLabel.replace(/^Started\s+/i, "")}
-      </span>
-    </SummaryRow>
   );
 }
 
@@ -271,6 +242,7 @@ function consolePanelFacts({
         )
       : undefined,
     panelPullRequests,
+    reviewedPullRequests: onlyPullRequests(taskPullRequests, reviewedHrefs),
     showsPullRequestRepository: repositories.showsPullRequestRepository,
     panelArtifacts,
     // Each pull request row shows its own merge checks. The list keeps the
@@ -323,12 +295,22 @@ function SummaryDecisionStrip({
   onStop?: () => void;
 }) {
   if (hasDecision) {
-    return panelReview ? <FramePanel className={cn("py-3", decisionClassName)}>{panelReview}</FramePanel> : null;
+    return panelReview ? <FramePanel className={decisionClassName}>{panelReview}</FramePanel> : null;
   }
   if (isLive) {
     return <ConsoleLiveNote stage={liveStage} footer={footer} actionBusy={actionBusy} onStop={onStop} />;
   }
   return <ConsoleWaitingNote />;
+}
+
+/** The stage board review note brings its own green card, so its section stays untinted. */
+function decisionStripClassName(
+  stageBoard: boolean,
+  footer: SplitRunFixture["footer"],
+  toneClassName?: string,
+): string | undefined {
+  if (stageBoard && isPullRequestReviewFooter(footer)) return "px-2 py-1.5";
+  return cn("py-3", toneClassName, stageBoard && "mx-2 !rounded-[4px]");
 }
 
 /** The strip fills its panel section: the tint sits on the panel, the alert stays flat. */
@@ -413,6 +395,11 @@ function withoutPullRequests(
   return pullRequests.filter((pullRequest) => !shown.has(normalizedPullRequestUrl(pullRequest.url ?? "")));
 }
 
+function onlyPullRequests(pullRequests: FactoriesFactoryPullRequest[], hrefs: string[]): FactoriesFactoryPullRequest[] {
+  const shown = new Set(hrefs.map(normalizedPullRequestUrl));
+  return pullRequests.filter((pullRequest) => shown.has(normalizedPullRequestUrl(pullRequest.url ?? "")));
+}
+
 function normalizedPullRequestUrl(url: string): string {
   return url.replace(/\/$/, "");
 }
@@ -437,6 +424,7 @@ function PanelPullRequest({
 }) {
   const href = safeExternalUrl(pullRequest.url);
   const title = pullRequest.title?.trim() || pullRequestLabel(pullRequest);
+  const stageRunDesign = useStageRunDesign();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {showRepository ? (
@@ -457,70 +445,12 @@ function PanelPullRequest({
         <span className="line-clamp-2 min-w-0 text-[13px] font-medium leading-5 text-foreground">{title}</span>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <WorkOrderPullRequestChip pullRequest={pullRequest} />
+        <WorkOrderPullRequestChip pullRequest={pullRequest} stageRunDesign={stageRunDesign} />
         {workOrderCardPullRequestShowsMergeable(pullRequest, checksForRepository(checks, pullRequest.repository)) ? (
-          <WorkOrderMergeableChip />
+          <WorkOrderMergeableChip stageRunDesign={stageRunDesign} />
         ) : null}
       </div>
       <PullRequestConfidence repository={pullRequest.repository} />
-    </div>
-  );
-}
-
-function OwnerSummaryValue({
-  organizationId,
-  assigneeIds,
-  owner,
-  canEditOwner,
-  ownerBusy,
-  onOwnerSave,
-}: {
-  organizationId?: string;
-  assigneeIds: string[] | undefined;
-  owner: OrgUserDisplay;
-  canEditOwner: boolean;
-  ownerBusy: boolean;
-  onOwnerSave?: (assigneeIds: string[]) => Promise<void>;
-}) {
-  const mark =
-    assigneeIds === undefined || assigneeIds.length > 0 ? (
-      <OrgUserReference display={owner} size="xs" nameClassName="text-[13px]" />
-    ) : (
-      <EmptyOwnerMark />
-    );
-
-  if (!canEditOwner || !organizationId || !onOwnerSave) {
-    return mark;
-  }
-
-  return (
-    <OwnerAssignTrigger
-      organizationId={organizationId}
-      selectedIds={assigneeIds ?? []}
-      canAssign
-      isSaving={ownerBusy}
-      onSave={onOwnerSave}
-      align="end"
-      label={assigneeIds && assigneeIds.length > 0 ? `Owner: ${owner.name}` : "Assign owner"}
-      testId="task-edit-owner"
-    >
-      {mark}
-    </OwnerAssignTrigger>
-  );
-}
-
-function SummaryRow({ label, children, truncate = true }: { label: string; children: ReactNode; truncate?: boolean }) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 text-[13px]">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span
-        className={cn(
-          "min-w-0 max-w-full text-right text-foreground",
-          truncate ? "truncate tabular-nums" : "flex justify-end overflow-x-hidden",
-        )}
-      >
-        {children}
-      </span>
     </div>
   );
 }

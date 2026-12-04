@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,8 @@ import { canvasKeys } from "@/hooks/useCanvasData";
 import { useFactoryAutomations } from "@/hooks/useFactoryData";
 import { useFactoryIntakes, useUpdateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
@@ -18,7 +21,7 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  if (!layout?.factory?.onboarding?.codexSubscription) return null;
+  if (!layout?.factory?.onboarding?.codexSubscription || usesCodexRoundRobin(layout.factory.onboarding)) return null;
   return <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} />;
 }
 
@@ -110,33 +113,36 @@ function ExternalIntakeOwnerRepair({
   initialOwnerId?: string;
 }) {
   const [ownerId, setOwnerId] = useState(initialOwnerId ?? "");
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const update = useUpdateFactoryIntake(organizationId, factoryId);
   return (
-    <div className="space-y-4">
-      <IntakeDefaultOwnerField
-        organizationId={organizationId}
-        factoryId={factoryId}
-        required
-        value={ownerId}
-        onChange={setOwnerId}
-        disabled={update.isPending}
-      />
-      {update.error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {getApiErrorMessage(update.error, "SuperPlane could not save the default owner. Try again.")}
-        </p>
-      ) : null}
-      <Button
-        disabled={!ownerId || update.isPending}
-        onClick={() =>
-          void update
-            .mutateAsync({ intakeId: intake.id!, settings: { ...intake.settings, defaultOwnerId: ownerId } })
-            .catch(() => {})
-        }
-      >
-        {update.isPending ? "Saving…" : "Save default owner"}
-      </Button>
-    </div>
+    <FactoryConfigurationReadOnlyTooltip>
+      <div className="space-y-4">
+        <IntakeDefaultOwnerField
+          organizationId={organizationId}
+          factoryId={factoryId}
+          required
+          value={ownerId}
+          onChange={setOwnerId}
+          disabled={configurationReadOnly || update.isPending}
+        />
+        {update.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {getApiErrorMessage(update.error, "SuperPlane could not save the default owner. Try again.")}
+          </p>
+        ) : null}
+        <Button
+          disabled={configurationReadOnly || !ownerId || update.isPending}
+          onClick={() =>
+            void update
+              .mutateAsync({ intakeId: intake.id!, settings: { ...intake.settings, defaultOwnerId: ownerId } })
+              .catch(() => {})
+          }
+        >
+          {update.isPending ? "Saving…" : "Save default owner"}
+        </Button>
+      </div>
+    </FactoryConfigurationReadOnlyTooltip>
   );
 }
 
@@ -219,28 +225,31 @@ function IntakeOwnerRecoveryNotice({
   onRetry: () => void;
   onSetup: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-3 text-sm"
-    >
-      <p className="min-w-0 flex-1">
-        {failed
-          ? "SuperPlane could not check intake owners."
-          : "Set a default owner for intake tasks before they can run."}
-      </p>
-      {failed ? (
-        <Button size="sm" variant="outline" onClick={onRetry}>
-          Try again
-        </Button>
-      ) : canUpdate ? (
-        <Button size="sm" variant="outline" onClick={onSetup}>
-          {connectedMembers ? "Set default owner" : "Connect Codex"}
-        </Button>
-      ) : (
-        <p>Ask a workspace admin to set the default owner.</p>
-      )}
-    </div>
+    <FactoryConfigurationReadOnlyTooltip>
+      <div
+        role="status"
+        className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-3 text-sm"
+      >
+        <p className="min-w-0 flex-1">
+          {failed
+            ? "SuperPlane could not check intake owners."
+            : "Set a default owner for intake tasks before they can run."}
+        </p>
+        {failed ? (
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+        ) : canUpdate ? (
+          <Button size="sm" variant="outline" disabled={configurationReadOnly && connectedMembers} onClick={onSetup}>
+            {connectedMembers ? "Set default owner" : "Connect Codex"}
+          </Button>
+        ) : (
+          <p>Ask a workspace admin to set the default owner.</p>
+        )}
+      </div>
+    </FactoryConfigurationReadOnlyTooltip>
   );
 }
 

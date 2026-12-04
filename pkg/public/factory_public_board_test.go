@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,18 +83,50 @@ func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	assert.Equal(t, factory.URLID, board.URLId)
 }
 
-func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
+func TestPublicFactoryBoardReturnsNotFoundForInvalidWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, reference := range []string{"default", "playground", "A", "AB1", "aaaa"} {
+		t.Run(reference, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + reference + "/lines/" + line.ID.String() + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+
+	t.Run("websocket", func(t *testing.T) {
+		response := execRequest(server, requestParams{
+			method: http.MethodGet,
+			path:   "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/" + line.ID.String(),
+		})
+		assert.Equal(t, http.StatusNotFound, response.Code)
+		assert.Equal(t, "Not found\n", response.Body.String())
+	})
+}
+
+func TestPublicFactoryBoardAcceptsWorkspaceReferences(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 	server, _, _ := setupTestServer(r, t)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 
 	factory, line := openPublicLine(t, r, true)
-	response := execRequest(server, requestParams{
-		method: http.MethodGet,
-		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + factory.Key + "/lines/" + line.ID.String() + "/board",
-	})
-	require.Equal(t, http.StatusOK, response.Code)
+	for _, reference := range []string{factory.Key, strings.ToLower(factory.Key), factory.ID.String()} {
+		t.Run(reference, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + reference + "/lines/" + line.ID.String() + "/board",
+			})
+			require.Equal(t, http.StatusOK, response.Code)
+		})
+	}
 }
 
 func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
@@ -126,6 +159,7 @@ func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 		"/app/templates",
 		r.AuthService,
 		false,
+		nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())

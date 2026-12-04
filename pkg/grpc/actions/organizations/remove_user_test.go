@@ -64,6 +64,27 @@ func Test_RemoveUser(t *testing.T) {
 		otherOrgToken := models.NewUserAPIToken(otherMember.ID, "Other organization", crypto.HashToken(uuid.NewString()))
 		require.NoError(t, models.CreateUserAPIToken(db, otherOrgToken))
 
+		factory, err := models.CreateFactory(db, r.Organization.ID, "Configured workspace", "", "")
+		require.NoError(t, err)
+		line, err := factory.CreateLine(db, "Delivery", nil)
+		require.NoError(t, err)
+		require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+			Provider: models.ProviderGitHub, InstallationID: 101, AccountLogin: "acme",
+		}))
+		require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 101, []models.VCSProviderRepository{
+			{RepositoryID: 201, FullName: "acme/config"},
+		}))
+		integration, err := models.FindOrCreateVCSProviderBinding(db, r.Organization.ID, models.ProviderGitHub, 101, "acme")
+		require.NoError(t, err)
+		source := &models.FactoryConfigurationSource{
+			OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+			IntegrationID: integration.ID, InstallationID: 101, RepositoryID: 201,
+			Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/workspace.yml",
+			InitiatingUserID: &newUser.ID,
+		}
+		require.NoError(t, source.SaveConfiguration(db, time.Now()))
+		require.NoError(t, models.SyncVCSProviderBindingRepositories(db, integration.ID, models.ProviderGitHub))
+
 		//
 		// Remove the user from the organization
 		//
@@ -97,6 +118,17 @@ func Test_RemoveUser(t *testing.T) {
 		roles, err := r.AuthService.GetUserRolesForOrg(context.Background(), newUser.ID.String(), orgID)
 		require.NoError(t, err)
 		require.Len(t, roles, 0)
+
+		storedSource, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, factory.ID)
+		require.NoError(t, err)
+		assert.True(t, storedSource.Enabled)
+		assert.Equal(t, source.ServiceActorID, storedSource.ServiceActorID)
+		require.NotNil(t, storedSource.ConfiguredByUserID)
+		assert.Equal(t, newUser.ID, *storedSource.ConfiguredByUserID)
+		claim, err := models.ClaimFactoryConfigurationSync(db, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.NoError(t, db.Transaction(claim.Source.ValidateAccess))
 	})
 
 	t.Run("cannot remove last owner", func(t *testing.T) {
@@ -109,6 +141,19 @@ func Test_RemoveUser(t *testing.T) {
 		owner, err := models.FindActiveUserByID(orgID, r.User.String())
 		require.NoError(t, err)
 		require.True(t, owner.IsOwner)
+	})
+
+	t.Run("cannot remove workspace service actor", func(t *testing.T) {
+		db := database.DB(t.Context())
+		actor, err := models.CreateFactoryConfigurationServiceActor(db, r.Organization.ID, uuid.New())
+		require.NoError(t, err)
+		_, err = RemoveUser(ctx, r.AuthService, orgID, actor.ID.String())
+		require.Error(t, err)
+		code, _, ok := grpcerrors.HandlerStatus(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.FailedPrecondition, code)
+		_, err = models.FindActiveUserByIDAnyOrg(db, actor.ID)
+		require.NoError(t, err)
 	})
 }
 

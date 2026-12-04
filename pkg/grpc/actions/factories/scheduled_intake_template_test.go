@@ -112,7 +112,34 @@ func TestScheduledIntakeCreation(t *testing.T) {
 		inheritedVersion, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(inherited.Automation.Id))
 		require.NoError(t, err)
 		require.Equal(t, defaultOwnerID, findIntakeNode(inheritedVersion.Nodes, "create-task").Configuration["defaultOwnerId"])
-
+		other := support.CreateUser(t, r, r.Organization.ID)
+		otherConnection, err := models.CreateCodexConnection(db, r.Organization.ID, other.ID, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(otherConnection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("other-bundle")}).Error)
+		mode, members := models.FactoryCodexAssignmentModeRoundRobin, []string{other.ID.String()}
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
+		require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusDisconnected).Error)
+		for _, savedOwner := range []string{defaultOwnerID, ""} {
+			request.InstallParams["defaultOwnerId"] = savedOwner
+			rotated, err := CreateFactoryAutomation(ctx, deps, r.Organization.ID.String(), request)
+			require.NoError(t, err, "workspace rotation controls assignment even when the saved default cannot run Codex")
+			rotatedVersion, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(rotated.Automation.Id))
+			require.NoError(t, err)
+			require.Equal(t, savedOwner, findIntakeNode(rotatedVersion.Nodes, "create-task").Configuration["defaultOwnerId"])
+		}
+		removedOwner := uuid.NewString()
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexDefaultOwnerID: &removedOwner}))
+		delete(request.InstallParams, "defaultOwnerId")
+		rotated, err := CreateFactoryAutomation(ctx, deps, r.Organization.ID.String(), request)
+		require.NoError(t, err, "rotation must not inherit an unavailable workspace default")
+		rotatedVersion, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(rotated.Automation.Id))
+		require.NoError(t, err)
+		require.Empty(t, findIntakeNode(rotatedVersion.Nodes, "create-task").Configuration["defaultOwnerId"])
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexDefaultOwnerID: &defaultOwnerID}))
+		mode = ""
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode}))
+		require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)
+		delete(request.InstallParams, "defaultOwnerId")
 	})
 	request.InstallParams["timezone"] = "Europe/Belgrade"
 	_, err = CreateFactoryAutomation(ctx, deps, r.Organization.ID.String(), request)

@@ -7,6 +7,7 @@ import type { SelectableLLMSourceID } from "@/lib/selectableLLMModels";
 import type { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import { Editor, SourceEditor } from "./customAutomationEditorTestSupport";
 import { reviewSource, reviewAutomation, savedHostedAutomation } from "./customAutomationEditorFixtures";
+import { flowRows, startStepDrag } from "./customAutomationStepTestSupport";
 
 const saveAutomation = vi.fn();
 let liveQuery: Partial<
@@ -20,6 +21,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: saveAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
   useComponent: (_organization: string, component: string) => {
     const providers: Record<string, string> = {
@@ -78,8 +80,21 @@ it.each([
 ] as const)("saves and clears a $source model from '$initialModel'", async ({ source, initialModel, model, label }) => {
   onboarding = source === "hosted" ? { agentHarness: "AGENT_HARNESS_SUPERPLANE" } : { codexSubscription: true };
   const yaml = reviewSource;
+  const options =
+    source === "subscription"
+      ? {
+          additional_instructions: "",
+          thinking_level: "high",
+          timeout: "2h",
+          skip_setup_commands: false,
+          skip_repository_checkout: true,
+        }
+      : undefined;
   const save = vi.fn();
-  const initial = initialModel ? yaml + "agent: {model: '" + initialModel + "'}\n" : yaml;
+  const initial =
+    initialModel || options
+      ? yaml + "agent: " + JSON.stringify({ ...options, model: initialModel || undefined }) + "\n"
+      : yaml;
   const view = render(<SourceEditor source={initial} save={save} />);
   const user = userEvent.setup();
   const picker = screen.getByTestId("field-model-hosted-model");
@@ -88,13 +103,13 @@ it.each([
   await user.click(screen.getByRole("menuitem", { name: label }));
   expect(picker).toHaveAccessibleName(label);
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenLastCalledWith({ ...(load(yaml) as object), agent: { model } });
+  expect(save).toHaveBeenLastCalledWith({ ...(load(yaml) as object), agent: { ...options, model } });
   view.unmount();
-  render(<SourceEditor source={yaml + "agent: {model: '" + model + "'}\n"} save={save} />);
+  render(<SourceEditor source={yaml + "agent: " + JSON.stringify({ ...options, model }) + "\n"} save={save} />);
   await user.click(screen.getByRole("button", { name: label }));
   await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenLastCalledWith(load(yaml));
+  expect(save).toHaveBeenLastCalledWith({ ...(load(yaml) as object), ...(options ? { agent: options } : {}) });
   onboarding = undefined;
 });
 
@@ -171,26 +186,30 @@ it("keeps the saved automation's subscription when the workspace uses hosted mod
   automation = previous;
 });
 
-it("preserves the original schedule when changing run context and editing workspace settings", async () => {
+it("preserves authored schedules while adding a dual-context manual trigger and editing workspace settings", async () => {
   const source = `apiVersion: v2
 kind: Automation
 name: Daily build
 triggers:
-  - use: schedule
-    config: { cron: "0 9 * * MON-FRI", utc_offset: 5.5 }
-  - use: schedule
+  - uses: schedule
+    config: { cron: "0 9 * * MON-FRI", timezone: "5.5" }
+  - uses: schedule
     id: weekend
-    config: { cron: "0 10 * * SAT", utc_offset: 0 }
+    config: { cron: "0 10 * * SAT", timezone: "0" }
 steps:
   - name: Inspect
     prompt: Review the build.
-skip_setup_commands: true
+agent:
+  skip_setup_commands: true
+  additional_instructions: Keep authored instructions.
+  thinking_level: high
 `;
   const save = vi.fn();
   render(<SourceEditor source={source} save={save} />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("tab", { name: "on a task" }));
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
+  await user.click(screen.getByRole("checkbox", { name: "From the board" }));
   const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
   expect(skipSetup).toBeChecked();
   await user.click(skipSetup);
@@ -198,13 +217,17 @@ skip_setup_commands: true
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({
-      runs_on_task: false,
       triggers: [
-        { use: "schedule", config: { cron: "0 9 * * MON-FRI", utc_offset: 5.5 } },
-        { id: "weekend", use: "schedule", config: { cron: "0 10 * * SAT", utc_offset: 0 } },
+        { uses: "schedule", config: { cron: "0 9 * * MON-FRI", timezone: "5.5" } },
+        { id: "weekend", uses: "schedule", config: { cron: "0 10 * * SAT", timezone: "0" } },
+        { uses: "manual", run_context: ["task", "workspace"] },
       ],
-      skip_setup_commands: false,
-      skip_repository_checkout: true,
+      agent: {
+        skip_setup_commands: false,
+        skip_repository_checkout: true,
+        additional_instructions: "Keep authored instructions.",
+        thinking_level: "high",
+      },
     }),
   );
 });
@@ -230,7 +253,6 @@ it("removes the sole Manual trigger, requires a replacement, and reopens the sav
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.getByRole("alert")).toHaveTextContent("Add at least one trigger.");
   expect(saveAutomation).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
   expect(screen.getByLabelText("Cron expression")).toHaveValue("0 9 * * *");
@@ -245,7 +267,9 @@ it("removes the sole Manual trigger, requires a replacement, and reopens the sav
   await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(2));
   const saved = saveAutomation.mock.calls[1]![0];
   expect(saved.settings.schedule).toEqual({ cronExpression: "30 0 9 * * MON-FRI", utcOffset: 5.75 });
-  expect(saved.settings.runsOnTask).toBe(false);
+  expect(saved.settings.triggers).toEqual(
+    expect.arrayContaining([expect.objectContaining({ startMode: "START_MODE_SCHEDULED", runContext: ["workspace"] })]),
+  );
   expect(saved.settings.skipSetupCommands).toBe(true);
   expect(saved.settings.skipRepositoryCheckout).toBe(true);
   expect(saved.settings.steps).toEqual(automation.settings!.steps);
@@ -270,23 +294,12 @@ it("removes the sole Manual trigger, requires a replacement, and reopens the sav
   expect(screen.getByRole("button", { name: /Prompt Review/ })).toBeInTheDocument();
 });
 
-function flowRows() {
-  return screen.getAllByTestId("custom-automation-step-row");
-}
-
-function startStepDrag(position: number) {
-  flowRows().forEach((row, index) => {
-    row.getBoundingClientRect = () => new DOMRect(0, index * 100, 300, 100);
-  });
-  fireEvent.mouseDown(within(flowRows()[position]).getByRole("button", { name: /Reorder/ }), { button: 0 });
-}
-
 it("previews non-adjacent moves, preserves selection and step contents, and reopens the saved order", async () => {
   const originalSteps = [
-    { name: "Lint", type: "TYPE_BASH" as const, command: "make lint", workingDirectory: "repo", secrets: ["deploy"] },
-    { name: "Review", type: "TYPE_PROMPT" as const, prompt: "Review the repository.", workingDirectory: "repo" },
-    { name: "Lint", type: "TYPE_BASH" as const, command: "make build", workingDirectory: "build", secrets: ["build"] },
-    { name: "Publish", type: "TYPE_PROMPT" as const, prompt: "Publish the report.", workingDirectory: "reports" },
+    { name: "Lint", type: "TYPE_BASH" as const, command: "make lint", secrets: ["deploy"] },
+    { name: "Review", type: "TYPE_PROMPT" as const, prompt: "Review the repository." },
+    { name: "Lint", type: "TYPE_BASH" as const, command: "make build", secrets: ["build"] },
+    { name: "Publish", type: "TYPE_PROMPT" as const, prompt: "Publish the report." },
   ];
   automation = {
     automation: { id: "automation", name: "Repository review" },
@@ -392,7 +405,6 @@ it("saves a schedule beside the existing trigger", async () => {
   saveAutomation.mockClear();
   saveAutomation.mockResolvedValueOnce({});
   render(<Editor columnKey="backlog" />);
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
   expect(screen.queryByRole("combobox", { name: /Trigger/ })).not.toBeInTheDocument();
@@ -401,34 +413,17 @@ it("saves a schedule beside the existing trigger", async () => {
   await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
   const saved = saveAutomation.mock.calls.at(-1)![0];
   expect(saved.settings.triggers).toEqual([
-    { startMode: "START_MODE_MANUAL" },
+    { startMode: "START_MODE_MANUAL", runContext: ["task"] },
     {
       startMode: "START_MODE_SCHEDULED",
+      runContext: ["workspace"],
       schedule: { cronExpression: "0 18 * * *", utcOffset: expect.any(Number) },
     },
   ]);
   expect(saved.settings.steps).toEqual(automation.settings!.steps);
-  expect(saved.settings.runsOnTask).toBe(false);
-});
-
-it("previews Runs on a task above the trigger list without saving the switch", async () => {
-  const user = userEvent.setup();
-  saveAutomation.mockClear();
-  saveAutomation.mockResolvedValueOnce({});
-  render(<Editor columnKey="backlog" />);
-  expect(screen.getByRole("tab", { name: "on a task" })).toHaveAttribute("aria-selected", "true");
-  await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: /Schedule/ })).not.toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
-  await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  expect(screen.getByRole("menuitem", { name: /Schedule/ })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: /When a task enters Backlog/ })).not.toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(saveAutomation).toHaveBeenCalled());
-  expect(saveAutomation.mock.calls.at(-1)![0].settings.runsOnTask).toBe(false);
+  expect(saved.settings.triggers).toEqual(
+    expect.arrayContaining([expect.objectContaining({ startMode: "START_MODE_SCHEDULED", runContext: ["workspace"] })]),
+  );
 });
 
 it("replaces custom-stage entry with Manual and reopens the saved trigger", async () => {
@@ -450,7 +445,9 @@ it("replaces custom-stage entry with Manual and reopens the saved trigger", asyn
     await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(1));
     const saved = saveAutomation.mock.calls[0]![0];
     expect(saved.settings.startMode).toBe("START_MODE_MANUAL");
-    expect(saved.settings.runsOnTask).toBe(true);
+    expect(saved.settings.triggers).toEqual([
+      expect.objectContaining({ startMode: "START_MODE_MANUAL", runContext: ["task"] }),
+    ]);
     expect(saved.settings.steps).toEqual(automation.settings!.steps);
     expect(saved.settings.agent).toMatchObject(automation.settings!.agent!);
     view.unmount();
@@ -468,11 +465,12 @@ it("keeps the sole source-backed trigger removed in YAML until a replacement is 
   const source = `apiVersion: v2
 kind: Automation
 name: Update Docs
-runs_on_task: true
-agent: {harness: codex, model: gpt-5}
-skip_setup_commands: true
-timeout_seconds: 600
-triggers: [{use: task_enters_stage}]
+agent:
+  harness: codex
+  model: gpt-5
+  skip_setup_commands: true
+timeout: 10m
+triggers: [{uses: task_enters_stage}]
 steps: [{name: Review, prompt: Review the changes.}]
 `;
   const save = vi.fn();
@@ -495,7 +493,7 @@ steps: [{name: Review, prompt: Review the changes.}]
   await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenCalledTimes(1);
-  expect(save).toHaveBeenCalledWith({ ...(load(source) as object), triggers: [{ use: "manual" }] });
+  expect(save).toHaveBeenCalledWith({ ...(load(source) as object), triggers: [{ uses: "manual" }] });
   view.unmount();
   render(<SourceEditor source={source.replace("task_enters_stage", "manual")} stage="custom-qa" save={save} />);
   expect(screen.getByRole("button", { name: /^Trigger Manual/ })).toBeInTheDocument();
@@ -505,14 +503,13 @@ it("offers Schedule for a Backlog automation", async () => {
   const user = userEvent.setup();
   render(<Editor columnKey="backlog" />);
   expect(screen.queryByLabelText("Cron expression")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: "with no task" }));
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
-  expect(screen.getByText("A person starts each run from the column.")).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "From a task" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "From the board" })).not.toBeChecked();
   expect(screen.getByLabelText("Cron expression")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Build a cron expression" })).not.toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Timezone" })).toBeInTheDocument();
   expect(screen.queryByText(/empty result creates no task/)).not.toBeInTheDocument();
-  expect(screen.queryByText(/five fields/)).not.toBeInTheDocument();
   expect(screen.queryByText(/daylight saving time/)).not.toBeInTheDocument();
 });

@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/automations"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -28,9 +28,9 @@ func TestFactoryWebhookLifecycle(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
 
-	_, err := ListFactoryWebhooks(ctx, deps, orgID, &pb.ListFactoryWebhooksRequest{FactoryId: factory.ID.String()})
-	requireStatusCode(t, err, codes.FailedPrecondition)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
+	initial, err := ListFactoryWebhooks(ctx, deps, orgID, &pb.ListFactoryWebhooksRequest{FactoryId: factory.ID.String()})
+	require.NoError(t, err)
+	assert.Empty(t, initial.GetWebhooks())
 
 	created, err := CreateFactoryWebhook(ctx, deps, orgID, &pb.CreateFactoryWebhookRequest{
 		FactoryId: factory.ID.String(), Name: " Jira ", Authentication: pb.FactoryWebhook_AUTHENTICATION_SIGNATURE,
@@ -69,6 +69,9 @@ func TestFactoryWebhookLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, created.GetSecret(), regenerated.GetSecret())
 
+	_, err = ListFactoryWebhooks(ctx, deps, uuid.NewString(), &pb.ListFactoryWebhooksRequest{FactoryId: factory.ID.String()})
+	requireStatusCode(t, err, codes.NotFound)
+
 	other, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	_, err = DeleteFactoryWebhook(ctx, orgID, &pb.DeleteFactoryWebhookRequest{FactoryId: other.ID.String(), WebhookId: webhook.GetId()})
@@ -89,8 +92,8 @@ func TestFactoryWebhookLifecycle(t *testing.T) {
 func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "team-builds")
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
 	ctx, deps, orgID := onboardingContext(r), onboardingDeps(r), r.Organization.ID.String()
@@ -103,6 +106,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	runsOnTask := false
 	prompt := "Create a task for the Jira issue."
 	settings := &pb.FactoryCustomAutomation_Settings{
+		FleetId:    "team-builds",
 		StartMode:  pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
 		RunsOnTask: &runsOnTask,
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
@@ -119,7 +123,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 		FactoryId: factory.ID.String(), Name: "Jira intake", ColumnKey: "backlog", Settings: settings,
 	})
 	require.NoError(t, err)
-	assert.True(t, proto.Equal(settings, automation.GetCustomAutomation().GetSettings()))
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), automation.GetCustomAutomation().GetSettings()))
 
 	canvasID := uuid.MustParse(automation.GetCustomAutomation().GetAutomation().GetId())
 	trigger, err := models.FindCanvasNode(db, canvasID, "webhook-"+webhookID)
@@ -198,7 +202,7 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 		FactoryId: factory.ID.String(), Name: "Implement webhook", ColumnKey: "implement", Settings: settings,
 	})
 	require.NoError(t, err)
-	assert.True(t, proto.Equal(settings, implement.GetCustomAutomation().GetSettings()))
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(settings), implement.GetCustomAutomation().GetSettings()))
 	implementID := uuid.MustParse(implement.GetCustomAutomation().GetAutomation().GetId())
 	runnerNode, err = models.FindCanvasNode(db, implementID, customAutomationRunnerID)
 	require.NoError(t, err)
@@ -216,15 +220,58 @@ func TestBacklogWebhookAutomationCreatesTasksFromThePayload(t *testing.T) {
 	source, err = importAutomationCanvas(db, factory, implementCanvas, version)
 	require.NoError(t, err)
 	assert.NotContains(t, source, "webhook started this run")
+
+	mixed := proto.Clone(settings).(*pb.FactoryCustomAutomation_Settings)
+	mixed.RunsOnTask = nil
+	mixed.Triggers = append(mixed.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
+		StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL, RunContext: []string{"task", "workspace"},
+	})
+	updated, err := UpdateFactoryCustomAutomation(ctx, deps, orgID, &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "Jira intake", Settings: mixed,
+	})
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(customAutomationSettingsWithResolvedTriggers(mixed), updated.GetCustomAutomation().GetSettings()))
+	version, err = models.FindLiveCanvasVersionInTransaction(db, canvasID)
+	require.NoError(t, err)
+	require.Len(t, version.Nodes, 4, "webhook and both manual entries share one runner")
+	for _, edge := range version.Edges {
+		require.Equal(t, customAutomationRunnerID, edge.TargetID)
+	}
+	order, err := factory.CreateWorkOrder(db, "Inspect Jira issue", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	for _, taskLaunch := range []bool{true, false} {
+		request := &pb.RunFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String()}
+		expectedEntry := customAutomationColumnStartID
+		if taskLaunch {
+			request.WorkOrderId = order.ID.String()
+			expectedEntry = customAutomationTaskTriggerID
+		}
+		started, err := RunFactoryCustomAutomation(ctx, deps, orgID, request)
+		require.NoError(t, err)
+		event, err := models.FindCanvasEventForCanvas(db, canvasID, uuid.MustParse(started.GetEventId()))
+		require.NoError(t, err)
+		require.Equal(t, expectedEntry, event.NodeID)
+	}
+	taskRuns, err := order.ListRuns(db)
+	require.NoError(t, err)
+	require.Len(t, taskRuns, 1)
+	canvas, err = models.FindCanvasWithoutOrgScope(canvasID)
+	require.NoError(t, err)
+	source, err = importAutomationCanvas(db, factory, canvas, version)
+	require.NoError(t, err)
+	document, err := automationspec.Parse(source)
+	require.NoError(t, err)
+	require.Equal(t, automationspec.Webhook, document.Triggers[0].Uses)
+	require.Equal(t, []string{"task", "workspace"}, document.Triggers[1].ResolvedRunContext())
 }
 
 func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	upsertHostedOnboardingProvider(t, db)
 	line, err := factory.CreateLine(db, "QA line", nil)
@@ -289,9 +336,16 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	read, err := service.Read(ctx, r.Organization.ID, canvasID)
 	require.NoError(t, err)
 	assert.Contains(t, read.YAML, "webhook_id: "+webhookID)
-	assert.NotContains(t, read.YAML, "runs_on_task")
+	assert.NotContains(t, read.YAML, "run_context")
 	source := strings.Replace(read.YAML, "Check the changes.", "Review the changes.", 1)
-	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, source)
+	document, err := automationspec.Parse(source)
+	require.NoError(t, err)
+	instructions := "Include webhook details."
+	document.Agent.AdditionalInstructions = &instructions
+	document.Agent.ThinkingLevel = "low"
+	source, err = automationspec.Encode(document.Definition)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, source, nil)
 	require.NoError(t, err)
 
 	version, err := models.FindLiveCanvasVersionInTransaction(db, canvasID)
@@ -303,6 +357,8 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 			continue
 		}
 		prompts[node.ID] = node.Configuration["steps"].([]any)[0].(map[string]any)["prompt"].(string)
+		assert.Equal(t, instructions, node.Configuration["additionalInstructions"])
+		assert.Equal(t, "low", node.Configuration["thinkingLevel"])
 		assert.Contains(t, node.Configuration["environment"], saved, "an edit keeps saved values on %s", node.ID)
 		if node.ID == customStageWebhookRunnerID {
 			template := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
@@ -313,7 +369,7 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	assert.Contains(t, prompts[customStageWebhookRunnerID], "Review the changes.")
 	assert.NotContains(t, prompts[customStageRunnerID], "webhook started this run")
 
-	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, strings.Replace(source, "  - use: task_enters_stage\n", "", 1))
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, strings.Replace(source, "  - uses: task_enters_stage\n", "", 1), nil)
 	require.NoError(t, err)
 	version, err = models.FindLiveCanvasVersionInTransaction(db, canvasID)
 	require.NoError(t, err)
@@ -331,13 +387,13 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, read.YAML, "task_enters_stage")
 
-	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, source, nil)
 	require.NoError(t, err)
 	steps, err := line.ExecutionPlan(db)
 	require.NoError(t, err)
 	assert.True(t, slices.ContainsFunc(steps, func(step models.FactoryLineStep) bool { return step.AppID == canvasID }))
 
-	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, strings.Replace(source, "use: task_enters_stage", "use: manual", 1))
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, strings.Replace(source, "uses: task_enters_stage", "uses: manual", 1), nil)
 	require.NoError(t, err, "a custom stage can combine Manual and webhook triggers")
 	steps, err = line.ExecutionPlan(db)
 	require.NoError(t, err)
@@ -346,7 +402,7 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	}), "Manual keeps a line step that waits for a person")
 	read, err = service.Read(ctx, r.Organization.ID, canvasID)
 	require.NoError(t, err)
-	assert.Contains(t, read.YAML, "use: manual")
+	assert.Contains(t, read.YAML, "uses: manual")
 	assert.Contains(t, read.YAML, "webhook_id: "+webhookID)
 }
 

@@ -65,7 +65,7 @@ func configurationSettingError(field, message string) error {
 }
 
 func factoryConfigurationIntakeFields(source string) map[string]string {
-	fields := map[string]string{"confidence_pct": "ConfidencePct", "default_owner_id": "DefaultOwnerID", "paused": "Paused"}
+	fields := map[string]string{"confidence_pct": "ConfidencePct", "paused": "Paused"}
 	switch source {
 	case models.FactoryIntakeSourceGitHubIssues, models.FactoryIntakeSourceJiraIssues:
 		maps.Copy(fields, map[string]string{"labels": "Labels", "label_filter_mode": "LabelFilterMode", "assignment": "Assignment", "new_issues": "NewIssues", "reopened_issues": "ReopenedIssues"})
@@ -154,7 +154,7 @@ func exportFactoryConfigurationIntakeSettings(source string, settings intakeSett
 
 func factoryConfigurationPRFeedbackFields(source string) map[string]string {
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
-		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts", "runner_integration_ids": "RunnerIntegrationIDs"}
+		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts"}
 	}
 	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "allowed_bots": "AllowedBots"}
 }
@@ -198,7 +198,7 @@ func exportFactoryConfigurationPRFeedbackSettings(source string, settings prFeed
 func factoryConfigurationTemplateFields(templateID string) map[string]string {
 	switch templateID {
 	case scheduledIntakeTemplateID:
-		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt", "default_owner_id": "defaultOwnerId"}
+		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt"}
 	case lineImplementationTemplateID:
 		return map[string]string{"draft_pull_requests": "draftPullRequests"}
 	case "risk-score":
@@ -349,9 +349,6 @@ func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, tem
 			if node.ID == "scheduled-agent" {
 				section["prompt"] = scheduledIntakePromptFromSteps(node.Configuration["steps"])
 			}
-			if node.ID == "create-task" {
-				section["default_owner_id"] = configString(node.Configuration, "defaultOwnerId")
-			}
 		}
 	case lineImplementationTemplateID:
 		for _, node := range version.Nodes {
@@ -422,10 +419,14 @@ func factoryConfigurationMergeChecks(raw any) ([]string, string) {
 
 func validateFactoryConfigurationBuiltInSettingSections(templateID string, settings map[string]any) error {
 	for field, raw := range settings {
-		if field == "additional_instructions" && templateID == lineImplementationTemplateID {
-			continue
+		if field == "agents" {
+			return configurationSettingError(field, "Use agent for the logical agent settings.")
 		}
-		supported := field == "agents" || field == "template" && len(factoryConfigurationTemplateFields(templateID)) > 0 || field == "intake" && strings.HasPrefix(templateID, "intake:") || field == "pr_feedback" && (templateID == prFeedbackChecksTemplateID || templateID == prFeedbackDiscussionTemplateID)
+		if field == "additional_instructions" {
+			return configurationSettingError(field, "Use agent.additional_instructions for agent instructions.")
+		}
+
+		supported := field == "agent" || field == "template" && len(factoryConfigurationTemplateFields(templateID)) > 0 || field == "intake" && strings.HasPrefix(templateID, "intake:") || field == "pr_feedback" && (templateID == prFeedbackChecksTemplateID || templateID == prFeedbackDiscussionTemplateID)
 		if !supported {
 			return configurationSettingError(field, "This setting is not supported by this built-in automation.")
 		}

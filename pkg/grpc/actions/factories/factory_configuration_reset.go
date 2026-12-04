@@ -32,50 +32,37 @@ func factoryConfigurationSavedBinding(tx *gorm.DB, canvas *models.Canvas) (map[s
 }
 
 func factoryConfigurationSavedBindings(tx *gorm.DB, factory *models.Factory) (map[uuid.UUID]map[string]any, error) {
-	owners, err := models.ListFactoryConfigurationAutomations(tx, factory.OrganizationID, factory.ID, uuid.Nil)
+	owners, err := models.ListFactoryConfigurationAutomations(tx, factory.OrganizationID, factory.ID)
 	if err != nil {
 		return nil, err
 	}
 	bindings := make(map[uuid.UUID]map[string]any, len(owners))
 	for _, owner := range owners {
-		// Keep the first owner in the same order as the single-canvas lookup.
-		if _, exists := bindings[owner.CanvasID]; !exists {
-			bindings[owner.CanvasID] = owner.Binding
-		}
+		bindings[owner.CanvasID] = owner.Binding
 	}
 	return bindings, nil
 }
 
-func preserveFactoryConfigurationPRFeedbackBinding(tx *gorm.DB, canvas *models.Canvas, request *prFeedbackBuildRequest) error {
-	binding, err := factoryConfigurationSavedBinding(tx, canvas)
-	if err != nil {
-		return err
-	}
-	if resource, ok := binding["resource_id"].(string); ok {
-		request.Repository = resource
-		if request.Binding == nil {
-			request.Binding = &intakeBinding{}
-		}
-		request.Binding.Configuration = map[string]any{"repository": resource}
-	}
-	raw, explicit := binding["integration_id"].(string)
-	if !explicit {
-		return nil
+// PR feedback settings own the repository. Older automations can also have a
+// saved VCS connection that must survive a settings edit or template reset.
+func resolveInstalledPRFeedbackBinding(tx *gorm.DB, factory *models.Factory, repository string, saved map[string]any) (*intakeBinding, error) {
+	raw, pinned := saved["integration_id"].(string)
+	if !pinned {
+		return resolvePRFeedbackBinding(tx, factory, repository), nil
 	}
 	id, err := uuid.Parse(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	integration, err := factoryAutomationIntegrationByID(tx, canvas.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if request.Binding == nil {
-		request.Binding = &intakeBinding{Configuration: map[string]any{"repository": request.Repository}}
-	}
-	request.Binding.Integration = &yaml.IntegrationRef{ID: raw, Name: integration.InstallationName}
-	request.Binding.Installation = integration
-	return nil
+	return &intakeBinding{
+		Integration:   &yaml.IntegrationRef{ID: raw, Name: integration.InstallationName},
+		Configuration: map[string]any{"repository": repository},
+		Installation:  integration,
+	}, nil
 }
 
 func materializeFactoryConfigurationBoundTemplate(tx *gorm.DB, canvas *models.Canvas, template factoryAppTemplate, input factoryTemplateInput, binding map[string]any) (*materializedFactoryTemplate, error) {

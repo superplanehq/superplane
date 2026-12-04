@@ -1,4 +1,5 @@
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
+import { usesCodexRoundRobin } from "@/lib/codexAssignment";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -93,6 +94,8 @@ export function IntakeSourceDefaultOwner({
     return null;
   }
 
+  if (usesCodexRoundRobin(layout.factory.onboarding)) return <WorkspaceRotationAssignmentNotice />;
+
   return (
     <IntakeDefaultOwnerField
       organizationId={organizationId}
@@ -159,20 +162,14 @@ function ConnectedOwnerSelect({
             ))}
         </SelectContent>
       </Select>
-      {!eligibility.isPending && !eligibility.isError && !hasConnectedMembers ? (
-        <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
-      ) : null}
-      {eligibility.isError ? (
-        <p role="alert" className="text-sm text-destructive">
-          SuperPlane could not load connected members.{" "}
-          <Button variant="link" onClick={() => void eligibility.refetch()}>
-            Try again
-          </Button>
-        </p>
-      ) : null}
-      {value && selected && !selected.eligible ? (
-        <p className="text-sm text-muted-foreground">This owner must reconnect Codex before tasks can run.</p>
-      ) : null}
+      <ConnectedOwnerStatusNotices
+        isPending={eligibility.isPending}
+        isError={eligibility.isError}
+        hasConnectedMembers={hasConnectedMembers}
+        value={value}
+        selected={selected}
+        onRetry={() => void eligibility.refetch()}
+      />
       {!eligibility.isPending &&
       !eligibility.isError &&
       !members.some((member) => member.userId === currentUserId && member.eligible) ? (
@@ -186,6 +183,41 @@ function ConnectedOwnerSelect({
             if (currentUserId) onChange(currentUserId);
           }}
         />
+      ) : null}
+    </>
+  );
+}
+
+function ConnectedOwnerStatusNotices({
+  isPending,
+  isError,
+  hasConnectedMembers,
+  value,
+  selected,
+  onRetry,
+}: {
+  isPending: boolean;
+  isError: boolean;
+  hasConnectedMembers: boolean;
+  value: string;
+  selected: { eligible?: boolean } | undefined;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      {!isPending && !isError && !hasConnectedMembers ? (
+        <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
+      ) : null}
+      {isError ? (
+        <p role="alert" className="text-sm text-destructive">
+          SuperPlane could not load connected members.{" "}
+          <Button variant="link" onClick={onRetry}>
+            Try again
+          </Button>
+        </p>
+      ) : null}
+      {value && selected && !selected.eligible ? (
+        <p className="text-sm text-muted-foreground">This owner must reconnect Codex before tasks can run.</p>
       ) : null}
     </>
   );
@@ -234,6 +266,7 @@ function ConnectCodexPrompt({
 }
 
 export function IntakeSetupDefaultOwner({ owner, disabled }: { owner: IntakeOwnerDraft; disabled?: boolean }) {
+  if (owner.rotationEnabled) return <WorkspaceRotationAssignmentNotice />;
   if (!owner.required) return null;
   return (
     <IntakeDefaultOwnerField
@@ -297,5 +330,13 @@ function OptionalOwnerSelect({
         <p className="text-sm text-muted-foreground">This member is unavailable. Select another member.</p>
       ) : null}
     </>
+  );
+}
+
+export function WorkspaceRotationAssignmentNotice() {
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      Workspace round robin controls task assignment. Manage the rotation in Workspace Settings → Models.
+    </p>
   );
 }

@@ -37,23 +37,34 @@ func linkedBitbucketAccountID(ctx context.Context, db *gorm.DB, organizationID s
 	return accountID, nil
 }
 
-func visibleBitbucketRepositories(ctx context.Context, db *gorm.DB, accountUUID string) ([]bitbucket.VisibleRepository, error) {
+func findVisibleBitbucketRepository(ctx context.Context, db *gorm.DB, accountUUID, repositoryName string) (*bitbucket.VisibleRepository, error) {
 	installations, err := models.ListActiveBitbucketForgeInstallations(db)
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]bitbucket.InstallationRef, 0, len(installations))
+	var listingErr error
 	for _, installation := range installations {
-		refs = append(refs, bitbucket.InstallationRef{
+		refs := []bitbucket.InstallationRef{{
 			ID:            installation.InstallationID,
 			WorkspaceUUID: installation.WorkspaceUUID,
 			WorkspaceSlug: installation.WorkspaceSlug,
+		}}
+		repositories, err := bitbucket.CurrentDirectory().RepositoriesVisibleTo(ctx, accountUUID, refs, func(installationID string) (string, error) {
+			token, _, tokenErr := bitbucketapp.CurrentSystemToken(installationID)
+			return token, tokenErr
 		})
+		if err != nil {
+			listingErr = errors.Join(listingErr, err)
+			continue
+		}
+		for index := range repositories {
+			if strings.EqualFold(repositories[index].FullName, repositoryName) {
+				return &repositories[index], nil
+			}
+		}
 	}
-	return bitbucket.CurrentDirectory().RepositoriesVisibleTo(ctx, accountUUID, refs, func(installationID string) (string, error) {
-		token, _, tokenErr := bitbucketapp.CurrentSystemToken(installationID)
-		return token, tokenErr
-	})
+	// Only a complete scan can establish that repository access is absent.
+	return nil, listingErr
 }
 
 func bitbucketLiveDefaultBranch(httpCtx core.HTTPContext, installationID, repository string) (string, error) {
@@ -69,19 +80,6 @@ func bitbucketLiveDefaultBranch(httpCtx core.HTTPContext, installationID, reposi
 		Token:    token,
 		HTTP:     httpCtx,
 	}, repository)
-}
-
-func findVisibleBitbucketRepository(ctx context.Context, db *gorm.DB, accountUUID, repositoryName string) (*bitbucket.VisibleRepository, error) {
-	repositories, err := visibleBitbucketRepositories(ctx, db, accountUUID)
-	if err != nil {
-		return nil, err
-	}
-	for index := range repositories {
-		if strings.EqualFold(repositories[index].FullName, repositoryName) {
-			return &repositories[index], nil
-		}
-	}
-	return nil, nil
 }
 
 func forgeInstallationID(integration *models.Integration) string {

@@ -475,22 +475,31 @@ func ListOrganizationFactoriesByRecentUpdate(tx *gorm.DB, organizationID uuid.UU
 }
 
 func (f *Factory) SoftDelete(tx *gorm.DB) error {
-	now := time.Now()
-	newName := fmt.Sprintf("%s (deleted-%d)", f.Name, now.Unix())
-
-	err := tx.Model(f).Updates(map[string]any{
-		"name":       newName,
-		"deleted_at": now,
-		"updated_at": now,
-	}).Error
-	if err != nil {
-		return err
-	}
-
-	f.Name = newName
-	f.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
-	f.UpdatedAt = now
-	return nil
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := f.LockForUpdate(tx); err != nil {
+			return err
+		}
+		now := time.Now()
+		source, err := FindFactoryConfigurationSource(tx, f.OrganizationID, f.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil {
+			if err := source.Retire(tx, now); err != nil {
+				return err
+			}
+		}
+		newName := fmt.Sprintf("%s (deleted-%d)", f.Name, now.Unix())
+		if err := tx.Model(f).Updates(map[string]any{
+			"name": newName, "deleted_at": now, "updated_at": now,
+		}).Error; err != nil {
+			return err
+		}
+		f.Name = newName
+		f.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
+		f.UpdatedAt = now
+		return nil
+	})
 }
 
 func (f *Factory) Update(tx *gorm.DB, name, description, key *string) error {
@@ -821,9 +830,12 @@ func CountFactoriesByOrganization(tx *gorm.DB, organizationID uuid.UUID) (int64,
 }
 
 func SoftDeleteOrganizationFactories(tx *gorm.DB, organizationID uuid.UUID) error {
+	// Lock all workspaces before retiring sources can take shared binding locks.
 	var factories []Factory
 	err := tx.
+		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("organization_id = ?", organizationID).
+		Order("id").
 		Find(&factories).
 		Error
 	if err != nil {
