@@ -7,14 +7,22 @@ import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsN
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
 let modelStatusEnabled = false;
+let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
 vi.mock("@/contexts/usePermissions", () => ({
-  usePermissions: () => ({ hasPermission: () => true, isLoading: false }),
+  usePermissions: () => ({
+    hasPermission: (resource: string, action: string) =>
+      resource !== "factories" || action !== "read" || canReadFactories,
+    isLoading: false,
+  }),
 }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: (id: string) => id !== "model_status" || modelStatusEnabled,
+    has: (id: string) => {
+      if (id === "model_status") return modelStatusEnabled;
+      return true;
+    },
     isLoading: false,
   }),
 }));
@@ -72,6 +80,22 @@ describe("Model status discovery", () => {
       );
       view.unmount();
       modelStatusEnabled = false;
+    });
+  }
+});
+
+describe("Workspace webhook discovery", () => {
+  for (const permitted of [false, true]) {
+    it(`${permitted ? "shows" : "hides"} webhook navigation by read permission without optional features`, () => {
+      canReadFactories = permitted;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
+      view.unmount();
+      canReadFactories = true;
     });
   }
 });

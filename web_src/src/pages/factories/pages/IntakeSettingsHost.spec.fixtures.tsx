@@ -102,15 +102,6 @@ export const SENTRY_INTAKE_CANVAS = {
   },
 };
 
-export const PRODUCTIVE_INTAKE: ConfiguredLineIntakeSource = {
-  intakeId: "intake-productive",
-  appId: "app-productive-intake",
-  healthy: true,
-  paused: false,
-  settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Productive tasks" },
-  source: lineIntakeSourceById("productive-tasks")!,
-};
-
 export const DEPENDABOT_INTAKE: ConfiguredLineIntakeSource = {
   intakeId: "intake-dependabot",
   appId: "app-dependabot-intake",
@@ -328,21 +319,25 @@ export function renderHost(
     onClose?: () => void;
     path?: string;
     subscription?: boolean;
+    yamlManaged?: boolean;
   } = {},
 ) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[props.path ?? "/org-1/workspaces/rf/lines/line-plan"]}>
+      <MemoryRouter initialEntries={[props.path ?? "/org-1/workspaces/rf"]}>
         <ThemeProvider>
           <TooltipProvider>
             <FactoriesLayoutContext.Provider
               value={
-                props.subscription
+                props.subscription || props.yamlManaged
                   ? {
                       organizationId: "org-1",
                       factoryId: "factory-1",
                       factoryKey: "RF",
-                      factory: { onboarding: { codexSubscription: true } },
+                      factory: {
+                        onboarding: { codexSubscription: props.subscription },
+                        configurationSource: { enabled: props.yamlManaged },
+                      },
                       factories: [],
                       openCreateWorkOrder: () => {},
                     }

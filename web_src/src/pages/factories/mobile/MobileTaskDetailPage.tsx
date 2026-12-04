@@ -78,7 +78,7 @@ export function MobileTaskDetailPage() {
     if (!boardLineId) {
       return;
     }
-    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardLineId, boardColumnKey));
+    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey));
   };
 
   usePageTitle([order?.title ?? "Task", factory?.name ?? "Workspace"]);
@@ -174,6 +174,7 @@ function useMobileTaskModel(
     artifacts,
     lineId,
     lineName,
+    lineStages: factory?.lines?.find((line) => line.id === lineId)?.stages,
     demoArtifacts: false,
     prFeedbackRuns,
     analysisRuns,

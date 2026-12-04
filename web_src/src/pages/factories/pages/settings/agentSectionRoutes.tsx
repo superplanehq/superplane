@@ -18,7 +18,7 @@ export const agentSectionRoute = (
   <Route
     path="agent"
     element={
-      <RequirePermission resource="factories" action="update">
+      <RequirePermission resource="factories" action="read">
         <div className="min-h-full bg-sidebar dark:bg-background">
           <Outlet />
         </div>
@@ -26,23 +26,31 @@ export const agentSectionRoute = (
     }
   >
     <Route index element={<FactorySettingsAgentPage />} />
-    <Route path="setup-steps" element={<FactorySettingsSetupStepsPage />} />
-    <Route path="mcp/:resourceId" element={<FactorySettingsMCPConnectionPage />} />
     <Route
-      path="skills/new"
       element={
-        <RequireExperimentalFeature featureId={FEATURE_WORKSPACE_SKILLS}>
-          <FactorySettingsSkillEditorPage />
-        </RequireExperimentalFeature>
+        <RequirePermission resource="factories" action="update">
+          <Outlet />
+        </RequirePermission>
       }
-    />
-    <Route
-      path="skills/:resourceId"
-      element={
-        <RequireExperimentalFeature featureId={FEATURE_WORKSPACE_SKILLS}>
-          <FactorySettingsSkillEditorPage />
-        </RequireExperimentalFeature>
-      }
-    />
+    >
+      <Route path="setup-steps" element={<FactorySettingsSetupStepsPage />} />
+      <Route path="mcp/:resourceId" element={<FactorySettingsMCPConnectionPage />} />
+      <Route
+        path="skills/new"
+        element={
+          <RequireExperimentalFeature featureId={FEATURE_WORKSPACE_SKILLS}>
+            <FactorySettingsSkillEditorPage />
+          </RequireExperimentalFeature>
+        }
+      />
+      <Route
+        path="skills/:resourceId"
+        element={
+          <RequireExperimentalFeature featureId={FEATURE_WORKSPACE_SKILLS}>
+            <FactorySettingsSkillEditorPage />
+          </RequireExperimentalFeature>
+        }
+      />
+    </Route>
   </Route>
 );

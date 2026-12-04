@@ -11,6 +11,7 @@ import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
 
@@ -45,7 +46,6 @@ const mergeability = {
     headSha: string;
   },
 };
-const mergeMutate = vi.fn();
 
 vi.mock("@/hooks/useFactoryData", () => {
   const actual = unmockedSrc<typeof FactoryData>("hooks/useFactoryData");
@@ -64,9 +64,8 @@ vi.mock("@/lib/toast", () => ({
   showErrorToast: vi.fn(),
 }));
 
-vi.mock("@/hooks/useFactoryPullRequestMerge", () => ({
+vi.mock("@/hooks/useFactoryPullRequestMergeability", () => ({
   useFactoryPullRequestMergeability: () => ({ data: mergeability.current }),
-  useMergeFactoryPullRequest: () => ({ mutate: mergeMutate, isPending: false }),
 }));
 
 const useLiveLogStreamMock = vi.fn();
@@ -74,7 +73,7 @@ const findPlanningSessionMock = vi.fn<(...args: unknown[]) => Promise<PlanningSe
 
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: () => true,
+    has: (feature: string) => feature === FEATURE_FACTORY_PULL_REQUEST_MERGE,
     enabledExperimentalFeatures: [],
     isLoading: false,
   }),
@@ -299,13 +298,69 @@ describe("WorkOrderSplitRunPopup", () => {
     findPlanningSessionMock.mockResolvedValue(null);
     closeMutateAsync.mockReset().mockResolvedValue({});
     vi.mocked(showSuccessToast).mockReset();
-    mergeMutate.mockReset();
     mergeability.current = {
       canMerge: true,
       allowedMethods: ["MERGE_METHOD_SQUASH", "MERGE_METHOD_REBASE"],
       headSha: "abc123",
     };
   });
+
+  it.each([undefined, "inspect-task", "other-automation"])(
+    "starts an eligible Backlog automation from a draft popup with previous automation=%s",
+    async (previousAutomationId) => {
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      const requests: unknown[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}/artifacts`) {
+          return Response.json({ artifacts: [] });
+        }
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}`) {
+          return Response.json({ order: DRAFT_WORK_ORDER });
+        }
+        if (
+          request.method === "POST" &&
+          path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/custom-automations/inspect-task:run`
+        ) {
+          requests.push(await request.json());
+          return Response.json({ runId: "first-run" });
+        }
+        return originalFetch(input, init);
+      });
+      const props = {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER, {
+          demoArtifacts: false,
+          backlogCustomRuns: previousAutomationId
+            ? [
+                {
+                  canvasId: previousAutomationId,
+                  workOrderId: DRAFT_WORK_ORDER.id!,
+                  run: { id: "previous-run", state: "STATE_FINISHED", result: "RESULT_PASSED" },
+                },
+              ]
+            : [],
+        }),
+        manualCustomAutomations: [
+          { id: "inspect-task", name: "Inspect task", columnKey: "backlog" as const },
+          { id: "inspect-pr", name: "Inspect pull request", columnKey: "verify" as const },
+        ],
+        canUpdate: true,
+      };
+      const popup = renderPopup(props);
+      const backlog = await screen.findByRole("region", { name: "Backlog automations" });
+      await userEvent.click(within(backlog).getByRole("button", { name: /Backlog automations/ }));
+      expect(within(backlog).queryByText("Inspect pull request")).not.toBeInTheDocument();
+      await userEvent.click(within(backlog).getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(requests).toEqual([{ workOrderId: DRAFT_WORK_ORDER.id }]));
+
+      popup.rerenderPopup({ ...props, canUpdate: false });
+      expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
+    },
+  );
 
   it("shows a failed Backlog run before a planning session exists and clears it for a newer run", async () => {
     const failed: BacklogAnalysisRun = {
@@ -857,6 +912,8 @@ describe("WorkOrderSplitRunPopup", () => {
     if (!within(verify).queryByRole("button", { name: "Toggle Address new review comment" })) {
       await user.click(within(verify).getByRole("button", { name: "Toggle Address PR feedback details" }));
     }
+    const showDetails = within(verify).queryByRole("button", { name: "Show run details" });
+    if (showDetails) await user.click(showDetails);
     // The runs list is the card's only page, so it renders without a tab bar.
     expect(within(verify).queryByRole("tab")).not.toBeInTheDocument();
     expect(within(verify).getByRole("button", { name: "Toggle Address new review comment" })).toBeInTheDocument();
@@ -1307,13 +1364,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByText("Factory Lines")).not.toBeInTheDocument();
   });
 
-  it("shows Intake with the original task before Backlog", () => {
+  it("shows Intake as one line before Backlog and opens the original task", async () => {
+    const user = userEvent.setup();
     renderSplitRun();
 
     const intake = screen.getByTestId("redesign-console-column-intake");
     expect(within(intake).getByText("Intake")).toBeInTheDocument();
-    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("GitHub");
+    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("Completed");
     const description = within(intake).getByTestId("redesign-console-task-description");
+    expect(description).not.toHaveTextContent("Users see duplicate refund entries");
+    await user.click(within(intake).getByRole("button", { name: "Toggle task description" }));
     expect(description).toHaveTextContent("Users see duplicate refund entries");
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveTextContent("acme/payments-service#103");
     expect(within(description).getByTestId("redesign-console-intake-added-by")).toHaveTextContent(
@@ -1340,6 +1400,7 @@ describe("WorkOrderSplitRunPopup", () => {
     const card = screen
       .getByRole("button", { name: "Toggle Implementation details" })
       .closest("[data-testid^='redesign-console-automation-']") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Show run details" }));
     const logTab = within(card).getByRole("tab", { name: "Agent runs 1" });
     expect(logTab).toHaveAttribute("aria-selected", "true");
     expect(within(card).queryByRole("link", { name: /feature\/refund-retry/ })).not.toBeInTheDocument();
@@ -1407,6 +1468,9 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("split-run-header-actions")).not.toBeInTheDocument();
 
     // The tab shows the check count. The page lists every score.
+    for (const button of screen.getAllByRole("button", { name: "Show run details" })) {
+      await user.click(button);
+    }
     await user.click(screen.getByRole("tab", { name: "Checks 2" }));
     const summary = screen.getByTestId("redesign-console-summary");
     const onChecksPage = screen.getAllByText(/Moderate risk: retry policy/).filter((node) => !summary.contains(node));
@@ -1497,7 +1561,6 @@ describe("WorkOrderSplitRunPopup", () => {
     const heading = within(note).getByRole("heading", { name: "The pull request is ready for review" });
     const reviewLink = within(note).getByRole("link", { name: "Review PR #6812" });
     expect(reviewLink).toHaveAttribute("href", "https://github.com/superplanehq/superplane/pull/6812");
-    expect(reviewLink).not.toHaveClass("w-full");
     const closing = within(note).getByText("This task closes when the pull request is merged or closed.");
     expect(closing.parentElement).toBe(heading.parentElement);
     expect(note.querySelector(".lucide-git-pull-request")).toBeNull();
@@ -1535,46 +1598,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(within(note).queryByText("Blast radius")).not.toBeInTheDocument();
   });
 
-  it("enables merge on the pull request review strip when mergeability is true", async () => {
-    const user = userEvent.setup();
+  it("keeps provider review available without manual merge on the production review strip", () => {
     renderPopup({ fixture: fixtureWithReviewPullRequest("STATE_OPEN") });
 
     const note = within(screen.getByTestId("redesign-console-summary")).getByTestId("split-run-attention-note");
-    expect(within(note).getByTestId("split-run-merge-button")).toBeEnabled();
-    await user.click(within(note).getByTestId("split-run-merge-method"));
-    const menu = await screen.findByRole("menu");
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toEqual(["✓ Squash and merge", "Rebase and merge"]);
-    await user.keyboard("{Escape}");
-    await user.click(within(note).getByTestId("split-run-merge-button"));
-    expect(mergeMutate).toHaveBeenCalledTimes(1);
-    expect(mergeMutate.mock.calls[0]?.[0]).toEqual({
-      pullRequestId: "pr-open",
-      mergeMethod: "MERGE_METHOD_SQUASH",
-      expectedHeadSha: "abc123",
-    });
-  });
-
-  it("disables merge and shows the reason on hover when automation is running", async () => {
-    const user = userEvent.setup();
-    mergeability.current = {
-      canMerge: false,
-      blockedReason: "BLOCKED_REASON_ACTIVE_RUN",
-      message: "Automation is still running.",
-      allowedMethods: ["MERGE_METHOD_SQUASH"],
-      headSha: "abc123",
-    };
-    renderPopup({ fixture: fixtureWithReviewPullRequest("STATE_OPEN") });
-
-    const note = within(screen.getByTestId("redesign-console-summary")).getByTestId("split-run-attention-note");
-    expect(within(note).getByTestId("split-run-merge-button")).toBeDisabled();
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-
-    await user.hover(within(note).getByTestId("split-run-merge-reason"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Automation is still running.");
+    expect(within(note).getByRole("link", { name: "Review PR #6812" })).toHaveAttribute(
+      "href",
+      "https://github.com/superplanehq/superplane/pull/6812",
+    );
+    expect(within(note).queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(within(note).queryByRole("button", { name: "Merge method" })).not.toBeInTheDocument();
   });
 
   it("lists the reviewed pull request once, on the review strip only", () => {
@@ -2040,9 +2073,11 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByRole("button", { name: "Refine" })).toBeNull();
   });
 
-  it("shows the console with a Start note on a Planning-off draft", () => {
+  it("shows the console with a Start note on a Planning-off draft", async () => {
+    const user = userEvent.setup();
     factoryPlanning.current = { enabled: false, clarity: true, confidence: true };
     renderPopup({ fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER) });
+    await user.click(screen.getByRole("button", { name: "Toggle task description" }));
 
     expect(screen.queryByRole("tablist", { name: "Task views" })).not.toBeInTheDocument();
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();

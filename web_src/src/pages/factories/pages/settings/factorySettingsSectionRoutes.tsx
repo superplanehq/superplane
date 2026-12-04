@@ -39,6 +39,7 @@ import {
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -46,9 +47,16 @@ import { BillingProductSettingsRoute } from "@/pages/factories/pages/settings/Bi
 import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/LegacyAgentResourcesRedirect";
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
+import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
+  <Route
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
   ...(
     [
       ["organization/fleets", "catalog"],
@@ -155,6 +163,15 @@ export const factorySettingsSectionRoutes = [
     }
   />,
   <Route
+    key="factory-settings-workspace-webhooks"
+    path="workspace/webhooks"
+    element={
+      <RequirePermission resource="factories" action="read">
+        <FactorySettingsWebhooksPage />
+      </RequirePermission>
+    }
+  />,
+  <Route
     key="factory-settings-workspace-connect-legacy"
     path="workspace/connect"
     element={<Navigate to="../superplane-mcp-server" replace />}
@@ -200,6 +217,15 @@ export const factorySettingsSectionRoutes = [
     element={
       <RequirePermission resource="org" action="read">
         <OrganizationSettingsOverviewPage />
+      </RequirePermission>
+    }
+  />,
+  <Route
+    key="factory-settings-organization-sso"
+    path="organization/sso"
+    element={
+      <RequirePermission resource="sso" action="read">
+        <FactorySettingsSsoPage />
       </RequirePermission>
     }
   />,

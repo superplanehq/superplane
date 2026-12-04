@@ -244,6 +244,34 @@ If Connect cannot create the app, confirm `BASE_URL` and
 CI sets dummy GitHub App values so factory E2E can skip create-app.
 Local `make test.e2e` needs the same dummy values or a real app.
 
+### 7. Enable workspace GitHub sync
+
+In workspace agent settings, open **GitHub sync**. Choose the source repository,
+branch, and YAML file, then enable sync. The source repository can differ from
+the workspace task repositories.
+
+SuperPlane creates a Push webhook on the source repository. The callback uses
+`{WEBHOOKS_BASE_URL}/api/v1/webhooks/{id}` and a separate signing secret.
+Workspaces and branches that use the same integration and repository share one
+sync webhook. GitHub App-level Push subscriptions are not required.
+
+**Automatic sync** reports webhook readiness separately from the last YAML sync.
+Initial and manual YAML sync continue if webhook setup fails. Select **Sync now**
+to create a missing hook or retry failed setup. Existing sources receive their
+hook when saved or when **Sync now** is selected. When setup completes,
+SuperPlane checks the source again to recover pushes missed during setup.
+
+Keep `WEBHOOKS_BASE_URL` publicly reachable. The API and regular workers need the
+same GitHub App credentials and encryption keys. Workers must run the webhook
+provisioner, webhook cleanup worker, and configuration sync worker. No runner
+configuration or additional GitHub permission is required. Repository hooks
+already require read and write access.
+
+Apply database migrations, then deploy compatible API and workers before enabling sync. Select **Sync now** and
+confirm **Automatic sync: Ready**. Confirm the repository webhook exists in
+GitHub, then push a YAML change and verify that SuperPlane applies it. This check
+must succeed with the GitHub App-level Push subscription disabled.
+
 ## Bitbucket Forge local development
 
 Create a separate Forge app for your local instance. Keep the shared manifest unchanged when you configure your app and tunnel.
