@@ -400,10 +400,16 @@ func reconcileFactoryRepository(
 			}
 		}
 		isCustomAutomation := models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID
-		if isCustomAutomation && config.EffectiveVCSProvider() == models.ProviderGitHub {
+		if isCustomAutomation {
 			for _, node := range nodes {
-				if node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
+				if config.EffectiveVCSProvider() == models.ProviderGitHub && node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
 					managedVCSNodeIDs[node.ID] = true
+					continue
+				}
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+					managedVCSNodeIDs[node.ID] = true
+					managedRunnerNodeIDs[customAutomationPROpenedRunnerID] = true
 				}
 			}
 		}

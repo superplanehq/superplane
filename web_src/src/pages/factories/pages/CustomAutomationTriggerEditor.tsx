@@ -9,6 +9,7 @@ import {
   AlarmClock,
   ChevronDown,
   GitCommitHorizontal,
+  GitPullRequest,
   LogOut,
   MousePointerClick,
   Plus,
@@ -112,6 +113,7 @@ export function TriggerEditor({
             }}
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
+            onIncludeDraftsChange={(includeDrafts) => updateTrigger(trigger.id, { ...trigger, includeDrafts })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -191,6 +193,7 @@ function TriggerCard({
   onRemove,
   onScheduleChange,
   onWebhookChange,
+  onIncludeDraftsChange,
   onContextsChange,
   organizationId,
   factoryId,
@@ -204,11 +207,13 @@ function TriggerCard({
   onRemove: () => void;
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
+  onIncludeDraftsChange: (includeDrafts: boolean) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
   factoryId: string;
   factoryKey: string;
 }) {
+  const includeDraftsId = useId();
   const configurable = repeatableTriggerMode(trigger.mode);
   const stageLabel = useCustomAutomationStageLabel(columnKey);
   return (
@@ -249,6 +254,18 @@ function TriggerCard({
       {trigger.mode === "manual" ? (
         <FactoryConfigurationReadOnlyFields>
           <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        </FactoryConfigurationReadOnlyFields>
+      ) : null}
+      {trigger.mode === "pr_opened" ? (
+        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
+          <Label htmlFor={includeDraftsId} className="flex items-center gap-2">
+            <Checkbox
+              id={includeDraftsId}
+              checked={trigger.includeDrafts ?? false}
+              onChange={(event) => onIncludeDraftsChange(event.target.checked)}
+            />
+            Include draft pull requests
+          </Label>
         </FactoryConfigurationReadOnlyFields>
       ) : null}
       {configurable && expanded ? (
@@ -373,6 +390,7 @@ function AutomationIconPicker({ icon, onChange }: { icon: string; onChange: (ico
 
 function availableTriggerModes(columnKey: CustomAutomationColumn): CustomAutomationMode[] {
   if (columnKey.startsWith("custom-")) return ["manual", "automatic", "webhook"];
+  if (columnKey === "verify") return ["manual", "pr_opened", "automatic", "leave", "scheduled", "webhook"];
   return ["manual", "automatic", "leave", "scheduled", "webhook"];
 }
 
@@ -402,6 +420,7 @@ function triggerTitle(
 ): string {
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -409,19 +428,19 @@ function triggerTitle(
   return "Manual";
 }
 
+const triggerOptionIcons = {
+  automatic: GitCommitHorizontal,
+  leave: LogOut,
+  manual: MousePointerClick,
+  pr_opened: GitPullRequest,
+  scheduled: AlarmClock,
+  webhook: Webhook,
+};
+
 function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; columnKey: CustomAutomationColumn }) {
-  const automatic = mode === "automatic" || mode === "leave";
+  const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened";
   const stageLabel = useCustomAutomationStageLabel(columnKey);
-  const Icon =
-    mode === "scheduled"
-      ? AlarmClock
-      : mode === "webhook"
-        ? Webhook
-        : mode === "leave"
-          ? LogOut
-          : automatic
-            ? GitCommitHorizontal
-            : MousePointerClick;
+  const Icon = triggerOptionIcons[mode];
   return (
     <span className="flex min-w-0 items-center gap-3 text-left">
       <span
@@ -445,11 +464,13 @@ function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; column
                 : "Runs on the repository default branch."
               : mode === "leave"
                 ? `Runs when a task leaves ${stageLabel}.`
-                : automatic
-                  ? columnKey === "verify"
-                    ? "Runs after each new commit."
-                    : `Runs when a task enters ${stageLabel}.`
-                  : "Choose where a person can start a run."}
+                : mode === "pr_opened"
+                  ? "Starts a workspace run when a pull request opens."
+                  : automatic
+                    ? columnKey === "verify"
+                      ? "Runs after each new commit."
+                      : `Runs when a task enters ${stageLabel}.`
+                    : "Choose where a person can start a run."}
         </span>
       </span>
     </span>

@@ -169,6 +169,7 @@ func TestParseRejectsInvalidDefinitionAtItsSource(t *testing.T) {
 		{"workspace task event context", definitionHeader + "triggers:\n  - uses: task_enters_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"workspace task exit context", definitionHeader + "triggers:\n  - uses: task_leaves_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"workspace PR context", definitionHeader + "triggers:\n  - uses: pull_request_updated\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"task PR opened context", definitionHeader + "triggers:\n  - uses: pull_request_opened\n    run_context: [task]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"task webhook context", definitionHeader + "triggers:\n  - uses: webhook\n    run_context: [task]\n    config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 	}
 	for _, test := range cases {
@@ -203,6 +204,7 @@ func TestValidateStagePointsAtTheTriggerType(t *testing.T) {
 		invalidStage automationspec.Stage
 	}{
 		{"pull_request_updated", automationspec.Verify, automationspec.Backlog},
+		{"pull_request_opened", automationspec.Verify, automationspec.Backlog},
 		{"task_enters_stage", automationspec.Backlog, automationspec.Verify},
 	} {
 		t.Run(test.use, func(t *testing.T) {
@@ -306,6 +308,7 @@ func TestParseResolvesExecutionContext(t *testing.T) {
 		{"schedule and task entry", "[{uses: task_enters_stage}, {uses: schedule, config: {cron: '0 9 * * *'}}]", [][]string{{"task"}, {"workspace"}}},
 		{"schedule and task exit", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_leaves_stage}]", [][]string{{"workspace"}, {"task"}}},
 		{"schedule and PR update", "[{uses: schedule, run_context: [workspace], config: {cron: '0 9 * * *'}}, {uses: pull_request_updated, run_context: [task]}]", [][]string{{"workspace"}, {"task"}}},
+		{"PR opened and updated", "[{uses: pull_request_opened, config: {include_drafts: false}}, {uses: pull_request_updated}]", [][]string{{"workspace"}, {"task"}}},
 		{"webhook default", "[" + webhook + "]", [][]string{{"workspace"}}},
 		{"webhook and task event", "[" + webhook + ", {uses: task_enters_stage}]", [][]string{{"workspace"}, {"task"}}},
 		{"webhook and manual", "[" + webhook + ", {uses: manual}]", [][]string{{"workspace"}, {"task"}}},

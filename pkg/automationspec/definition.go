@@ -48,6 +48,7 @@ const (
 	TaskEntersStage    TriggerUse = "task_enters_stage"
 	TaskLeavesStage    TriggerUse = "task_leaves_stage"
 	PullRequestUpdated TriggerUse = "pull_request_updated"
+	PullRequestOpened  TriggerUse = "pull_request_opened"
 	Scheduled          TriggerUse = "schedule"
 	Webhook            TriggerUse = "webhook"
 	GitHubPullRequest  TriggerUse = "github_pull_request"
@@ -69,19 +70,20 @@ func (trigger Trigger) ResolvedRunContext() []string {
 }
 
 func (trigger Trigger) defaultRunContext() string {
-	if trigger.Uses == Scheduled || trigger.Uses == Webhook || trigger.Uses == GitHubPullRequest {
+	if trigger.Uses == Scheduled || trigger.Uses == Webhook || trigger.Uses == PullRequestOpened || trigger.Uses == GitHubPullRequest {
 		return "workspace"
 	}
 	return "task"
 }
 
-// TriggerConfig holds only the fields permitted by the schema for each trigger.
+// TriggerConfig holds settings that the schema restricts by trigger type.
 type TriggerConfig struct {
-	Cron       string   `yaml:"cron,omitempty" json:"cron,omitempty"`
-	Timezone   string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	WebhookID  string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
-	Repository string   `yaml:"repository,omitempty" json:"repository,omitempty"`
-	Actions    []string `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Cron          string   `yaml:"cron,omitempty" json:"cron,omitempty"`
+	Timezone      string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	WebhookID     string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
+	IncludeDrafts *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
+	Repository    string   `yaml:"repository,omitempty" json:"repository,omitempty"`
+	Actions       []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
 type Step struct {
@@ -287,8 +289,8 @@ func ValidateStage(document *Document, stage Stage) error {
 		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
 			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
 		}
-		if trigger.Uses == PullRequestUpdated && stage != Verify {
-			return document.Diagnostic(triggerPath+".uses", "The pull_request_updated trigger requires Verify.")
+		if (trigger.Uses == PullRequestUpdated || trigger.Uses == PullRequestOpened) && stage != Verify {
+			return document.Diagnostic(triggerPath+".uses", "The "+string(trigger.Uses)+" trigger requires Verify.")
 		}
 		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook && trigger.Uses != GitHubPullRequest {
 			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support manual, task_enters_stage, webhook, and github_pull_request triggers.")

@@ -251,6 +251,12 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 			result = append(result, automationspec.Trigger{Uses: use})
 		case pb.FactoryCustomAutomation_START_MODE_ON_LEAVE:
 			result = append(result, automationspec.Trigger{Uses: automationspec.TaskLeavesStage})
+		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
+			opened := automationspec.Trigger{Uses: automationspec.PullRequestOpened}
+			if trigger.includeDrafts != nil {
+				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts}
+			}
+			result = append(result, opened)
 		case pb.FactoryCustomAutomation_START_MODE_SCHEDULED:
 			result = append(result, automationspec.Trigger{
 				Uses:   automationspec.Scheduled,
@@ -324,6 +330,10 @@ func generatedTriggerKey(node models.Node) string {
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 		return fmt.Sprintf("schedule-%d", configInt(template, "triggerIndex"))
 	case "github.onPullRequest", "bitbucket.onPullRequest":
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+			return node.ComponentName() + ":opened"
+		}
 		return node.ComponentName()
 	default:
 		return ""
@@ -391,7 +401,7 @@ func executionNode(node models.Node) models.Node {
 	if template, ok := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any); ok {
 		template = maps.Clone(template)
 		// Task context is the historical default for task and dispatch triggers.
-		if template["runsOnTask"] == true || node.ComponentName() == "start" || node.ComponentName() == "schedule" || template["startMode"] == "webhook" {
+		if template["runsOnTask"] == true || node.ComponentName() == "start" || node.ComponentName() == "schedule" || template["startMode"] == "webhook" || template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
 			delete(template, "runsOnTask")
 		}
 		delete(template, "automationTriggerId")

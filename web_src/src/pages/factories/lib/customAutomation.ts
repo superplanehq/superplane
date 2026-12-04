@@ -18,13 +18,14 @@ export function validAutomationRunLimit(value: unknown): value is number {
 
 export const CUSTOM_AUTOMATION_TEMPLATE_ID = "custom-verification";
 
-export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook";
+export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook" | "pr_opened";
 const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomAutomationStartMode> = {
   manual: "START_MODE_MANUAL",
   automatic: "START_MODE_AUTOMATIC",
   scheduled: "START_MODE_SCHEDULED",
   leave: "START_MODE_ON_LEAVE",
   webhook: "START_MODE_WEBHOOK",
+  pr_opened: "START_MODE_PR_OPENED",
 };
 export type CustomAutomationSchedule = { cronExpression: string; utcOffset: number };
 export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done" | `custom-${string}`;
@@ -64,6 +65,7 @@ export type CustomAutomationTrigger = {
   mode: CustomAutomationMode;
   schedule: CustomAutomationSchedule;
   webhookId?: string;
+  includeDrafts?: boolean;
 };
 
 export function newCustomAutomationTrigger(
@@ -78,8 +80,8 @@ export function newCustomAutomationTrigger(
 export function customAutomationTriggers(automation?: FactoriesFactoryCustomAutomation): CustomAutomationTrigger[] {
   const saved = automation?.settings?.triggers;
   if (saved && saved.length > 0) {
-    return saved.map((trigger) =>
-      newCustomAutomationTrigger(
+    return saved.map((trigger) => ({
+      ...newCustomAutomationTrigger(
         customAutomationMode(trigger.startMode),
         trigger.startMode === "START_MODE_SCHEDULED"
           ? {
@@ -90,7 +92,8 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
         trigger.webhookId,
         apiTriggerRunContexts(trigger, automation?.settings),
       ),
-    );
+      includeDrafts: trigger.includeDrafts,
+    }));
   }
   return [
     newCustomAutomationTrigger(
@@ -120,15 +123,16 @@ function apiTriggerRunContexts(
     );
   }
   const mode = customAutomationMode(trigger.startMode);
-  if (mode === "scheduled" || mode === "webhook") return ["workspace"];
   if (mode === "manual" && settings?.runsOnTask === false) return ["workspace"];
-  return ["task"];
+  return customAutomationTriggerContexts({ mode });
 }
 
 export function customAutomationTriggerContexts(
   trigger: Pick<CustomAutomationTrigger, "mode" | "runContext">,
 ): CustomAutomationRunContext[] {
-  return trigger.runContext ?? (trigger.mode === "scheduled" || trigger.mode === "webhook" ? ["workspace"] : ["task"]);
+  if (trigger.runContext) return trigger.runContext;
+  const workspace = trigger.mode === "scheduled" || trigger.mode === "webhook" || trigger.mode === "pr_opened";
+  return [workspace ? "workspace" : "task"];
 }
 
 export function customAutomationSchedule(automation?: FactoriesFactoryCustomAutomation): CustomAutomationSchedule {
@@ -205,6 +209,7 @@ export function customAutomationMode(value: FactoryCustomAutomationStartMode | u
   if (value === "START_MODE_SCHEDULED") return "scheduled";
   if (value === "START_MODE_ON_LEAVE") return "leave";
   if (value === "START_MODE_WEBHOOK") return "webhook";
+  if (value === "START_MODE_PR_OPENED") return "pr_opened";
   return value === "START_MODE_AUTOMATIC" ? "automatic" : "manual";
 }
 
@@ -215,6 +220,9 @@ export function customAutomationModeCopy(
   trigger: string;
   action: string;
 } {
+  if (mode === "pr_opened") {
+    return { trigger: "On PR opened", action: "Run automation in the workspace without a task" };
+  }
   if (mode === "scheduled") {
     return {
       trigger: "On schedule",
@@ -401,7 +409,9 @@ export function customAutomationSettingsForTriggers(
         ? "scheduled"
         : current.some((trigger) => trigger.mode === "webhook")
           ? "webhook"
-          : "manual";
+          : current.some((trigger) => trigger.mode === "pr_opened")
+            ? "pr_opened"
+            : "manual";
   const settings = customAutomationSettings(primary, draft, icon, scheduled[0]?.schedule);
   return { ...settings, triggers: current.map(triggerToApi) };
 }
@@ -412,6 +422,7 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
     runContext: customAutomationTriggerContexts(trigger),
     schedule: trigger.mode === "scheduled" ? trigger.schedule : undefined,
     ...(trigger.mode === "webhook" ? { webhookId: trigger.webhookId ?? "" } : {}),
+    ...(trigger.mode === "pr_opened" ? { includeDrafts: trigger.includeDrafts } : {}),
   };
 }
 

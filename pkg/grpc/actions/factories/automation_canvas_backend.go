@@ -364,6 +364,11 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
 		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestOpened:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
+			if trigger.Config != nil {
+				start.IncludeDrafts = trigger.Config.IncludeDrafts
+			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
 		case automationspec.Scheduled:

@@ -79,6 +79,9 @@ triggers:
     config:
       repository: acme/app
   - uses: pull_request_updated
+  - uses: pull_request_opened
+    config:
+      include_drafts: false
 steps:
   - name: Inspect
     prompt: Summarize the event.
@@ -98,8 +101,12 @@ steps:
 	require.NoError(t, err)
 	assert.JSONEq(t, `["opened"]`, string(actions))
 	assert.Equal(t, true, byID[customAutomationTriggerID].Configuration["onlyFactoryPullRequests"])
+	opened := byID[customAutomationPROpenedTriggerID]
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, opened.Configuration["repository"])
+	assert.Equal(t, true, opened.Configuration["ignoreDrafts"])
 	assert.Contains(t, edges, models.Edge{SourceID: activity.ID, TargetID: customAutomationScheduleRunnerID, Channel: "default"})
 	assert.Contains(t, edges, models.Edge{SourceID: customAutomationTriggerID, TargetID: customAutomationRunnerID, Channel: "default"})
+	assert.Contains(t, edges, models.Edge{SourceID: opened.ID, TargetID: customAutomationPROpenedRunnerID, Channel: "default"})
 	runnerNode := byID[customAutomationScheduleRunnerID]
 	configuration, err := contexts.NewNodeConfigurationBuilder(db, uuid.New()).WithRootPayload(map[string]any{
 		"type": "github.pullRequestActivity", "data": map[string]any{"body": map[string]any{"action": "opened"}},

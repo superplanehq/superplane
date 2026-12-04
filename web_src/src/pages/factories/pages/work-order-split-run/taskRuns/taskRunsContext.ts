@@ -17,7 +17,6 @@ export type TaskRunsValue = {
   refresh: () => Promise<void>;
 };
 
-/** Absent when the stage board redesign is off. */
 export const TaskRunsContext = createContext<TaskRunsValue | null>(null);
 
 export function useTaskRunsContext() {
@@ -36,9 +35,4 @@ export function useChatRunPlacement(
     runs,
     messages.filter((message) => message.kind !== "plan"),
   );
-}
-
-/** The task popup uses the stage board layout only inside the task runs provider. */
-export function useStageBoardLayout(): boolean {
-  return Boolean(useContext(TaskRunsContext));
 }

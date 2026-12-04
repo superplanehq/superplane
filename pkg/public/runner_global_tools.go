@@ -18,6 +18,6 @@ func (s *Server) handleRunnerTools(w http.ResponseWriter, r *http.Request) {
 		return runneraction.IsGitHubPullRequestScope(grant) && !slices.Contains(grants, grant)
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tools": runneraction.AllowedRunnerTools(scopes),
+		"tools": runneraction.AllowedRunnerTools(scope.Flow, scopes),
 	})
 }

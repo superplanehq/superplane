@@ -37,6 +37,7 @@
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_enters_stage" } } }, "minContains": 0, "maxContains": 1 },
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_leaves_stage" } } }, "minContains": 0, "maxContains": 1 },
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_updated" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_opened" } } }, "minContains": 0, "maxContains": 1 },
         { "contains": { "$ref": "#/$defs/isGitHubPullRequest" }, "minContains": 0, "maxContains": 1 }
       ]
     },
@@ -53,7 +54,7 @@
           "$ref": "#/$defs/nonblank",
           "description": "Use a unique ID within the automation."
         },
-        "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook", "github_pull_request"] },
+        "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook", "github_pull_request"] },
         "run_context": {
           "type": "array",
           "minItems": 1,
@@ -70,7 +71,11 @@
         "else": {
           "if": { "$ref": "#/$defs/isGitHubPullRequest" },
           "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
-          "else": { "properties": { "config": false } }
+          "else": {
+            "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
+            "else": { "properties": { "config": false } }
+          }
         }
       }
     },

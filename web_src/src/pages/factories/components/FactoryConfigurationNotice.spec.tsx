@@ -32,25 +32,43 @@ const layoutContext: FactoriesLayoutContextValue = {
 };
 
 describe("FactoryConfigurationNotice", () => {
-  it("shows the sync source on hover and opens sync settings on click", async () => {
+  it.each([
+    [undefined, "GitHub"],
+    ["github", "GitHub"],
+    ["bitbucket", "Bitbucket"],
+  ])("shows the %s sync source and opens sync settings", async (provider, providerName) => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
         <Routes>
-          <Route path="/" element={<FactoryConfigurationNotice organizationId="org" factory={syncedFactory} />} />
+          <Route
+            path="/"
+            element={
+              <FactoryConfigurationNotice
+                organizationId="org"
+                factory={{
+                  ...syncedFactory,
+                  configurationSource: {
+                    ...syncedFactory.configurationSource,
+                    source: { ...syncedFactory.configurationSource?.source, provider },
+                  },
+                }}
+              />
+            }
+          />
           <Route path="/org/workspaces/team-k7m2xqab/agent" element={<p>Sync settings</p>} />
         </Routes>
       </MemoryRouter>,
     );
 
-    const badge = screen.getByRole("link", { name: "GitHub sync" });
+    const badge = screen.getByRole("link", { name: `${providerName} sync` });
     expect(badge).toHaveAttribute("href", "/org/workspaces/team-k7m2xqab/agent#github-sync");
     await user.hover(badge);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "This workspace is synced with acme/workspace - main.",
     );
     expect(screen.getByRole("tooltip")).toHaveTextContent(
-      "YAML manages these settings. Edit the YAML file in GitHub to change them.",
+      "YAML manages these settings. Edit the YAML file in the source repository to change them.",
     );
 
     await user.click(badge);

@@ -1,4 +1,4 @@
-# Shared OSV-Scanner license exceptions.
+# Shared OSV-Scanner license and vulnerability exceptions.
 # Permitted licenses are listed in scripts/permitted-licenses.txt.
 
 [[PackageOverrides]]

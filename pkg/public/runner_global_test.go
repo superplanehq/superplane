@@ -26,6 +26,7 @@ func TestRunnerToolsFollowTheTokenScopes(t *testing.T) {
 	require.NotEmpty(t, token)
 
 	assert.Equal(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), listRunnerTools(t, server, token))
+	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks/import-pull-request", "{}").Code)
 
 	scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
 	require.NoError(t, err)
