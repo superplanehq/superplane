@@ -12,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/yaml"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -25,6 +24,9 @@ func factoryConfigurationBindingFromGraph(version *models.CanvasVersion, templat
 		if trigger := findIntakeNode(version.Nodes, graph.TriggerNodeID); trigger != nil {
 			nodes = []models.Node{*trigger}
 			binding.ResourceID = graph.TriggerResourceID(spec)
+			if models.IsWorkspaceRepositoriesExpression(binding.ResourceID) {
+				binding.ResourceID = ""
+			}
 			binding.TeamID = configString(trigger.Configuration, "team")
 		}
 	}
@@ -42,24 +44,7 @@ func factoryConfigurationBindingFromGraph(version *models.CanvasVersion, templat
 	return binding
 }
 
-func configurationBindingOverrides(binding, defaults factoryConfigurationBinding) *factoryConfigurationBinding {
-	result := binding
-	if result.IntegrationID == defaults.IntegrationID {
-		result.IntegrationID = ""
-	}
-	if result.ResourceID == defaults.ResourceID {
-		result.ResourceID = ""
-	}
-	if result.TeamID == defaults.TeamID {
-		result.TeamID = ""
-	}
-	if result == (factoryConfigurationBinding{}) {
-		return nil
-	}
-	return &result
-}
-
-func supplementFactoryConfigurationRecordSettings(tx *gorm.DB, automation *factoryConfigurationAutomationTarget, metadata factoryConfigurationAutomationMetadata) {
+func supplementFactoryConfigurationRecordSettings(automation *factoryConfigurationAutomationTarget, metadata factoryConfigurationAutomationMetadata) {
 	if metadata.intake != nil {
 		settings, _ := automation.settings["intake"].(map[string]any)
 		settings["paused"] = metadata.intake.Paused()
@@ -71,16 +56,6 @@ func supplementFactoryConfigurationRecordSettings(tx *gorm.DB, automation *facto
 		settings["maximum_attempts"] = prFeedbackResetMaximumAttempts(metadata.handler)
 		defaults, _ := automation.defaultSettings["pr_feedback"].(map[string]any)
 		defaults["maximum_attempts"] = prFeedbackDefaultMaximumAttempts
-		spec := models.LiveCanvasSpec{Nodes: automation.version.Nodes, Edges: automation.version.Edges}
-		feedback := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec)
-		ids := make([]string, 0, len(feedback.RunnerIntegrationNames))
-		for _, name := range feedback.RunnerIntegrationNames {
-			installation, err := factoryAutomationIntegrationByName(tx, automation.canvas.OrganizationID, name)
-			if err == nil {
-				ids = append(ids, installation.ID.String())
-			}
-		}
-		settings["runner_integration_ids"] = ids
 	}
 }
 
@@ -92,7 +67,7 @@ func configurationReviewReference(target *factoryConfigurationTarget, canvasID s
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
 			if automation.canvas.ID.String() == canvasID && automation.templateID == "risk-score" {
-				return map[string]any{"stage": stage.key, "automation": automation.id}
+				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
 		}
 	}
@@ -131,7 +106,7 @@ func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) 
 
 func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) *pb.FactoryConfigurationDiagnostic {
 	type candidate struct{ stage, id, canvas string }
-	candidates := map[string]candidate{}
+	candidates := map[[2]string]candidate{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
 			if automation.prepared == nil || automation.prepared.TemplateID != "risk-score" {
@@ -141,7 +116,7 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 			if current := automation.current; current != nil {
 				canvas = current.canvas.ID.String()
 			}
-			candidates[stage.Key+"/"+automation.ID] = candidate{stage.Key, automation.ID, canvas}
+			candidates[[2]string{stage.ID, automation.ID}] = candidate{stage.ID, automation.ID, canvas}
 		}
 	}
 	for i := range manifest.Stages {
@@ -164,7 +139,7 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 					return configurationDiagnostic(field, "Use explicit stage and automation strings.")
 				}
 				var exists bool
-				selected, exists = candidates[stageKey+"/"+id]
+				selected, exists = candidates[[2]string{stageKey, id}]
 				if !exists {
 					return configurationDiagnostic(field, "Select a Merge confidence automation included in this manifest.")
 				}
@@ -197,31 +172,14 @@ func configurationBuiltInGraph(current *factoryConfigurationAutomationTarget, de
 	if current == nil {
 		return prepared.Nodes, prepared.Edges, nil
 	}
-	if factoryConfigurationReviewSourceChanged(current, desired) || current.binding != prepared.Binding || factoryConfigurationBindingChanged(current, desired) && configurationHasVCSListener(current) || !equalCanvasJSON(current.settings["intake"], desired.With["intake"]) || !equalCanvasJSON(current.settings["pr_feedback"], desired.With["pr_feedback"]) || !equalCanvasJSON(current.settings["template"], desired.With["template"]) {
+	if factoryConfigurationReviewSourceChanged(current, desired) || current.binding != prepared.Binding || !equalCanvasJSON(current.settings["intake"], desired.With["intake"]) || !equalCanvasJSON(current.settings["pr_feedback"], desired.With["pr_feedback"]) || !equalCanvasJSON(current.settings["template"], desired.With["template"]) {
 		return prepared.Nodes, prepared.Edges, nil
 	}
 	return copyFactoryConfigurationBuiltIn(current.version, current.defaults, current.templateID, desired.With)
 }
 
-func configurationHasVCSListener(current *factoryConfigurationAutomationTarget) bool {
-	for _, node := range current.version.Nodes {
-		if node.Type == models.NodeTypeTrigger && (strings.HasPrefix(node.ComponentName(), "github.") || strings.HasPrefix(node.ComponentName(), "bitbucket.")) {
-			return true
-		}
-	}
-	return false
-}
-
 func factoryConfigurationBindingChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
-	if desired.prepared == nil {
-		return false
-	}
-	// Existing workspace webhook bindings are fixed, so exporting their selected
-	// webhook does not introduce a new binding intent.
-	if current.templateID == intakeTemplateID(models.FactoryIntakeSourceWebhook) {
-		return current.binding != desired.prepared.Binding
-	}
-	return current.binding != desired.prepared.Binding || !configurationBindingIntentEqual(current, desired.prepared.ExplicitBinding)
+	return desired.prepared != nil && current.binding != desired.prepared.Binding
 }
 
 func factoryConfigurationReviewSourceChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
@@ -231,23 +189,6 @@ func factoryConfigurationReviewSourceChanged(current *factoryConfigurationAutoma
 	previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
 	requested := findIntakeNode(desired.prepared.Nodes, reviewRequestTriggerNodeID)
 	return previous != nil && requested != nil && previous.Configuration["app"] != requested.Configuration["app"]
-}
-
-func mergeConfigurationBindingIntent(resolved, explicit *factoryConfigurationBinding) *factoryConfigurationBinding {
-	binding := factoryConfigurationBinding{}
-	if resolved != nil {
-		binding = *resolved
-	}
-	if explicit.IntegrationID != "" {
-		binding.IntegrationID = explicit.IntegrationID
-	}
-	if explicit.ResourceID != "" {
-		binding.ResourceID = explicit.ResourceID
-	}
-	if explicit.TeamID != "" {
-		binding.TeamID = explicit.TeamID
-	}
-	return &binding
 }
 
 func configurationTokenNodes(nodes []models.Node) []models.Node {
@@ -283,38 +224,9 @@ func replaceConfigurationCanvasReferences(nodes []models.Node, replacements map[
 	return result, nil
 }
 
-func configurationShouldSaveOwnership(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
-	return current == nil || current.owned || desired.Binding != nil || current.id != desired.ID
-}
-
-func configurationNeedsStableIdentity(stage factoryConfigurationStage, desired factoryConfigurationAutomation, current *factoryConfigurationAutomationTarget) bool {
-	if current.owned {
-		return false
-	}
-	if current.id != configurationAutomationKey(current) {
-		return true
-	}
-	count := 0
-	for _, entry := range stage.Automations {
-		if entry.Uses == desired.Uses {
-			count++
-		}
-	}
-	return count > 1
-}
-
 func saveFactoryConfigurationOwnership(tx *gorm.DB, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, canvasID uuid.UUID) error {
-	binding := datatypes.JSONMap{}
-	if desired.prepared.ExplicitBinding != nil {
-		encoded, err := json.Marshal(desired.prepared.ExplicitBinding)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(encoded, &binding); err != nil {
-			return err
-		}
-	}
-	owner := models.FactoryConfigurationAutomation{OrganizationID: target.factory.OrganizationID, FactoryID: target.factory.ID, LineID: target.line.ID, StageKey: stage.key, ManifestID: desired.ID, CanvasID: canvasID, Binding: binding}
+	// Save retains an existing binding when YAML moves an automation.
+	owner := models.FactoryConfigurationAutomation{OrganizationID: target.factory.OrganizationID, FactoryID: target.factory.ID, LineID: target.line.ID, StageKey: stage.key, ManifestID: desired.ID, CanvasID: canvasID}
 	return owner.Save(tx)
 }
 
@@ -364,8 +276,11 @@ func publishFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 		if current != nil {
 			previous := findIntakeNode(current.version.Nodes, node.ID)
 			// An unrelated settings change can retain an existing unsupported node.
-			if previous != nil && previous.ErrorMessage != nil && *previous.ErrorMessage == *node.ErrorMessage && equalCanvasJSON(previous.Configuration, node.Configuration) && equalCanvasJSON(previous.Ref, node.Ref) {
-				continue
+			if previous != nil && previous.ErrorMessage != nil && *previous.ErrorMessage == *node.ErrorMessage && equalCanvasJSON(previous.Ref, node.Ref) {
+				unboundIntake := prepared.IntakeSource != "" && current.binding.IntegrationID == "" && node.IntegrationID == nil && previous.IntegrationID == nil
+				if equalCanvasJSON(previous.Configuration, node.Configuration) || unboundIntake && *node.ErrorMessage == fmt.Sprintf("integration is required for %s", node.ComponentName()) {
+					continue
+				}
 			}
 		}
 		return nil, grpcerrors.FailedPrecondition(nil, fmt.Sprintf("Cannot set up %q, node %q: %s", desired.Name, node.Name, *node.ErrorMessage))

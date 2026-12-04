@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -47,35 +48,77 @@ func at(path string, node *yaml.Node, message string) *Diagnostic {
 }
 
 func Parse(source string) (*Document, error) {
+	document, _, err := parse(source, false)
+	return document, err
+}
+
+// ParseStored returns editable YAML for a saved definition from an earlier v2 server.
+func ParseStored(source string) (*Document, string, error) {
+	return parse(source, true)
+}
+
+func parse(source string, stored bool) (*Document, string, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(source))
 	var parsed yaml.Node
 	if err := decoder.Decode(&parsed); errors.Is(err, io.EOF) {
-		return nil, at("$", nil, "Enter one automation definition.")
+		return nil, source, at("$", nil, "Enter one automation definition.")
 	} else if err != nil {
-		return nil, syntaxDiagnostic(source, err)
+		return nil, source, syntaxDiagnostic(source, err)
 	}
 
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); err == nil {
-		return nil, at("$", &extra, "Keep one YAML document in each automation definition.")
+		return nil, source, at("$", &extra, "Keep one YAML document in each automation definition.")
 	} else if !errors.Is(err, io.EOF) {
-		return nil, syntaxDiagnostic(source, err)
+		return nil, source, syntaxDiagnostic(source, err)
 	}
 
 	root := parsed.Content[0]
 	document := &Document{root: root}
+	agent := mappingProperty(root, "agent").value
+	credentials := mappingProperty(agent, "credentials")
+	changed := false
+	if selection := mappingProperty(credentials.value, "source").value; selection != nil && selection.Value == "integration" {
+		if !stored {
+			return nil, source, at("agent.credentials.source", selection, "Open Models in workspace settings to change the model source.")
+		}
+		i := slices.Index(agent.Content, credentials.key)
+		agent.Content = slices.Delete(agent.Content, i, i+2)
+		changed = true
+	} else if name := mappingProperty(credentials.value, "name").value; name != nil {
+		return nil, source, at("agent.credentials.name", name, "Open Models in workspace settings to change the model source.")
+	}
+	if steps := mappingProperty(root, "steps").value; stored && steps != nil && steps.Kind == yaml.SequenceNode {
+		for _, step := range steps.Content {
+			if key := mappingProperty(step, "working_directory").key; key != nil {
+				i := slices.Index(step.Content, key)
+				step.Content = slices.Delete(step.Content, i, i+2)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		public, err := encodeYAML(root)
+		if err != nil {
+			return nil, source, err
+		}
+		source = public
+	}
 	value, err := document.readValue(nil, root)
 	if err != nil {
-		return nil, err
+		return nil, source, err
+	}
+	if err := document.rejectReplacedFields(); err != nil {
+		return nil, source, err
 	}
 	if err := document.validateSchema(value); err != nil {
-		return nil, err
+		return nil, source, err
 	}
 	if err := root.Decode(&document.Definition); err != nil {
-		return nil, syntaxDiagnostic(source, err)
+		return nil, source, syntaxDiagnostic(source, err)
 	}
 	if err := document.validateSemantics(); err != nil {
-		return nil, err
+		return nil, source, err
 	}
 
 	if document.Icon == "" {
@@ -84,7 +127,7 @@ func Parse(source string) (*Document, error) {
 	if document.TimeoutSeconds == 0 {
 		document.TimeoutSeconds = DefaultTimeoutSeconds
 	}
-	return document, nil
+	return document, source, nil
 }
 
 var yamlErrorLine = regexp.MustCompile(`line ([0-9]+): (.+)`)
@@ -207,7 +250,7 @@ func (d *Document) sourceAt(segments []string) (string, sourceLocation) {
 }
 
 func mappingProperty(node *yaml.Node, name string) sourceLocation {
-	if node.Kind == yaml.MappingNode {
+	if node != nil && node.Kind == yaml.MappingNode {
 		for index := 0; index < len(node.Content); index += 2 {
 			if key := node.Content[index]; key.Value == name {
 				return sourceLocation{key: key, value: node.Content[index+1]}

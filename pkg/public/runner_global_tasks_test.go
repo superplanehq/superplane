@@ -129,7 +129,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
-	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "move_task", "attach_task"}, listRunnerTools(t, server, token))
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, listRunnerTools(t, server, token))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{
@@ -193,6 +193,27 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	}
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	const importPath = "/api/v1/runner/tasks/import-pull-request"
+	repo := "acme/app"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repo}))
+	line, err := factory.CreateLine(db, "Verify line", nil)
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Tracked PR", "", nil, nil, nil)
+	require.NoError(t, err)
+	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
+	require.NoError(t, err)
+	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q}`, pr.URL, line.ID.String())
+	reused := runnerRequest(t, server, http.MethodPost, token, importPath, request)
+	require.Equal(t, http.StatusOK, reused.Code, reused.Body.String())
+	var imported runnerCreateTaskView
+	require.NoError(t, json.Unmarshal(reused.Body.Bytes(), &imported))
+	assert.False(t, imported.Created)
+	assert.Equal(t, order.ID.String(), imported.ID)
+	assert.Equal(t, models.FactoryWorkOrderStateDraft, imported.State)
+	invalidLine := strings.Replace(request, line.ID.String(), uuid.NewString(), 1)
+	require.Equal(t, http.StatusNotFound, runnerRequest(t, server, http.MethodPost, token, importPath, invalidLine).Code)
+	require.Equal(t, http.StatusUnauthorized, runnerRequest(t, server, http.MethodPost, "", importPath, request).Code)
 }
 
 func TestRunnerCreatedTasksLinkToTheCreatingRun(t *testing.T) {

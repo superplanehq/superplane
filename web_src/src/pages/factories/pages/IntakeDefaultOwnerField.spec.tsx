@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "bun:test";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { IntakeDefaultOwnerField } from "./IntakeDefaultOwnerField";
 
 vi.mock("@/hooks/useOrganizationData", () => ({
@@ -18,12 +18,15 @@ let eligibleMembers = [
   { userId: "alice", eligible: true },
   { userId: "bob", eligible: false },
 ];
+let isPending = false;
+let isError = false;
+const refetch = vi.fn(async () => ({}));
 vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
   useFactoryOwnerEligibility: () => ({
     data: { members: eligibleMembers },
-    isPending: false,
-    isError: false,
-    refetch: vi.fn(async () => ({})),
+    isPending,
+    isError,
+    refetch,
   }),
 }));
 vi.mock("../codex/CodexConnectionSetupDialog", () => ({
@@ -36,6 +39,16 @@ vi.mock("../codex/CodexConnectionSetupDialog", () => ({
 }));
 
 describe("IntakeDefaultOwnerField", () => {
+  beforeEach(() => {
+    eligibleMembers = [
+      { userId: "alice", eligible: true },
+      { userId: "bob", eligible: false },
+    ];
+    isPending = false;
+    isError = false;
+    refetch.mockClear();
+  });
+
   it("requires a connected new owner and preserves a disconnected saved owner", async () => {
     const onChange = vi.fn();
     const { rerender } = render(
@@ -72,37 +85,77 @@ describe("IntakeDefaultOwnerField", () => {
     async ({ members }) => {
       eligibleMembers = members;
       const onChange = vi.fn();
-      try {
-        const { rerender } = render(
-          <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="" required onChange={onChange} />,
-        );
-        expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
-        expect(screen.getByText("No members have ChatGPT connected.")).toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
-        fireEvent.click(await screen.findByRole("button", { name: "Finish Codex sign-in" }));
-        await waitFor(() => expect(onChange).toHaveBeenCalledWith("alice"));
-        await waitFor(() =>
-          expect(screen.queryByRole("button", { name: "Finish Codex sign-in" })).not.toBeInTheDocument(),
-        );
-        eligibleMembers = [{ userId: "alice", eligible: true }];
-        rerender(
-          <IntakeDefaultOwnerField
-            organizationId="org"
-            factoryId="factory"
-            value="alice"
-            required
-            onChange={onChange}
-          />,
-        );
-        expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
-        expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Alice");
-        expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
-      } finally {
-        eligibleMembers = [
-          { userId: "alice", eligible: true },
-          { userId: "bob", eligible: false },
-        ];
-      }
+      const { rerender } = render(
+        <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="" required onChange={onChange} />,
+      );
+      expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
+      expect(screen.getByText("No members have ChatGPT connected.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Finish Codex sign-in" }));
+      await waitFor(() => expect(onChange).toHaveBeenCalledWith("alice"));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Finish Codex sign-in" })).not.toBeInTheDocument(),
+      );
+      eligibleMembers = [{ userId: "alice", eligible: true }];
+      rerender(
+        <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="alice" required onChange={onChange} />,
+      );
+      expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
+      expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Alice");
+      expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
     },
   );
+
+  it.each([
+    { pending: true, error: false, value: "removed" },
+    { pending: true, error: false, value: "bob" },
+    { pending: false, error: true, value: "removed" },
+    { pending: false, error: true, value: "bob" },
+  ])("preserves independent owner notices while eligibility is unavailable (%j)", ({ pending, error, value }) => {
+    isPending = pending;
+    isError = error;
+    eligibleMembers = value === "bob" ? [{ userId: "bob", eligible: false }] : [];
+    const onChange = vi.fn();
+    render(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value={value} required onChange={onChange} />,
+    );
+
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
+    expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
+    if (error) {
+      expect(screen.getByRole("alert")).toHaveTextContent("SuperPlane could not load connected members.");
+    } else {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+    const reconnectNotice = screen.queryByText("This owner must reconnect Codex before tasks can run.");
+    if (value === "bob") {
+      expect(reconnectNotice).toBeInTheDocument();
+    } else {
+      expect(reconnectNotice).not.toBeInTheDocument();
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("retries eligibility and updates notices without changing the saved owner", () => {
+    isError = true;
+    eligibleMembers = [{ userId: "bob", eligible: false }];
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    isError = false;
+    eligibleMembers = [{ userId: "bob", eligible: true }];
+    rerender(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("This owner must reconnect Codex before tasks can run.")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Bob");
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

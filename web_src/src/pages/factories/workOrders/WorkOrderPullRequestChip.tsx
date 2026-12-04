@@ -3,18 +3,19 @@ import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { cn } from "@/lib/utils";
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type LucideIcon } from "lucide-react";
 
+import { workOrderChipStyle } from "../lib/workOrderAttention";
 import {
   workOrderCardPullRequestAriaLabel,
   workOrderCardPullRequestVisibleLabel,
 } from "../lib/workOrderCardPullRequest";
 import { pullRequestState, type FactoryPullRequestState } from "../lib/workOrderPullRequest";
 
-const PR_CHIP_CLASSNAME: Record<FactoryPullRequestState, string> = {
-  open: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  draft: "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-400",
-  merged: "border-purple-500/30 bg-purple-500/10 text-purple-700 dark:text-purple-400",
-  closed: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400",
-};
+const PR_CHIP_TONE = {
+  open: "amber",
+  draft: "slate",
+  merged: "purple",
+  closed: "red",
+} as const satisfies Record<FactoryPullRequestState, string>;
 
 const PR_CHIP_ICON: Record<FactoryPullRequestState, LucideIcon> = {
   open: GitPullRequest,
@@ -31,23 +32,23 @@ const PR_CHIP_ICON: Record<FactoryPullRequestState, LucideIcon> = {
 export function WorkOrderPullRequestChip({
   pullRequest,
   extraCount = 0,
+  stageRunDesign = false,
 }: {
   pullRequest: FactoriesFactoryPullRequest;
   extraCount?: number;
+  stageRunDesign?: boolean;
 }) {
+  const chip = workOrderChipStyle(stageRunDesign);
   const state = pullRequestState(pullRequest.state);
   const Icon = PR_CHIP_ICON[state];
   const visible = workOrderCardPullRequestVisibleLabel(pullRequest, extraCount);
   const ariaLabel = workOrderCardPullRequestAriaLabel(pullRequest, extraCount);
   const title = pullRequest.title?.trim() || ariaLabel;
   const href = safeExternalUrl(pullRequest.url);
-  const className = cn(
-    "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-    PR_CHIP_CLASSNAME[state],
-  );
+  const className = cn(chip.base, chip.tone[PR_CHIP_TONE[state]]);
   const body = (
     <>
-      <Icon className="size-3 shrink-0" aria-hidden />
+      {stageRunDesign ? null : <Icon className="size-3 shrink-0" aria-hidden />}
       <span className="truncate">{visible}</span>
     </>
   );
@@ -74,13 +75,11 @@ export function WorkOrderPullRequestChip({
   );
 }
 
-export function WorkOrderMergeableChip() {
+export function WorkOrderMergeableChip({ stageRunDesign = false }: { stageRunDesign?: boolean }) {
+  const chip = workOrderChipStyle(stageRunDesign);
   return (
-    <span
-      className="inline-flex max-w-full items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
-      data-testid="work-order-mergeable-chip"
-    >
-      <GitMerge className="size-3 shrink-0" aria-hidden />
+    <span className={cn(chip.base, chip.tone.green)} data-testid="work-order-mergeable-chip">
+      {stageRunDesign ? null : <GitMerge className="size-3 shrink-0" aria-hidden />}
       <span>Mergeable</span>
     </span>
   );

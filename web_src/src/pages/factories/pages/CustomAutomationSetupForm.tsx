@@ -4,12 +4,10 @@ import { CircleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { reorderListItems } from "@/lib/reorderListItems";
 import { useListFieldDragReorder } from "@/ui/configurationFieldRenderer/useListFieldDragReorder";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
-import {
-  customAutomationTriggersForRun,
-  type CustomAutomationColumn,
-  type CustomAutomationTrigger,
-} from "../lib/customAutomation";
+import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import { AutomationFlow } from "./customAutomationSetupFlow";
 import { StepEditor } from "./customAutomationStepEditor";
 import { TriggerEditor } from "./CustomAutomationTriggerEditor";
@@ -19,7 +17,6 @@ type CustomAutomationSetupFormProps = {
   name: string;
   icon: string;
   triggers: CustomAutomationTrigger[];
-  runsOnTask?: boolean;
   columnKey?: CustomAutomationColumn;
   draft: PlanningReviewDraft;
   organizationId: string;
@@ -33,7 +30,6 @@ type CustomAutomationSetupFormProps = {
   onNameChange: (name: string) => void;
   onIconChange: (icon: string) => void;
   onTriggersChange: (triggers: CustomAutomationTrigger[]) => void;
-  onRunsOnTaskChange: (runsOnTask: boolean) => void;
   onDraftChange: (draft: PlanningReviewDraft) => void;
   onSave: () => void;
   onDelete?: () => void;
@@ -41,11 +37,11 @@ type CustomAutomationSetupFormProps = {
 };
 
 export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const {
     name,
     icon,
     triggers,
-    runsOnTask,
     columnKey = "verify",
     draft,
     organizationId,
@@ -59,7 +55,6 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
     onNameChange,
     onIconChange,
     onTriggersChange,
-    onRunsOnTaskChange,
     onDraftChange,
     onSave,
     onDelete,
@@ -80,7 +75,7 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
   const [, setOpenItem] = useState("");
   const { renderedItems, startDrag } = useListFieldDragReorder({
     items: steps,
-    allowReorder: true,
+    allowReorder: !configurationReadOnly,
     useAccordion: false,
     onChange: (next) => reorderSteps(next as PlanningReviewStep[]),
     setOpenItem,
@@ -96,8 +91,7 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
         <AutomationFlow
           columnKey={columnKey}
           asCode={asCode}
-          triggers={customAutomationTriggersForRun(triggers, runsOnTask)}
-          runsOnTask={runsOnTask !== false}
+          triggers={triggers}
           steps={renderedSteps}
           selectedStep={previewSelection}
           rowRefs={rowRefs}
@@ -107,18 +101,20 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
           onRemoveStep={(index) => removeStepAt(steps.indexOf(renderedSteps[index]))}
           onAddStep={addStep}
         />
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-background">
           {activeStep ? (
-            <StepEditor
-              step={activeStep}
-              position={selectedStep ?? 0}
-              stepCount={steps.length}
-              onChange={updateStep}
-              onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
-              onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
-              organizationId={organizationId}
-              asCode={asCode}
-            />
+            <FactoryConfigurationReadOnlyFields>
+              <StepEditor
+                step={activeStep}
+                position={selectedStep ?? 0}
+                stepCount={steps.length}
+                onChange={updateStep}
+                onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
+                onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
+                organizationId={organizationId}
+                asCode={asCode}
+              />
+            </FactoryConfigurationReadOnlyFields>
           ) : (
             <TriggerEditor
               columnKey={columnKey}
@@ -126,9 +122,7 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
               name={name}
               icon={icon}
               triggers={triggers}
-              runsOnTask={runsOnTask}
               onTriggersChange={onTriggersChange}
-              onRunsOnTaskChange={onRunsOnTaskChange}
               draft={draft}
               organizationId={organizationId}
               factoryId={factoryId}
@@ -228,7 +222,7 @@ export function CustomAutomationSetupFooter({
         </div>
       ) : null}
       <div className="flex w-full items-center justify-between gap-3">
-        <div>
+        <FactoryConfigurationReadOnlyFields className="flex">
           {onDelete ? (
             confirmDelete ? (
               <div className="flex items-center gap-2">
@@ -259,21 +253,23 @@ export function CustomAutomationSetupFooter({
               </Button>
             )
           ) : null}
-        </div>
+        </FactoryConfigurationReadOnlyFields>
         <div className="flex gap-3">
           <Button type="button" variant="outline" onClick={onClose} disabled={saving || deleting}>
             Cancel
           </Button>
-          <LoadingButton
-            type="button"
-            loading={saving}
-            loadingText="Saving…"
-            disabled={deleting}
-            onClick={onSave}
-            data-testid="custom-automation-save"
-          >
-            Save
-          </LoadingButton>
+          <FactoryConfigurationReadOnlyFields className="flex">
+            <LoadingButton
+              type="button"
+              loading={saving}
+              loadingText="Saving…"
+              disabled={deleting}
+              onClick={onSave}
+              data-testid="custom-automation-save"
+            >
+              Save
+            </LoadingButton>
+          </FactoryConfigurationReadOnlyFields>
         </div>
       </div>
     </footer>

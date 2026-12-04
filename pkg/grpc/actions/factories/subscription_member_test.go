@@ -32,6 +32,9 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("owner-bundle"), "account_label": "private-owner-account"}).Error)
 	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "owner-model"}}, time.Now()))
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	members := []string{owner.ID.String(), r.User.String()}
+	require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
 	caller := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	ownerContext := authentication.SetUserIdInMetadata(t.Context(), owner.ID.String())
 	view, err := DescribeFactoryCodexConnection(caller, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: f.ID.String()})
@@ -46,13 +49,19 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	require.Error(t, err)
 	_, err = CreateWorkOrder(caller, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Requires my connection", Model: "saved-choice"})
 	requireCodexConnectionRequired(t, err)
-	created, err := CreateWorkOrder(caller, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Unassigned task", Model: "saved-choice", Unassigned: true})
+	created, err := CreateWorkOrder(caller, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Unassigned task", Model: "gpt-6.2-sol", Unassigned: true})
 	require.NoError(t, err)
 	assert.Empty(t, created.Order.Assignees)
-	assert.Equal(t, "saved-choice", created.Order.RefinementModel)
+	assert.Equal(t, "gpt-6.2-sol", created.Order.RefinementModel)
 	updated, err := UpdateWorkOrder(caller, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{FactoryId: f.ID.String(), OrderId: created.Order.Id, Title: proto.String("Keep the selected refinement model")})
 	require.NoError(t, err)
-	assert.Equal(t, "saved-choice", updated.Order.RefinementModel)
+	assert.Equal(t, "gpt-6.2-sol", updated.Order.RefinementModel)
+	_, err = UpdateWorkOrder(caller, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{FactoryId: f.ID.String(), OrderId: created.Order.Id, RefinementModel: proto.String("gpt-6.2-astra")})
+	require.NoError(t, err)
+	saved, err := f.FindWorkOrder(db, uuid.MustParse(created.Order.Id))
+	require.NoError(t, err)
+	require.NotNil(t, saved.RefinementModel)
+	assert.Equal(t, "gpt-6.2-astra", *saved.RefinementModel)
 	updated, err = UpdateWorkOrder(caller, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{FactoryId: f.ID.String(), OrderId: created.Order.Id, RefinementModel: proto.String("")})
 	require.NoError(t, err)
 	assert.Empty(t, updated.Order.RefinementModel)
@@ -67,6 +76,9 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, implicit.Order.Assignees, 1)
 	assert.Equal(t, owner.ID.String(), implicit.Order.Assignees[0].Id)
+	rotation, err := models.FindFactoryAssignmentRotation(db, f.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.Zero(t, rotation.Cursor, "manual creation must not consume a turn")
 	_, err = CreateWorkOrder(caller, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Invalid selection", AssigneeIds: []string{r.User.String()}})
 	requireCodexConnectionRequired(t, err)
 	app := createLineAppWithRunner(t, r, f.ID, runnerCodex, "subscription", "owner-model")
@@ -168,6 +180,9 @@ func TestSubscriptionStartPreservesOwnersOfOpenTasksAndStepRetries(t *testing.T)
 		}
 		require.NoError(t, connection.StoreUsage(db, nil, catalog, time.Now()))
 	}
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	members := []string{r.User.String(), previous.ID.String()}
+	require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
 	app := createLineAppWithRunner(t, r, f.ID, runnerCodex, "subscription", "shared-model")
 	line, err := f.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
@@ -210,6 +225,9 @@ func TestSubscriptionStartPreservesOwnersOfOpenTasksAndStepRetries(t *testing.T)
 			assert.Equal(t, scenario.index, response.Order.LineDispatches[0].StepExecutions[0].StepIndex)
 		})
 	}
+	rotation, err := models.FindFactoryAssignmentRotation(db, f.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.Zero(t, rotation.Cursor, "Start and retries must not consume a turn")
 }
 
 func TestSubscriptionStartKeepsDraftOwnerWhilePlanningRunnerStops(t *testing.T) {

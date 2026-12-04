@@ -63,3 +63,37 @@ grants `github_enterprise` and set the hostname allowlist. See
 - GitHub webhooks reach `{WEBHOOKS_BASE_URL}/api/v1/github/app/webhook`.
 - Fleet Manager polls SuperPlane with `superplaneUrl` and the token from
   the YAML.
+
+## 6. Enable GitHub configuration sync (optional)
+
+Open workspace agent settings, then **GitHub sync**. Select the source repository,
+branch, and YAML file. SuperPlane creates a Push webhook on that repository.
+The callback uses `{WEBHOOKS_BASE_URL}/api/v1/webhooks/{id}`. The GitHub App does
+not need an app-level Push subscription.
+
+Check **Automatic sync** separately from the last YAML sync result. If webhook
+setup fails or is missing, select **Sync now** to retry. Manual YAML sync remains
+available while webhook setup recovers. Existing sources create their hook when
+saved or when **Sync now** is selected.
+
+The API and regular workers need the same GitHub App credentials, encryption
+keys, and public webhook URL. Apply database migrations, then deploy both before enabling this feature. Keep
+the webhook provisioner, webhook cleanup worker, and configuration sync worker
+enabled. No new runner dependency is required.
+
+### Upgrade existing v2 manifests
+
+Deploy the updated API and Git sync workers before you apply a cleaned
+manifest or merge it into a synced branch. An older server can clear an
+integration selection when a field is absent. Use the matching CLI to export
+each workspace again.
+
+If you maintain the files by hand, remove `repositories`, integration names
+and IDs from automation bindings, repository-valued `binding.resource_id`,
+and `with.pr_feedback.runner_integration_ids`. Remove named integration
+credentials from `agent.credentials` in referenced automation files. Keep
+provider resources such as Sentry projects, Jira projects, and Linear teams.
+
+Choose repositories and integrations in settings. Set up a new intake there
+if the workspace has no default connection for its provider. Export the
+workspace after setup and plan the export to confirm zero changes.

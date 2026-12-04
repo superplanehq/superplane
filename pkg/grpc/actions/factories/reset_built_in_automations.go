@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -155,6 +156,15 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 	factoryList, err := models.ListFactories(tx, organizationID)
 	if err != nil {
 		return BuiltInAutomationReset{}, err
+	}
+	// Match push enqueue order before any canvas or shared binding locks.
+	slices.SortFunc(factoryList, func(a, b models.Factory) int {
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	for i := range factoryList {
+		if err := factoryList[i].LockForUpdate(tx); err != nil {
+			return BuiltInAutomationReset{}, err
+		}
 	}
 
 	var result BuiltInAutomationReset

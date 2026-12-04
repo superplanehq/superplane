@@ -1063,7 +1063,15 @@ func materializePRFeedbackDefaults(
 ) (*materializedFactoryTemplate, error) {
 	spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 	graph := resolvePRFeedbackGraph(spec)
-	settings := prFeedbackSettingsFromGraph(graph, spec).withPrimaryRepository(factory)
+	savedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
+	settings := prFeedbackSettingsFromGraph(graph, spec).withRepositoryDefaults(factory, savedBinding)
+	binding, err := resolveInstalledPRFeedbackBinding(tx, factory, settings.Repository, savedBinding)
+	if err != nil {
+		return nil, err
+	}
 	request := prFeedbackBuildRequest{
 		Name:                   canvas.Name,
 		Repository:             settings.Repository,
@@ -1075,16 +1083,13 @@ func materializePRFeedbackDefaults(
 		CheckNames:             settings.CheckNames,
 		MaximumAttempts:        prFeedbackResetMaximumAttempts(handler),
 		RunnerIntegrationNames: settings.RunnerIntegrationNames,
-		Binding:                resolvePRFeedbackBinding(tx, factory, settings.Repository),
+		Binding:                binding,
 		Agent:                  resetFactoryIntakeAgent(tx, factory, version.Nodes),
 		VCSProvider:            factoryVCSProviderOrDefault(factory),
 		AgentSettings:          prFeedbackAgentSettingsFromGraph(graph, spec, savedSettings),
 		TriggerSettings:        prFeedbackTriggerSettingsFromGraph(graph, savedSettings),
 	}
 
-	if err := preserveFactoryConfigurationPRFeedbackBinding(tx, canvas, &request); err != nil {
-		return nil, err
-	}
 	templateID := prFeedbackDiscussionTemplateID
 	triggerID := prFeedbackCommentTriggerNodeID
 	defaults := buildDiscussionPRFeedbackCanvas(request)

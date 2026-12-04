@@ -2,11 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
+import { AutomationModalProviders } from "./AutomationModalTestProviders";
 import { CustomAutomationSourceEditor } from "./CustomAutomationSourceEditor";
 
-vi.mock("../layout/factoriesLayoutContext", () => ({
-  useFactoriesLayout: () => ({ organizationId: "org", factoryId: "factory", routeSegment: "workspace" }),
-}));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({ useFactoryCustomAutomation: () => ({}) }));
 vi.mock("@/hooks/useCustomAutomationEditorAgent", () => ({ useCustomAutomationEditorAgent: () => ({ ready: false }) }));
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: () => ({}) }));
@@ -16,7 +14,7 @@ vi.mock("./PlanningReviewForm", () => ({ PlanningReviewForm: () => null }));
 const source = `apiVersion: v2
 kind: Automation
 name: Preview
-triggers: [{use: task_enters_stage}]
+triggers: [{uses: task_enters_stage}]
 steps: [{name: Print, bash: echo original}]
 `;
 const onSave = vi.fn();
@@ -26,7 +24,7 @@ const onClose = vi.fn();
 function Editor({ saving = false, deleting = false, error = "" }) {
   const draft = useCustomAutomationSourceDraft(source, "backlog");
   return (
-    <>
+    <AutomationModalProviders>
       <button onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}>
         {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
       </button>
@@ -40,7 +38,7 @@ function Editor({ saving = false, deleting = false, error = "" }) {
         onDelete={onDelete}
         onClose={onClose}
       />
-    </>
+    </AutomationModalProviders>
   );
 }
 
@@ -76,7 +74,7 @@ it("clears stale triggers and local validation errors when YAML changes", async 
   await user.click(screen.getByRole("button", { name: "Edit YAML" }));
   const yamlId = screen.getByLabelText("Automation YAML").id;
   expect(screen.getByRole("alert")).toHaveTextContent("Add at least one trigger.");
-  const edited = source.replace("use: task_enters_stage", "use: manual");
+  const edited = source.replace("uses: task_enters_stage", "uses: manual");
   fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });
   expect(screen.getByRole("alert")).toHaveTextContent("Server save error");
   view.rerender(<Editor />);
@@ -92,7 +90,7 @@ it("shows the external error before the draft projection problem", async () => {
   const view = render(<Editor error="Server save error" />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Edit YAML" }));
-  const invalid = source.replace("use: task_enters_stage", "use: pull_request_updated");
+  const invalid = source.replace("uses: task_enters_stage", "uses: pull_request_updated");
   fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: invalid } });
   await user.click(screen.getByRole("button", { name: "Open visual editor" }));
   expect(screen.getByRole("alert")).toHaveTextContent("Server save error");

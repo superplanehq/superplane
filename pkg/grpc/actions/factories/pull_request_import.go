@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -44,10 +45,6 @@ func ImportFactoryPullRequest(ctx context.Context, deps IntakeDependencies, orga
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to import pull request")
 	}
-	if _, err := validateImportPullRequestURL(db, factory, req.GetPullRequestUrl()); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to import pull request")
-	}
-	// An existing task, including an archived task, keeps ownership of the PR.
 	existing, err := existingPullRequestImport(db, factory, req.GetPullRequestUrl())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to find imported task")
@@ -67,14 +64,77 @@ func ImportFactoryPullRequest(ctx context.Context, deps IntakeDependencies, orga
 	if err != nil {
 		return nil, factoryErrorToStatus(invalidArgument("invalid line id"), "failed to import pull request")
 	}
-	// Fetch again at selection time so task content and eligibility use current metadata.
-	pr, err := loadHandOffPullRequest(ctx, db, deps, factory, req.GetPullRequestUrl())
+	order, created, err := importPullRequest(ctx, deps, factory, req.GetPullRequestUrl(), lineID, pullRequestImportCreator{actor: &actor})
 	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to load pull request")
+		return nil, factoryErrorToStatus(err, "failed to import pull request")
+	}
+	return serializePullRequestImport(ctx, factory, order, created)
+}
+
+// ImportPullRequestFromRun uses the workspace and source run from the authenticated runner scope.
+func ImportPullRequestFromRun(ctx context.Context, deps IntakeDependencies, factory *models.Factory, rawURL string, lineID, sourceRunID uuid.UUID) (*models.FactoryWorkOrder, bool, error) {
+	db := database.DB(ctx)
+	if _, err := factory.FindLine(db, lineID); err != nil {
+		return nil, false, factoryErrorToStatus(err, "failed to find the workspace line")
+	}
+	parsed, err := validateImportPullRequestURL(db, factory, rawURL)
+	if err != nil {
+		return nil, false, factoryErrorToStatus(err, "failed to validate pull request")
+	}
+	if parsed.Provider == models.FactoryPullRequestProviderGitHub {
+		host, err := githubcommon.HostFromFactoryOnboarding(db, factory.OrganizationID, factory.OnboardingConfigValue())
+		if err != nil {
+			return nil, false, factoryErrorToStatus(err, "failed to validate pull request host")
+		}
+		if !host.IsWebHostname(parsed.Host.WebHostname()) {
+			return nil, false, invalidArgument(handOffPullRequestHostMismatch)
+		}
+	}
+	order, created, err := importPullRequest(ctx, deps, factory, rawURL, lineID, pullRequestImportCreator{sourceRun: &sourceRunID})
+	if err != nil {
+		return nil, false, factoryErrorToStatus(err, "failed to import pull request")
+	}
+	return order, created, nil
+}
+
+type pullRequestImportCreator struct {
+	actor     *uuid.UUID
+	sourceRun *uuid.UUID
+}
+
+func (creator pullRequestImportCreator) assignees(tx *gorm.DB, factory *models.Factory) ([]uuid.UUID, error) {
+	if creator.sourceRun != nil {
+		return factory.TasklessCreationAssignees(tx, *creator.sourceRun)
+	}
+	if err := requireCallerCodexConnection(tx, factory, *creator.actor); err != nil {
+		return nil, err
+	}
+	assignees, err := factory.DefaultSubscriptionAssignees(tx, creator.actor)
+	if err == nil && factory.OnboardingConfigValue().CodexSubscription && len(assignees) == 0 {
+		return nil, errCodexConnectionRequired
+	}
+	return assignees, err
+}
+
+func importPullRequest(ctx context.Context, deps IntakeDependencies, factory *models.Factory, rawURL string, lineID uuid.UUID, creator pullRequestImportCreator) (*models.FactoryWorkOrder, bool, error) {
+	db := database.DB(ctx)
+	// An existing task, including an archived task, keeps ownership of the PR.
+	existing, err := existingPullRequestImport(db, factory, rawURL)
+	if err != nil || existing != nil {
+		return existing, false, err
+	}
+	// Fetch again at selection time so task content and eligibility use current metadata.
+	pr, err := loadHandOffPullRequest(ctx, db, deps, factory, rawURL)
+	if err != nil {
+		return nil, false, err
 	}
 	var order *models.FactoryWorkOrder
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := requireCallerCodexConnection(tx, factory, actor); err != nil {
+		assignees, err := creator.assignees(tx, factory)
+		if err != nil {
+			return err
+		}
+		if _, err := validateImportPullRequestURL(tx, factory, rawURL); err != nil {
 			return err
 		}
 		line, err := factory.FindLine(tx, lineID)
@@ -89,32 +149,22 @@ func ImportFactoryPullRequest(ctx context.Context, deps IntakeDependencies, orga
 		if err != nil {
 			return err
 		}
-		assignees, err := factory.DefaultSubscriptionAssignees(tx, &actor)
-		if err != nil {
-			return err
-		}
-		if factory.OnboardingConfigValue().CodexSubscription && len(assignees) == 0 {
-			return errCodexConnectionRequired
-		}
 		origin := models.OriginFromImportedIntakeItem(pr.URL, pr.Title)
-		order, err = factory.CreateWorkOrderWithOrigin(tx, pr.Title, pr.Description, &actor, assignees, nil, origin)
+		order, err = factory.CreateWorkOrderWithOrigin(tx, pr.Title, pr.Description, creator.actor, assignees, creator.sourceRun, origin)
 		if err != nil {
 			return err
 		}
-		return recordVerifyHandOff(tx, factory, order, line, &actor, []*handOffPullRequest{pr}, verifyIndex, models.FactoryLineStartOptions{})
+		return recordVerifyHandOff(tx, factory, order, line, creator.actor, []*handOffPullRequest{pr}, verifyIndex, models.FactoryLineStartOptions{})
 	})
 	if errors.Is(err, models.ErrFactoryPullRequestAlreadyExists) {
 		// The losing transaction rolled back the task and sequence allocation.
-		existing, lookupErr := existingPullRequestImport(db, factory, req.GetPullRequestUrl())
-		if lookupErr != nil {
-			return nil, factoryErrorToStatus(lookupErr, "failed to find imported task")
-		}
-		if existing != nil {
-			return serializePullRequestImport(ctx, factory, existing, false)
+		existing, lookupErr := existingPullRequestImport(db, factory, rawURL)
+		if lookupErr != nil || existing != nil {
+			return existing, false, lookupErr
 		}
 	}
 	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to import pull request")
+		return nil, false, err
 	}
 	captureFactoryProductEvent(ctx, db, factory, order.ID,
 		productanalytics.EventFactoryTaskCreated,
@@ -122,9 +172,9 @@ func ImportFactoryPullRequest(ctx context.Context, deps IntakeDependencies, orga
 		productanalytics.Properties{"creation_source": "pull_request_import"},
 	)
 	if _, err := publishVerificationHandOff(ctx, deps, db, factory, order); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to publish imported task")
+		return nil, false, err
 	}
-	return serializePullRequestImport(ctx, factory, order, true)
+	return order, true, nil
 }
 
 func serializePullRequestImport(ctx context.Context, factory *models.Factory, order *models.FactoryWorkOrder, created bool) (*pb.ImportFactoryPullRequestResponse, error) {

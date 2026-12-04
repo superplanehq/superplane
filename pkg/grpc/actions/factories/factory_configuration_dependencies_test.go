@@ -9,33 +9,55 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	goyaml "gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 )
 
 func TestFactoryConfigurationResolvesDependenciesAcrossDeletionAndOverlappingIDs(t *testing.T) {
 	f := configurationCatalogFixture(t)
-	review := configurationCatalogEntry(t, f, reviewRequestTemplateID)
+	const stageID = "verify/priority"
+	stages := f.line.StagesValue()
+	stages[2].ConfigurationID = stageID
+	require.NoError(t, f.line.UpdateConfiguration(database.DB(t.Context()), nil, nil, nil, stages))
+	review := configurationCatalogEntry(t, reviewRequestTemplateID)
 	instructions := "Keep __MANIFEST_AUTOMATION__verify/confidence-extra exactly as written."
 	review.With = map[string]any{
-		"template": map[string]any{"merge_confidence": map[string]any{"stage": "verify", "automation": "confidence-extra"}},
-		"agents":   map[string]any{reviewRequestAgentNodeID: map[string]any{"additional_instructions": instructions}},
+		"template": map[string]any{"merge_confidence": map[string]any{"stage": stageID, "automation": "confidence-extra"}},
+		"agent":    map[string]any{"additional_instructions": instructions},
 	}
-	bundle := configurationCatalogBundle(t, f, review, reviewRequestTemplateID)
+	// The fixture helper selects the default stage ID; keep selection explicit for this authored ID.
+	bundle := f.export(t)
 	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
 		for i := range manifest.Stages {
-			if manifest.Stages[i].Key == "verify" {
+			if manifest.Stages[i].ID == stageID {
+				manifest.Stages[i].Automations = append(manifest.Stages[i].Automations, review, factoryConfigurationAutomation{ID: "confidence", Name: "Confidence", Uses: "@superplane/merge-confidence"})
+			}
+		}
+	})
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		for i := range manifest.Stages {
+			if manifest.Stages[i].ID == stageID {
 				manifest.Stages[i].Automations = append(manifest.Stages[i].Automations, factoryConfigurationAutomation{
 					ID: "confidence-extra", Name: "Extra confidence", Uses: "@superplane/merge-confidence",
 				})
 			}
 		}
 	})
+	invalid := proto.Clone(bundle).(*pb.FactoryConfigurationBundle)
+	editConfigurationManifest(t, invalid, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[2].Automations[0].With["template"].(map[string]any)["merge_confidence"] = map[string]any{"stage": "verify", "automation": "priority/confidence-extra"}
+	})
+	rejected := f.plan(t, invalid)
+	require.NotEmpty(t, rejected.Diagnostics, "stage and automation IDs must match independently")
+	require.Equal(t, "stages[2].automations[0].with.template.merge_confidence", rejected.Diagnostics[0].Field)
+
 	applyConfigurationBundle(t, f, bundle)
 	source := configurationCanvasByName(t, f, "Extra confidence")
 	consumer := configurationCanvasByName(t, f, review.Name)
@@ -80,15 +102,20 @@ func TestFactoryConfigurationRejectsStalePreparationInputs(t *testing.T) {
 			case "PagerDuty authentication":
 				templateID = intakeTemplateID(models.FactoryIntakeSourcePagerDutyIncidents)
 			}
-			automation := configurationCatalogEntry(t, f, templateID)
-			bundle := configurationCatalogBundle(t, f, automation, templateID)
-			editConfigurationManifest(t, bundle, func(m *factoryConfigurationManifest) { m.Repositories = nil })
+			var bundle *pb.FactoryConfigurationBundle
+			var integrationID string
+			if input == "Datadog site" || input == "PagerDuty authentication" {
+				_, integrationID = configurationCatalogInstalledIntake(t, f, templateID)
+				bundle = f.export(t)
+			} else {
+				bundle = configurationCatalogBundle(t, f, configurationCatalogEntry(t, templateID), templateID)
+			}
 			plan := f.plan(t, bundle)
 			require.Empty(t, plan.Diagnostics)
 			require.NotEmpty(t, plan.BaseStateToken)
 			db := database.DB(t.Context())
 			if input == "Datadog site" || input == "PagerDuty authentication" {
-				integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(automation.Binding.IntegrationID))
+				integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(integrationID))
 				require.NoError(t, err)
 				configuration := integration.Configuration.Data()
 				if input == "Datadog site" {
@@ -136,16 +163,50 @@ func TestFactoryConfigurationRejectsStalePreparationInputs(t *testing.T) {
 	}
 }
 
+func TestFactoryConfigurationReplansNewCustomAutomationAfterAgentConnectionChanges(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	harness := models.FactoryOnboardingAgentHarnessClaudeCode
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AgentHarness: &harness}))
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureOrganizationBYOK))
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, f.r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
+	require.NoError(t, err)
+	first := createReadyOnboardingIntegration(t, f.r.Organization.ID, "claude")
+	// Existing hosted automations can still round-trip after switching the
+	// workspace to a BYOK agent with a different model catalog.
+	current := f.plan(t, f.export(t))
+	require.Empty(t, current.Diagnostics)
+	require.Empty(t, current.Changes)
+
+	f.line, err = f.factory.CreateLine(db, "Custom automations", nil)
+	require.NoError(t, err)
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
+	require.NoError(t, err)
+	bundle := exported.Bundle
+	require.NotContains(t, bundle.Files[0].Content, "@superplane/")
+	addConfigurationLifecycleAutomation(t, bundle, "inspect", "Inspect task")
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", first).Update("state", models.IntegrationStateError).Error)
+	createReadyOnboardingIntegration(t, f.r.Organization.ID, "claude")
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.ErrorIs(t, err, ErrFactoryConfigurationStalePlan)
+	fresh := f.plan(t, bundle)
+	require.Empty(t, fresh.Diagnostics)
+	require.NotEqual(t, plan.BaseStateToken, fresh.BaseStateToken)
+}
+
 func TestFactoryConfigurationIgnoresCredentialRotationAndSyncTimestamps(t *testing.T) {
 	f := configurationCatalogFixture(t)
 	templateID := intakeTemplateID(models.FactoryIntakeSourceDatadog)
-	automation := configurationCatalogEntry(t, f, templateID)
-	bundle := configurationCatalogBundle(t, f, automation, templateID)
+	_, integrationID := configurationCatalogInstalledIntake(t, f, templateID)
+	bundle := f.export(t)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.NotEmpty(t, plan.BaseStateToken)
 	db := database.DB(t.Context())
-	integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(automation.Binding.IntegrationID))
+	integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(integrationID))
 	require.NoError(t, err)
 	credential, err := f.r.Encryptor.Encrypt(t.Context(), []byte("rotated-api-key"), []byte(integration.ID.String()))
 	require.NoError(t, err)
@@ -177,7 +238,7 @@ func configurationManifestAutomation(t *testing.T, bundle *pb.FactoryConfigurati
 	var manifest factoryConfigurationManifest
 	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
 	for _, stage := range manifest.Stages {
-		if stage.Key != stageKey {
+		if stage.ID != stageKey {
 			continue
 		}
 		for _, automation := range stage.Automations {

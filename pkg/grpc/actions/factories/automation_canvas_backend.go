@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	yamlv3 "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -151,6 +153,12 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, err
 		}
 	}
+	if err := validateCustomAutomationFleet(tx, placement.OrganizationID, source.Fleet); err != nil {
+		if grpcerrors.Code(err) == codes.InvalidArgument {
+			return nil, nil, source.Diagnostic("fleet", grpcerrors.StatusMessage(err))
+		}
+		return nil, nil, err
+	}
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err
 	}
@@ -164,6 +172,12 @@ func (b CanvasAutomationBackend) compile(
 	settings, err := automationCanvasSettings(placement.Stage, source, agent)
 	if err != nil {
 		return nil, nil, err
+	}
+	if live != nil && source.MaxSimultaneousRuns == 0 {
+		settings.keepExistingRunLimits, err = customRunLimitWasOmitted(tx, factory, live.WorkflowID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := validateCustomAutomationWebhooks(tx, factory, settings.Triggers); err != nil {
 		return nil, nil, source.Diagnostic("triggers", grpcerrors.StatusMessage(err))
@@ -186,6 +200,7 @@ func (b CanvasAutomationBackend) compile(
 		if err := preserveCustomAutomationIdentities(live, graph); err != nil {
 			return nil, nil, err
 		}
+		preserveCustomRunnerQueues(live, graph, settings.keepExistingRunLimits)
 	}
 	var nodes []models.Node
 	var edges []models.Edge
@@ -219,6 +234,31 @@ func (b CanvasAutomationBackend) compile(
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
 	return nodes, edges, nil
+}
+
+// Manifests written before the field existed inherit their installed limits.
+// Removing an explicit limit from authored YAML restores the runner default.
+func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID) (bool, error) {
+	var stored *models.AutomationSource
+	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.configurationMetadata != nil {
+		stored = reads.configurationMetadata[canvasID].source
+	} else {
+		var err error
+		stored, err = models.FindAutomationSourceByArtifact(tx, factory.OrganizationID, canvasID.String())
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+	if stored == nil || stored.FactoryID != factory.ID {
+		return true, nil
+	}
+	var previous struct {
+		MaxSimultaneousRuns int `yaml:"max_simultaneous_runs"`
+	}
+	if err := yamlv3.Unmarshal([]byte(stored.Source), &previous); err != nil {
+		return false, err
+	}
+	return previous.MaxSimultaneousRuns == 0, nil
 }
 
 func validateAutomationCanvasPlacement(source *automationspec.Document, stage string) error {
@@ -304,18 +344,24 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
 	for _, trigger := range source.Triggers {
-		start := &pb.FactoryCustomAutomation_StartTrigger{}
-		switch trigger.Use {
+		start := &pb.FactoryCustomAutomation_StartTrigger{RunContext: trigger.ResolvedRunContext()}
+		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
 		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestOpened:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
+			if trigger.Config != nil {
+				start.IncludeDrafts = trigger.Config.IncludeDrafts
+			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
 		case automationspec.Scheduled:
+			offset, _ := strconv.ParseFloat(trigger.Config.Timezone, 64)
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_SCHEDULED
 			start.Schedule = &pb.FactoryCustomAutomation_Schedule{
-				CronExpression: trigger.Config.Cron, UtcOffset: trigger.Config.UTCOffset,
+				CronExpression: trigger.Config.Cron, UtcOffset: offset,
 			}
 		case automationspec.Webhook:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_WEBHOOK
@@ -327,16 +373,9 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 	if err != nil {
 		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
 	}
-	if err := validateCustomAutomationRunContext(source.RunsOnTask, triggers); err != nil {
-		return nil, source.Diagnostic("runs_on_task", grpcerrors.StatusMessage(err))
-	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
-	for index, step := range source.Steps {
-		directory := strings.TrimSpace(step.WorkingDirectory)
-		if err := runner.ValidateStepWorkingDirectory(directory); err != nil {
-			return nil, source.Diagnostic(fmt.Sprintf("steps[%d].working_directory", index), "The working directory "+err.Error()+".")
-		}
-		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets, WorkingDirectory: directory}
+	for _, step := range source.Steps {
+		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets}
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
 			translated.Command = &step.Bash
@@ -346,10 +385,31 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		}
 		steps = append(steps, translated)
 	}
+	var skipSetup, skipCheckout *bool
+	var instructions *string
+	var thinking string
+	if source.Agent != nil {
+		skipSetup = source.Agent.SkipSetupCommands
+		skipCheckout = source.Agent.SkipRepositoryCheckout
+		instructions = source.Agent.AdditionalInstructions
+		thinking = source.Agent.ThinkingLevel
+	}
+	if thinking != "" {
+		normalize := runner.NormalizeThinkingLevel
+		if agent.Component == "runnerCodex" {
+			normalize = runner.NormalizeCodexThinkingLevel
+		}
+		thinking, err = normalize(thinking)
+		if err != nil {
+			return nil, source.Diagnostic("agent.thinking_level", err.Error())
+		}
+	}
 	return &customAutomationSettings{
+		FleetID:                source.Fleet,
+		MaxSimultaneousRuns:    source.MaxSimultaneousRuns,
+		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		RunsOnTask:        source.RunsOnTask,
-		SkipSetupCommands: source.SkipSetupCommands, SkipRepositoryCheckout: source.SkipRepositoryCheckout,
+		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }

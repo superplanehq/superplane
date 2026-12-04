@@ -12,6 +12,6 @@ func (s *Server) handleRunnerTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tools": runneraction.AllowedRunnerTools(scope.Scopes),
+		"tools": runneraction.AllowedRunnerTools(scope.Flow, scope.Scopes),
 	})
 }
