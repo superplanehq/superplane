@@ -369,6 +369,7 @@ func TestRunnerArtifactUploadFromPRDiscussion(t *testing.T) {
 	assert.Nil(t, runContext.LineExecution)
 
 	t.Setenv("JWT_SECRET", "test")
+	require.NoError(t, nodeExecution.StartInTransaction(db))
 	assertRunnerOwnerAccess(t, server, core.ExecutionContext{ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(), OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test"}, nil, order.ID)
 	environment := runneraction.AttachArtifactUploadEnv(core.ExecutionContext{
 		ID:         nodeExecution.ID,
@@ -466,6 +467,7 @@ func TestRunnerArtifactUploadFromVisualEvidence(t *testing.T) {
 	assert.Nil(t, runContext.LineExecution)
 
 	t.Setenv("JWT_SECRET", "test")
+	require.NoError(t, nodeExecution.StartInTransaction(db))
 	assertRunnerOwnerAccess(t, newRunnerArtifactTestServer(t, r, jwt.NewSigner("test")), core.ExecutionContext{ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(), OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test"}, nil, order.ID)
 	environment := runneraction.AttachArtifactUploadEnv(core.ExecutionContext{
 		ID:         nodeExecution.ID,
@@ -545,6 +547,7 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, order.ID, runContext.WorkOrderID)
 	assert.True(t, runContext.PublishLinks)
+	require.NoError(t, nodeExecution.StartInTransaction(db))
 	assertRunnerOwnerAccess(t, server, core.ExecutionContext{ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(), OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test"}, nil, order.ID)
 
 	environment := runneraction.AttachArtifactUploadEnv(core.ExecutionContext{
