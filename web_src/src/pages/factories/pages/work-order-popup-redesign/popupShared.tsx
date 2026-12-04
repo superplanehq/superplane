@@ -4,7 +4,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { overlayHeaderSpend, type LiveHeaderSpend } from "@/lib/overlayHeaderSpend";
 import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
-import { FileText, Maximize2, Minimize2, User, XIcon } from "lucide-react";
+import { FileText, Maximize2, Minimize2, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
@@ -15,7 +15,7 @@ import {
   type WorkOrderUsageByMachineType,
   type WorkOrderUsageByModel,
 } from "../../lib/workOrderUsage";
-import { EmptyOwnerMark } from "../../OrgUserReference";
+import { EmptyOwnerMark, OrgUserReference } from "../../OrgUserReference";
 import { WorkOrderArtifactInline } from "../../WorkOrderArtifactInline";
 import { OwnerAssignTrigger } from "../../WorkOrderAssigneesPopover";
 import { WorkOrderStatusNote } from "../../WorkOrderStatusNote";
@@ -205,7 +205,11 @@ export function OwnerTimeCostRow({
 }) {
   const spend = overlayHeaderSpend(fixture.costUsd, fixture.tokensLabel, liveSpend);
   const hasOwner = assigneeIds === undefined || assigneeIds.length > 0;
-  const ownerMark = <OwnerMark ownerName={fixture.owner.name} hasOwner={hasOwner} />;
+  const ownerMark = hasOwner ? (
+    <OrgUserReference display={fixture.owner} usePersonIcon nameClassName="text-muted-foreground" />
+  ) : (
+    <EmptyOwnerMark />
+  );
 
   return (
     <div
@@ -238,22 +242,6 @@ export function OwnerTimeCostRow({
       </span>
       {children}
     </div>
-  );
-}
-
-function OwnerMark({ ownerName, hasOwner }: { ownerName: string; hasOwner: boolean }) {
-  if (!hasOwner) {
-    return (
-      <span className="inline-flex min-w-0 items-center gap-1.5">
-        <EmptyOwnerMark />
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <User aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">{ownerName}</span>
-    </span>
   );
 }
 

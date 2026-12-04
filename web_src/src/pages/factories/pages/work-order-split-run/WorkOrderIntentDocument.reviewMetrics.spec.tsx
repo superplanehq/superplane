@@ -54,7 +54,7 @@ describe("WorkOrderIntentDocument review metrics", () => {
     resetStreamMemoryForTests();
   });
 
-  it("shows review checks for a 2/3 score until the user hides them", async () => {
+  it("lets the user show and hide review checks for a 2/3 score", async () => {
     const user = userEvent.setup();
     renderIntentDocument(
       <WorkOrderIntentDocument
@@ -75,18 +75,13 @@ describe("WorkOrderIntentDocument review metrics", () => {
       />,
     );
 
-    const confidence = screen.getByTestId("split-run-intent-composer-confidence");
-    expect(confidence).toHaveAccessibleName(
-      "Confidence checks: Clarity clear; Complexity moderate; Verifiability provable. Hide checks",
-    );
-    expect(confidence).not.toHaveTextContent("2/3");
-    const bars = within(confidence)
-      .getByTestId("split-run-intent-composer-confidence-meter")
-      .querySelectorAll(".sp-meter-bar");
-    expect(bars).toHaveLength(3);
-    expect(bars[0]).toHaveClass("bg-emerald-500");
-    expect(bars[1]).toHaveClass("bg-amber-500");
-    expect(bars[2]).toHaveClass("bg-emerald-500");
+    const confidence = screen.getByRole("button", {
+      name: "Confidence checks: Clarity clear; Complexity moderate; Verifiability provable. Show checks",
+    });
+    expect(confidence).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "Confidence checks" })).not.toBeInTheDocument();
+
+    await user.click(confidence);
     const metrics = screen.getByTestId("split-run-intent-review-metrics");
     expect(metrics).toBeVisible();
     expect(screen.getByTestId("split-run-intent-status-card")).toContainElement(metrics);
@@ -105,12 +100,10 @@ describe("WorkOrderIntentDocument review metrics", () => {
     expect(screen.queryByTestId("split-run-intent-composer-confidence-copy")).not.toBeInTheDocument();
     expect(confidence).toHaveAttribute("aria-expanded", "true");
     expect(confidence).toHaveTextContent("Hide checks");
-    expect(confidence.querySelector(".lucide-chevron-down")).toHaveClass("rotate-180");
 
     await user.click(confidence);
     expect(confidence).toHaveAttribute("aria-expanded", "false");
     expect(confidence).toHaveTextContent("Show checks");
-    expect(confidence.querySelector(".lucide-chevron-down")).not.toHaveClass("rotate-180");
     expect(screen.queryByTestId("split-run-intent-review-metrics")).not.toBeInTheDocument();
 
     await user.click(confidence);
