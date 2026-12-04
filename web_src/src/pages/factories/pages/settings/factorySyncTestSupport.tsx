@@ -37,11 +37,13 @@ export function props() {
       { fullName: "acme/another", repositoryId: "77", defaultBranch: "main" },
     ],
     canUpdate: true,
+    canCreateTask: true,
     onRefreshStatus: vi.fn(),
     onRefreshRepositories: vi.fn(),
     onConfigure: vi.fn(async () => {}),
     onSync: vi.fn(async () => {}),
     onDisable: vi.fn(async () => {}),
+    onFix: vi.fn(async () => {}),
     connectionsHref: "/connections",
   };
 }

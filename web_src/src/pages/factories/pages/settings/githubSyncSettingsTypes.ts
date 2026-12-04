@@ -25,11 +25,14 @@ export type GitHubSyncSettingsProps = {
   refreshingRepositories?: boolean;
   onRefreshRepositories: () => void;
   canUpdate: boolean;
+  canCreateTask?: boolean;
   saving?: boolean;
   syncing?: boolean;
   disabling?: boolean;
+  fixing?: boolean;
   onConfigure: (selection: GitHubSyncSelection) => Promise<unknown>;
   onSync: () => Promise<unknown>;
   onDisable: () => Promise<unknown>;
+  onFix?: () => Promise<unknown>;
   connectionsHref: string;
 };

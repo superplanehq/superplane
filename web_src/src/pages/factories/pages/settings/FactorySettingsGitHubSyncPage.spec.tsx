@@ -38,6 +38,61 @@ function openStatus() {
 }
 
 describe("GitHub sync settings", () => {
+  it("creates a repair task and permits retry after a rejected request", async () => {
+    const input = props();
+    input.onFix.mockRejectedValueOnce(new Error("The backlog is full."));
+    renderSettings(input);
+    openStatus();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fix now" })));
+    expect(screen.getByText("The backlog is full.")).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Fix now" })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fix now" })));
+    expect(input.onFix).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("The backlog is full.")).not.toBeInTheDocument();
+  });
+
+  for (const blocked of [
+    { canCreateTask: false },
+    { fixing: true },
+    { saving: true },
+    { syncing: true },
+    { disabling: true },
+    { loading: true },
+    { statusError: "Could not load sync status." },
+  ]) {
+    it(`blocks repair task creation while ${Object.keys(blocked)[0]} applies`, () => {
+      const input = { ...props(), ...blocked };
+      renderSettings(input);
+      openStatus();
+      const fix = screen.getByRole("button", { name: "Fix now" });
+      expect(fix).toBeDisabled();
+      fireEvent.click(fix);
+      expect(input.onFix).not.toHaveBeenCalled();
+      if ("fixing" in blocked) {
+        expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Disable sync" })).toBeDisabled();
+      }
+    });
+  }
+
+  it("permits task creation without workspace edit permission", () => {
+    renderSettings({ ...props(), canUpdate: false });
+    openStatus();
+    expect(screen.getByRole("button", { name: "Fix now" })).toBeEnabled();
+  });
+
+  for (const state of [
+    { ...source, enabled: false },
+    { ...source, status: "successful", diagnostics: [] },
+  ]) {
+    it(`hides repair after ${state.enabled ? "successful sync" : "disabling sync"}`, () => {
+      renderSettings({ ...props(), source: state });
+      openStatus();
+      expect(screen.queryByRole("button", { name: "Fix now" })).not.toBeInTheDocument();
+    });
+  }
+
   it("opens the source editor and sync actions independently", () => {
     renderSettings();
     const row = sourceToggle();
@@ -449,6 +504,7 @@ describe("GitHub sync settings", () => {
         "https://github.com/acme/config/blob/22222222abcdef/shared/review%20task.yaml#L12",
       );
       expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Fix now" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Disable sync" })).toBeEnabled();
     });
   }

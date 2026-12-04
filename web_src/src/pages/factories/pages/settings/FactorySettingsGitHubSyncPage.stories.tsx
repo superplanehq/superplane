@@ -54,11 +54,13 @@ const meta = {
       { repositoryId: "405", fullName: "acme/another-workspace", defaultBranch: "main" },
     ],
     canUpdate: true,
+    canCreateTask: true,
     onRefreshStatus: fn(),
     onRefreshRepositories: fn(),
     onConfigure: fn(async () => {}),
     onSync: fn(async () => {}),
     onDisable: fn(async () => {}),
+    onFix: fn(async () => {}),
     connectionsHref: "/connections",
   },
   render: function Interactive(args) {
@@ -167,7 +169,7 @@ export const FailedBeforeFirstSuccess: Story = {
     },
   },
 };
-export const PermissionRestricted: Story = { args: { canUpdate: false } };
+export const PermissionRestricted: Story = { args: { canUpdate: false, canCreateTask: false } };
 export const StatusUnavailable: Story = { args: { statusError: "Could not load sync status. Try again." } };
 export const RepositoryUnavailable: Story = {
   args: {
