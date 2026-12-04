@@ -14,6 +14,7 @@ import { APPROVAL_WORK_ORDER, DRAFT_WORK_ORDER, REFUND_FACTORY_LINES } from "../
 import { INTENT_DOCUMENT_TITLE } from "../../lib/intentDocument";
 import { WorkOrderSplitRunPopup } from "./WorkOrderSplitRunPopup";
 import { splitRunFixtureForWorkOrder } from "./splitRunMocks";
+import { WORK_ORDER_FULL_PAGE_STORAGE_KEY } from "./workOrderFullPagePreference";
 
 const lookupState = vi.hoisted(() => ({
   factoryPending: false,
@@ -111,27 +112,37 @@ function renderPopup(
       ],
     },
   });
-  render(
+  let open = true;
+  const popup = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <WorkOrderSplitRunPopup
-              organizationId="organization-1"
-              factoryId="factory-1"
-              orderId="work-order-1"
-              lineId={REFUND_FACTORY_LINES[0].id}
-              canDispatch
-              onDispatch={onDispatch}
-              fixture={fixture}
-              onClose={onClose}
-            />
+            {open && (
+              <WorkOrderSplitRunPopup
+                organizationId="organization-1"
+                factoryId="factory-1"
+                orderId="work-order-1"
+                lineId={REFUND_FACTORY_LINES[0].id}
+                canDispatch
+                onDispatch={onDispatch}
+                fixture={fixture}
+                onClose={onClose}
+              />
+            )}
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return client;
+  const view = render(popup());
+  return Object.assign(client, {
+    refreshPopup: () => view.rerender(popup()),
+    dismissPopup: () => {
+      open = false;
+      view.rerender(popup());
+    },
+  });
 }
 
 describe("WorkOrderSplitRunPopup loading mode", () => {
@@ -143,15 +154,51 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     lookupState.artifactsLoading = false;
     lookupState.artifactsError = null;
     lookupState.ready = false;
+    window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
+  });
+
+  it.each([false, true])("keeps one connected dialog through delayed data (full screen: %s)", (fullPage) => {
+    window.localStorage.setItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY, fullPage ? "1" : "0");
+    lookupState.sessionLoading = true;
+    lookupState.artifactsLoading = true;
+    const client = renderPopup();
+    const dialog = screen.getByRole("dialog");
+    const frameClass = dialog.className;
+    expect(screen.getByRole("status")).toBeVisible();
+    if (fullPage) expect(dialog).toHaveClass("h-full", "w-full");
+
+    lookupState.sessionLoading = false;
+    client.refreshPopup();
+    expect(dialog.isConnected).toBe(true);
+    lookupState.artifactsLoading = false;
+    lookupState.ready = true;
+    client.refreshPopup();
+
+    expect(dialog.isConnected).toBe(true);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(dialog.className).toBe(frameClass);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it.each(["close", "escape", "backdrop"])("stays closed after %s dismissal while data loads", (dismissal) => {
+    lookupState.sessionLoading = true;
+    const onClose = vi.fn(() => client.dismissPopup());
+    const client = renderPopup(onClose);
+    if (dismissal === "close") fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    if (dismissal === "escape") fireEvent.keyDown(document, { key: "Escape" });
+    if (dismissal === "backdrop") fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    lookupState.sessionLoading = false;
+    lookupState.ready = true;
+    client.refreshPopup();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("starts an untouched task without overriding saved High thinking", async () => {
     const onDispatch = vi.fn(async () => {});
     lookupState.ready = true;
     renderPopup(undefined, splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER), onDispatch);
-    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
-      /openai\/gpt-6.1-sol.*High.*Implementation default/,
-    );
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/openai\/gpt-6.1-sol.*High.*Default/);
     await userEvent.setup().click(screen.getByTestId("split-run-draft-model"));
     await userEvent.setup().keyboard("{Escape}");
     await userEvent.setup().click(screen.getByRole("button", { name: "Start" }));
@@ -171,9 +218,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
       await user.hover(
         screen.getByTestId(field === "model" ? "split-run-draft-model-list" : "split-run-draft-thinking"),
       );
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: field === "model" ? "Task model (task-model)" : "High" }),
-      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: field === "model" ? "Task model" : "High" }));
       await user.keyboard("{Escape}");
       client.setQueryData(canvasKeys.detail("organization-1", "app-refund-implementer"), {
         spec: {
@@ -182,9 +227,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
       });
       await waitFor(() =>
         expect(trigger).toHaveAccessibleName(
-          field === "model"
-            ? /task-model.*Low \(Implementation default\)/
-            : /new-default.*Implementation default.*High$/,
+          field === "model" ? /Task model.*Low \(Default\)/ : /new-default.*Default.*High$/,
         ),
       );
       await user.click(screen.getByRole("button", { name: "Start" }));
@@ -194,7 +237,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
         field === "thinking" ? "high" : undefined,
       );
       await user.click(trigger);
-      await user.click(screen.getByRole("menuitem", { name: "Use Implementation defaults" }));
+      await user.click(screen.getByRole("menuitem", { name: "Use defaults" }));
       await user.click(screen.getByRole("button", { name: "Start" }));
       await user.click(screen.getByRole("button", { name: "Start anyway" }));
       expect(onDispatch).toHaveBeenLastCalledWith(undefined, undefined);
@@ -211,7 +254,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "RF-105 Draft: rework refund telemetry" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Loading task");
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -223,7 +266,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     renderPopup();
 
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("shows a loading popup while draft artifacts load", () => {
@@ -232,7 +275,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     renderPopup();
 
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("keeps a started task on the analysis popup while artifacts load", () => {

@@ -25,7 +25,36 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
+
+func TestResetBuiltInAutomationPreservesTaskAnalysisRemoval(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	deps := IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	_, err = CreateFactoryIntake(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES})
+	require.NoError(t, err)
+	planner := liveBacklogCanvas(t, factory)
+	_, err = DeleteFactoryAutomation(ctx, r.Organization.ID.String(), &pb.DeleteFactoryAutomationRequest{FactoryId: factory.ID.String(), AutomationId: planner.ID.String()})
+	require.NoError(t, err)
+	require.NoError(t, resetTestOrganization(t, r))
+	has, err := factoryHasOnWorkOrderCanvas(db, factory)
+	require.NoError(t, err)
+	assert.False(t, has)
+	intakes, err := factory.ListIntakes(db)
+	require.NoError(t, err)
+	require.Len(t, intakes, 1)
+	restored, err := CreateFactoryAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryAutomationRequest{FactoryId: factory.ID.String(), TemplateId: models.FactoryAppTemplateBacklogID})
+	require.NoError(t, err)
+	require.NoError(t, resetTestOrganization(t, r))
+	has, err = factoryHasOnWorkOrderCanvas(db, factory)
+	require.NoError(t, err)
+	assert.True(t, has)
+	assert.NotEqual(t, planner.ID.String(), restored.GetAutomation().GetId())
+}
 
 func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 	r := support.Setup(t)
@@ -35,9 +64,10 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 		max          int
 		instructions string
 		canvas       *models.Canvas
+		draft        bool
 	}{
-		{provider: models.ProviderGitHub, max: 7, instructions: "Avoid new dependencies. Include API examples in pull requests."},
-		{provider: models.ProviderBitbucket, max: 9, instructions: "Document {{ example }} in the pull request."},
+		{provider: models.ProviderGitHub, max: 7, instructions: "Avoid new dependencies. Include API examples in pull requests.", draft: true},
+		{provider: models.ProviderBitbucket, max: 9, instructions: "Document {{ example }} in the pull request.", draft: true},
 		{provider: models.ProviderGitHub, max: 3, instructions: ""},
 	}
 	for i := range cases {
@@ -49,13 +79,14 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			agent.Concurrency = &yaml.ConcurrencySpec{Max: &tc.max, Key: "team"}
 			agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
 			agent.Configuration["thinkingLevel"] = "low"
+			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["additionalInstructions"] = tc.instructions
 			agent.Configuration["executionTimeoutSeconds"] = 0
 			agent.Configuration["disabledAgentResourceIds"] = []any{}
 			agent.Configuration["disabledAgentResourceTools"] = map[string]any{"github-resource": []any{"delete_issue"}}
 			agent.Configuration["enabledAgentResourceTools"] = map[string]any{"github-resource": []any{"get_issue"}}
 			implementationStep(t, agent, "Implementation")["prompt"] = "Retired implementation prompt"
-			setResetTestDraftPullRequests(t, doc, true)
+			setResetTestDraftPullRequests(t, doc, tc.draft)
 		})
 	}
 	require.NoError(t, resetTestOrganization(t, r))
@@ -67,6 +98,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			assert.Equal(t, "runnerSuperPlane", agent.ComponentName())
 			assert.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
 			assert.Equal(t, "low", agent.Configuration["thinkingLevel"])
+			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			assert.Equal(t, tc.instructions, agent.Configuration["additionalInstructions"])
 			assert.EqualValues(t, 0, agent.Configuration["executionTimeoutSeconds"])
 			assert.Equal(t, []any{}, agent.Configuration["disabledAgentResourceIds"])
@@ -75,7 +107,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			require.NotNil(t, agent.Concurrency)
 			assert.Equal(t, tc.max, agent.Concurrency.EffectiveMax())
 			assert.Equal(t, "team", agent.Concurrency.Key)
-			assert.True(t, resetTestDraftPullRequests(t, version.Nodes))
+			assert.Equal(t, tc.draft, resetTestDraftPullRequests(t, version.Nodes))
 			assert.NotContains(t, liveCanvasJSON(t, tc.canvas), "retired implementation prompt")
 		})
 	}
@@ -170,7 +202,7 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 		t.Run("fallback="+fallback, func(t *testing.T) {
 			instructions := ""
 			if fallback != "" {
-				instructions = "Prefer the security owner. Keep {{ example }} literal."
+				instructions = "Publish a detailed explanation of each reviewer. Keep {{ example }} literal."
 			}
 			r, factory := resetTestFactory(t)
 			integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "github", "workspace-github", nil)
@@ -197,10 +229,11 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				agent.Configuration["reviewFindingsComment"] = fallback != ""
 				agent.Configuration["reviewFindingsBodyActivationGeneration"] = 4
 				agent.Configuration["reviewFindingsCommentActivationGeneration"] = 3
-				agent.Configuration["additionalInstructions"] = "Prefer the security owner. Keep {{ example }} literal."
+				agent.Configuration["additionalInstructions"] = "Publish a detailed explanation of each reviewer. Keep {{ example }} literal."
 				agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
 				agent.Configuration["thinkingLevel"] = "low"
 				agent.Configuration["executionTimeoutSeconds"] = 0
+				agent.Configuration["machineType"] = "team-builds"
 				agent.Configuration["steps"] = []any{map[string]any{"type": "prompt", "prompt": "Retired selection policy"}}
 				findYAMLNode(t, doc, "request-reviewers").Configuration["managed"] = false
 			})
@@ -230,6 +263,11 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 			prompt := steps[1].(map[string]any)["prompt"].(string)
 			// The managed policy must replace an installed prompt during reset.
 			require.Contains(t, prompt, "Select a contributor to this pull request only when no eligible non-contributor is available.")
+			require.Contains(t, prompt, "publicationSummary")
+			require.Contains(t, prompt, "publicationReason")
+			if instructions != "" {
+				require.NotContains(t, prompt, instructions, "saved user instructions stay separate from the managed prompt")
+			}
 			require.Equal(t, fallback, agent.Configuration["fallbackReviewer"])
 			require.Equal(t, fallback != "", agent.Configuration["publishPRCheck"])
 			require.EqualValues(t, 7, agent.Configuration["prCheckActivationGeneration"])
@@ -240,7 +278,14 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 			require.Equal(t, fallback != "", agent.Configuration["publishReviewFindings"])
 			require.Equal(t, false, agent.Configuration["reviewFindingsBody"])
 			require.Equal(t, fallback != "", agent.Configuration["reviewFindingsComment"])
+			mandatory := findIntakeNode(version.Nodes, "withdrawal-comment")
+			require.NotNil(t, mandatory)
+			require.Equal(t, true, mandatory.Configuration["enabled"], "mandatory explanations do not use optional findings settings")
+			require.NotNil(t, mandatory.IntegrationID)
+			require.Equal(t, integration.ID.String(), *mandatory.IntegrationID)
 			body, comment := findIntakeNode(version.Nodes, reviewFindingsBodyNodeID), findIntakeNode(version.Nodes, reviewFindingsCommentNode)
+			require.Contains(t, body.Configuration["body"], "publicationSummary")
+			require.Equal(t, body.Configuration["body"], comment.Configuration["body"])
 			require.Equal(t, false, body.Configuration["enabled"])
 			require.EqualValues(t, 4, body.Configuration["activationGeneration"])
 			require.Equal(t, fallback != "", comment.Configuration["enabled"])
@@ -253,6 +298,7 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 			require.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
 			require.Equal(t, "low", agent.Configuration["thinkingLevel"])
 			require.EqualValues(t, 0, agent.Configuration["executionTimeoutSeconds"])
+			require.Equal(t, "team-builds", agent.Configuration["machineType"])
 			trigger := findIntakeNode(version.Nodes, reviewRequestTriggerNodeID)
 			require.Equal(t, source.ID.String(), trigger.Configuration["app"])
 			require.Equal(t, false, trigger.Configuration["enabled"])
@@ -279,6 +325,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 				findYAMLNode(t, doc, reviewRequestTriggerNodeID).Configuration["app"] = source.ID.String()
 				config := findYAMLNode(t, doc, reviewRequestAgentNodeID).Configuration
 				delete(config, "skipSetupCommands")
+				config["skipRepositoryCheckout"] = true
 				if tc.saved != nil {
 					config["skipSetupCommands"] = tc.saved
 				}
@@ -291,6 +338,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 			agent := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, reviewRequestAgentNodeID)
 			require.NotNil(t, agent)
 			require.Equal(t, tc.expected, agent.Configuration["skipSetupCommands"])
+			require.Equal(t, true, agent.Configuration["skipRepositoryCheckout"])
 		})
 	}
 }
@@ -352,12 +400,18 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 						node.Configuration["model"] = ""
 						node.Configuration["includeVisualEvidence"] = false
 						node.Configuration["executionTimeoutSeconds"] = 2400
+						node.Configuration["machineType"] = "team-builds"
 						if templateID == "risk-score" {
 							risk := maps.Clone(node.Configuration["steps"].([]any)[0].(map[string]any))
 							risk["name"] = "Risk approval"
 							risk["prompt"] = strings.ReplaceAll(risk["prompt"].(string), defaultRiskScoreRules, "Escalation = 5 (critical).") + "\nRetired system instruction"
 							custom := map[string]any{"name": "Release policy", "type": "prompt", "prompt": "Merge check: custom-1.\nCheck the release policy."}
-							node.Configuration["steps"] = []any{risk, custom}
+							drift := map[string]any{"name": "Drift from Specification", "type": "prompt", "prompt": "Merge check: drift.\nRetired system instruction"}
+							steps := []any{risk, drift}
+							if provider == models.ProviderBitbucket {
+								steps = append(steps, map[string]any{"name": "Correctness", "type": "prompt", "prompt": "Merge check: correctness."})
+							}
+							node.Configuration["steps"] = append(steps, custom)
 						}
 					}
 				})
@@ -402,14 +456,19 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 					assert.Equal(t, "", value)
 					assert.Equal(t, false, node.Configuration["includeVisualEvidence"])
 					assert.EqualValues(t, 2400, node.Configuration["executionTimeoutSeconds"])
+					assert.Equal(t, "team-builds", node.Configuration["machineType"])
 					if templateID == "risk-score" {
 						steps := node.Configuration["steps"].([]any)
-						require.Len(t, steps, 2)
+						require.Len(t, steps, 3)
 						assert.Equal(t, "Risk approval", steps[0].(map[string]any)["name"])
 						prompt := steps[0].(map[string]any)["prompt"].(string)
 						assert.Contains(t, prompt, "Escalation = 5 (critical).")
 						assert.NotContains(t, prompt, "Retired system instruction")
-						assert.Equal(t, "Merge check: custom-1.\nCheck the release policy.", steps[1].(map[string]any)["prompt"])
+						correctness := steps[1].(map[string]any)
+						assert.Equal(t, "Correctness", correctness["name"])
+						assert.Equal(t, "correctness", mergeconfidence.MergeCheckID(correctness["prompt"].(string)))
+						assert.NotContains(t, correctness["prompt"], "Retired system instruction")
+						assert.Equal(t, "Merge check: custom-1.\nCheck the release policy.", steps[2].(map[string]any)["prompt"])
 					}
 				}
 			})
@@ -421,6 +480,10 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 	for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
 		t.Run(provider, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
+			prompt := "Find accessibility defects."
+			if provider == models.ProviderBitbucket {
+				prompt = ""
+			}
 			repository := "acme/app"
 			require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{AppRepository: &repository, VCSProvider: &provider}))
 			canvas := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, provider, func(doc *yaml.Canvas) {
@@ -429,9 +492,14 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 				findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = r.User.String()
 				agent := findYAMLNode(t, doc, "scheduled-agent")
 				agent.Configuration["executionTimeoutSeconds"] = 600
-				implementationStep(t, agent, "Propose a task")["prompt"] = "Find accessibility defects." + scheduledIntakeOutputInstructions
+				agent.Configuration["machineType"] = "team-builds"
+				implementationStep(t, agent, "Propose a task")["prompt"] = prompt + scheduledIntakeOutputInstructions
 			})
+			require.NoError(t, canvas.SetDisplayColumn(database.DB(t.Context()), "done"))
 			require.NoError(t, resetTestOrganization(t, r))
+			reloaded, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, canvas.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "done", reloaded.DisplayColumnKey)
 			version := resetTestLiveVersion(t, canvas)
 			assert.Equal(t, r.User.String(), findIntakeNode(version.Nodes, "create-task").Configuration["defaultOwnerId"])
 			restored, err := materializeNonIntakeFactoryAppDefaults(database.DB(t.Context()), factory, canvas, version, nil)
@@ -445,8 +513,9 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 			assert.Equal(t, "5.5", schedule.Configuration["timezone"])
 			agent := findIntakeNode(version.Nodes, "scheduled-agent")
 			assert.EqualValues(t, 600, agent.Configuration["executionTimeoutSeconds"])
+			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			steps := agent.Configuration["steps"].([]any)
-			assert.Equal(t, "Find accessibility defects."+scheduledIntakeOutputInstructions, steps[1].(map[string]any)["prompt"])
+			assert.Equal(t, prompt+scheduledIntakeOutputInstructions, steps[1].(map[string]any)["prompt"])
 		})
 	}
 }
@@ -486,10 +555,10 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 		{source: models.FactoryIntakeSourceSentryExceptions},
 		{source: models.FactoryIntakeSourceSentryExceptions, paused: true},
 		{source: models.FactoryIntakeSourceDependabotAlerts},
-		{source: models.FactoryIntakeSourceProductiveTasks},
 		{source: models.FactoryIntakeSourceDatadog},
 		{source: models.FactoryIntakeSourceLinearIssues},
 		{source: models.FactoryIntakeSourcePagerDutyIncidents},
+		{source: models.FactoryIntakeSourceWebhook},
 	}
 	for _, tc := range cases {
 		source := tc.source
@@ -527,9 +596,6 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				settings.SentryProjectIDs = []string{"payments", "checkout"}
 			case models.FactoryIntakeSourceDependabotAlerts:
 				settings.DependabotSeverities = []string{"high"}
-			case models.FactoryIntakeSourceProductiveTasks:
-				settings.ExcludeKeyTasks = false
-				settings.TaskListIDs = []string{"42"}
 			case models.FactoryIntakeSourceDatadog:
 				settings.DatadogTriggeredAlerts, settings.DatadogRetriggeredAlerts = false, true
 				settings.DatadogEnvironments = []string{"production"}
@@ -538,6 +604,10 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				settings.LinearProjectIDs = []string{"project-one"}
 				settings.LinearIncludeNoProject = false
 				settings.LinearLabels = []string{"bug"}
+			case models.FactoryIntakeSourceWebhook:
+				settings.WebhookTitlePath = "issue.summary"
+				settings.WebhookDescriptionPath = ""
+				settings.WebhookLinkPath = "issue.links.html"
 			}
 			binding := &intakeBinding{Configuration: map[string]any{"repository": "acme/app", "project": "APP"}}
 			var sentryIntegrationID string
@@ -579,11 +649,13 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 			if source == models.FactoryIntakeSourceGitHubIssues || source == models.FactoryIntakeSourceSentryExceptions {
 				paused = &tc.paused
 			}
+			settings.ConfidencePct = 23
 			updated, err := UpdateFactoryIntake(ctx, IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}, r.Organization.ID.String(), &pb.UpdateFactoryIntakeRequest{
 				FactoryId: factory.ID.String(), IntakeId: intake.ID.String(), Settings: serializeIntakeSettings(source, settings), Paused: paused,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.paused, updated.Intake.GetPaused())
+			assert.EqualValues(t, 23, updated.Intake.Settings.GetConfidencePct())
 			if source == models.FactoryIntakeSourceSentryExceptions {
 				version := resetTestLiveVersion(t, canvas)
 				assert.Nil(t, findIntakeNode(version.Nodes, intakeSentryEventHasStackNodeID), "settings updates preserve saved workflows")
@@ -720,6 +792,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						node := &doc.Spec.Nodes[i]
 						if isFactoryAgentHarness(node.Component) {
 							node.Configuration["executionTimeoutSeconds"] = 1200 + i
+							node.Configuration["machineType"] = "team-builds"
 							node.Configuration["includeVisualEvidence"] = i%2 == 0
 							node.Configuration["model"] = model
 							expected[node.ID] = 1200 + i
@@ -754,7 +827,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					require.NoError(t, resetTestOrganization(t, r))
 					version := resetTestLiveVersion(t, canvas)
 					spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
-					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withPrimaryRepository(factory)
+					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withRepositoryDefaults(factory, nil)
 					assert.Equal(t, "acme/app", actual.Repository)
 					if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
 						assert.Equal(t, "@review", actual.Mention)
@@ -812,6 +885,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.True(t, hasGitUser)
 						assert.True(t, hasDCOSigning)
 						assert.EqualValues(t, timeout, node.Configuration["executionTimeoutSeconds"])
+						assert.Equal(t, "team-builds", node.Configuration["machineType"])
 						assert.Equal(t, evidence[id], node.Configuration["includeVisualEvidence"])
 						assert.Equal(t, model, node.Configuration["model"])
 					}
@@ -887,6 +961,7 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 			agent.Configuration["model"] = model
 			agent.Configuration["thinkingLevel"] = "low"
 			agent.Configuration["executionTimeoutSeconds"] = 1250
+			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["disabledAgentResourceIds"] = []any{"skill-to-disable"}
 			for i := range doc.Spec.Edges {
 				if doc.Spec.Edges[i].SourceID == backlogRefinementNodeID {
@@ -909,6 +984,7 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 			assert.Equal(t, max, current.Concurrency.EffectiveMax())
 			assert.Equal(t, "planning-team", current.Concurrency.Key)
 			assert.EqualValues(t, 1250, current.Configuration["executionTimeoutSeconds"])
+			assert.Equal(t, "team-builds", current.Configuration["machineType"])
 			assert.Equal(t, []any{"skill-to-disable"}, current.Configuration["disabledAgentResourceIds"])
 		})
 	}
@@ -1091,6 +1167,13 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "native-allowed"}, {Model: "native-excluded"}}, time.Now()))
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	members := []string{otherOwner.ID.String(), r.User.String()}
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := factory.NextSubscriptionAssignee(tx, false)
+		return err
+	}))
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, datatypes.JSONSlice[string]{"native-allowed"}, &inherit)
 	require.NoError(t, err)
@@ -1119,6 +1202,11 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 	require.NoError(t, err)
 	assert.Equal(t, defaultOwnerID, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
+	assert.Equal(t, mode, reloaded.OnboardingConfigValue().CodexAssignmentMode)
+	assert.Equal(t, members, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {
@@ -1160,25 +1248,85 @@ func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {
 	}
 }
 
+func TestInstallationResetMergeConfidenceSetupCommands(t *testing.T) {
+	for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
+		t.Run(provider, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				saved    any
+				expected bool
+			}{
+				{name: "legacy installation", expected: true},
+				{name: "skip setup", saved: true, expected: true},
+				{name: "run setup", saved: false, expected: false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					r, factory := resetTestFactory(t)
+					canvas := resetTestTemplate(t, r, factory, "risk-score", provider, func(doc *yaml.Canvas) {
+						config := findYAMLNode(t, doc, "assess-risk").Configuration
+						delete(config, "skipSetupCommands")
+						if tc.saved != nil {
+							config["skipSetupCommands"] = tc.saved
+						}
+					})
+					version := resetTestLiveVersion(t, canvas)
+					agent := findIntakeNode(version.Nodes, "assess-risk")
+					require.NotNil(t, agent)
+					saved, present := agent.Configuration["skipSetupCommands"]
+					require.Equal(t, tc.saved != nil, present)
+					require.Equal(t, tc.saved, saved)
+
+					ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+					result, err := resetBuiltInAutomationForOrganizations(ctx, []models.Organization{*r.Organization}, "risk-score", testIntakeDependencies(r))
+					require.NoError(t, err)
+					require.Empty(t, result.Failed)
+					require.Equal(t, 1, result.Reset)
+					version = resetTestLiveVersion(t, canvas)
+					agent = findIntakeNode(version.Nodes, "assess-risk")
+					require.NotNil(t, agent)
+					require.Equal(t, tc.expected, agent.Configuration["skipSetupCommands"])
+
+					if tc.saved != false {
+						return
+					}
+					// The user-facing restore-defaults path supplies no saved settings.
+					restored, err := materializeNonIntakeFactoryAppDefaults(database.DB(t.Context()), factory, canvas, version, nil)
+					require.NoError(t, err)
+					doc, err := yaml.CanvasFromYAML([]byte(restored.canvasYAML))
+					require.NoError(t, err)
+					require.Equal(t, true, findYAMLNode(t, doc, "assess-risk").Configuration["skipSetupCommands"])
+				})
+			}
+		})
+	}
+}
+
 func TestResetMergeConfidencePreservesPublicationDestinations(t *testing.T) {
 	for name, settings := range map[string]reviewFindingsSettings{"off": {}, "off with comment": {comment: true}, "comment": {publish: true, comment: true}} {
 		t.Run(name, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			canvas := resetTestTemplate(t, r, factory, "risk-score", models.ProviderGitHub, func(doc *yaml.Canvas) {
 				config := findYAMLNode(t, doc, "assess-risk").Configuration
-				config["publishPRCheck"] = false
+				config["publishPRCheck"] = settings.publish
 				config["publishResults"], config["resultsBody"], config["resultsComment"] = settings.publish, false, settings.comment
 				config["resultsBodyActivationGeneration"], config["resultsCommentActivationGeneration"] = 3, 4
 			})
+			// Seed an already enabled check, as saved before permission validation existed.
+			saved := resetTestLiveVersion(t, canvas)
+			start := findIntakeNode(saved.Nodes, "start-assessment-check")
+			start.Configuration["enabled"] = settings.publish
+			db := database.DB(t.Context())
+			require.NoError(t, db.Model(saved).Update("nodes", datatypes.NewJSONSlice(saved.Nodes)).Error)
+			require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, start.ID).Update("configuration", datatypes.NewJSONType(start.Configuration)).Error)
 			_, err := ResetOrganizationBuiltInAutomations(context.Background(), r.Organization.ID, testIntakeDependencies(r))
 			require.NoError(t, err)
 			version := resetTestLiveVersion(t, canvas)
 			agent := findIntakeNode(version.Nodes, "assess-risk").Configuration
-			assert.Equal(t, false, agent["publishPRCheck"])
+			assert.Equal(t, settings.publish, agent["publishPRCheck"])
 			assert.Equal(t, settings.publish, agent["publishResults"])
 			assert.Equal(t, false, agent["resultsBody"])
 			assert.Equal(t, settings.comment, agent["resultsComment"])
-			assert.Equal(t, false, findIntakeNode(version.Nodes, "start-assessment-check").Configuration["enabled"])
+			assert.Equal(t, settings.publish, findIntakeNode(version.Nodes, "start-assessment-check").Configuration["enabled"])
 			assert.Equal(t, false, findIntakeNode(version.Nodes, "publish-merge-confidence").Configuration["enabled"])
 			comment := findIntakeNode(version.Nodes, "comment-merge-confidence").Configuration
 			assert.Equal(t, settings.publish && settings.comment, comment["enabled"])

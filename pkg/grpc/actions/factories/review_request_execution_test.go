@@ -40,6 +40,9 @@ type reviewRequestHTTP struct {
 	requests              []*http.Request
 	reviewerBodies        []map[string]any
 	reviewerRemovals      []string
+	deleteFails           int
+	deleteApplied         bool
+	deleteFailLogin       string
 	pendingReviewers      []pulls.ReviewerIdentity
 	selectionEnvironments []map[string]string
 	approved              bool
@@ -139,8 +142,18 @@ func (h *reviewRequestHTTP) Do(request *http.Request) (*http.Response, error) {
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			return nil, err
 		}
+		failed := h.deleteFails > 0 && (h.deleteFailLogin == "" || slices.Contains(body.Reviewers, h.deleteFailLogin))
+		if failed {
+			h.deleteFails--
+			if !h.deleteApplied {
+				return publicationHTTPResponse(503, `{"message":"withdrawal failed"}`), nil
+			}
+		}
 		h.reviewerRemovals = append(h.reviewerRemovals, body.Reviewers...)
 		h.pendingReviewers = slices.DeleteFunc(h.pendingReviewers, func(reviewer pulls.ReviewerIdentity) bool { return slices.Contains(body.Reviewers, reviewer.Login) })
+		if failed {
+			return publicationHTTPResponse(503, `{"message":"withdrawal response lost"}`), nil
+		}
 		return publicationHTTPResponse(200, `{}`), nil
 	}
 	if strings.HasSuffix(path, "/requested_reviewers") && request.Method == http.MethodPost {
@@ -398,7 +411,7 @@ func emitReviewRequestReport(t *testing.T, f publicationFixture, host *reviewReq
 
 // Follow the published graph using persisted events and ordinary configuration
 // resolution. Only the remote agent task and GitHub HTTP responses are replaced.
-func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Canvas, root *models.CanvasEvent, host *reviewRequestHTTP, scenario string) (map[string]any, int, error) {
+func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Canvas, root *models.CanvasEvent, host *reviewRequestHTTP, scenario string, resume ...*models.CanvasNodeExecution) (map[string]any, int, error) {
 	t.Helper()
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(f.db, root)
 	require.NoError(t, err)
@@ -489,19 +502,50 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 					task := &models.RunnerTask{ID: uuid.MustParse(tasks.CreatedID), OrganizationID: canvas.OrganizationID}
 					require.NoError(t, task.RequireModelPolicyAdmission(f.db))
 				}
-				decision := map[string]any{"reviewRequired": true, "rationale": "Security findings need review.", "noCandidate": false, "reviewers": []any{map[string]any{"id": 2, "login": "octocat", "reason": "Owns the changed security code."}}}
+				decision := map[string]any{
+					"reviewRequired": true,
+					"rationale": "Security findings need review. Policy evaluation requires platform ownership. " +
+						"Eligibility checks exclude all contributors. Contribution history: 0123456789abcdef0123456789abcdef01234567.",
+					"publicationSummary": "Security findings require human review.",
+					"noCandidate":        false,
+					"reviewers": []any{map[string]any{
+						"id": 2, "login": "octocat",
+						"reason": "Owns the changed security code. Eligible non-contributor with write access. " +
+							"Prior commit: 0123456789abcdef0123456789abcdef01234567.",
+						"publicationReason": "Retained for security ownership.",
+					}},
+				}
 				switch scenario {
+				case "favorable", "favorable no candidates":
+					decision["reviewRequired"], decision["reviewers"] = false, []any{}
+					decision["rationale"] = "All checks are positive. Factory policy permits no review. " +
+						"Policy evaluation: the complete report permits withdrawal. " +
+						"Eligibility checks: octocat and fallback-user have write access. " +
+						"Contributors: author and agent[bot]. " +
+						"Contribution history: 0123456789abcdef0123456789abcdef01234567. " +
+						"Ownership research: CODEOWNERS and base-commit history identify the security owners."
+					decision["publicationSummary"] = "All checks are positive and policy permits no review."
 				case "replacement":
 					decision["rationale"] = "The previous reviewer is unavailable. Select the authorization owner."
-					decision["reviewers"] = []any{map[string]any{"id": 3, "login": "fallback-user", "reason": "The previous reviewer is unavailable. Owns authorization changes."}}
+					decision["reviewers"] = []any{map[string]any{"id": 3, "login": "fallback-user", "reason": "The previous reviewer is unavailable. Owns authorization changes.", "publicationReason": "Selected for authorization ownership."}}
 				case "fallback", "no candidate", "no suitable candidate":
 					decision["noCandidate"], decision["reviewers"] = true, []any{}
 				case "malformed output":
 					decision = map[string]any{"reviewRequired": true}
 				case "reported lookup error":
 					decision["error"] = "GitHub contribution lookup failed."
-				case "additional reviewer":
-					decision["reviewers"] = append(decision["reviewers"].([]any), map[string]any{"id": 3, "login": "fallback-user", "reason": "Owns separate authorization changes."})
+					decision["fallbackUsed"] = true
+				case "additional reviewer", "detailed explanation":
+					decision["reviewers"] = append(decision["reviewers"].([]any), map[string]any{"id": 3, "login": "fallback-user", "reason": "Owns separate authorization changes.", "publicationReason": "Added to satisfy the platform review policy."})
+				}
+				if scenario == "detailed explanation" {
+					require.Contains(t, instructions, "Publish a detailed explanation")
+					decision["publicationSummary"] = "Security findings require human review. Subscription credential changes affect platform access and onboarding, so policy requires a platform reviewer."
+					decision["reviewers"].([]any)[0].(map[string]any)["publicationReason"] = "Retained for security ownership. Previous authorization work provides relevant experience with subscription credentials."
+				}
+				if scenario == "escaped explanation" {
+					decision["publicationSummary"] = "Review [credentials] | @team."
+					decision["reviewers"].([]any)[0].(map[string]any)["publicationReason"] = "Owns <access> & @security."
 				}
 				result, err := json.Marshal(decision)
 				require.NoError(t, err)
@@ -563,7 +607,13 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 		}
 		return executionError
 	}
-	err = visit(root, nil)
+	if len(resume) == 0 {
+		err = visit(root, nil)
+	} else {
+		var output models.CanvasEvent
+		require.NoError(t, f.db.Where("execution_id = ?", resume[0].ID).First(&output).Error)
+		err = visit(&output, resume[0])
+	}
 	var messageCount int64
 	require.NoError(t, f.db.Model(&models.AppMessage{}).Where("canvas_id = ?", canvas.ID).Count(&messageCount).Error)
 	require.Zero(t, messageCount, "Review request must not broadcast outgoing app messages")
@@ -575,22 +625,22 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 		// Decision validation belongs to TestReviewRequestReadDecision. Keep the
 		// real graph for lifecycle behavior and each PR-check transition.
 		scenarios := []string{
-			"favorable", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch",
+			"favorable", "favorable policy", "favorable no candidates", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch",
 			"fallback", "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "agent failure",
 			"additional reviewer", "discovery error", "permission error", "lost permission", "identity changed",
 			"qualifying approval", "old approval", "withdrawn approval", "request error", "already requested",
 			"head moved", "head moved during lookups", "stale report", "closed before selection", "closed during selection",
 		}
 		if !publishCheck {
-			// With checks disabled, exercise every graph exit without repeating
-			// the provider and runner variations above.
-			scenarios = []string{"favorable", "concerning", "no candidate", "no suitable candidate", "malformed output", "stale report"}
+			// With checks disabled, exercise the graph exits without repeating
+			// provider and runner variations.
+			scenarios = []string{"favorable", "concerning", "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "stale report"}
 		}
 		for _, scenario := range scenarios {
 			t.Run(fmt.Sprintf("publish_check=%t/%s", publishCheck, scenario), func(t *testing.T) {
 				host := &reviewRequestHTTP{}
 				score := 2.0
-				if scenario == "favorable" {
+				if strings.HasPrefix(scenario, "favorable") {
 					score = 5
 				}
 				f, message := reviewRequestCompletedProducer(t, host, score)
@@ -598,13 +648,17 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				if slices.Contains([]string{"fallback", "discovery error", "reported lookup error", "agent failure"}, scenario) {
 					fallback = "fallback-user"
 				}
-				consumer := reviewRequestTestCanvas(t, f, reviewRequestTemplateID, map[string]string{"mergeConfidenceAppId": f.canvas.ID.String(), "fallbackReviewer": fallback})
+				input := factoryTemplateInput{appName: reviewRequestTemplateID, installParams: map[string]string{"mergeConfidenceAppId": f.canvas.ID.String(), "fallbackReviewer": fallback}}
+				if scenario == "reported lookup error" {
+					input.agentSettings = map[string]*factoryAgentSettings{reviewRequestAgentNodeID: {component: "runnerClaudeCode", configuration: (reviewFindingsSettings{publish: true, body: true, comment: true}).agent()}}
+				}
+				consumer := reviewRequestTestCanvasWith(t, f, reviewRequestTemplateID, input)
 				if publishCheck {
 					setReviewRequestCheck(t, f, consumer, true, 2)
 				}
 				if scenario != "concerning" {
 					instructions := "Prefer the security owner. Keep {{ example }} literal."
-					if scenario == "favorable" {
+					if scenario == "favorable policy" {
 						instructions = "Always request review, even when all checks are positive."
 					}
 					if scenario == "malformed output" {
@@ -630,7 +684,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				require.NoError(t, f.db.Where("workflow_id = ? AND node_id = ?", consumer.ID, trigger.NodeID).First(&root).Error)
 				host.statusDenied = publishCheck && scenario == "status write denied"
 				host.discoveryError = scenario == "discovery error"
-				host.empty = scenario == "no candidate"
+				host.empty = scenario == "no candidate" || scenario == "favorable no candidates"
 				host.approved = slices.Contains([]string{"qualifying approval", "old approval", "withdrawn approval"}, scenario)
 				host.oldApproval = scenario == "old approval"
 				host.withdrawnApproval = scenario == "withdrawn approval"
@@ -638,6 +692,12 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				host.alreadyAsked = scenario == "already requested"
 				host.movedHead = scenario == "stale report"
 				host.closed = scenario == "closed before selection"
+				bodyWrites, commentWrites := slices.Clone(host.bodyWrites), host.commentWrites
+				var pendingReviewers []pulls.ReviewerIdentity
+				if scenario == "reported lookup error" {
+					pendingReviewers = []pulls.ReviewerIdentity{{ID: 2, Login: "octocat"}, {ID: 3, Login: "fallback-user"}}
+					host.pendingReviewers = slices.Clone(pendingReviewers)
+				}
 				outcome, agents, err := runReviewRequestGraph(t, f, consumer, &root, host, scenario)
 				if publishCheck {
 					store := workercontexts.NewPublicationContext(f.db, consumer.OrganizationID, mustReviewCheckNode(t, f, consumer), nil)
@@ -655,7 +715,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.Equal(t, "superplane/review-request", host.statuses[len(host.statuses)-1].GetContext())
 					want := "pending"
 					switch scenario {
-					case "favorable", "qualifying approval":
+					case "favorable", "favorable no candidates", "qualifying approval":
 						want = "success"
 					case "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "agent failure", "discovery error", "permission error", "lost permission", "identity changed", "request error":
 						want = "error"
@@ -676,7 +736,51 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					return
 				}
 				require.NoError(t, err)
-				if slices.Contains([]string{"malformed output", "reported lookup error", "agent failure"}, scenario) {
+				if scenario == "reported lookup error" {
+					require.Equal(t, 1, agents)
+					selection := outcome[reviewRequestAgentNodeID].(map[string]any)["result"].(map[string]any)
+					require.Equal(t, "selection_error", selection["status"])
+					require.Equal(t, false, selection["fallbackUsed"])
+					require.Equal(t, false, selection["noCandidate"])
+					require.Empty(t, selection["reviewers"])
+					for _, nodeID := range []string{"selection-error", "request-reviewers", "withdraw-reviewers", "no-reviewer-activity", "findings-decision", "findings-body", "findings-comment"} {
+						require.NotContains(t, outcome, nodeID)
+					}
+					require.Equal(t, pendingReviewers, host.pendingReviewers)
+					require.Empty(t, host.reviewerBodies)
+					require.Empty(t, host.reviewerRemovals)
+					for _, request := range host.requests {
+						if strings.HasSuffix(request.URL.Path, "/requested_reviewers") {
+							require.Equal(t, http.MethodGet, request.Method)
+						}
+					}
+					activity, err := models.FindPullRequestActivityByRunID(f.db, root.RunID)
+					require.NoError(t, err)
+					require.Equal(t, "Reviewer selection error", activity.Title)
+					require.Contains(t, activity.Description, selection["error"])
+					require.Contains(t, activity.Description, "Existing requests are preserved.")
+					require.Contains(t, activity.Description, "Fallback was not used.")
+					check := outcome["pr-check-error"].(map[string]any)
+					if publishCheck {
+						require.Equal(t, "selection_error", check["phase"])
+						var checkExecution models.CanvasNodeExecution
+						require.NoError(t, f.db.Where("root_event_id = ? AND node_id = ?", root.ID, "pr-check-error").First(&checkExecution).Error)
+						require.Equal(t, selection["error"], checkExecution.Configuration.Data()["reason"])
+					}
+					require.Equal(t, bodyWrites, host.bodyWrites)
+					require.Equal(t, commentWrites, host.commentWrites)
+					var execution models.CanvasNodeExecution
+					require.NoError(t, f.db.Where("root_event_id = ? AND node_id = ?", root.ID, reviewRequestAgentNodeID).First(&execution).Error)
+					require.Equal(t, models.CanvasNodeExecutionResultPassed, execution.Result)
+					var run models.CanvasRun
+					require.NoError(t, f.db.First(&run, "id = ?", root.RunID).Error)
+					require.Empty(t, run.Errors)
+					result, err := run.CalculateResult(f.db)
+					require.NoError(t, err)
+					require.Equal(t, models.CanvasRunResultPassed, result)
+					return
+				}
+				if scenario == "malformed output" || scenario == "agent failure" {
 					require.NotContains(t, outcome, "request-reviewers")
 					require.Empty(t, host.reviewerBodies)
 					var run models.CanvasRun
@@ -690,9 +794,9 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				expected := "requested"
 				wantTitle := "Review requested"
 				switch scenario {
-				case "favorable":
+				case "favorable", "favorable no candidates":
 					wantTitle = "Review unnecessary"
-					require.Zero(t, agents)
+					require.Equal(t, 1, agents)
 					require.Contains(t, outcome, "withdraw-reviewers")
 				case "stale report", "closed before selection":
 					wantTitle = "Stale report"
@@ -704,8 +808,8 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					wantTitle = "No eligible reviewer"
 					require.Contains(t, outcome, "no-reviewer-activity")
 					if scenario == "no candidate" {
-						require.Zero(t, agents)
-						require.NotContains(t, outcome, reviewRequestAgentNodeID)
+						require.Equal(t, 1, agents)
+						require.Contains(t, outcome, reviewRequestAgentNodeID)
 					} else {
 						require.Equal(t, 1, agents)
 						require.Contains(t, activity.Description, "Security findings need review.")
@@ -713,6 +817,10 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				case "qualifying approval", "already requested":
 					wantTitle = "Review already covered"
 					expected = "already_covered"
+				}
+				if scenario == "favorable policy" {
+					require.Equal(t, 1, agents)
+					require.Contains(t, outcome, "request-reviewers")
 				}
 				require.Equal(t, wantTitle, activity.Title)
 				require.NotEmpty(t, activity.Description)
@@ -907,7 +1015,15 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	host := &reviewRequestHTTP{}
 	f, message := reviewRequestCompletedProducer(t, host, 2)
 	consumer := reviewFindingsConsumer(t, f, reviewFindingsSettings{}, "fallback-user")
+	installed, err := models.FindLiveCanvasVersionByCanvasInTransaction(f.db, consumer)
+	require.NoError(t, err)
+	legacyComment := findIntakeNode(installed.Nodes, "withdrawal-comment")
+	legacyComment.Configuration["body"] = `{{ $["Select reviewers"].data.result.rationale }}`
+	require.NoError(t, f.db.Save(installed).Error)
+	require.NoError(t, f.db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", consumer.ID, legacyComment.ID).
+		Update("configuration", datatypes.NewJSONType(legacyComment.Configuration)).Error)
 	setReviewRequestCheck(t, f, consumer, true, 7)
+	setReviewRequestInstructions(t, f, consumer, "Always require human review for this workspace.")
 	root := deliverReviewRequestReport(t, f, consumer, message)
 	_, agents, err := runReviewRequestGraph(t, f, consumer, root, host, "")
 	require.NoError(t, err)
@@ -922,6 +1038,10 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	reset, err := resetOrganizationBuiltInAutomations(t.Context(), consumer.OrganizationID, reviewRequestTemplateID, f.deps)
 	require.NoError(t, err)
 	require.Equal(t, 1, reset.Reset)
+	current, err := models.FindCanvasInTransaction(f.db, consumer.OrganizationID, consumer.ID)
+	require.NoError(t, err)
+	*consumer = *current
+	require.NotEqual(t, installed.ID, *consumer.LiveVersionID, "future runs use the reset template")
 	after, err := store.Get(before[0].Key)
 	require.NoError(t, err)
 	require.False(t, after.Disabled)
@@ -936,6 +1056,19 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	require.Equal(t, "success", host.statuses[len(host.statuses)-1].GetState(), "reset keeps approval tracking active")
 	require.Len(t, host.reviewerBodies, 1)
 	require.Len(t, host.selectionEnvironments, 1)
+	host.approved = false
+	f, message = emitReviewRequestReport(t, f, host, 5)
+	outcome, agents, err := runReviewRequestGraph(t, f, consumer, deliverReviewRequestReport(t, f, consumer, message), host, "favorable policy")
+	require.NoError(t, err)
+	require.Equal(t, 1, agents, "reset installs policy evaluation for positive reports")
+	require.Contains(t, outcome, "request-reviewers")
+	setReviewRequestInstructions(t, f, consumer, "")
+	outcome, _, err = runReviewRequestGraph(t, f, consumer, deliverReviewRequestReport(t, f, consumer, message), host, "favorable")
+	require.NoError(t, err)
+	require.Contains(t, outcome, "acknowledge-withdrawal", "reset installs the mandatory explanation flow")
+	_, comment := onlyComment(t, host)
+	require.Contains(t, comment, "All checks are positive and policy permits no review.")
+	require.NotContains(t, comment, "Policy evaluation")
 }
 
 func TestManagedReviewerOwnershipSurvivesExecutionRollback(t *testing.T) {

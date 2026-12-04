@@ -1,4 +1,6 @@
 import { cn } from "@/lib/utils";
+import { StageTasksHeading } from "../pages/stageRuns/StageRunSections";
+import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useEffect, useRef, type ReactNode } from "react";
 import { ClickToRename } from "../layout/ClickToRename";
 import { shouldRedirectWheelToHorizontalScroll } from "./kanbanBoardWheel";
@@ -32,6 +34,7 @@ interface WorkOrderKanbanBoardProps {
 /** One horizontal row of lanes. Extra columns grow right and scroll on x. */
 export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
+  const stageRuns = useStageRuns();
 
   useEffect(() => {
     const board = boardRef.current;
@@ -52,7 +55,10 @@ export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardP
   return (
     <div
       ref={boardRef}
-      className="workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]"
+      className={cn(
+        "workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]",
+        stageRuns && "stage-runs-board",
+      )}
       data-testid={testId}
     >
       {children}
@@ -79,11 +85,15 @@ interface WorkOrderBoardLaneProps {
   actions?: ReactNode;
   /** Part of the header, under the title row. For example the automation rows. */
   subheader?: ReactNode;
+  /** Disclosure regions include their spacing so it collapses with the content. */
+  subheaderOwnSpacing?: boolean;
   /** Pinned between the header and the card list, and kept while the lane is empty. */
   banner?: ReactNode;
   /** When set, a click on the title opens an inline rename field. */
   onRename?: (name: string) => void;
   canRename?: boolean;
+  renameBusy?: boolean;
+  validateName?: (name: string) => string;
   titleTestId?: string;
   /** Accessible name, when it must read differently from the title. */
   label?: string;
@@ -128,9 +138,12 @@ export function WorkOrderBoardLane({
   surfaceClassName,
   actions,
   subheader,
+  subheaderOwnSpacing,
   banner,
   onRename,
   canRename = false,
+  renameBusy,
+  validateName,
   titleTestId,
   label,
   className,
@@ -143,7 +156,7 @@ export function WorkOrderBoardLane({
     <section
       aria-label={label ?? title}
       className={cn(
-        "flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
+        "stage-board-lane flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
         groupedHeader ? "p-0" : "p-2",
         workOrderKanbanLaneSizeClassName,
         surfaceClassName ?? LANE_TONE_CLASSNAME[tone],
@@ -167,6 +180,8 @@ export function WorkOrderBoardLane({
                 value={title}
                 onSave={onRename}
                 canEdit={canRename}
+                busy={renameBusy}
+                validate={validateName}
                 testId={titleTestId ?? `${testId ?? "lane"}-title`}
                 ariaLabel={`${title} column name`}
                 inputClassName="text-[15px] font-semibold leading-[22.5px] tracking-[-0.01em]"
@@ -177,8 +192,9 @@ export function WorkOrderBoardLane({
           </h2>
           {actions}
         </div>
-        {subheader ? <div className="px-3 pb-2.5">{subheader}</div> : null}
+        <LaneSubheader ownSpacing={subheaderOwnSpacing}>{subheader}</LaneSubheader>
       </header>
+      <StageTasksHeading count={count} />
 
       <div className={cn("flex min-h-0 flex-1 flex-col", groupedHeader && "p-2")}>
         {banner}
@@ -194,4 +210,11 @@ export function WorkOrderBoardLane({
       </div>
     </section>
   );
+}
+
+function LaneSubheader({ children, ownSpacing }: { children?: ReactNode; ownSpacing?: boolean }) {
+  if (!children) {
+    return null;
+  }
+  return <div className={ownSpacing ? undefined : "px-3 pb-2.5"}>{children}</div>;
 }

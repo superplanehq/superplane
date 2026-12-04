@@ -1,5 +1,8 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
+import { ColumnAutomationFooterAction } from "./columnAutomationFooterSlot";
 import { AgentRunnerSettings } from "./AgentRunnerSettings";
 import { ImplementDurationDraftProvider } from "./ImplementDurationDraft";
 import { MergeConfidencePublicationSettings } from "./MergeConfidencePublicationSettings";
@@ -40,6 +43,7 @@ function MergeConfidenceConfigurationView({
   onSave,
   onClose,
 }: ConfigurationProps & { settings: ReturnType<typeof useMergeConfidenceSettingsDraft> }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { draft, saving, saveError } = settings;
   if (!draft) return null;
   const missingDestination = draft.publishResults && !draft.resultsBody && !draft.resultsComment;
@@ -49,61 +53,73 @@ function MergeConfidenceConfigurationView({
       invalid={draft.durationInvalid}
       onChange={settings.updateDuration}
     >
-      <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <section
-          aria-label="Merge confidence configuration"
-          inert={saving || undefined}
-          className="min-h-0 flex-1 overflow-y-auto"
-          data-testid="merge-confidence-settings"
-        >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
-            <AgentRunnerSettings
-              node={draft.agentBase}
-              draft={draft.agentDraft}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              factoryKey={factoryKey}
-              onSave={() => undefined}
-              onDraftChange={settings.updateAgentDraft}
-              view="implementation"
-              modelDescription="The model used for each run."
-              disabled={saving}
-            />
-            <section className="space-y-3">
-              <header>
-                <h2 className="text-[15px] font-semibold text-foreground">
-                  {MERGE_CONFIDENCE_SETTINGS_COPY.checksLabel}
-                </h2>
-                <p className="workspace-body-text mt-1 text-muted-foreground">
-                  {MERGE_CONFIDENCE_SETTINGS_COPY.checksHelper}
-                </p>
-              </header>
-              <MergeConfidenceCheckList
-                checks={draft.checks}
-                onToggle={settings.updateChecks}
-                idPrefix="merge-confidence-check"
+      <FactoryConfigurationReadOnlyTooltip>
+        <div className="flex min-h-0 flex-1 flex-col bg-background">
+          <section
+            aria-label="Merge confidence configuration"
+            inert={saving || undefined}
+            className="min-h-0 flex-1 overflow-y-auto"
+            data-testid="merge-confidence-settings"
+          >
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+              <AgentRunnerSettings
+                node={draft.agentBase}
+                draft={draft.agentDraft}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                onSave={() => undefined}
+                onDraftChange={settings.updateAgentDraft}
+                view="implementation"
+                modelDescription="The model used for each run."
                 disabled={saving}
               />
-            </section>
-            <MergeConfidencePublicationSettings settings={settings} />
-          </div>
-        </section>
-        <footer className="flex shrink-0 items-center justify-end gap-3 border-t border-border px-5 py-3">
-          {saveError ? (
-            <p className="workspace-body-text mr-auto text-destructive" role="alert">
-              {saveError}
-            </p>
-          ) : null}
-          <Button
-            type="button"
-            disabled={saving || draft.durationInvalid || missingDestination}
-            onClick={() => void settings.save(onSave, onClose)}
-            data-testid="merge-confidence-settings-save"
-          >
-            {saving ? MERGE_CONFIDENCE_SETTINGS_COPY.saving : MERGE_CONFIDENCE_SETTINGS_COPY.save}
-          </Button>
-        </footer>
-      </div>
+              <fieldset disabled={configurationReadOnly} className="space-y-3">
+                <header>
+                  <h2 className="text-[15px] font-semibold text-foreground">
+                    {MERGE_CONFIDENCE_SETTINGS_COPY.checksLabel}
+                  </h2>
+                  <p className="workspace-body-text mt-1 text-muted-foreground">
+                    {MERGE_CONFIDENCE_SETTINGS_COPY.checksHelper}
+                  </p>
+                </header>
+                <MergeConfidenceCheckList
+                  checks={draft.checks}
+                  onToggle={settings.updateChecks}
+                  idPrefix="merge-confidence-check"
+                  disabled={saving}
+                />
+              </fieldset>
+              <fieldset disabled={configurationReadOnly} className="flex min-w-0 flex-col gap-8 border-0 p-0">
+                <MergeConfidencePublicationSettings settings={settings} />
+              </fieldset>
+            </div>
+          </section>
+          <ColumnAutomationFooterAction>
+            {saveError ? (
+              <p className="workspace-body-text mr-auto text-destructive" role="alert">
+                {saveError}
+              </p>
+            ) : null}
+            <FactoryConfigurationReadOnlyTooltip>
+              <Button
+                type="button"
+                disabled={
+                  configurationReadOnly ||
+                  saving ||
+                  settings.checkingPRCheck ||
+                  draft.durationInvalid ||
+                  missingDestination
+                }
+                onClick={() => void settings.save(onSave, onClose)}
+                data-testid="merge-confidence-settings-save"
+              >
+                {saving ? MERGE_CONFIDENCE_SETTINGS_COPY.saving : MERGE_CONFIDENCE_SETTINGS_COPY.save}
+              </Button>
+            </FactoryConfigurationReadOnlyTooltip>
+          </ColumnAutomationFooterAction>
+        </div>
+      </FactoryConfigurationReadOnlyTooltip>
     </ImplementDurationDraftProvider>
   );
 }

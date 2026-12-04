@@ -2,31 +2,48 @@ import type {
   FactoriesFactoryCustomAutomation,
   FactoriesFactoryCustomAutomationSettings,
   FactoriesFactoryCustomAutomationStep,
+  FactoriesFactoryOnboarding,
+  OrganizationsIntegration,
   FactoryCustomAutomationStartTrigger,
   FactoryCustomAutomationStartMode,
 } from "@/api-client";
 
 import type { PlanningReviewDraft, PlanningReviewStep } from "../pages/planningReviewMockup";
 
+export const RUN_LIMIT_ERROR = "Enter a whole number from 1 to 2147483647 for maximum simultaneous runs.";
+
+export function validAutomationRunLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 2147483647;
+}
+
 export const CUSTOM_AUTOMATION_TEMPLATE_ID = "custom-verification";
 
-export type CustomAutomationMode = "manual" | "automatic" | "scheduled";
+export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook";
 const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomAutomationStartMode> = {
   manual: "START_MODE_MANUAL",
   automatic: "START_MODE_AUTOMATIC",
   scheduled: "START_MODE_SCHEDULED",
+  leave: "START_MODE_ON_LEAVE",
+  webhook: "START_MODE_WEBHOOK",
 };
 export type CustomAutomationSchedule = { cronExpression: string; utcOffset: number };
-export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done";
+export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done" | `custom-${string}`;
 
 export function customAutomationColumn(value: string | null | undefined): CustomAutomationColumn {
-  if (value === "backlog" || value === "implement" || value === "done" || value === "verify") {
-    return value;
+  if (
+    value === "backlog" ||
+    value === "implement" ||
+    value === "done" ||
+    value === "verify" ||
+    value?.startsWith("custom-")
+  ) {
+    return value as CustomAutomationColumn;
   }
   return "verify";
 }
 
 export function customAutomationColumnLabel(column: CustomAutomationColumn): string {
+  if (column.startsWith("custom-")) return "this stage";
   switch (column) {
     case "backlog":
       return "Backlog";
@@ -38,17 +55,24 @@ export function customAutomationColumnLabel(column: CustomAutomationColumn): str
       return "Verify";
   }
 }
+export type CustomAutomationRunContext = "task" | "workspace";
+
 export type CustomAutomationTrigger = {
   id: string;
+  publicId?: string;
+  runContext?: CustomAutomationRunContext[];
   mode: CustomAutomationMode;
   schedule: CustomAutomationSchedule;
+  webhookId?: string;
 };
 
 export function newCustomAutomationTrigger(
   mode: CustomAutomationMode = "manual",
   schedule: CustomAutomationSchedule = customAutomationSchedule(),
+  webhookId?: string,
+  runContext?: CustomAutomationRunContext[],
 ): CustomAutomationTrigger {
-  return { id: crypto.randomUUID(), mode, schedule };
+  return { id: crypto.randomUUID(), mode, schedule, runContext, ...(webhookId ? { webhookId } : {}) };
 }
 
 export function customAutomationTriggers(automation?: FactoriesFactoryCustomAutomation): CustomAutomationTrigger[] {
@@ -63,6 +87,8 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
               utcOffset: trigger.schedule?.utcOffset ?? 0,
             }
           : customAutomationSchedule(),
+        trigger.webhookId,
+        apiTriggerRunContexts(trigger, automation?.settings),
       ),
     );
   }
@@ -70,15 +96,39 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
     newCustomAutomationTrigger(
       customAutomationMode(automation?.settings?.startMode),
       customAutomationSchedule(automation),
+      undefined,
+      apiTriggerRunContexts({ startMode: automation?.settings?.startMode }, automation?.settings),
     ),
   ];
 }
 
 export function customAutomationAllowsManualStart(settings?: FactoriesFactoryCustomAutomationSettings): boolean {
-  if (settings?.triggers && settings.triggers.length > 0) {
-    return settings.triggers.some((trigger) => trigger.startMode === "START_MODE_MANUAL");
+  const triggers = settings?.triggers?.length ? settings.triggers : [{ startMode: settings?.startMode }];
+  return triggers.some(
+    (trigger) =>
+      customAutomationMode(trigger.startMode) === "manual" && apiTriggerRunContexts(trigger, settings).includes("task"),
+  );
+}
+
+function apiTriggerRunContexts(
+  trigger: FactoryCustomAutomationStartTrigger,
+  settings?: FactoriesFactoryCustomAutomationSettings,
+): CustomAutomationRunContext[] {
+  if (trigger.runContext?.length) {
+    return trigger.runContext.filter(
+      (context): context is CustomAutomationRunContext => context === "task" || context === "workspace",
+    );
   }
-  return customAutomationMode(settings?.startMode) === "manual";
+  const mode = customAutomationMode(trigger.startMode);
+  if (mode === "scheduled" || mode === "webhook") return ["workspace"];
+  if (mode === "manual" && settings?.runsOnTask === false) return ["workspace"];
+  return ["task"];
+}
+
+export function customAutomationTriggerContexts(
+  trigger: Pick<CustomAutomationTrigger, "mode" | "runContext">,
+): CustomAutomationRunContext[] {
+  return trigger.runContext ?? (trigger.mode === "scheduled" || trigger.mode === "webhook" ? ["workspace"] : ["task"]);
 }
 
 export function customAutomationSchedule(automation?: FactoriesFactoryCustomAutomation): CustomAutomationSchedule {
@@ -97,11 +147,64 @@ export type ManualCustomAutomation = {
   columnKey?: CustomAutomationColumn;
 };
 
+export const AUTOMATION_ICONS = [
+  "sparkles",
+  "shield-check",
+  "search",
+  "bug",
+  "file-code",
+  "code",
+  "terminal",
+  "eye",
+  "gauge",
+  "git-pull-request",
+  "cpu",
+  "circle-check",
+  "activity",
+  "alarm-clock",
+  "archive",
+  "bell",
+  "bolt",
+  "book",
+  "box",
+  "boxes",
+  "braces",
+  "calendar",
+  "camera",
+  "chart-line",
+  "check",
+  "clock",
+  "cloud",
+  "cog",
+  "component",
+  "container",
+  "database",
+  "factory",
+  "file-json",
+  "file-text",
+  "fingerprint",
+  "flag",
+  "folder",
+  "git-branch",
+  "git-commit",
+  "git-merge",
+  "globe",
+  "key",
+  "layers",
+  "lock",
+  "message-square",
+  "network",
+  "package",
+  "rocket",
+] as const;
+
 export const DEFAULT_CUSTOM_AUTOMATION_ICON = "sparkles";
 export const DEFAULT_CUSTOM_AUTOMATION_TIMEOUT_SECONDS = 3600;
 
 export function customAutomationMode(value: FactoryCustomAutomationStartMode | undefined): CustomAutomationMode {
   if (value === "START_MODE_SCHEDULED") return "scheduled";
+  if (value === "START_MODE_ON_LEAVE") return "leave";
+  if (value === "START_MODE_WEBHOOK") return "webhook";
   return value === "START_MODE_AUTOMATIC" ? "automatic" : "manual";
 }
 
@@ -116,6 +219,18 @@ export function customAutomationModeCopy(
     return {
       trigger: "On schedule",
       action: columnKey === "backlog" ? "Creates a task" : "Run automation on the repository default branch",
+    };
+  }
+  if (mode === "webhook") {
+    return {
+      trigger: "When a webhook receives a request",
+      action: columnKey === "backlog" ? "Creates a task" : "Run automation with the request body",
+    };
+  }
+  if (mode === "leave") {
+    return {
+      trigger: `When a task leaves ${customAutomationColumnLabel(columnKey)}`,
+      action: "Run automation automatically",
     };
   }
   if (mode === "automatic") {
@@ -133,34 +248,51 @@ export function customAutomationModeCopy(
   };
 }
 
-export function workspaceAgentFromOnboarding(onboarding?: {
-  agentHarness?: string;
-}): FactoriesFactoryCustomAutomationSettings["agent"] | undefined {
-  switch (onboarding?.agentHarness) {
-    case "AGENT_HARNESS_SUPERPLANE":
-      return { component: "runnerSuperPlane" };
-    case "AGENT_HARNESS_CODEX":
-      return { component: "runnerCodex" };
-    case "AGENT_HARNESS_CLAUDE_CODE":
-      return { component: "runnerClaudeCode" };
-    default:
-      return undefined;
+const integrationAgentComponents = new Map([
+  ["claude", "runnerClaudeCode"],
+  ["openai", "runnerCodex"],
+  ["openrouter", "runnerOpenRouter"],
+  ["customLlm", "runnerOpenRouter"],
+]);
+
+export function workspaceAgentFromOnboarding(
+  onboarding?: FactoriesFactoryOnboarding,
+  connections?: OrganizationsIntegration[],
+): FactoriesFactoryCustomAutomationSettings["agent"] {
+  if (!onboarding) return undefined;
+  if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
+  const hosted = { component: "runnerSuperPlane" };
+  if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
+  if (!connections) return undefined;
+  const ready = connections.filter(
+    ({ metadata, status }) =>
+      status?.state === "ready" && integrationAgentComponents.has(metadata?.integrationName ?? ""),
+  );
+  let selected = ready.find(({ metadata }) => metadata?.id === onboarding.agentIntegrationId);
+  if (!selected && onboarding.agentHarness !== "AGENT_HARNESS_SUPERPLANE") {
+    selected = preferredAgentIntegration(ready);
   }
+  const component = integrationAgentComponents.get(selected?.metadata?.integrationName ?? "");
+  if (!component) return hosted;
+  return { component, credentialSource: "integration", credentialIntegrationName: selected?.metadata?.name };
 }
 
-export function customAutomationDraft(automation?: FactoriesFactoryCustomAutomation): PlanningReviewDraft {
+function preferredAgentIntegration(connections: OrganizationsIntegration[]): OrganizationsIntegration | undefined {
+  // Use the same integration priority as existing custom automations in older workspaces.
+  for (const provider of integrationAgentComponents.keys()) {
+    const selected = connections.find(({ metadata }) => metadata?.integrationName === provider);
+    if (selected) return selected;
+  }
+  return undefined;
+}
+
+export function customAutomationDraft(
+  automation?: FactoriesFactoryCustomAutomation,
+  customProvider = false,
+): PlanningReviewDraft {
   const settings = automation?.settings;
-  const agent = settings?.agent;
-  const steps = settings
-    ? (settings.steps ?? []).map(stepFromApi)
-    : [
-        {
-          name: "Hello world",
-          type: "bash" as const,
-          command: 'echo "hello world"',
-          workingDirectory: "repo",
-        },
-      ];
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
     components: [
@@ -171,24 +303,25 @@ export function customAutomationDraft(automation?: FactoriesFactoryCustomAutomat
         expanded: true,
         component: agent?.component,
         configuration: {
-          ...customAutomationAgentConfiguration(agent),
+          model: agent?.model ?? "",
+          credentials: customAutomationCredentials(agent),
+          ...(customProvider ? { llmProvider: "custom" } : {}),
           steps,
-          executionTimeoutSeconds: customAutomationTimeout(settings?.executionTimeoutSeconds),
+          machineType: fleetId || "e1-large-amd64",
+          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+          skipSetupCommands: skipSetupCommands === true,
+          skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
-        concurrency: { max: "5", key: "" },
+        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
   };
 }
 
-function customAutomationAgentConfiguration(
-  agent: FactoriesFactoryCustomAutomationSettings["agent"],
-): Record<string, string> {
-  return {
-    model: agent?.model ?? "",
-    credentialSource: agent?.credentialSource ?? "",
-    credentialIntegrationName: agent?.credentialIntegrationName ?? "",
-  };
+export function customAutomationCredentials(agent: FactoriesFactoryCustomAutomationSettings["agent"]) {
+  return agent?.credentialSource
+    ? { source: agent.credentialSource, integration: { name: agent.credentialIntegrationName } }
+    : undefined;
 }
 
 export function customAutomationSettings(
@@ -200,26 +333,43 @@ export function customAutomationSettings(
   const component = draft.components[0];
   const configuration = component?.configuration ?? {};
   const steps = Array.isArray(configuration.steps) ? (configuration.steps as PlanningReviewStep[]) : [];
-  const credentialSource = typeof configuration.credentialSource === "string" ? configuration.credentialSource : "";
-  const credentialIntegrationName =
-    typeof configuration.credentialIntegrationName === "string" ? configuration.credentialIntegrationName : "";
+  const credentials = configuration.credentials as { source?: string; integration?: { name?: string } } | undefined;
   const superPlaneAgent = component?.component === "runnerSuperPlane";
   return {
     startMode: CUSTOM_AUTOMATION_START_MODES[mode],
     ...(mode === "scheduled" ? { schedule } : {}),
     icon,
+    maxSimultaneousRuns: Number(component?.concurrency.max || 1),
+    fleetId: typeof configuration.machineType === "string" ? configuration.machineType : undefined,
     executionTimeoutSeconds: customAutomationTimeout(configuration.executionTimeoutSeconds),
+    skipSetupCommands: configuration.skipSetupCommands === true,
+    skipRepositoryCheckout: configuration.skipRepositoryCheckout === true,
     agent: component?.component
       ? {
           component: component.component,
           model: typeof configuration.model === "string" ? configuration.model : "",
-          ...(!superPlaneAgent && credentialSource
-            ? { credentialSource, credentialIntegrationName: credentialIntegrationName || undefined }
+          ...(!superPlaneAgent && credentials?.source
+            ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
             : {}),
         }
       : undefined,
     steps: steps.map(stepToApi),
   };
+}
+
+function customAutomationDraftSteps(
+  settings: FactoriesFactoryCustomAutomationSettings | undefined,
+): PlanningReviewStep[] {
+  if (settings) {
+    return (settings.steps ?? []).map(stepFromApi);
+  }
+  return [
+    {
+      name: "Hello world",
+      type: "bash",
+      command: 'echo "hello world"',
+    },
+  ];
 }
 
 function customAutomationTimeout(value: unknown): number {
@@ -232,7 +382,6 @@ function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReview
     type: step.type === "TYPE_BASH" ? "bash" : "prompt",
     prompt: step.prompt,
     command: step.command,
-    workingDirectory: step.workingDirectory,
     secrets: step.secrets,
   };
 }
@@ -246,24 +395,23 @@ export function customAutomationSettingsForTriggers(
   const scheduled = current.filter((trigger) => trigger.mode === "scheduled");
   const primary = current.some((trigger) => trigger.mode === "automatic")
     ? "automatic"
-    : scheduled.length > 0
-      ? "scheduled"
-      : "manual";
+    : current.some((trigger) => trigger.mode === "leave")
+      ? "leave"
+      : scheduled.length > 0
+        ? "scheduled"
+        : current.some((trigger) => trigger.mode === "webhook")
+          ? "webhook"
+          : "manual";
   const settings = customAutomationSettings(primary, draft, icon, scheduled[0]?.schedule);
-  if (current.length === 1) {
-    return customAutomationSettings(current[0]!.mode, draft, icon, current[0]!.schedule);
-  }
-  return {
-    ...settings,
-    schedule: scheduled.length === 1 ? scheduled[0]!.schedule : undefined,
-    triggers: current.map(triggerToApi),
-  };
+  return { ...settings, triggers: current.map(triggerToApi) };
 }
 
 function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomationStartTrigger {
   return {
     startMode: CUSTOM_AUTOMATION_START_MODES[trigger.mode],
+    runContext: customAutomationTriggerContexts(trigger),
     schedule: trigger.mode === "scheduled" ? trigger.schedule : undefined,
+    ...(trigger.mode === "webhook" ? { webhookId: trigger.webhookId ?? "" } : {}),
   };
 }
 
@@ -273,7 +421,6 @@ function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationSt
     type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     command: step.type === "bash" ? (step.command ?? "") : undefined,
-    workingDirectory: step.workingDirectory,
-    secrets: step.type === "bash" ? step.secrets : undefined,
+    secrets: step.secrets,
   };
 }

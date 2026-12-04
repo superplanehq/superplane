@@ -165,6 +165,27 @@ func TestModelSourceRouteAllowsHostedRecoveryWithoutBYOK(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestModelStatusRouteRequiresExperimentalFeature(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("model-status-auth", "")
+	require.NoError(t, err)
+	request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/me/model-status"}
+	authorizer := NewGatewayAuthorizer(actionPermissionChecker{"org:read": true})
+	_, err = authorizer.AuthorizeHTTP(t.Context(), request, route, nil)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureModelStatus))
+	_, err = authorizer.AuthorizeHTTP(t.Context(), request, route, nil)
+	require.NoError(t, err)
+
+	clearOrganizationPermissionCacheForTest()
+	_, err = NewGatewayAuthorizer(actionPermissionChecker{}).AuthorizeHTTP(t.Context(), request, route, nil)
+	require.Equal(t, codes.NotFound, status.Code(err))
+}
+
 func TestTeamBillingMutationsRequireBillingPermission(t *testing.T) {
 	for _, pattern := range []string{
 		"/api/v1/organizations/{id}/billing/select-plan",
@@ -190,6 +211,117 @@ func TestTeamBillingMutationsRequireBillingPermission(t *testing.T) {
 					checker := actionPermissionChecker{"org:read": true, "org:update": tc.permission}
 					_, err := NewGatewayAuthorizer(checker).AuthorizeHTTP(t.Context(), request, route, map[string]string{"id": org.ID.String()})
 					require.Equal(t, tc.want, status.Code(err))
+				})
+			}
+		})
+	}
+}
+
+func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("configuration-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+
+	routes := []struct {
+		method string
+		path   string
+		action string
+	}{
+		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
+		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update"},
+		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read"},
+		{"POST", "/api/v1/factories/{factory_id}/webhooks", "update"},
+		{"PATCH", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update"},
+		{"DELETE", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}/secret", "update"},
+	}
+	for _, route := range routes {
+		t.Run(route.method+route.path+" without optional features", func(t *testing.T) {
+			request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+			_, err := NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request,
+				HTTPRoute{Method: route.method, Pattern: route.path}, nil)
+			require.NoError(t, err)
+		})
+	}
+
+	for _, route := range routes {
+		t.Run(route.method+route.path+" permissions", func(t *testing.T) {
+			permission := "factories:" + route.action
+			for _, scenario := range []struct {
+				name        string
+				permissions actionPermissionChecker
+				scopes      []string
+				want        codes.Code
+			}{
+				{"matching permission", actionPermissionChecker{permission: true}, []string{permission}, codes.OK},
+				{"missing permission", actionPermissionChecker{}, []string{permission}, codes.NotFound},
+				{"missing token scope", actionPermissionChecker{permission: true}, []string{"work_orders:read"}, codes.NotFound},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					request := httptestRequest(t, map[string]string{
+						"x-user-id":         uuid.NewString(),
+						"x-organization-id": org.ID.String(),
+						"x-token-scopes":    marshalScopes(t, scenario.scopes),
+					})
+					_, err := NewGatewayAuthorizer(scenario.permissions).AuthorizeHTTP(t.Context(), request,
+						HTTPRoute{Method: route.method, Pattern: route.path}, nil)
+					require.Equal(t, scenario.want, status.Code(err))
+				})
+			}
+		})
+	}
+
+	require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories))
+	clearOrgExperimentalFeatureCacheForTest()
+	for _, route := range routes {
+		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+		_, err := NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request,
+			HTTPRoute{Method: route.method, Pattern: route.path}, nil)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	}
+}
+
+func TestConfigurationSourceRecoveryKeepsPermissionsWithoutFactoryAsCode(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("sync-recovery-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+
+	for _, route := range []struct {
+		method string
+		path   string
+		action string
+	}{
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source", "read"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:sync", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration/source:disable", "update"},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			permission := "factories:" + route.action
+			for _, scenario := range []struct {
+				name        string
+				permissions actionPermissionChecker
+				scopes      []string
+				want        codes.Code
+			}{
+				{"matching permission", actionPermissionChecker{permission: true}, []string{permission}, codes.OK},
+				{"missing permission", actionPermissionChecker{}, []string{permission}, codes.NotFound},
+				{"missing token scope", actionPermissionChecker{permission: true}, []string{"work_orders:read"}, codes.NotFound},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					request := httptestRequest(t, map[string]string{
+						"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String(),
+						"x-token-scopes": marshalScopes(t, scenario.scopes),
+					})
+					_, err := NewGatewayAuthorizer(scenario.permissions).AuthorizeHTTP(t.Context(), request,
+						HTTPRoute{Method: route.method, Pattern: route.path}, nil)
+					require.Equal(t, scenario.want, status.Code(err))
 				})
 			}
 		})

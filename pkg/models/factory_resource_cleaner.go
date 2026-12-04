@@ -37,157 +37,83 @@ func (c *FactoryResourceCleaner) Run() (deleted int64, complete bool, err error)
 		return 0, false, nil
 	}
 
+	factoryID := c.factory.ID
+	factoryOrders := c.tx.Model(&FactoryWorkOrder{}).Select("id").Where("factory_id = ?", factoryID)
+	factorySessions := c.tx.Model(&FactoryPlanningSession{}).Select("id").Where("factory_id = ?", factoryID)
+
+	// Steps run in FK-safe order: every RESTRICT child goes before its parent.
+	steps := []struct {
+		name string
+		run  func(limit int) (int64, error)
+	}{
+		// Queue items FK-reference line dispatches, work orders, and lines.
+		{"delete factory work order queue items", c.deleteByFactory(&FactoryWorkOrderQueueItem{})},
+		{"delete factory work order executions", c.deleteByFactory(&FactoryWorkOrderExecution{})},
+		// Line dispatches are the parent of executions.
+		{"delete factory work order line dispatches", c.deleteByFactory(&FactoryWorkOrderLineDispatch{})},
+		{"delete factory work order events", func(limit int) (int64, error) {
+			return deleteRowsLimited(c.tx, &FactoryWorkOrderEvent{}, limit, "work_order_id IN (?)", factoryOrders)
+		}},
+		{"delete factory work order checks", c.deleteByFactory(&FactoryWorkOrderCheck{})},
+		{"delete factory work order artifacts", c.deleteByFactory(&FactoryWorkOrderArtifact{})},
+		// Mentions cascade with their comment, but deleting them first keeps
+		// each tick within budget.
+		{"delete factory work order comment mentions", func(limit int) (int64, error) {
+			return deleteFactoryCommentMentionsLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory work order comments", c.deleteByFactory(&FactoryWorkOrderComment{})},
+		{"delete factory work order assignees", func(limit int) (int64, error) {
+			return deleteFactoryAssigneesLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory planning session work orders", func(limit int) (int64, error) {
+			return deleteFactoryPlanningSessionWorkOrdersLimited(c.tx, factoryID, limit)
+		}},
+		// Messages and activities cascade with their session, but deleting
+		// them first keeps each tick within budget.
+		{"delete factory planning session messages", func(limit int) (int64, error) {
+			return deleteRowsLimited(c.tx, &PlanningSessionMessage{}, limit, "session_id IN (?)", factorySessions)
+		}},
+		{"delete factory planning session activities", func(limit int) (int64, error) {
+			return deleteRowsLimited(c.tx, &PlanningSessionActivity{}, limit, "session_id IN (?)", factorySessions)
+		}},
+		{"delete factory planning sessions", c.deleteByFactory(&FactoryPlanningSession{})},
+		{"clear factory pull request current revisions", func(limit int) (int64, error) {
+			return clearFactoryPullRequestCurrentRevisionsLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory pull request runs", func(limit int) (int64, error) {
+			return deleteFactoryPullRequestRunsLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory pull request revisions", func(limit int) (int64, error) {
+			return deleteFactoryPullRequestRevisionsLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory pull requests", c.deleteByFactory(&FactoryPullRequest{})},
+		{"delete factory work orders", func(limit int) (int64, error) {
+			return deleteOrphanFactoryWorkOrdersLimited(c.tx, factoryID, limit)
+		}},
+		{"delete factory lines", c.deleteByFactory(&FactoryLine{})},
+		// Canvas cleanup normally removes these along with the intake canvas.
+		// This is the backstop for a factory whose canvases went away another way.
+		{"delete factory intakes", c.deleteByFactory(&FactoryIntake{})},
+		{"delete factory PR feedback handlers", c.deleteByFactory(&FactoryPRFeedbackHandler{})},
+		// Agent resource secrets cascade with their resource.
+		{"delete factory agent resources", c.deleteByFactory(&FactoryAgentResource{})},
+		// Only run leases carry a factory_id; login leases never do. A run
+		// lease left behind keeps its Codex connection busy, so delete it.
+		{"delete factory codex leases", c.deleteByFactory(&FactoryCodexLease{})},
+	}
+
 	remaining := c.limit
-	factoryOrders := c.tx.Model(&FactoryWorkOrder{}).Select("id").Where("factory_id = ?", c.factory.ID)
-
-	// Queue items FK-reference line dispatches, work orders, and lines
-	// (all RESTRICT), so they must go before any of those.
-	count, err := deleteRowsLimited(c.tx, &FactoryWorkOrderQueueItem{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order queue items: %w", err)
+	for _, step := range steps {
+		count, err := step.run(remaining)
+		if err != nil {
+			return deleted, false, fmt.Errorf("%s: %w", step.name, err)
+		}
+		deleted += count
+		remaining -= int(count)
+		if remaining <= 0 {
+			return deleted, false, nil
+		}
 	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(c.tx, &FactoryWorkOrderExecution{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order executions: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	// Line dispatches are the parent of executions (line_dispatch_id is a
-	// RESTRICT FK), so they're only safe to delete once their executions
-	// are gone.
-	count, err = deleteRowsLimited(c.tx, &FactoryWorkOrderLineDispatch{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order line dispatches: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(
-		c.tx,
-		&FactoryWorkOrderEvent{},
-		remaining,
-		"work_order_id IN (?)",
-		factoryOrders,
-	)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order events: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(c.tx, &FactoryWorkOrderCheck{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order checks: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteFactoryAssigneesLimited(c.tx, c.factory.ID, remaining)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work order assignees: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = clearFactoryPullRequestCurrentRevisionsLimited(c.tx, c.factory.ID, remaining)
-	if err != nil {
-		return deleted, false, fmt.Errorf("clear factory pull request current revisions: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteFactoryPullRequestRunsLimited(c.tx, c.factory.ID, remaining)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory pull request runs: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteFactoryPullRequestRevisionsLimited(c.tx, c.factory.ID, remaining)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory pull request revisions: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(c.tx, &FactoryPullRequest{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory pull requests: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteOrphanFactoryWorkOrdersLimited(c.tx, c.factory.ID, remaining)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory work orders: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(c.tx, &FactoryLine{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory lines: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	// Canvas cleanup normally removes these along with the intake canvas. This
-	// is the backstop for a factory whose canvases went away another way.
-	count, err = deleteRowsLimited(c.tx, &FactoryIntake{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory intakes: %w", err)
-	}
-	deleted += count
-	remaining -= int(count)
-	if remaining <= 0 {
-		return deleted, false, nil
-	}
-
-	count, err = deleteRowsLimited(c.tx, &FactoryPRFeedbackHandler{}, remaining, "factory_id = ?", c.factory.ID)
-	if err != nil {
-		return deleted, false, fmt.Errorf("delete factory PR feedback handlers: %w", err)
-	}
-	deleted += count
 
 	empty, err := c.factoryDomainEmpty()
 	if err != nil {
@@ -197,7 +123,7 @@ func (c *FactoryResourceCleaner) Run() (deleted int64, complete bool, err error)
 		return deleted, false, nil
 	}
 
-	result := c.tx.Unscoped().Where("id = ?", c.factory.ID).Delete(&Factory{})
+	result := c.tx.Unscoped().Where("id = ?", factoryID).Delete(&Factory{})
 	if result.Error != nil {
 		return deleted, false, fmt.Errorf("hard delete factory: %w", result.Error)
 	}
@@ -206,33 +132,98 @@ func (c *FactoryResourceCleaner) Run() (deleted int64, complete bool, err error)
 	return deleted, result.RowsAffected > 0, nil
 }
 
+func (c *FactoryResourceCleaner) deleteByFactory(model any) func(limit int) (int64, error) {
+	return func(limit int) (int64, error) {
+		return deleteRowsLimited(c.tx, model, limit, "factory_id = ?", c.factory.ID)
+	}
+}
+
+// factoryDomainEmpty reports whether every table with a RESTRICT FK to the
+// factory is empty for it, so the factory row can be hard-deleted. Canvases
+// (workflows) are not checked here: the cleanup worker waits for them first.
 func (c *FactoryResourceCleaner) factoryDomainEmpty() (bool, error) {
-	var executions, dispatches, orders, lines, intakes, handlers, pullRequests, files int64
-	if err := c.tx.Model(&FactoryWorkOrderExecution{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&executions).Error; err != nil {
-		return false, err
+	tables := []any{
+		&FactoryWorkOrderQueueItem{},
+		&FactoryWorkOrderExecution{},
+		&FactoryWorkOrderLineDispatch{},
+		&FactoryWorkOrderCheck{},
+		&FactoryWorkOrderArtifact{},
+		&FactoryWorkOrderComment{},
+		&FactoryPlanningSession{},
+		&FactoryWorkOrder{},
+		&FactoryLine{},
+		&FactoryIntake{},
+		&FactoryPRFeedbackHandler{},
+		&FactoryPullRequest{},
+		&FactoryAgentResource{},
+		&FactoryCodexLease{},
+		&File{},
 	}
-	if err := c.tx.Model(&FactoryWorkOrderLineDispatch{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&dispatches).Error; err != nil {
-		return false, err
+	for _, model := range tables {
+		var count int64
+		if err := c.tx.Model(model).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return false, nil
+		}
 	}
-	if err := c.tx.Model(&FactoryWorkOrder{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&orders).Error; err != nil {
-		return false, err
+	return true, nil
+}
+
+func deleteFactoryCommentMentionsLimited(tx *gorm.DB, factoryID uuid.UUID, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
 	}
-	if err := c.tx.Model(&FactoryLine{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&lines).Error; err != nil {
-		return false, err
+
+	// Composite PK, so delete through a bounded subquery like assignees.
+	result := tx.Exec(`
+		DELETE FROM factory_work_order_comment_mentions AS mentions
+		USING (
+			SELECT candidate.comment_id, candidate.user_id
+			FROM factory_work_order_comment_mentions AS candidate
+			JOIN factory_work_order_comments ON factory_work_order_comments.id = candidate.comment_id
+			WHERE factory_work_order_comments.factory_id = ?
+			LIMIT ?
+		) AS doomed
+		WHERE mentions.comment_id = doomed.comment_id
+		  AND mentions.user_id = doomed.user_id
+	`, factoryID, limit)
+	if result.Error != nil {
+		return 0, result.Error
 	}
-	if err := c.tx.Model(&FactoryIntake{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&intakes).Error; err != nil {
-		return false, err
+
+	return result.RowsAffected, nil
+}
+
+func deleteFactoryPlanningSessionWorkOrdersLimited(tx *gorm.DB, factoryID uuid.UUID, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
 	}
-	if err := c.tx.Model(&FactoryPRFeedbackHandler{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&handlers).Error; err != nil {
-		return false, err
+
+	// Links can point at this factory through either the session or the
+	// work order, and both FKs block the factory cleanup.
+	result := tx.Exec(`
+		DELETE FROM factory_planning_session_work_orders AS links
+		USING (
+			SELECT candidate.session_id, candidate.work_order_id
+			FROM factory_planning_session_work_orders AS candidate
+			WHERE candidate.session_id IN (
+				SELECT id FROM factory_planning_sessions WHERE factory_id = ?
+			)
+			OR candidate.work_order_id IN (
+				SELECT id FROM factory_work_orders WHERE factory_id = ?
+			)
+			LIMIT ?
+		) AS doomed
+		WHERE links.session_id = doomed.session_id
+		  AND links.work_order_id = doomed.work_order_id
+	`, factoryID, factoryID, limit)
+	if result.Error != nil {
+		return 0, result.Error
 	}
-	if err := c.tx.Model(&FactoryPullRequest{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&pullRequests).Error; err != nil {
-		return false, err
-	}
-	if err := c.tx.Model(&File{}).Where("factory_id = ?", c.factory.ID).Limit(1).Count(&files).Error; err != nil {
-		return false, err
-	}
-	return executions == 0 && dispatches == 0 && orders == 0 && lines == 0 && intakes == 0 && handlers == 0 && pullRequests == 0 && files == 0, nil
+
+	return result.RowsAffected, nil
 }
 
 func deleteFactoryAssigneesLimited(tx *gorm.DB, factoryID uuid.UUID, limit int) (int64, error) {
@@ -362,6 +353,21 @@ func deleteOrphanFactoryWorkOrdersLimited(tx *gorm.DB, factoryID uuid.UUID, limi
 			NOT EXISTS (
 				SELECT 1 FROM factory_pull_requests
 				WHERE factory_pull_requests.work_order_id = factory_work_orders.id
+			)`).
+		Where(`
+			NOT EXISTS (
+				SELECT 1 FROM factory_work_order_artifacts
+				WHERE factory_work_order_artifacts.work_order_id = factory_work_orders.id
+			)`).
+		Where(`
+			NOT EXISTS (
+				SELECT 1 FROM factory_work_order_comments
+				WHERE factory_work_order_comments.work_order_id = factory_work_orders.id
+			)`).
+		Where(`
+			NOT EXISTS (
+				SELECT 1 FROM factory_planning_session_work_orders
+				WHERE factory_planning_session_work_orders.work_order_id = factory_work_orders.id
 			)`).
 		// File objects are deleted by the cleanup worker. Leave the order
 		// until those rows are gone so the FK does not fail.

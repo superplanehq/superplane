@@ -4,7 +4,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { overlayHeaderSpend, type LiveHeaderSpend } from "@/lib/overlayHeaderSpend";
 import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
-import { FileText, Maximize2, Minimize2, XIcon } from "lucide-react";
+import { FileText, Maximize2, Minimize2, User, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
@@ -93,8 +93,11 @@ export function PopupHeader({
   onTitleSave,
   titleTestId = "popup-work-order-title",
   titleAriaLabel = "Task title",
+  stageBoard,
 }: {
   title: string;
+  /** The stage board design: a larger title and a plain key. */
+  stageBoard?: boolean;
   /** Non-editable task key shown before the title. Omitted when empty. */
   titlePrefix?: string;
   children?: ReactNode;
@@ -111,6 +114,7 @@ export function PopupHeader({
   titleAriaLabel?: string;
 }) {
   const prefix = titlePrefix?.trim();
+  const titleSize = stageBoard ? "text-[18px]" : "text-[16px]";
   const titleControl =
     canEditTitle && onTitleSave ? (
       <ClickToRename
@@ -120,8 +124,8 @@ export function PopupHeader({
         busy={titleBusy}
         testId={titleTestId}
         ariaLabel={titleAriaLabel}
-        className="max-w-full text-[16px] font-semibold tracking-[-0.02em]"
-        inputClassName="text-[16px] font-semibold tracking-[-0.02em]"
+        className={cn("max-w-full font-semibold tracking-[-0.02em]", titleSize)}
+        inputClassName={cn("font-semibold tracking-[-0.02em]", titleSize)}
       />
     ) : (
       title
@@ -133,23 +137,9 @@ export function PopupHeader({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-3">
             {leading}
-            <h2
-              className={cn(
-                "min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.02em] text-foreground",
-                prefix ? "flex items-center gap-2" : "truncate",
-              )}
-              aria-label={prefix ? `${prefix} ${title}` : undefined}
-            >
-              {prefix ? (
-                <span
-                  className="shrink-0 font-mono text-[13px] font-normal text-muted-foreground"
-                  data-testid="popup-work-order-key"
-                >
-                  {prefix}
-                </span>
-              ) : null}
-              {prefix ? <span className="min-w-0 truncate">{titleControl}</span> : titleControl}
-            </h2>
+            <PopupHeaderTitle title={title} prefix={prefix} sizeClassName={titleSize} plainKey={stageBoard}>
+              {titleControl}
+            </PopupHeaderTitle>
           </div>
           {children}
         </div>
@@ -168,6 +158,46 @@ export function PopupHeader({
   );
 }
 
+function PopupHeaderTitle({
+  title,
+  prefix,
+  sizeClassName,
+  plainKey,
+  children,
+}: {
+  title: string;
+  prefix?: string;
+  sizeClassName: string;
+  /** The stage board shows the key in the body font instead of monospace. */
+  plainKey?: boolean;
+  children: ReactNode;
+}) {
+  if (!prefix) {
+    return (
+      <h2 className={cn("min-w-0 flex-1 truncate font-semibold tracking-[-0.02em] text-foreground", sizeClassName)}>
+        {children}
+      </h2>
+    );
+  }
+  return (
+    <h2
+      className={cn(
+        "flex min-w-0 flex-1 items-center gap-2 font-semibold tracking-[-0.02em] text-foreground",
+        sizeClassName,
+      )}
+      aria-label={`${prefix} ${title}`}
+    >
+      <span
+        className={cn("shrink-0 text-[13px] font-normal text-muted-foreground", !plainKey && "font-mono")}
+        data-testid="popup-work-order-key"
+      >
+        {prefix}
+      </span>
+      <span className="min-w-0 truncate">{children}</span>
+    </h2>
+  );
+}
+
 type OwnerTimeCostFields = Pick<PopupFixture, "owner" | "costUsd" | "tokensLabel">;
 
 /** Owner and spend. No elapsed time, status, author, or ticket key. */
@@ -183,8 +213,11 @@ export function OwnerTimeCostRow({
   usageByModel,
   usageByMachineType,
   liveSpend,
+  stageBoard,
 }: {
   fixture: OwnerTimeCostFields;
+  /** The stage board design: a person icon and the whole row in muted text. */
+  stageBoard?: boolean;
   className?: string;
   children?: ReactNode;
   organizationId?: string;
@@ -198,19 +231,15 @@ export function OwnerTimeCostRow({
 }) {
   const spend = overlayHeaderSpend(fixture.costUsd, fixture.tokensLabel, liveSpend);
   const hasOwner = assigneeIds === undefined || assigneeIds.length > 0;
-  const ownerMark = (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      {hasOwner ? (
-        <OrgUserReference display={fixture.owner} size="xs" nameClassName="truncate text-[13px]" />
-      ) : (
-        <EmptyOwnerMark />
-      )}
-    </span>
-  );
+  const ownerMark = <OwnerMark owner={fixture.owner} hasOwner={hasOwner} plain={stageBoard} />;
 
   return (
     <div
-      className={cn("mt-2 flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-foreground", className)}
+      className={cn(
+        "mt-2 flex w-full flex-wrap items-center gap-y-1 text-[13px]",
+        stageBoard ? "gap-x-1.5 text-muted-foreground" : "gap-x-4 text-foreground",
+        className,
+      )}
       data-testid="popup-owner-time-cost"
     >
       {canEditOwner && organizationId && onOwnerSave ? (
@@ -229,12 +258,49 @@ export function OwnerTimeCostRow({
       ) : (
         ownerMark
       )}
-      <span className="text-foreground">
-        <OwnerSpendValue costUsd={spend.costUsd} usageByModel={usageByModel} usageByMachineType={usageByMachineType} />{" "}
+      {stageBoard ? <span aria-hidden>·</span> : null}
+      <span className={stageBoard ? undefined : "text-foreground"}>
+        <OwnerSpendValue
+          costUsd={spend.costUsd}
+          usageByModel={usageByModel}
+          usageByMachineType={usageByMachineType}
+          quiet={stageBoard}
+        />{" "}
         <span className="text-muted-foreground">·</span> {spend.tokensLabel}
       </span>
       {children}
     </div>
+  );
+}
+
+function OwnerMark({
+  owner,
+  hasOwner,
+  plain,
+}: {
+  owner: OwnerTimeCostFields["owner"];
+  hasOwner: boolean;
+  /** The stage board shows a person icon and the name, without the avatar. */
+  plain?: boolean;
+}) {
+  if (!hasOwner) {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <EmptyOwnerMark />
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      {plain ? (
+        <>
+          <User aria-hidden className="size-3.5 shrink-0" />
+          <span className="truncate">{owner.name}</span>
+        </>
+      ) : (
+        <OrgUserReference display={owner} size="xs" nameClassName="truncate text-[13px]" />
+      )}
+    </span>
   );
 }
 
@@ -243,10 +309,13 @@ export function OwnerSpendValue({
   costUsd,
   usageByModel,
   usageByMachineType,
+  quiet = false,
 }: {
   costUsd: string;
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
+  /** Underline on hover and focus only. */
+  quiet?: boolean;
 }) {
   const rows = workOrderSpendBreakdownRows(usageByModel, usageByMachineType);
   if (rows.length === 0) {
@@ -256,7 +325,10 @@ export function OwnerSpendValue({
     <HoverCard openDelay={0} closeDelay={80}>
       <HoverCardTrigger asChild>
         <span
-          className="cursor-default underline underline-offset-2"
+          className={cn(
+            "cursor-default underline-offset-2",
+            quiet ? "hover:underline focus-visible:underline" : "underline",
+          )}
           data-testid="popup-spend-breakdown-trigger"
           tabIndex={0}
         >

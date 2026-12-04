@@ -347,7 +347,7 @@ func (s *OrganizationService) AcceptInvitation(ctx context.Context, req *pb.Acce
 
 func (s *OrganizationService) ListIntegrations(ctx context.Context, req *pb.ListIntegrationsRequest) (*pb.ListIntegrationsResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
-	return organizations.ListIntegrations(ctx, s.registry, orgID)
+	return organizations.ListIntegrations(ctx, s.registry, orgID, req.GetFactoryId())
 }
 
 func (s *OrganizationService) DescribeIntegration(ctx context.Context, req *pb.DescribeIntegrationRequest) (*pb.DescribeIntegrationResponse, error) {
@@ -358,6 +358,11 @@ func (s *OrganizationService) DescribeIntegration(ctx context.Context, req *pb.D
 func (s *OrganizationService) ListIntegrationResources(ctx context.Context, req *pb.ListIntegrationResourcesRequest) (*pb.ListIntegrationResourcesResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
 	return organizations.ListIntegrationResources(ctx, s.registry, orgID, req.IntegrationId, req.Parameters)
+}
+
+func (s *OrganizationService) RetryIntegrationWebhook(ctx context.Context, req *pb.RetryIntegrationWebhookRequest) (*pb.RetryIntegrationWebhookResponse, error) {
+	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
+	return organizations.RetryIntegrationWebhook(ctx, orgID, req.IntegrationId, req.WebhookId)
 }
 
 func (s *OrganizationService) CreateIntegration(ctx context.Context, req *pb.CreateIntegrationRequest) (*pb.CreateIntegrationResponse, error) {

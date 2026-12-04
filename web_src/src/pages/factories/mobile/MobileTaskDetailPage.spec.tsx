@@ -210,7 +210,7 @@ function renderTask(
               <TestDefaultsSave />
               <Routes>
                 <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
-                <Route path="/org-1/workspaces/:factoryKey/lines/:lineId" element={<LocationProbe />} />
+                <Route path="/org-1/workspaces/:factoryKey" element={<LocationProbe />} />
               </Routes>
             </FactoriesLayoutContext.Provider>
           </MemoryRouter>
@@ -240,6 +240,20 @@ describe("MobileTaskDetailPage back link", () => {
     updateAssignees.mockResolvedValue({ assignees: [] });
   });
 
+  it("returns to the clicked line when the task URL has no line id", async () => {
+    const user = userEvent.setup();
+    renderTask({
+      pathname: `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/42`,
+      state: { lineId: REFUND_LINE_HOTFIX_ID },
+    });
+
+    await user.click(screen.getByTestId("mobile-task-back"));
+
+    expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
+    );
+  });
+
   it("returns to the board column carried in the navigation state", async () => {
     const user = userEvent.setup();
     renderTask({
@@ -250,7 +264,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}?column=verify`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?column=verify`,
     );
   });
 
@@ -264,9 +278,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     const location = screen.getByTestId("mobile-task-location");
-    expect(location).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
-    );
+    expect(location).toHaveTextContent(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
     expect(location).not.toHaveTextContent("column=");
   });
 
@@ -277,7 +289,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 
@@ -312,7 +324,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 
@@ -335,7 +347,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 });
@@ -364,9 +376,7 @@ describe("MobileTaskDetailPage model select", () => {
   it("shows a model control next to Start on a draft when planning is on", () => {
     renderDraft();
 
-    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
-      /openai\/gpt-6.1-sol.*High.*Implementation default/,
-    );
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/openai\/gpt-6.1-sol.*High.*Default/);
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
   });
 
@@ -401,7 +411,8 @@ describe("MobileTaskDetailPage model select", () => {
 
     await user.click(screen.getByTestId("split-run-draft-model"));
 
-    expect(screen.getAllByRole("menuitem", { name: "Implementation default" })).toHaveLength(2);
+    expect(screen.getByRole("menuitem", { name: "Default (openai/gpt-6.1-sol)" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Default (High)" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "claude-opus-4-6" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Low" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Medium" })).toBeInTheDocument();
@@ -409,9 +420,7 @@ describe("MobileTaskDetailPage model select", () => {
 
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
 
-    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
-      /claude-opus-4-6.*High \(Implementation default\)/,
-    );
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/claude-opus-4-6.*High \(Default\)/);
   });
 
   it("keeps the full model name in the accessible label", async () => {
@@ -422,7 +431,7 @@ describe("MobileTaskDetailPage model select", () => {
     await user.click(screen.getByRole("menuitem", { name: "Anthropic Claude Opus 4.6 with extended context" }));
 
     expect(
-      screen.getByRole("button", { name: /Anthropic Claude Opus 4.6 with extended context.*long-model.*High/ }),
+      screen.getByRole("button", { name: /Anthropic Claude Opus 4.6 with extended context.*High/ }),
     ).toBeInTheDocument();
   });
 
@@ -460,7 +469,7 @@ describe("MobileTaskDetailPage model select", () => {
     await user.click(screen.getByRole("button", { name: "Save defaults" }));
     expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/claude-opus-4-6.*High$/);
     await user.click(screen.getByTestId("split-run-draft-model"));
-    await user.click(screen.getAllByRole("menuitem", { name: "Implementation default" })[0]);
+    await user.click(screen.getByRole("menuitem", { name: "Default (saved-model)" }));
     await user.click(screen.getByRole("button", { name: "Start" }));
     expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
       lineName: PLAN_LINE_NAME,
@@ -478,9 +487,7 @@ describe("MobileTaskDetailPage model select", () => {
       await user.click(screen.getByRole("menuitem", { name: field === "model" ? "claude-opus-4-6" : "High" }));
       await user.click(screen.getByRole("button", { name: "Save defaults" }));
       expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
-        field === "model"
-          ? /claude-opus-4-6.*Low \(Implementation default\)/
-          : /saved-model.*Implementation default.*High$/,
+        field === "model" ? /claude-opus-4-6.*Low \(Default\)/ : /saved-model.*Default.*High$/,
       );
       await user.click(screen.getByRole("button", { name: "Start" }));
       expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
@@ -489,10 +496,8 @@ describe("MobileTaskDetailPage model select", () => {
         thinkingLevel: field === "thinking" ? "high" : undefined,
       });
       await user.click(screen.getByTestId("split-run-draft-model"));
-      await user.click(screen.getByRole("menuitem", { name: "Use Implementation defaults" }));
-      expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
-        /saved-model.*Implementation default.*Low \(Implementation default\)/,
-      );
+      await user.click(screen.getByRole("menuitem", { name: "Use defaults" }));
+      expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/saved-model.*Default.*Low \(Default\)/);
       await user.click(screen.getByRole("button", { name: "Start" }));
       expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
         lineName: PLAN_LINE_NAME,
@@ -512,7 +517,7 @@ describe("MobileTaskDetailPage model select", () => {
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
     await user.click(screen.getByTestId("mobile-task-test-line"));
 
-    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/High \(Implementation default\)/);
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/High \(Default\)/);
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {

@@ -20,7 +20,9 @@ import {
 import { StepOutputCounts } from "./consoleOutputChips";
 import type { ConsoleAutomation } from "./automationsViewModel";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
-import { StageStatusGlyph } from "./redesignShared";
+import { PlainStatusGlyph, StageStatusGlyph } from "./redesignShared";
+import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
+import { STAGE_CARD, STAGE_TITLE } from "./stageBoardTone";
 
 function isLiveAutomationStatus(status: ConsoleDisplayStatus): boolean {
   return status === "running" || status === "waiting" || status === "queued";
@@ -40,6 +42,7 @@ export function ConsoleAutomationCard({
   actionBusy,
   onStopRun,
   onRerunStep,
+  onRestartRun,
   manualRun,
 }: {
   automation: ConsoleAutomation;
@@ -56,6 +59,7 @@ export function ConsoleAutomationCard({
   actionBusy: boolean;
   onStopRun?: (run: { appId: string; runId: string }) => void;
   onRerunStep?: (phase: SplitRunPhase) => void;
+  onRestartRun?: () => void;
   manualRun?: ManualCustomAutomation;
 }) {
   const { latest } = automation;
@@ -99,17 +103,14 @@ export function ConsoleAutomationCard({
     stopPhase,
     requestStop: stopping.request,
   });
-  const rerunStep =
-    canStopRun && onRerunStep && shownStatus === "failed" && shownPhase?.stepIndex != null
-      ? () => onRerunStep(shownPhase)
-      : undefined;
+  const retry = cardRetry(canStopRun, shownStatus, shownPhase, onRerunStep, onRestartRun);
   return (
     <Frame
       variant="default"
       spacing="sm"
       stacked
       dense
-      className="[--frame-radius:var(--radius-lg)]"
+      className={useCardFrameClassName()}
       data-testid={`redesign-console-automation-${automation.id}`}
     >
       {probedPhases(phases, automation, timing).map((entry) => (
@@ -137,7 +138,7 @@ export function ConsoleAutomationCard({
               factoryKey={factoryKey}
               orderNumber={orderNumber}
               onStop={stopRun}
-              onRetry={rerunStep}
+              onRetry={retry}
               actionBusy={actionBusy}
             />
           </FramePanel>
@@ -145,6 +146,18 @@ export function ConsoleAutomationCard({
       </Collapsible>
     </Frame>
   );
+}
+
+function cardRetry(
+  canStopRun: boolean,
+  status: ConsoleDisplayStatus,
+  phase?: SplitRunPhase,
+  onRerunStep?: (phase: SplitRunPhase) => void,
+  onRestartRun?: () => void,
+) {
+  if (!canStopRun || status !== "failed") return undefined;
+  if (onRerunStep && phase?.stepIndex != null) return () => onRerunStep(phase);
+  return onRestartRun;
 }
 
 function logsRunAction(
@@ -199,6 +212,15 @@ function cardStopRun({
   };
 }
 
+function useCardFrameClassName() {
+  return useStageBoardLayout() ? STAGE_CARD : "[--frame-radius:var(--radius-lg)]";
+}
+
+function CardStatusGlyph({ status }: { status: ConsoleDisplayStatus }) {
+  if (useStageBoardLayout()) return <PlainStatusGlyph status={status} />;
+  return <StageStatusGlyph status={status} />;
+}
+
 function ConsoleCardHeader({
   automation,
   shownStatus,
@@ -214,23 +236,26 @@ function ConsoleCardHeader({
   queueSummary: string;
   runAction?: ReactNode;
 }) {
+  const stageBoard = useStageBoardLayout();
   return (
     <FrameHeader
-      className="relative flex min-w-0 flex-row items-center gap-2 py-2"
+      className={cn("relative flex min-w-0 flex-row items-center gap-2", stageBoard ? "py-[9px]" : "py-2")}
       data-testid={`redesign-console-card-header-${automation.id}`}
     >
       <CollapsibleTrigger
         className="absolute inset-0 z-10 cursor-pointer rounded-[inherit]"
         aria-label={`Toggle ${automation.name} details`}
       />
-      <StageStatusGlyph status={shownStatus} />
+      <CardStatusGlyph status={shownStatus} />
       {shownStatus === "cancelled" ? (
         <span className="shrink-0 text-[13px] font-medium text-muted-foreground">Stopped</span>
       ) : null}
       {shownStatus === "queued" ? (
         <span className="shrink-0 text-[13px] font-medium text-muted-foreground">Queued</span>
       ) : null}
-      <span className="shrink-0 text-[13px] font-medium text-foreground">{automation.name}</span>
+      <span className={cn("shrink-0 font-medium text-foreground", stageBoard ? STAGE_TITLE : "text-[13px]")}>
+        {automation.name}
+      </span>
       {queueSummary ? (
         <span className={META_TEXT_CLASSNAME}>{queueSummary}</span>
       ) : (

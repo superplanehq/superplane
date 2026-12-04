@@ -32,6 +32,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -48,6 +49,7 @@ import (
 	pbAdminKeys "github.com/superplanehq/superplane/pkg/protos/admin/keys"
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
+	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
 	pbCanvases "github.com/superplanehq/superplane/pkg/protos/canvases"
 	pbFactories "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -58,6 +60,7 @@ import (
 	pbOrg "github.com/superplanehq/superplane/pkg/protos/organizations"
 	pbRoles "github.com/superplanehq/superplane/pkg/protos/roles"
 	pbSecret "github.com/superplanehq/superplane/pkg/protos/secrets"
+	pbSSO "github.com/superplanehq/superplane/pkg/protos/sso"
 	pbTriggers "github.com/superplanehq/superplane/pkg/protos/triggers"
 	pbUsers "github.com/superplanehq/superplane/pkg/protos/users"
 	pbWidgets "github.com/superplanehq/superplane/pkg/protos/widgets"
@@ -103,6 +106,7 @@ type Server struct {
 	WebhooksBaseURL       string
 	wsHub                 *ws.Hub
 	authHandler           *authentication.Handler
+	sso                   enterprise.SSO
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
@@ -202,6 +206,7 @@ func NewServer(
 	templateDir string,
 	authorizationService authorization.Authorization,
 	blockSignup bool,
+	sso enterprise.SSO,
 	middlewares ...mux.MiddlewareFunc,
 ) (*Server, error) {
 
@@ -209,6 +214,9 @@ func NewServer(
 	passwordLoginEnabled := os.Getenv("ENABLE_PASSWORD_LOGIN") == "yes"
 	magicCodeEnabled := os.Getenv("ENABLE_MAGIC_CODE_LOGIN") == "yes"
 	authHandler := authentication.NewHandler(jwtSigner, encryptor, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
+	if sso != nil {
+		authHandler.SetSSO(authenticationSSOHooks{sso: sso})
+	}
 	providers := getOAuthProviders()
 	authHandler.InitializeProviders(providers)
 
@@ -218,6 +226,7 @@ func NewServer(
 		BasePath:              basePath,
 		wsHub:                 ws.NewHub(),
 		authHandler:           authHandler,
+		sso:                   sso,
 		isDev:                 appEnv == "development",
 		timeoutHandlerTimeout: 15 * time.Second,
 		encryptor:             encryptor,
@@ -237,6 +246,29 @@ func NewServer(
 	eventdistributer.SetPublicBoardBroadcaster(server.wsHub, broadcastPublicFactoryBoard)
 	server.InitRouter(middlewares...)
 	return server, nil
+}
+
+func (s *Server) organizationAuth() mux.MiddlewareFunc {
+	if s.sso == nil {
+		return middleware.OrganizationAuthMiddleware(s.jwt)
+	}
+	return middleware.OrganizationAuthMiddleware(s.jwt, s.sso)
+}
+
+type authenticationSSOHooks struct {
+	sso enterprise.SSO
+}
+
+func (h authenticationSSOHooks) ActiveConnectionExists(ctx context.Context) (bool, error) {
+	return h.sso.ActiveConnectionExists(ctx)
+}
+
+func (h authenticationSSOHooks) EndSession(ctx context.Context, accountID string, ssoClaim string) (string, bool) {
+	id, err := uuid.Parse(accountID)
+	if err != nil {
+		return "", false
+	}
+	return h.sso.LogoutRedirect(ctx, id, enterprise.SSOAccessSession{AccountID: id, SSO: ssoClaim})
 }
 
 func getOAuthProviders() map[string]authentication.ProviderConfig {
@@ -368,6 +400,11 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		return err
 	}
 
+	err = pbSSO.RegisterSSOHandlerServer(ctx, grpcGatewayMux, services.SSOAPI)
+	if err != nil {
+		return err
+	}
+
 	err = pbActions.RegisterActionsHandlerServer(ctx, grpcGatewayMux, services.Actions)
 	if err != nil {
 		return err
@@ -432,6 +469,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	if err := pbAdminEnterprise.RegisterEnterpriseFeaturesHandlerServer(ctx, adminGatewayMux, services.AdminEnterpriseFeatures); err != nil {
 		return err
 	}
+	if err := pbAdminSSO.RegisterAdminSSOHandlerServer(ctx, adminGatewayMux, services.AdminSSO); err != nil {
+		return err
+	}
 	adminGatewayHandler := s.grpcGatewayAccountHandler(adminGatewayMux)
 	s.adminRouter.PathPrefix("/installation/fleets").Handler(adminGatewayHandler)
 	s.adminRouter.PathPrefix("/installation/keys").Handler(adminGatewayHandler)
@@ -441,6 +481,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.adminRouter.Handle("/organizations/{organization_id}/enterprise-features", adminGatewayHandler).Methods(http.MethodGet, http.MethodPut)
 	s.adminRouter.PathPrefix("/installation/enterprise-features").Handler(adminGatewayHandler)
 	s.adminRouter.Handle("/installation/license/activations", adminGatewayHandler).Methods(http.MethodGet)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso", adminGatewayHandler).Methods(http.MethodGet)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso/disable", adminGatewayHandler).Methods(http.MethodPost)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso/domains/{domain_id}/verify", adminGatewayHandler).Methods(http.MethodPost)
 
 	// Public health check
 	s.Router.HandleFunc("/api/v1/canvases/is-alive", func(w http.ResponseWriter, r *http.Request) {
@@ -466,7 +509,10 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/tools", s.handleRunnerTools).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerListTasks).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerCreateTask).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/get", s.handleRunnerGetTask).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/close", s.handleRunnerCloseTask).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/move", s.handleRunnerMoveTask).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/attach", s.handleRunnerAttachTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/members", s.handleRunnerListMembers).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/checks", s.handleRunnerListChecks).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/checks", s.handleRunnerAddChecks).Methods(http.MethodPost)
@@ -489,15 +535,15 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 
 	s.Router.Handle(
 		"/api/v1/canvases/{canvas_id}/node-executions/{execution_id}/runner-live-logs/session",
-		middleware.OrganizationAuthMiddleware(s.jwt)(http.HandlerFunc(s.handleRunnerLiveLogSession)),
+		s.organizationAuth()(http.HandlerFunc(s.handleRunnerLiveLogSession)),
 	).Methods("GET")
 	s.Router.Handle(
 		"/api/v1/canvases/{canvas_id}/node-executions/{execution_id}/runner-logs",
-		middleware.OrganizationAuthMiddleware(s.jwt)(http.HandlerFunc(s.handleRunnerTaskLogs)),
+		s.organizationAuth()(http.HandlerFunc(s.handleRunnerTaskLogs)),
 	).Methods(http.MethodGet)
 
 	// Protect the gRPC gateway routes with organization authentication
-	orgAuthMiddleware := middleware.OrganizationAuthMiddleware(s.jwt)
+	orgAuthMiddleware := s.organizationAuth()
 
 	//
 	// This is not part of the proto APIs and gRPC gateway route,
@@ -520,11 +566,13 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		orgAuthMiddleware(http.HandlerFunc(s.handleSubmitFeedback)),
 	).Methods(http.MethodPost)
 
-	protectedGRPCHandler := orgAuthMiddleware(s.grpcGatewayHandler(grpcGatewayMux))
+	protectedGRPCHandler := orgAuthMiddleware(s.organizationGatewayHandler(grpcGatewayMux))
+	s.registerAutomationRoutes(orgAuthMiddleware, authorizer)
 
 	accountAuthMiddleware := middleware.AccountAuthMiddleware(s.jwt)
 	protectedAccountGRPCHandler := accountAuthMiddleware(s.grpcGatewayAccountHandler(grpcGatewayMux))
 
+	s.Router.PathPrefix("/api/v1/sso").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/users").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/groups").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/roles").Handler(protectedGRPCHandler)
@@ -558,7 +606,7 @@ func headersMatcher(key string) (string, bool) {
 	}
 }
 
-func (s *Server) grpcGatewayHandler(grpcGatewayMux *runtime.ServeMux) http.HandlerFunc {
+func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := middleware.GetUserFromContext(r.Context())
 		if !ok {
@@ -601,7 +649,7 @@ func (s *Server) grpcGatewayHandler(grpcGatewayMux *runtime.ServeMux) http.Handl
 			r2.Header.Set("x-Token-Scopes", string(scopes))
 		}
 
-		middleware.TraceGatewayServe(r.Context(), w, grpcGatewayMux, r2.WithContext(r.Context()))
+		middleware.TraceGatewayServe(r.Context(), w, gateway, r2.WithContext(r.Context()))
 	})
 }
 
@@ -658,22 +706,21 @@ func (s *Server) RegisterOpenAPIHandler() {
 	log.Infof("Raw API JSON available at %s", swaggerFilesPath+"/superplane.swagger.json")
 }
 
-// RegisterWebSocketRoutes registers canvas, factory, and
-// user-notification WebSocket endpoints.
+// RegisterWebSocketRoutes registers the live update endpoints.
 func (s *Server) RegisterWebSocketRoutes() {
 	log.Info("Registering websocket routes")
 
 	// WebSocket endpoint - protected by organization scoped authentication
 	s.Router.Handle(
 		"/ws/{workflowId}",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleWebSocket)),
 	)
 
 	// Factory WebSocket: org-scoped work-order updates for a single factory.
 	s.Router.Handle(
 		"/ws/factories/{factoryId}",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleFactoryWebSocket)),
 	)
 
@@ -686,8 +733,13 @@ func (s *Server) RegisterWebSocketRoutes() {
 	// User notifications WebSocket: live alerts for the authenticated user.
 	s.Router.Handle(
 		"/ws/users/notifications",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleUserNotificationsWebSocket)),
+	)
+	s.Router.Handle(
+		"/ws/integrations/webhook-setup",
+		s.organizationAuth().
+			Middleware(http.HandlerFunc(s.handleWebhookSetupWebSocket)),
 	)
 }
 
@@ -767,6 +819,11 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	))
 	r.Use(middleware.LoggingMiddleware(log.StandardLogger()))
 
+	if s.sso != nil {
+		r.PathPrefix("/auth/sso").Handler(s.sso.AuthHandler())
+		r.PathPrefix("/scim/v2").Handler(s.sso.SCIMHandler())
+	}
+
 	// Register authentication routes (no auth required)
 	s.authHandler.RegisterRoutes(r)
 
@@ -801,11 +858,6 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	//
 	publicRoute.
 		HandleFunc(s.BasePath+"/webhooks/{webhookID}", s.HandleWebhook).
-		Methods("POST")
-	// The extra segment names the event. Productive.io does not send an
-	// event header, and a shared signature token does not name it either.
-	publicRoute.
-		HandleFunc(s.BasePath+"/webhooks/{webhookID}/{event}", s.HandleWebhook).
 		Methods("POST")
 
 	//
@@ -1837,76 +1889,6 @@ func (s *Server) Close() {
 	}
 }
 
-// webhookDeliveryQuery returns the query the trigger should read.
-// The event can be a path segment or a query value. A proxy can drop
-// the query and still forward the path. Use the path when the query
-// does not name the event. Read the last path segment even when Gorilla
-// mux vars are missing, because some proxies forward the path without
-// matching the extra route.
-func webhookDeliveryQuery(r *http.Request) url.Values {
-	query := r.URL.Query()
-	if strings.TrimSpace(query.Get("event")) != "" {
-		return query
-	}
-
-	event := strings.TrimSpace(mux.Vars(r)["event"])
-	if event == "" {
-		event = eventNameFromPath(r.URL.Path)
-	}
-	if event == "" && r.RequestURI != "" {
-		parsed, err := url.ParseRequestURI(r.RequestURI)
-		if err == nil {
-			if value := strings.TrimSpace(parsed.Query().Get("event")); value != "" {
-				return parsed.Query()
-			}
-			event = eventNameFromPath(parsed.Path)
-		}
-	}
-	if event == "" {
-		return query
-	}
-
-	cloned := make(url.Values, len(query)+1)
-	for key, values := range query {
-		cloned[key] = append([]string(nil), values...)
-	}
-	cloned.Set("event", event)
-	return cloned
-}
-
-// eventNameFromPath returns the segment after a webhook UUID.
-// `/webhooks/{id}/task.created` yields `task.created`. A path that
-// ends on the webhook id has no event.
-func eventNameFromPath(rawPath string) string {
-	parts := strings.Split(strings.Trim(rawPath, "/"), "/")
-	if len(parts) < 2 {
-		return ""
-	}
-
-	last := strings.TrimSpace(parts[len(parts)-1])
-	webhookID := strings.TrimSpace(parts[len(parts)-2])
-	if last == "" {
-		return ""
-	}
-	if _, err := uuid.Parse(webhookID); err != nil {
-		return ""
-	}
-	if _, err := uuid.Parse(last); err == nil {
-		return ""
-	}
-	return last
-}
-
-const productiveOnTaskTrigger = "productive.onTask"
-
-func isProductiveOnTaskNode(node models.CanvasNode) bool {
-	if node.Type != models.NodeTypeTrigger {
-		return false
-	}
-	trigger := node.Ref.Data().Trigger
-	return trigger != nil && trigger.Name == productiveOnTaskTrigger
-}
-
 func webhookNodeLogger(node models.CanvasNode, integration *models.Integration) *log.Entry {
 	logger := logging.ForNode(node)
 	organizationID := ""
@@ -1959,15 +1941,11 @@ func uuidTag(id uuid.UUID) string {
 
 func (s *Server) replyWebhookError(w http.ResponseWriter, r *http.Request, webhook *models.Webhook, node models.CanvasNode, code int, err error, organizationID string) {
 	message := fmt.Sprintf("error handling webhook: %v", err)
-	if isProductiveOnTaskNode(node) {
-		organizationID = organizationIDForWebhookError(r, node, organizationID)
-		s.logWebhookError(r, webhook, node, code, err, organizationID)
-		storeWebhookServerError(r, webhook, node, code, err, organizationID)
-		http.Error(w, message, code)
-		return
-	}
-
-	s.logWebhookError(r, webhook, node, code, err, "")
+	log.WithFields(log.Fields{
+		"webhook_id": webhook.ID.String(),
+		"path":       r.URL.Path,
+		"status":     code,
+	}).Errorf("error handling webhook: %v", err)
 	http.Error(w, message, code)
 	if code < http.StatusInternalServerError {
 		return
@@ -1998,32 +1976,6 @@ func integrationOrganizationID(integration *models.Integration) string {
 		return ""
 	}
 	return integration.OrganizationID.String()
-}
-
-func (s *Server) logWebhookError(r *http.Request, webhook *models.Webhook, node models.CanvasNode, code int, err error, organizationID string) {
-	if !isProductiveOnTaskNode(node) {
-		log.WithFields(log.Fields{
-			"webhook_id": webhook.ID.String(),
-			"path":       r.URL.Path,
-			"status":     code,
-		}).Errorf("error handling webhook: %v", err)
-		return
-	}
-
-	fields := log.Fields{
-		"workflow_id":   node.WorkflowID.String(),
-		"node_id":       node.NodeID,
-		"webhook_id":    webhook.ID.String(),
-		"webhook_state": webhook.State,
-		"status":        code,
-	}
-	if organizationID != "" {
-		fields["organization_id"] = organizationID
-	}
-	if node.AppInstallationID != nil {
-		fields["app_installation_id"] = node.AppInstallationID.String()
-	}
-	logging.LogProductiveWebhookFailure(webhookDeliveryQuery(r).Get("event"), fields, err)
 }
 
 func organizationIDForWebhookNode(tx *gorm.DB, node models.CanvasNode) string {
@@ -2078,10 +2030,28 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if webhook.IsConfigurationSync() {
+		s.handleConfigurationSyncWebhook(w, r, webhook, body)
+		return
+	}
+
+	if webhook.IsManaged() {
+		if code, err := s.authenticateFactoryWebhook(r.Context(), webhook, r.Header, body); err != nil {
+			track.complete(r.Context(), code, 0)
+			http.Error(w, err.Error(), code)
+			return
+		}
+	}
+
 	nodes, err := models.FindActiveWebhookNodes(webhookID)
 	if err != nil {
 		track.complete(r.Context(), http.StatusNotFound, 0)
 		http.Error(w, "webhook not found", http.StatusNotFound)
+		return
+	}
+	if webhook.IsManaged() && len(nodes) == 0 {
+		track.complete(r.Context(), http.StatusAccepted, 0)
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 
@@ -2121,7 +2091,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	var firstResponse *core.WebhookResponseBody
 
 	for _, node := range nodes {
-		code, response, organizationID, err := s.executeWebhookNode(requestCtx, body, r.Header, webhookDeliveryQuery(r), node, onNewEvents, recordExecution)
+		code, response, organizationID, err := s.executeWebhookNode(requestCtx, body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
 		if err != nil {
 			track.complete(requestCtx, code, len(nodes))
 			s.replyWebhookError(w, r, webhook, node, code, err, organizationID)

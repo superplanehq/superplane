@@ -1,3 +1,4 @@
+import { integrationKeys } from "./useIntegrations";
 import {
   factoriesCreateFactoryCustomAutomation,
   factoriesDescribeFactoryCustomAutomation,
@@ -10,6 +11,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { factoryAppsKey, factoryQueryKeys } from "./useFactoryData";
+import type { CustomAutomationColumn } from "@/pages/factories/lib/customAutomation";
 
 export const factoryCustomAutomationKey = (organizationId: string, factoryId: string, automationId: string) =>
   ["factories", organizationId, factoryId, "custom-automations", automationId] as const;
@@ -40,6 +42,7 @@ export function useFactoryCustomAutomation(
     queryKey: factoryCustomAutomationKey(organizationId, factoryId, automationId ?? ""),
     queryFn: () => fetchFactoryCustomAutomation(organizationId, factoryId, automationId ?? ""),
     enabled: Boolean(organizationId && factoryId && automationId),
+    refetchOnMount: "always",
   });
 }
 
@@ -65,7 +68,7 @@ export function useFactoryCustomAutomations(
 
 type CustomAutomationInput = {
   name: string;
-  columnKey?: "backlog" | "implement" | "verify" | "done";
+  columnKey?: CustomAutomationColumn;
   settings: FactoriesFactoryCustomAutomationSettings;
 };
 
@@ -87,6 +90,7 @@ export function useCreateFactoryCustomAutomation(organizationId: string, factory
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
     },
   });
 }
@@ -94,7 +98,7 @@ export function useCreateFactoryCustomAutomation(organizationId: string, factory
 export function useUpdateFactoryCustomAutomation(organizationId: string, factoryId: string, automationId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: CustomAutomationInput) => {
+    mutationFn: async (input: CustomAutomationInput & { expectedLiveVersionId?: string }) => {
       const response = await factoriesUpdateFactoryCustomAutomation(
         withOrganizationHeader({
           organizationId,
@@ -110,6 +114,7 @@ export function useUpdateFactoryCustomAutomation(organizationId: string, factory
     onSuccess: (automation) => {
       queryClient.setQueryData(factoryCustomAutomationKey(organizationId, factoryId, automationId), automation);
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
     },
   });
 }
@@ -122,10 +127,10 @@ export function useRunFactoryCustomAutomation(organizationId: string, factoryId:
         withOrganizationHeader({
           organizationId,
           path: { factoryId, automationId },
-          body: { workOrderId },
+          body: workOrderId ? { workOrderId } : {},
         }),
       );
-      if (!response.data?.runId) {
+      if (!response.data?.runId && !response.data?.queueItemId) {
         throw new Error("SuperPlane could not start the automation.");
       }
       return response.data;

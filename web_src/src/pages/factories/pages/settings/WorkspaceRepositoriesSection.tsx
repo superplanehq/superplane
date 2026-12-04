@@ -227,13 +227,12 @@ export function WorkspaceRepositoriesCard({
   const choices = useWorkspaceRepositoryChoices(organizationId, factory);
 
   const added = (contextRepos.data ?? []).map(contextRepoName).filter(Boolean);
-  const mainRepository = factory?.onboarding?.appRepository;
-  const primaryRepository = mainRepository?.trim() ?? "";
+  const primaryRepository = factory?.onboarding?.appRepository?.trim() ?? "";
   const otherRepos = (contextRepos.data ?? []).filter(
-    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), mainRepository),
+    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), primaryRepository),
   );
   const available = choices.repositories.filter(
-    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, mainRepository),
+    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, primaryRepository),
   );
   const isSaving = createResource.isPending || edits.isSaving;
 
@@ -317,7 +316,7 @@ export function WorkspaceRepositoriesCard({
         choices={choices}
         catalog={available}
         added={added}
-        mainRepository={mainRepository}
+        mainRepository={primaryRepository}
         disabled={!canUpdate || createResource.isPending}
         onAdd={create}
       />
@@ -446,6 +445,32 @@ function useGrantVcsAccess(organizationId: string, bitbucket: boolean) {
   return { grantAccess, granting };
 }
 
+export function RepositoryAccessFooter({
+  organizationId,
+  bitbucket,
+  disabled,
+}: {
+  organizationId: string;
+  bitbucket: boolean;
+  disabled: boolean;
+}) {
+  const { grantAccess, granting } = useGrantVcsAccess(organizationId, bitbucket);
+  return (
+    <FirstRunMissingAccessLine
+      hint={AGENT_RESOURCES_COPY.crossRepoMissingHint}
+      question={AGENT_RESOURCES_COPY.crossRepoMissingQuestion}
+      action={bitbucket ? AGENT_RESOURCES_COPY.crossRepoGrantBitbucket : AGENT_RESOURCES_COPY.crossRepoGrantGitHub}
+      disabled={disabled}
+      loading={granting}
+      loadingText={
+        bitbucket ? AGENT_RESOURCES_COPY.crossRepoOpeningBitbucket : AGENT_RESOURCES_COPY.crossRepoOpeningGitHub
+      }
+      onClick={() => void grantAccess()}
+      testId="agent-cross-repo-grant-access"
+    />
+  );
+}
+
 export function RepositoryChoice({
   organizationId,
   host,
@@ -467,7 +492,6 @@ export function RepositoryChoice({
   disabled: boolean;
   onSelect: (name: string) => void;
 }) {
-  const { grantAccess, granting } = useGrantVcsAccess(organizationId, bitbucket);
   if (!connected) {
     return (
       <p className="text-[13px] text-muted-foreground">
@@ -488,18 +512,7 @@ export function RepositoryChoice({
         disabled={disabled}
         listClassName="max-h-96 min-h-72"
       />
-      <FirstRunMissingAccessLine
-        hint={AGENT_RESOURCES_COPY.crossRepoMissingHint}
-        question={AGENT_RESOURCES_COPY.crossRepoMissingQuestion}
-        action={bitbucket ? AGENT_RESOURCES_COPY.crossRepoGrantBitbucket : AGENT_RESOURCES_COPY.crossRepoGrantGitHub}
-        disabled={disabled}
-        loading={granting}
-        loadingText={
-          bitbucket ? AGENT_RESOURCES_COPY.crossRepoOpeningBitbucket : AGENT_RESOURCES_COPY.crossRepoOpeningGitHub
-        }
-        onClick={() => void grantAccess()}
-        testId="agent-cross-repo-grant-access"
-      />
+      <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
       {error ? <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p> : null}
     </div>
   );

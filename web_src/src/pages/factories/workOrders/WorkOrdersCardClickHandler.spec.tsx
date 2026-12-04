@@ -262,7 +262,6 @@ describe("WorkOrdersBoardView layout", () => {
     const { row } = renderView(WorkOrdersBoardView, [waiting]);
 
     const chip = within(row).getByText("Run failed").closest("span[title]");
-    expect(chip?.querySelector("svg")).toBeTruthy();
     expect(chip?.className).toMatch(/rounded-full/);
     expect(within(row).queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
 
@@ -431,7 +430,6 @@ describe("WorkOrderCard scores", () => {
             entry={draft}
             organizationId={organizationId}
             factoryKey={factoryKey}
-            factoryLines={[{ id: "line-a", name: "hotfix" }]}
             canDispatch
             canAssign
             dispatchingOrderIds={new Set()}
@@ -481,7 +479,6 @@ describe("WorkOrderCard scores", () => {
             entry={draft}
             organizationId={organizationId}
             factoryKey={factoryKey}
-            factoryLines={[{ id: "line-a", name: "hotfix" }]}
             canDispatch
             canAssign
             dispatchingOrderIds={new Set()}

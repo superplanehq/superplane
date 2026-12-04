@@ -1,5 +1,12 @@
 import { Button } from "@/components/ui/button";
-import { useFactory, useFactoryAutomations, useUpdateFactory } from "@/hooks/useFactoryData";
+import {
+  useFactory,
+  useFactoryAutomations,
+  useUpdateFactory,
+  useDeleteFactoryAutomation,
+} from "@/hooks/useFactoryData";
+import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useState } from "react";
 
@@ -113,6 +120,9 @@ function PlanningSettingsLoaded({
     preferredAgentNodeId: REFINE_TASK_NODE_ID,
   });
   const updateFactory = useUpdateFactory(organizationId, factoryId);
+  const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
+  const { canAct } = usePermissions();
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
 
   return (
     <PlanningSettingsPopup
@@ -131,6 +141,15 @@ function PlanningSettingsLoaded({
       }}
       savePending={updateFactory.isPending}
       saveError={saveError}
+      deletePending={deleteAutomation.isPending}
+      onDelete={
+        canvasId && canAct("factories", "update") && !configurationReadOnly
+          ? async () => {
+              await deleteAutomation.mutateAsync(canvasId);
+              onClose();
+            }
+          : undefined
+      }
       onSave={async (next) => {
         setSaveError(undefined);
         try {
