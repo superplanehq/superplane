@@ -50,6 +50,8 @@ const (
 	// ended and the planning spec artifact exists. It does not back a
 	// timeline event.
 	EventTypeOrderPlanReady = "order.plan_ready"
+	// EventTypeOrderRunFailed reports a failed invocation without changing task status.
+	EventTypeOrderRunFailed = "order.run_failed"
 
 	// Factory line events
 	EventTypeLineStepExecutionQueued   = "step.execution.queued"

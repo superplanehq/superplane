@@ -42,6 +42,8 @@ type FactoryWorkOrderNotificationMessage struct {
 	// SessionStarterUserID is the user who started the planning session,
 	// when that person is not already the task creator.
 	SessionStarterUserID string `json:"session_starter_user_id,omitempty"`
+	RunID                string `json:"run_id,omitempty"`
+	AutomationName       string `json:"automation_name,omitempty"`
 }
 
 func (m FactoryWorkOrderNotificationMessage) Publish() error {

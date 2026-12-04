@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	testconsumer "github.com/superplanehq/superplane/test/consumer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -162,9 +163,23 @@ func Test__RunInitializer__FinishesFactoryWorkOrderExecutionWhenInitializationFa
 	}
 	require.NoError(t, database.Conn().Create(&execution).Error)
 
+	published := captureWorkOrderNotifications(t)
 	amqpURL, _ := config.RabbitMQURL()
 	initializer := NewRunInitializer(amqpURL, r.Registry)
+	callbacks := run.Callbacks
+	badCallbacks := datatypes.NewJSONSlice(append([]core.RunCallback{}, callbacks...))
+	badCallbacks = append(badCallbacks, core.RunCallback{When: core.RunCallbackWhenFinished, On: "unsupported"})
+	require.NoError(t, database.Conn().Model(run).Update("callbacks", badCallbacks).Error)
+	require.Error(t, initializer.initializeRun(canvas.ID, run.ID, runInitializerTriggerPending))
+	require.Empty(t, *published)
+	require.NoError(t, database.Conn().Model(run).Update("callbacks", callbacks).Error)
+
 	require.NoError(t, initializer.initializeRun(canvas.ID, run.ID, runInitializerTriggerPending))
+	require.NoError(t, initializer.initializeRun(canvas.ID, run.ID, runInitializerTriggerSweep))
+	require.Len(t, *published, 1)
+	assert.Equal(t, factoryevents.EventTypeOrderRunFailed, (*published)[0].EventType)
+	assert.Equal(t, order.ID.String(), (*published)[0].OrderID)
+	assert.Equal(t, run.ID.String(), (*published)[0].RunID)
 
 	updatedRun, err := models.FindCanvasRunInTransaction(database.Conn(), canvas.ID, run.ID)
 	require.NoError(t, err)
