@@ -154,22 +154,6 @@ describe("HostedModelFieldRenderer", () => {
     });
   });
 
-  it("keeps the model and thinking menu closed when the field is read-only", () => {
-    renderField(
-      <HostedModelFieldRenderer
-        field={createField()}
-        value="claude-sonnet-4-6"
-        organizationId="org-1"
-        readOnly
-        onChange={vi.fn()}
-      />,
-    );
-
-    fireEvent.pointerDown(screen.getByText("sonnet 4-6"), { button: 0, ctrlKey: false });
-
-    expect(screen.queryAllByRole("menu")).toHaveLength(0);
-  });
-
   it("shows organization BYOK models for a provider runner without waiting for credentials", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -228,6 +212,48 @@ describe("HostedModelFieldRenderer", () => {
         "No models are available for this provider. Select models in Workspace Models or connect a provider in Integrations.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "read-only with options", readOnly: true, modelOnly: false, hasOptions: true },
+    { name: "read-only model-only with no options", readOnly: true, modelOnly: true, hasOptions: false },
+    { name: "model-and-thinking with no options", readOnly: false, modelOnly: false, hasOptions: false },
+  ])("disables a saved model picker: $name", ({ readOnly, modelOnly, hasOptions }) => {
+    if (!hasOptions) mockSelectableModels([]);
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        organizationId="org-1"
+        readOnly={readOnly}
+        modelOnly={modelOnly}
+      />,
+    );
+    expect(screen.getByTestId("field-model-hosted-model")).toBeDisabled();
+    fireEvent.pointerDown(screen.getByText(/^sonnet 4-6/), { button: 0, ctrlKey: false });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("clears a saved model with no options in model-only mode and preserves thinking", async () => {
+    mockSelectableModels([]);
+    const user = userEvent.setup();
+    const onValuesChange = vi.fn();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        allValues={{ model: "claude-sonnet-4-6", thinkingLevel: "high" }}
+        organizationId="org-1"
+        modelOnly
+      />,
+    );
+    expect(screen.getByTestId("field-model-hosted-model")).toBeEnabled();
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+    expect(onValuesChange).toHaveBeenCalledWith({ model: undefined, thinkingLevel: "high" });
   });
 
   it("waits for the canvas factory before it loads organization BYOK models", () => {
