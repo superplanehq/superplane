@@ -59,7 +59,7 @@
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
         "cmdk": "^1.1.1",
-        "dompurify": "^3.5.0",
+        "dompurify": "^3.5.1",
         "elkjs": "^0.10.0",
         "embla-carousel-react": "^8.6.0",
         "html-to-image": "^1.11.11",
@@ -154,7 +154,7 @@
     "js-yaml": "^4.3.2",
     "katex": "0.18.2",
     "monaco-editor": {
-      "dompurify": "^3.5.0",
+      "dompurify": "^3.5.1",
     },
     "posthog-js": {
       "fflate": "0.4.9",
