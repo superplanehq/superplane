@@ -2,7 +2,6 @@ package public
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -152,27 +151,63 @@ func TestSentryHostedWebhookRecordsSkippedEventWithoutLiveCanvas(t *testing.T) {
 	assert.Equal(t, 1, receipt.IntegrationCount)
 }
 
-func TestSentryHostedWebhookRejectsBadSignatureAndFailedPersistence(t *testing.T) {
+func TestSentryHostedWebhookRejectsBadSignature(t *testing.T) {
 	resources, server := sentryAdmissionServer(t)
 	_, node := sentryAdmissionConnection(t, resources, map[string]any{"hostedApp": true, "installationUUID": "install-1"})
 
+	var receiptsBefore int64
+	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsBefore).Error)
 	bad := httptest.NewRecorder()
 	server.HandleSentryAppWebhook(bad, signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "wrong"))
 	assert.Equal(t, http.StatusBadRequest, bad.Code)
 	assert.Empty(t, sentryNodeEvents(t, node))
+	var receiptsAfter int64
+	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsAfter).Error)
+	assert.Equal(t, receiptsBefore, receiptsAfter)
+}
+
+func TestSentryWebhookCanceledDuringAdmission(t *testing.T) {
+	resources, server := sentryAdmissionServer(t)
+	integration, node := sentryAdmissionConnection(t, resources, map[string]any{})
+	transport := bindSentryWebhookTestClient(t)
+	logs := captureSentryWebhookLogs(t)
+	body := []byte(issueWebhookBody)
+	req := sentryConnectionRequest(integration, body, "direct-secret")
+	rec := httptest.NewRecorder()
 	var receiptsBefore int64
 	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsBefore).Error)
 
-	request := signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "csecret")
-	ctx, cancel := context.WithCancel(request.Context())
-	cancel()
-	failed := httptest.NewRecorder()
-	server.HandleSentryAppWebhook(failed, request.WithContext(ctx))
-	assert.Equal(t, http.StatusInternalServerError, failed.Code)
+	serveCanceledSentryWebhook(rec, req, func(w http.ResponseWriter, r *http.Request) {
+		server.acceptSentryWebhook(w, r, body, []models.Integration{*integration}, time.Now())
+	})
+
+	assert.Equal(t, statusClientClosedRequest, rec.Code)
+	assert.Empty(t, rec.Header().Get(sentryintegration.HeaderWebhookReceipt))
+	assert.Nil(t, transport.lastEvent)
 	assert.Empty(t, sentryNodeEvents(t, node))
 	var receiptsAfter int64
 	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsAfter).Error)
 	assert.Equal(t, receiptsBefore, receiptsAfter)
+	entry := sentryWebhookLogLine(t, logs.String(), "Sentry webhook request canceled")
+	assert.Equal(t, "INFO", entry["severity"])
+	assert.Equal(t, "issue", entry["hook_resource"])
+	assert.EqualValues(t, statusClientClosedRequest, entry["status"])
+}
+
+func TestSentryDirectWebhookCanceledDuringAuthentication(t *testing.T) {
+	resources, server := sentryAdmissionServer(t)
+	integration, node := sentryAdmissionConnection(t, resources, map[string]any{})
+	integrationCtx := contexts.NewIntegrationContext(database.Conn(), nil, integration, resources.Encryptor, resources.Registry, nil)
+	require.NoError(t, integrationCtx.SetSecret("clientSecret", []byte("direct-secret")))
+	transport := bindSentryWebhookTestClient(t)
+	req := sentryConnectionRequest(integration, []byte(issueWebhookBody), "direct-secret")
+	rec := httptest.NewRecorder()
+
+	serveCanceledSentryWebhook(rec, req, server.HandleIntegrationRequest)
+
+	assert.Equal(t, statusClientClosedRequest, rec.Code)
+	assert.Nil(t, transport.lastEvent)
+	assert.Empty(t, sentryNodeEvents(t, node))
 }
 
 func TestSentryDirectWebhookAdmitsOnlyVerifiedEvents(t *testing.T) {
