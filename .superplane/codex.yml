@@ -95,6 +95,13 @@ stages:
             publish_review_findings: true
             review_findings_body: false
             review_findings_comment: true
+  - id: update-docs
+    name: Update docs
+    auto_advance: true
+    automations:
+      - id: update-docs
+        name: Update Docs
+        uses: automations/update-docs.yaml
   - id: done
     name: Done
     auto_advance: true

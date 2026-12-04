@@ -73,6 +73,7 @@ type factoryConfigurationAutomationTarget struct {
 	defaults        *models.CanvasVersion
 	defaultSettings map[string]any
 	source          string
+	stepDirectories []publishedStepDirectory
 	sourceID        uuid.UUID
 	binding         factoryConfigurationBinding
 	exportedBinding *factoryConfigurationBinding
@@ -493,6 +494,7 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 			supplementFactoryConfigurationRecordSettings(automation, metadata)
 		}
 	} else {
+		automation.stepDirectories = publishedCustomStepDirectories(version.Nodes)
 		automation.source, err = renderFactoryConfigurationCustom(tx, factory, canvas, version, placement, metadata.source)
 	}
 	if err != nil {

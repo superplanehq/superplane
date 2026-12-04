@@ -30,13 +30,13 @@ type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
   | { id?: string; uses: "manual" | "task_enters_stage" | "task_leaves_stage" | "pull_request_updated" }
   | { id?: string; uses: "schedule"; config: { cron: string; timezone?: string } }
   | { id?: string; uses: "webhook"; config: { webhook_id: string } }
+  | { id?: string; uses: "pull_request_opened"; config?: { include_drafts?: boolean } }
 );
 type AutomationStep = {
   name: string;
   bash?: string;
   prompt?: string;
   secrets?: string[];
-  working_directory?: string;
 };
 export type AutomationDefinition = {
   apiVersion: "v2";
@@ -179,6 +179,9 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
       return { ...parseScheduleTrigger(trigger.config, id, path), run_context };
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
+    case "pull_request_opened":
+      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
+      return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
       if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
@@ -193,8 +196,17 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
     default:
       problem(`${path}.uses`, "Choose a supported trigger.");
   }
-  if (trigger.config !== undefined) problem(`${path}.config`, "Only schedule and webhook accept a configuration.");
+  if (trigger.config !== undefined) problem(`${path}.config`, "This trigger does not support configuration.");
   return { id, uses: trigger.uses, run_context };
+}
+
+function parsePullRequestOpenedConfig(value: unknown, path: string) {
+  if (value === undefined) return undefined;
+  const { include_drafts } = mapping(value, `${path}.config`, ["include_drafts"]);
+  if (include_drafts !== undefined && typeof include_drafts !== "boolean") {
+    problem(`${path}.config.include_drafts`, "Use true or false.");
+  }
+  return { include_drafts };
 }
 
 function parseTriggerContexts(
@@ -205,7 +217,11 @@ function parseTriggerContexts(
 ): CustomAutomationRunContext[] | undefined {
   if (value === undefined) return undefined;
   const supported =
-    uses === "manual" ? ["task", "workspace"] : uses === "schedule" || uses === "webhook" ? ["workspace"] : ["task"];
+    uses === "manual"
+      ? ["task", "workspace"]
+      : uses === "schedule" || uses === "webhook" || uses === "pull_request_opened"
+        ? ["workspace"]
+        : ["task"];
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
@@ -320,20 +336,19 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets", "working_directory"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
   if ((bash === undefined) === (prompt === undefined)) {
     problem(path, "Enter either bash or prompt.");
   }
-  const working_directory = optionalText(entry.working_directory, `${path}.working_directory`);
-  if (entry.secrets === undefined) return { name, bash, prompt, working_directory };
+  if (entry.secrets === undefined) return { name, bash, prompt };
   if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets, working_directory };
+  return { name, bash, secrets };
 }
 
 function mapping(value: unknown, path: string, fields: string[]): Record<string, unknown> {
@@ -412,7 +427,6 @@ export function automationDefinitionCanvas(
           command: step.bash,
           prompt: step.prompt,
           secrets: step.secrets,
-          workingDirectory: step.working_directory,
         })),
       },
     },
@@ -440,12 +454,15 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
             ? "manual"
             : trigger.uses === "task_leaves_stage"
               ? "leave"
-              : "automatic",
+              : trigger.uses === "pull_request_opened"
+                ? "pr_opened"
+                : "automatic",
     schedule:
       trigger.uses === "schedule"
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
+    ...(trigger.uses === "pull_request_opened" ? { includeDrafts: trigger.config?.include_drafts } : {}),
   };
 }
 
@@ -454,10 +471,17 @@ export function automationDefinitionTriggers(
   stage: CustomAutomationColumn,
   original: ReadonlyMap<string, AutomationTrigger> = new Map(),
 ): AutomationTrigger[] {
-  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext }) => {
+  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext, includeDrafts }) => {
     const fields = { id: publicId, run_context: runContext };
     const previous = original.get(id);
     if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
+    if (mode === "pr_opened") {
+      return {
+        ...fields,
+        uses: "pull_request_opened",
+        config: pullRequestOpenedConfig(includeDrafts, previous),
+      };
+    }
     if (mode === "scheduled") {
       return {
         ...fields,
@@ -477,12 +501,16 @@ export function automationDefinitionTriggers(
   });
 }
 
+function pullRequestOpenedConfig(includeDrafts: boolean | undefined, previous?: AutomationTrigger) {
+  if (includeDrafts !== undefined) return { include_drafts: includeDrafts };
+  return previous?.uses === "pull_request_opened" ? previous.config : undefined;
+}
+
 export function automationDefinitionSteps(steps: PlanningReviewStep[]): AutomationStep[] {
   return steps.map((step) => ({
     name: step.name,
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
     secrets: step.type === "bash" ? step.secrets : undefined,
-    working_directory: step.workingDirectory,
   }));
 }

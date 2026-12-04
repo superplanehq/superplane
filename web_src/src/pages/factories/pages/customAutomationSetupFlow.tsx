@@ -231,6 +231,7 @@ function triggerTitle(
 ): string {
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -248,6 +249,7 @@ function triggerDescription(
     return columnKey === "backlog" ? "Run automation on a schedule." : "Runs on the repository default branch.";
   }
   if (mode === "webhook") return "Runs when a webhook receives a request.";
+  if (mode === "pr_opened") return "Starts a workspace run when a pull request opens.";
   if (mode === "leave") {
     return `Runs when a task leaves ${stageLabel}.`;
   }

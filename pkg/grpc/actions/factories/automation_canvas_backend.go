@@ -350,6 +350,11 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
 		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestOpened:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
+			if trigger.Config != nil {
+				start.IncludeDrafts = trigger.Config.IncludeDrafts
+			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
 		case automationspec.Scheduled:
@@ -369,12 +374,8 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
-	for index, step := range source.Steps {
-		directory := strings.TrimSpace(step.WorkingDirectory)
-		if err := runner.ValidateStepWorkingDirectory(directory); err != nil {
-			return nil, source.Diagnostic(fmt.Sprintf("steps[%d].working_directory", index), "The working directory "+err.Error()+".")
-		}
-		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets, WorkingDirectory: directory}
+	for _, step := range source.Steps {
+		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets}
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
 			translated.Command = &step.Bash

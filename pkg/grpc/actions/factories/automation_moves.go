@@ -248,7 +248,7 @@ func (b CanvasAutomationBackend) moveCustomExecution(ctx context.Context, tx *go
 	hasTask := false
 	for _, trigger := range triggers {
 		switch trigger.Uses {
-		case automationspec.Scheduled, automationspec.Webhook, automationspec.PullRequestUpdated:
+		case automationspec.Scheduled, automationspec.Webhook, automationspec.PullRequestUpdated, automationspec.PullRequestOpened:
 			return false, nil
 		case automationspec.TaskEntersStage, automationspec.TaskLeavesStage:
 			hasTask = true
@@ -323,7 +323,7 @@ func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *mo
 		if authored.ArtifactRevision != live.ID.String() {
 			return nil, nil, invalidArgument("The automation changed. Reload it before moving it.")
 		}
-		document, err := automationspec.Parse(authored.Source)
+		document, public, err := automationspec.ParseStored(authored.Source)
 		if err != nil {
 			source, err := renderFactoryConfigurationCustom(tx, factory, canvas, live, *canvas.ColumnKey, authored)
 			if err != nil {
@@ -333,7 +333,9 @@ func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *mo
 			if err != nil {
 				return nil, nil, err
 			}
+			public = source
 		}
+		authored.Source = public
 		if err := automationspec.ValidateStage(document, automationspec.Stage(target)); err != nil {
 			return nil, nil, invalidArgument(err.Error())
 		}

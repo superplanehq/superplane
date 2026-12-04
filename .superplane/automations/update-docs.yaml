@@ -2,7 +2,6 @@ apiVersion: v2
 kind: Automation
 name: Update Docs
 agent:
-  harness: superplane
   skip_setup_commands: true
 triggers:
   - uses: task_enters_stage

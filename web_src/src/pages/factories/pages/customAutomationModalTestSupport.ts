@@ -78,7 +78,7 @@ triggers:
 steps:
   - name: Print marker
     bash: echo original
-  - {name: Review, working_directory: repo, prompt: Review the preview.}
+  - {name: Review, prompt: Review the preview.}
 `;
 export const savedAutomation = {
   id: "custom-1",

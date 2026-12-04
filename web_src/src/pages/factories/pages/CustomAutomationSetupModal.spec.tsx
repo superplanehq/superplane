@@ -334,7 +334,7 @@ describe("custom automation YAML draft", () => {
       const result = load(projected) as { timeout?: string; agent?: Record<string, unknown> };
       expect(result).toMatchObject({
         name: "Board preview",
-        steps: [{ name: "Print marker" }, { name: "Review changes", working_directory: "repo" }],
+        steps: [{ name: "Print marker" }, { name: "Review changes", prompt: "Review the preview." }],
       });
       const original = load(placed.yaml) as { agent?: Record<string, unknown> };
       expect(result.timeout).toBe(timeout);
