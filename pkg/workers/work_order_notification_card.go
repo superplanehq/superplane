@@ -82,15 +82,19 @@ func applyWorkOrderEmailCard(
 	executions []workOrderEmailExecution,
 	now time.Time,
 ) {
-	style := workOrderEmailStatusStyleFor(workOrderEmailDisplayStatus(order, executions))
+	applyWorkOrderEmailStatus(data, workOrderEmailDisplayStatus(order, executions))
+	data.LineStepLabel = workOrderEmailLineStepLabel(executions)
+	data.UpdatedLabel = formatWorkOrderEmailTimeAgo(order.UpdatedAt, now)
+	data.AssigneeInitials, data.AssigneeOverflow = workOrderEmailAssignees(order)
+}
+
+func applyWorkOrderEmailStatus(data *services.WorkOrderNotificationTemplateData, status string) {
+	style := workOrderEmailStatusStyleFor(status)
 	data.StatusLabel = style.Label
 	data.StatusFg = style.Fg
 	data.StatusBg = style.Bg
 	data.StatusBorder = style.Border
 	data.StatusDot = style.Dot
-	data.LineStepLabel = workOrderEmailLineStepLabel(executions)
-	data.UpdatedLabel = formatWorkOrderEmailTimeAgo(order.UpdatedAt, now)
-	data.AssigneeInitials, data.AssigneeOverflow = workOrderEmailAssignees(order)
 }
 
 func loadWorkOrderExecutionsForEmail(db *gorm.DB, orderID uuid.UUID) []workOrderEmailExecution {

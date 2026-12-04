@@ -40,6 +40,70 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 		return NewFactoryNotificationConsumer("amqp://localhost:5672", emailService, "https://app.superplane.com")
 	}
 
+	t.Run("failed run notifies the creator and owners through enabled channels", func(t *testing.T) {
+		creator := support.CreateUser(t, r, r.Organization.ID)
+		owner := support.CreateUser(t, r, r.Organization.ID)
+		optedOut := support.CreateUser(t, r, r.Organization.ID)
+		failedTask, err := factoryModel.CreateWorkOrder(db, "Fix deployment", "", &creator.ID, []uuid.UUID{creator.ID, owner.ID, optedOut.ID}, nil)
+		require.NoError(t, err)
+		dispatchWorkOrderForTest(t, failedTask)
+		enableNotifications(t, creator.ID, models.UserNotificationSettingsParams{
+			WorkspaceScope:        models.NotificationWorkspaceScopeAll,
+			BrowserWorkspaceScope: models.NotificationWorkspaceScopeAll,
+		})
+		enableNotifications(t, owner.ID, models.UserNotificationSettingsParams{
+			WorkspaceScope:        models.NotificationWorkspaceScopeAll,
+			BrowserWorkspaceScope: models.NotificationWorkspaceScopeNone,
+		})
+		enableNotifications(t, optedOut.ID, models.UserNotificationSettingsParams{
+			WorkspaceScope:        models.NotificationWorkspaceScopeFiltered,
+			WorkspaceFilters:      []models.NotificationWorkspaceFilter{{WorkspaceID: uuid.NewString(), EventTypes: []string{models.NotificationTypeWorkOrderStatusOwned}}},
+			BrowserWorkspaceScope: models.NotificationWorkspaceScopeAll,
+			BrowserEventTypes:     []string{models.NotificationTypeWorkOrderPlanReady},
+		})
+		message := messages.FactoryWorkOrderNotificationMessage{
+			OrganizationID: r.Organization.ID.String(),
+			FactoryID:      factoryModel.ID.String(),
+			OrderID:        failedTask.ID.String(),
+			EventType:      factoryevents.EventTypeOrderRunFailed,
+			ActorUserID:    creator.ID.String(),
+			RunID:          uuid.NewString(),
+			AutomationName: "Implement from task description",
+		}
+		emailService := services.NewNoopEmailService()
+		consumer, published := capturingConsumer(newConsumer(emailService))
+		consume(t, consumer, message)
+
+		key := factoryModel.WorkOrderKey(failedTask.Number)
+		path := failedTask.URLPath(factoryModel.RouteSegment())
+		sent := emailService.SentWorkOrderNotificationEmails()
+		var recipients []string
+		for _, email := range sent {
+			recipients = append(recipients, email.ToEmail)
+			assert.Equal(t, "["+key+"] Task run failed", email.Subject)
+			assert.Equal(t, failedTask.Title, email.Data.WorkOrderTitle)
+			assert.Contains(t, email.Data.Summary, message.AutomationName)
+			assert.Contains(t, email.Data.Summary, "logs")
+			assert.Equal(t, "Failed", email.Data.StatusLabel)
+			assert.Equal(t, "https://app.superplane.com"+path, email.Data.WorkOrderLink)
+		}
+		assert.ElementsMatch(t, []string{creator.GetEmail(), owner.GetEmail()}, recipients)
+		require.Len(t, *published, 1)
+		assert.Equal(t, creator.ID.String(), (*published)[0].UserID)
+		assert.Equal(t, path, (*published)[0].URLPath)
+		assert.Contains(t, (*published)[0].Body, message.AutomationName)
+		assert.Equal(t, models.NotificationTypeWorkOrderStatusOwned, (*published)[0].EventType)
+		reloaded, err := factoryModel.FindWorkOrder(db, failedTask.ID)
+		require.NoError(t, err)
+		assert.True(t, reloaded.IsOpen())
+
+		_, err = reloaded.Close(db, models.FactoryWorkOrderResultArchived, &creator.ID)
+		require.NoError(t, err)
+		consume(t, consumer, message)
+		assert.Len(t, emailService.SentWorkOrderNotificationEmails(), 2)
+		assert.Len(t, *published, 1)
+	})
+
 	statusMessage := func() messages.FactoryWorkOrderNotificationMessage {
 		return messages.FactoryWorkOrderNotificationMessage{
 			OrganizationID: r.Organization.ID.String(),
