@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -250,6 +251,12 @@ func UpdateFactoryCustomAutomation(
 		authored, err := findLegacyAutomationSource(tx, canvas)
 		if err != nil {
 			return err
+		}
+		if authored != nil {
+			document, _, err := automationspec.ParseStored(authored.Source)
+			if err == nil && len(document.Inputs) > 0 {
+				return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep its input declarations and references.")
+			}
 		}
 		settings, err := customAutomationSettingsForSave(tx, factory, req.GetSettings(), ownerID)
 		if err != nil {
