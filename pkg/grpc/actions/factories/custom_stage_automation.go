@@ -65,7 +65,7 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false),
 		), 480)
 	markNoTaskRunner(&webhookRunner, provider, settings.Icon)
-	appendWebhookPayloadInstructions(webhookRunner.Configuration)
+	appendCustomAutomationPromptInstructions(webhookRunner.Configuration, webhookPayloadInstructions)
 	doc.Spec.Nodes = append(doc.Spec.Nodes, webhookRunner)
 	offset := 0
 	for _, trigger := range settings.Triggers {
@@ -272,7 +272,7 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		if saved := savedCustomStageWebhookRunner(live.Nodes); saved != nil && isFactoryAgentHarness(node.ComponentName()) {
 			node = *saved
 			editCustomStageRunner(&node, customStageWebhookRunnerID, settings)
-			appendWebhookPayloadInstructions(node.Configuration)
+			appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
 		}
 		if isFactoryAgentHarness(node.ComponentName()) {
 			runnerID = node.ID
