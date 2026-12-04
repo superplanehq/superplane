@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import sys
+import threading
 import time
 
 AUDIT_HEADER = re.compile(r"\btype=(\w+) msg=audit\((\d+\.\d+:\d+)\): (.*)")
@@ -55,11 +57,13 @@ def signal_events(lines, boot_id):
         yield event
 
 
-def audit_lines():
+def audit_lines(stop):
     fd = sys.stdin.fileno()
     remainder = b""
     while True:
-        if not select.select([fd], [], [], 0.2)[0]:
+        if not select.select([fd], [], [], 0 if stop.is_set() else 0.2)[0]:
+            if stop.is_set():
+                return
             yield ""
             continue
         chunk = os.read(fd, 65536)
@@ -72,13 +76,18 @@ def audit_lines():
 
 def main():
     os.umask(0o077)
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    # Auditd forwards reloads; this plugin has no configuration to reload.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGHUP})
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     log = RotatingFileHandler("/var/log/superplane-audit/signals.jsonl",
                               maxBytes=8 * 1024 * 1024, backupCount=3)
     logger = logging.getLogger("superplane-audit")
     logger.setLevel(logging.INFO)
     logger.addHandler(log)
-    for event in signal_events(audit_lines(), boot_id):
+    for event in signal_events(audit_lines(stop), boot_id):
         logger.info(json.dumps(event, separators=(",", ":")))
 
 

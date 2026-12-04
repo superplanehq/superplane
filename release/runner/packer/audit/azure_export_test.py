@@ -2,11 +2,32 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+from urllib.error import URLError
 
-from azure_export import batch
+from azure_export import batch, publish
 
 
 class AzureBatchTest(unittest.TestCase):
+    def test_failed_upload_keeps_records_for_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            checkpoint = directory / 'azure-offsets.json'
+            (directory / 'signals.jsonl').write_text('{"audit_id":"123.001:1"}\n')
+            monitor = Mock()
+            monitor.upload.side_effect = [URLError('offline'), None]
+            with patch('azure_export.LOG_DIRECTORY', directory), patch('azure_export.CHECKPOINT', checkpoint):
+                with self.assertRaises(URLError):
+                    publish(monitor, {})
+                self.assertFalse(checkpoint.exists())
+
+                offsets, sent = publish(monitor, {})
+                self.assertTrue(sent)
+                self.assertEqual(json.loads(checkpoint.read_text()), offsets)
+                self.assertEqual(publish(monitor, offsets), (offsets, False))
+                self.assertEqual(monitor.upload.call_count, 2)
+                self.assertEqual(monitor.upload.call_args_list[0], monitor.upload.call_args_list[1])
+
     def test_rotation_and_partial_write_keep_unread_records(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

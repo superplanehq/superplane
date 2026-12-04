@@ -102,14 +102,68 @@ and `journalctl -t superplane-audit` for host diagnostics. The local signal log
 and raw audit log rotate. Abrupt deletion, an export outage, or overload can
 lose the final event. A task with root-equivalent access can alter evidence.
 
+## Check capture and find SIGTERM
+
+Run the installed check on a disposable runner VM:
+
+```bash
+sudo check-superplane-runner-audit
+```
+
+The check sends SIGTERM to temporary processes. It verifies the sender and target
+in the captured records. It does not stop the runner. Exit code `0` means capture
+passed. A nonzero exit code means the check failed. This check does not verify cloud delivery.
+
+To find SIGTERM records addressed to the latest runner PID on its boot, run:
+
+```bash
+sudo jq -c --slurpfile identities /var/log/superplane-audit/identity.jsonl '
+  $identities[-1] as $runner
+  | select(.signal == 15 and .boot_id == $runner.boot_id
+      and (.target_pids | index($runner.tgid)) != null)
+  | {audit_id, signal, target_pids, records}
+' /var/log/superplane-audit/signals.jsonl
+```
+
+The `records` field contains the sender PID, UID, and executable. Inspect rotated
+files for older events. An empty result does not prove that no signal occurred.
+SIGTERM can be part of a normal shutdown. Check the sender and task state before
+classifying it as an error.
+
+If capture fails, run:
+
+```bash
+sudo auditctl -s
+sudo journalctl -u auditd -t superplane-audit --since '15 minutes ago'
+```
+
+Check for lost records and plugin errors. For export failures, inspect the provider service:
+
+```bash
+# AWS
+sudo journalctl -u amazon-cloudwatch-agent --since '15 minutes ago'
+# Azure
+sudo journalctl -u superplane-azure-audit --since '15 minutes ago'
+# Google Cloud
+sudo journalctl -u google-cloud-ops-agent-fluent-bit --since '15 minutes ago'
+```
+
+Use the destination queries above after VM deletion. Local capture alone does
+not confirm that the destination retained the final signal.
+
 ## Validate and roll out
 
 1. Prepare destination retention, VM permissions, network access, and the Azure DCR.
-2. Build both architectures with the [AWS](../aws/README.md), [Azure](../azure/README.md), and [Google Cloud](../gce/README.md) templates.
-3. Deploy the compatible Fleet Manager and standalone chart. Set the provider fields in the Fleet Manager configuration.
-4. Select the images on a disposable fleet before changing production image settings.
+2. If Launchpad builds the images, update its `scripts/runner-image-hash` to include the shared `release/runner/packer/audit` files.
+3. Build both architectures with the [AWS](../aws/README.md), [Azure](../azure/README.md), and [Google Cloud](../gce/README.md) templates.
+4. Deploy the compatible Fleet Manager and standalone chart. Set the provider fields in the Fleet Manager configuration.
+5. Select the images on a disposable fleet before changing production image settings.
 
-Run `sudo bash smoke.sh` from this directory on a disposable VM. Repeat after reboot.
+Launchpad uses the hash to reuse published images. If the hash omits audit files,
+an audit fix can reuse an image with the old scripts. Apply the hash change
+before the image build.
+
+Run `sudo check-superplane-runner-audit` on a disposable VM. Repeat after reboot.
 Run it on amd64 and arm64. It verifies a task-user group send and a root systemd service pidfd send.
 
 For each cloud, also test the installed runner service. Use a fresh disposable runner

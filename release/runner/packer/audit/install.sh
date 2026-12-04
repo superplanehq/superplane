@@ -12,6 +12,7 @@ install -m 0600 /dev/null /var/log/superplane-audit/identity.jsonl
 install -d -m 0755 /usr/local/lib/superplane-audit /etc/systemd/system/superplane-runner.service.d
 install -m 0644 capture.py identity.py /usr/local/lib/superplane-audit/
 install -m 0755 configure.sh /usr/local/sbin/configure-superplane-runner-audit
+install -m 0755 smoke.sh /usr/local/sbin/check-superplane-runner-audit
 install -m 0644 runner.conf /etc/systemd/system/superplane-runner.service.d/10-audit.conf
 install -m 0644 superplane-runner-identity@.service /etc/systemd/system/
 
@@ -30,6 +31,8 @@ chmod 0600 /etc/audit/rules.d/40-superplane-signal.rules
 
 # PID 1 and services that predate auditd also need syscall audit contexts.
 install -d -m 0755 /etc/default/grub.d
+# GRUB expands this variable when it reads the file.
+# shellcheck disable=SC2016
 printf '%s\n' 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX audit=1"' > /etc/default/grub.d/90-superplane-audit.cfg
 update-grub
 
@@ -61,3 +64,6 @@ case "${1:?cloud provider is required}" in
     ;;
   *) exit 1 ;;
 esac
+
+apt-get clean
+rm -rf /var/lib/apt/lists/*
