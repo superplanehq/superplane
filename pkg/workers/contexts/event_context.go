@@ -43,18 +43,19 @@ func (s *EventContext) EmitDeduplicated(payloadType string, payload any, dedupKe
 }
 
 func (s *EventContext) emit(payloadType string, payload any, dedupKey string) error {
+	if dedupKey == "" {
+		var suppress bool
+		var err error
+		payload, dedupKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload)
+		if err != nil || suppress {
+			return err
+		}
+	}
 	event, err := s.buildEvent(payloadType, payload)
 	if err != nil {
 		return err
 	}
 	created := true
-	if dedupKey == "" {
-		var suppress bool
-		dedupKey, suppress = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload)
-		if suppress {
-			return nil
-		}
-	}
 	if dedupKey != "" && s.run == nil {
 		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
 	} else {
@@ -85,22 +86,30 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	return nil
 }
 
-func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any) (string, bool) {
+func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any) (any, string, bool, error) {
 	if node == nil || node.Type != models.NodeTypeTrigger ||
 		(payloadType != "github.pullRequest" && payloadType != "bitbucket.pullRequest") {
-		return "", false
+		return payload, "", false, nil
 	}
 
 	template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
 	templateID, _ := template["id"].(string)
 	startMode, _ := template["startMode"].(string)
 	if templateID != models.FactoryAppTemplateCustomAutomationID {
-		return "", false
+		return payload, "", false, nil
+	}
+	if startMode == models.FactoryCustomAutomationPROpenedMode {
+		includeDrafts, _ := template["includeDrafts"].(bool)
+		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts)
 	}
 	if startMode != "automatic" {
-		return "", true
+		return nil, "", true, nil
 	}
+	key, suppress := customAutomationPullRequestUpdate(tx, payload)
+	return payload, key, suppress, nil
+}
 
+func customAutomationPullRequestUpdate(tx *gorm.DB, payload any) (string, bool) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", true
