@@ -38,7 +38,7 @@ func TestOrganizationAuthMiddleware_SSOExemptions(t *testing.T) {
 
 	t.Run("cookie session is sent to the identity provider", func(t *testing.T) {
 		checker.called = false
-		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
@@ -73,7 +73,7 @@ func TestOrganizationAuthMiddleware_SSOExemptions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = models.CreateUser(r.Organization.ID, target.ID, target.Email, target.Name)
 		require.NoError(t, err)
-		accountToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+		accountToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 		require.NoError(t, err)
 		supportToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), target.ID.String())
 		require.NoError(t, err)

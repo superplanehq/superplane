@@ -43,7 +43,7 @@ func TestFileContentUploadCredentialScopes(t *testing.T) {
 	order, err := factory.CreateWorkOrder(db, "Synthetic task", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-	adminToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	adminToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 	require.NoError(t, err)
 
 	newKey := func(t *testing.T) (*models.User, string) {
@@ -246,7 +246,7 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/files/"+file.ID.String()+"/content", bytes.NewReader([]byte("png-bytes")))
@@ -339,7 +339,7 @@ func TestWorkspaceFileContentUploadUsesWorkOrderCreatePermission(t *testing.T) {
 		CreatedByID:    operator.ID,
 	})
 	require.NoError(t, err)
-	token, err := authentication.GenerateAccountToken(signer, operatorAccount.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, operatorAccount.ID.String(), time.Now(), time.Hour, operatorAccount.SessionGeneration)
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/files/"+file.ID.String()+"/content", bytes.NewReader([]byte("a,b\n1,2")))
@@ -386,7 +386,7 @@ func TestFileContentUploadRejectsOversizedContentLength(t *testing.T) {
 		CreatedByID:    r.User,
 	})
 	require.NoError(t, err)
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/files/"+file.ID.String()+"/content", bytes.NewReader([]byte("x")))
@@ -433,7 +433,7 @@ func TestFileContentUploadAcceptsExactMaxContentLength(t *testing.T) {
 		CreatedByID:    r.User,
 	})
 	require.NoError(t, err)
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 	require.NoError(t, err)
 
 	body := bytes.Repeat([]byte{'a'}, int(models.MaxFileBytes))

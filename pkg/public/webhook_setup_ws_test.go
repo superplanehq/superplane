@@ -84,7 +84,7 @@ func TestWebhookSetupWebSocketRequiresSSO(t *testing.T) {
 	require.NoError(t, err)
 	server.RegisterWebSocketRoutes()
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour, r.Account.SessionGeneration)
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodGet, "/ws/integrations/webhook-setup?organization_id="+r.Organization.ID.String(), nil)
 	request.AddCookie(&http.Cookie{Name: "account_token", Value: token})

@@ -228,7 +228,7 @@ func clearSSO(t *testing.T, s *session.TestSession) {
 func accountCookie(t *testing.T, s *session.TestSession) *http.Cookie {
 	t.Helper()
 	signer := spjwt.NewSigner(os.Getenv("JWT_SECRET"))
-	token, err := authentication.GenerateAccountToken(signer, s.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, s.Account.ID.String(), time.Now(), time.Hour, s.Account.SessionGeneration)
 	require.NoError(t, err)
 	return &http.Cookie{Name: "account_token", Value: token}
 }

@@ -81,8 +81,9 @@ func NewestSSOSession(raw string) (SSOSession, bool) {
 
 // AccountSession is the account cookie data the SSO checks need.
 type AccountSession struct {
-	AccountID    string
-	IssuedAt     int64
-	SessionStart time.Time
-	SSO          string
+	AccountID         string
+	IssuedAt          int64
+	SessionStart      time.Time
+	SSO               string
+	SessionGeneration *int64
 }

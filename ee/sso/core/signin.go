@@ -12,7 +12,7 @@ import (
 )
 
 // SignIn links the identity, admits the member, and returns the session to issue.
-func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, external ExternalIdentity, redirect string, existing *ExistingSession) (SignInResult, error) {
+func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, external ExternalIdentity, redirect string, existing *authentication.AccountSession) (SignInResult, error) {
 	if conn.JITEnabled {
 		if err := billing.PrepareAdmission(ctx, conn.OrganizationID); err != nil && !seatError(err) {
 			return SignInResult{}, err
@@ -60,12 +60,13 @@ func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, exter
 			return err
 		}
 		authUnix := now.Unix()
-		claim, sessionStart := sessionClaim(existing, account.ID, conn.ID, authUnix)
+		claim, sessionStart := sessionClaim(existing, account, conn.ID, authUnix)
 		result = SignInResult{
-			AccountID:    account.ID.String(),
-			SessionStart: sessionStart,
-			SSOClaim:     claim,
-			Redirect:     destination(redirect, org.Slug),
+			AccountID:         account.ID.String(),
+			SessionStart:      sessionStart,
+			SSOClaim:          claim,
+			Redirect:          destination(redirect, org.Slug),
+			SessionGeneration: account.SessionGeneration,
 		}
 		return nil
 	})

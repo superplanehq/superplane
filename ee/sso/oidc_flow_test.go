@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 )
 
 type fakeOIDC struct {
@@ -153,6 +155,31 @@ func TestOIDCSignIn(t *testing.T) {
 		require.Equal(t, http.StatusFound, response.Code)
 		require.Contains(t, response.Header().Get("Location"), f.r.Organization.Slug)
 		require.NotEmpty(t, response.Result().Cookies())
+	})
+
+	t.Run("signs in after password rotation without carrying over old SSO claims", func(t *testing.T) {
+		account, err := models.FindAccountByID(f.r.Account.ID.String())
+		require.NoError(t, err)
+		previousConnection := "11111111-1111-4111-8111-111111111111"
+		now := time.Now()
+		oldToken, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), now, time.Hour, account.SessionGeneration, map[string]string{
+			authentication.SSOSessionClaim: previousConnection + ":" + strconv.FormatInt(now.Unix(), 10),
+		})
+		require.NoError(t, err)
+		require.NoError(t, account.MarkPasswordChangedInTransaction(database.Conn(), now))
+
+		response := f.callback(t, conn, fake, callbackOptions{accountToken: oldToken})
+		request := httptest.NewRequest(http.MethodGet, "/account", nil)
+		for _, cookie := range response.Result().Cookies() {
+			request.AddCookie(cookie)
+		}
+		signedIn, ok := middleware.AccountFromRequest(request, f.service.Signer)
+		require.True(t, ok)
+		require.Equal(t, account.ID, signedIn.ID)
+		session, err := authentication.AccountSessionFromRequest(request, f.service.Signer)
+		require.NoError(t, err)
+		require.Contains(t, session.SSO, conn.ID.String())
+		require.NotContains(t, session.SSO, previousConnection)
 	})
 
 	t.Run("keeps the return fragment", func(t *testing.T) {
@@ -615,7 +642,7 @@ func (f *flow) testCallback(t *testing.T, conn *models.SSOConnection, fake *fake
 	}
 	start := httptest.NewRequest(http.MethodGet, raw, nil)
 	if account != nil {
-		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour, account.SessionGeneration)
 		require.NoError(t, err)
 		start.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	}
@@ -633,7 +660,7 @@ func (f *flow) testCallback(t *testing.T, conn *models.SSOConnection, fake *fake
 		callback.AddCookie(cookie)
 	}
 	if account != nil {
-		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour, account.SessionGeneration)
 		require.NoError(t, err)
 		callback.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	}
@@ -643,6 +670,7 @@ func (f *flow) testCallback(t *testing.T, conn *models.SSOConnection, fake *fake
 }
 
 type callbackOptions struct {
+	accountToken    string
 	state           string
 	keepNonce       bool
 	dropCookie      bool
@@ -680,6 +708,9 @@ func (f *flow) callback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC
 	}
 	if options.fields != nil {
 		callback = callback.WithContext(logging.WithRequestLogFields(callback.Context(), options.fields))
+	}
+	if options.accountToken != "" {
+		callback.AddCookie(&http.Cookie{Name: "account_token", Value: options.accountToken})
 	}
 	response := httptest.NewRecorder()
 	f.service.AuthHandler().ServeHTTP(response, callback)

@@ -63,10 +63,11 @@ type Adapter interface {
 
 // SignInResult is the session the HTTP layer must issue.
 type SignInResult struct {
-	AccountID    string
-	SessionStart time.Time
-	SSOClaim     string
-	Redirect     string
+	AccountID         string
+	SessionStart      time.Time
+	SSOClaim          string
+	Redirect          string
+	SessionGeneration int64
 }
 
 // Pipeline links an external identity to an account and a membership.
@@ -85,15 +86,8 @@ func (p *Pipeline) now() time.Time {
 	return time.Now()
 }
 
-// ExistingSession is a valid account cookie, when the browser already has one.
-type ExistingSession struct {
-	AccountID    uuid.UUID
-	SessionStart time.Time
-	SSO          string
-}
-
-func sessionClaim(existing *ExistingSession, accountID, connectionID uuid.UUID, authUnix int64) (string, time.Time) {
-	if existing != nil && existing.AccountID == accountID {
+func sessionClaim(existing *authentication.AccountSession, account *models.Account, connectionID uuid.UUID, authUnix int64) (string, time.Time) {
+	if existing != nil && existing.AccountID == account.ID.String() && account.IsSessionGenerationCurrent(existing.SessionGeneration, existing.IssuedAt) {
 		return authentication.MergeSSOSession(existing.SSO, connectionID, authUnix), existing.SessionStart
 	}
 	return authentication.FormatSSOSessions([]authentication.SSOSession{{

@@ -85,7 +85,7 @@ steps:
 	operator, err := models.CreateUser(orgID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
 	require.NoError(t, resources.AuthService.AssignRole(operator.ID.String(), models.RoleOrgOperator, orgID.String(), models.DomainTypeOrganization))
-	token, err = authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	token, err = authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour, account.SessionGeneration)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, list(factory.ID))
 	code, _ = validate()
@@ -302,7 +302,7 @@ func automationAPITestServer(t *testing.T, resources *support.ResourceRegistry) 
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, resources.AuthService, resources.Registry, resources.Encryptor, oidcProvider)
 	server.RegisterWebRoutes("")
-	token, err := authentication.GenerateAccountToken(signer, resources.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, resources.Account.ID.String(), time.Now(), time.Hour, resources.Account.SessionGeneration)
 	require.NoError(t, err)
 	return server, token
 }
