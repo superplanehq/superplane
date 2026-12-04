@@ -1,28 +1,22 @@
 import { cn } from "@/lib/utils";
-import { Bot, Clock } from "lucide-react";
-import { workOrderChipStyle } from "../lib/workOrderAttention";
+import { WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE } from "../lib/workOrderAttention";
 
 export function WorkOrderCardPlanningStatus({
   state,
   blockedByParallelismLimit,
-  stageRunDesign,
 }: {
   state?: string;
   blockedByParallelismLimit?: boolean;
-  stageRunDesign: boolean;
 }) {
   if (state !== "pending" && state !== "queued" && state !== "running") {
     return null;
   }
   const queued = state === "queued" || state === "pending";
   const atParallelismLimit = state === "pending" && blockedByParallelismLimit;
-  const chip = workOrderChipStyle(stageRunDesign);
-  const Icon = queued ? Clock : Bot;
 
   return (
-    <div className={cn("space-y-1", stageRunDesign ? "mt-px" : "mt-1.5")} role="status" aria-label="Planning status">
-      <span className={cn(chip.base, queued ? chip.tone.amber : chip.tone.blue)}>
-        {stageRunDesign ? null : <Icon className="size-3 shrink-0" aria-hidden />}
+    <div className="mt-px space-y-1" role="status" aria-label="Planning status">
+      <span className={cn(WORK_ORDER_CHIP_CLASSNAME, queued ? WORK_ORDER_CHIP_TONE.amber : WORK_ORDER_CHIP_TONE.blue)}>
         {queued ? "Queued for planning" : "Planning"}
       </span>
       {queued ? (
@@ -41,15 +35,13 @@ export function WorkOrderCardPlanningStatus({
   );
 }
 
-export function WorkOrderAgentQuestionChip({ entryId, stageRunDesign }: { entryId: string; stageRunDesign: boolean }) {
-  const chip = workOrderChipStyle(stageRunDesign);
+export function WorkOrderAgentQuestionChip({ entryId }: { entryId: string }) {
   return (
     <span
-      className={cn(chip.base, chip.tone.blue)}
+      className={cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE.blue)}
       data-testid={`work-order-card-agent-question-${entryId}`}
       title="Agent question"
     >
-      {stageRunDesign ? null : <Bot className="size-3 shrink-0" aria-hidden />}
       <span className="truncate">Agent question</span>
     </span>
   );
