@@ -2494,6 +2494,16 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	canvasID := parsedWorkflowID.String()
+	if !s.authorizeWebSocketSubscription(r.Context(), w, user, ws.KindCanvas,
+		map[string]string{authorization.CanvasIDPathParam: canvasID},
+		authorization.AuthorizationRule{
+			Resource: "canvases", Action: "read", ResourcePathParams: []string{authorization.CanvasIDPathParam},
+		},
+	) {
+		return
+	}
+
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
@@ -2508,7 +2518,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := s.wsHub.NewClient(conn, workflowID)
+	client := s.wsHub.NewClient(conn, canvasID)
 
 	<-client.Done
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -16,8 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 )
 
-// handleFactoryWebSocket authenticates an org member and verifies the factory
-// belongs to that organization before subscribing to work-order updates.
+// handleFactoryWebSocket authorizes access to factory work-order and run updates.
 func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetUserFromContext(r.Context())
 	if !ok {
@@ -63,6 +63,15 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 			telemetry.WebSocketConnectionOutcomeAuthError,
 		)
 		http.Error(w, "factory not found", http.StatusNotFound)
+		return
+	}
+
+	// Factory updates can include work orders and runs from across the factory.
+	// Require organization-wide read scopes rather than individual resource IDs.
+	if !s.authorizeWebSocketSubscription(r.Context(), w, user, ws.KindFactory, nil,
+		authorization.AuthorizationRule{Resource: "work_orders", Action: "read"},
+		authorization.AuthorizationRule{Resource: "canvases", Action: "read"},
+	) {
 		return
 	}
 
