@@ -496,6 +496,20 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, res.Code)
 	})
 
+	t.Run("valid JWT with expired session start is rejected", func(t *testing.T) {
+		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now().Add(-authentication.AccountSessionMaxAge()-time.Hour), time.Hour)
+		require.NoError(t, err)
+		claims, err := signer.ValidateAndGetClaims(token)
+		require.NoError(t, err)
+		require.True(t, r.Account.IsSessionFresh(int64(claims["iat"].(float64))))
+
+		req := httptest.NewRequest(http.MethodGet, "/account", nil)
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		assert.Equal(t, http.StatusUnauthorized, res.Code)
+	})
+
 	t.Run("cookie issued before password change is rejected", func(t *testing.T) {
 		oldToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
 		require.NoError(t, err)
