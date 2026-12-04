@@ -127,7 +127,7 @@ export function useRunFactoryCustomAutomation(organizationId: string, factoryId:
         withOrganizationHeader({
           organizationId,
           path: { factoryId, automationId },
-          body: { workOrderId },
+          body: workOrderId ? { workOrderId } : {},
         }),
       );
       if (!response.data?.runId && !response.data?.queueItemId) {

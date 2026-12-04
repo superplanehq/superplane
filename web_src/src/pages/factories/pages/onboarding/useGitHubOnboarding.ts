@@ -31,7 +31,10 @@ export function githubOnboardingPollInterval(data: GitHubOnboardingPollingState 
   return data.synchronizing ? githubOnboardingSyncPollIntervalMs : githubOnboardingPollIntervalMs;
 }
 
-export function useGitHubOnboarding(organizationId: string, options: { poll?: boolean } = {}) {
+export function useGitHubOnboarding(
+  organizationId: string,
+  options: { poll?: boolean; pollWhileSynchronizing?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: githubOnboardingKey(organizationId),
@@ -44,7 +47,8 @@ export function useGitHubOnboarding(organizationId: string, options: { poll?: bo
     enabled: Boolean(organizationId),
     staleTime: 0,
     refetchInterval: (current) => {
-      if (options.poll === false) return false;
+      if (options.poll === false && !(options.pollWhileSynchronizing && current.state.data?.synchronizing))
+        return false;
       return githubOnboardingPollInterval(current.state.data);
     },
   });

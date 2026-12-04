@@ -2,11 +2,7 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import {
-  FEATURE_MODEL_STATUS,
-  FEATURE_SUPERPLANE_MCP_SERVER,
-  WORKSPACE_WEBHOOK_FEATURES,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -43,6 +39,7 @@ import {
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -51,9 +48,15 @@ import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/L
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
+  <Route
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
   ...(
     [
       ["organization/fleets", "catalog"],
@@ -164,9 +167,7 @@ export const factorySettingsSectionRoutes = [
     path="workspace/webhooks"
     element={
       <RequirePermission resource="factories" action="read">
-        <RequireExperimentalFeature anyOf={WORKSPACE_WEBHOOK_FEATURES}>
-          <FactorySettingsWebhooksPage />
-        </RequireExperimentalFeature>
+        <FactorySettingsWebhooksPage />
       </RequirePermission>
     }
   />,
@@ -216,6 +217,15 @@ export const factorySettingsSectionRoutes = [
     element={
       <RequirePermission resource="org" action="read">
         <OrganizationSettingsOverviewPage />
+      </RequirePermission>
+    }
+  />,
+  <Route
+    key="factory-settings-organization-sso"
+    path="organization/sso"
+    element={
+      <RequirePermission resource="sso" action="read">
+        <FactorySettingsSsoPage />
       </RequirePermission>
     }
   />,

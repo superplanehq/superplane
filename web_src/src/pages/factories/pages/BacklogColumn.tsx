@@ -18,6 +18,7 @@ import { BacklogCreatePopover } from "./BacklogCreatePopover";
 import { BacklogIntakeSources } from "./BacklogIntakeSources";
 import { BacklogSettingsDialog } from "./BacklogSettingsDialog";
 import { columnAutomationRowsSubheader } from "./columnAutomationRowsSubheader";
+import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { ColumnAutomationsHeaderSlot } from "./ColumnAutomationsIndicator";
 import { ColumnLaneMenu } from "./ColumnLaneMenu";
 import type { ColumnAutomation } from "../lib/columnAutomations";
@@ -118,6 +119,7 @@ export function BacklogColumn({
     JSON.stringify([organizationId, factoryId, lineId, "backlog"]),
     automations?.length ?? 0,
   );
+  const stageRuns = Boolean(useStageRuns());
   const atCapacity = size != null && orders.length >= size;
   const canAdd = canCreateWorkOrder && !atCapacity;
   const createMenu = useBacklogCreateMenu(organizationId, factoryId, onOpenWorkOrder);
@@ -163,6 +165,8 @@ export function BacklogColumn({
         }
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey: "backlog",
+          stageRuns,
           disclosure,
           title,
           automations,

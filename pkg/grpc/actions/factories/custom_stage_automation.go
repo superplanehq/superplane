@@ -65,7 +65,7 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false),
 		), 480)
 	markNoTaskRunner(&webhookRunner, provider, settings.Icon)
-	appendWebhookPayloadInstructions(webhookRunner.Configuration)
+	appendCustomAutomationPromptInstructions(webhookRunner.Configuration, webhookPayloadInstructions)
 	doc.Spec.Nodes = append(doc.Spec.Nodes, webhookRunner)
 	offset := 0
 	for _, trigger := range settings.Triggers {
@@ -105,9 +105,11 @@ func validateCustomStageTriggers(settings *customAutomationSettings) error {
 // their own nodes.
 func applyCustomStageTriggerMetadata(template map[string]any, settings *customAutomationSettings) {
 	kinds := make([]any, 0, len(settings.Triggers))
+	indexes := make([]any, 0, len(settings.Triggers))
 	for _, trigger := range settings.Triggers {
 		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
 			kinds = append(kinds, customAutomationStartModeName(trigger.Mode))
+			indexes = append(indexes, trigger.Index)
 		}
 	}
 	mode := settings.StartMode
@@ -119,6 +121,7 @@ func applyCustomStageTriggerMetadata(template map[string]any, settings *customAu
 	}
 	template["startMode"] = customAutomationStartModeName(mode)
 	template["triggerKinds"] = kinds
+	template["triggerIndexes"] = indexes
 	if settings.RunsOnTask != nil {
 		template["runsOnTask"] = *settings.RunsOnTask
 	}
@@ -191,6 +194,16 @@ func editLegacyCustomStageGraph(version *models.CanvasVersion, settings *customA
 // environment entries and secret sources, stay.
 func editCustomStageRunner(node *models.Node, baseID string, settings *customAutomationSettings) {
 	node.Configuration = maps.Clone(node.Configuration)
+	if !settings.keepExistingRunLimits && (settings.MaxSimultaneousRuns > 0 || node.Concurrency != nil) {
+		limit := &models.ConcurrencySpec{}
+		if node.Concurrency != nil {
+			limit.Key = node.Concurrency.Key
+		}
+		if settings.MaxSimultaneousRuns > 0 {
+			limit.Max = &settings.MaxSimultaneousRuns
+		}
+		node.Concurrency = limit
+	}
 	if node.ComponentName() != settings.Agent.component() {
 		node.ID = baseID + "-" + strings.ToLower(strings.ReplaceAll(settings.Agent.component(), ".", "-"))
 	}
@@ -203,8 +216,9 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	delete(node.Configuration, "llmProvider")
 	settings.Agent.applyLLMProvider(node.Configuration)
 	addCustomStageStepSecrets(node.Configuration, settings.Steps)
-	node.Configuration["steps"] = customAutomationStepConfiguration(settings.Steps)
+	setCustomAutomationSteps(node.Configuration, settings.Steps)
 	node.Configuration["executionTimeoutSeconds"] = settings.ExecutionTimeoutSeconds
+	node.Configuration["machineType"] = settings.fleetID()
 	if settings.model() != "" {
 		node.Configuration["model"] = settings.model()
 	} else {
@@ -258,7 +272,7 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		if saved := savedCustomStageWebhookRunner(live.Nodes); saved != nil && isFactoryAgentHarness(node.ComponentName()) {
 			node = *saved
 			editCustomStageRunner(&node, customStageWebhookRunnerID, settings)
-			appendWebhookPayloadInstructions(node.Configuration)
+			appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
 		}
 		if isFactoryAgentHarness(node.ComponentName()) {
 			runnerID = node.ID

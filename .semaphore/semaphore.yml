@@ -37,7 +37,7 @@ blocks:
   - name: "Backend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -89,7 +89,7 @@ blocks:
     dependencies: []
     # Run full workflow tests after merge to reduce feature-branch CI cost.
     run:
-      when: "branch = 'main' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "branch = 'main' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -163,7 +163,7 @@ blocks:
   - name: "Frontend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -207,7 +207,7 @@ blocks:
   - name: "Build Image"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       secrets:
         - name: ghcr-push-token
@@ -279,4 +279,4 @@ promotions:
     pipeline_file: promote.yml
     deployment_target: production
     auto_promote:
-      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"

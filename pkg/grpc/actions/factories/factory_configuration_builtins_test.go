@@ -54,7 +54,6 @@ func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 			support.CompleteFactoryOnboarding(t, factory)
 			funding := models.UsageFundingSourceBYOK
 			component := "runnerOpenRouter"
@@ -172,6 +171,7 @@ func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
 
 func TestFactoryConfigurationBuiltInSettingsSurviveReset(t *testing.T) {
 	f := newConfigurationFixture(t)
+	seedAutomationTestFleets(t, "team-builds")
 	canvas := resetTestTemplate(t, f.r, f.factory, "risk-score", models.ProviderGitHub, func(doc *yaml.Canvas) {
 		agent := findYAMLNode(t, doc, "assess-risk")
 		agent.Configuration["additionalInstructions"] = "Keep the previous user instructions."
@@ -194,7 +194,7 @@ func TestFactoryConfigurationBuiltInSettingsSurviveReset(t *testing.T) {
 			found = true
 			automation["with"] = map[string]any{"agent": map[string]any{
 				"additional_instructions": "", "model": "", "thinking_level": "low", "timeout": "2h",
-				"skip_setup_commands": false, "skip_repository_checkout": true,
+				"skip_setup_commands": false, "skip_repository_checkout": true, "fleet": "team-builds", "max_simultaneous_runs": 7,
 			}}
 		}
 	}
@@ -213,11 +213,21 @@ func TestFactoryConfigurationBuiltInSettingsSurviveReset(t *testing.T) {
 	require.NotNil(t, agent)
 	for field, expected := range map[string]any{
 		"additionalInstructions": "", "model": "", "thinkingLevel": "low", "executionTimeoutSeconds": float64(7200),
-		"skipSetupCommands": false, "skipRepositoryCheckout": true,
+		"skipSetupCommands": false, "skipRepositoryCheckout": true, "machineType": "team-builds",
 	} {
 		require.Equal(t, expected, agent.Configuration[field], field)
 		findIntakeNode(before.Nodes, "assess-risk").Configuration[field] = expected
 	}
+	require.Equal(t, 7, agent.Concurrency.EffectiveMax())
+	expectedAgent := findIntakeNode(before.Nodes, "assess-risk")
+	require.Equal(t, expectedAgent.Concurrency.Key, agent.Concurrency.Key)
+	expectedAgent.Concurrency.Max = agent.Concurrency.Max
+	bundle := f.export(t)
+	require.Contains(t, bundle.Files[0].Content, "fleet: team-builds")
+	require.Contains(t, bundle.Files[0].Content, "max_simultaneous_runs: 7")
+	roundTrip := f.plan(t, bundle)
+	require.Empty(t, roundTrip.Diagnostics)
+	require.Empty(t, roundTrip.Changes)
 	// Configuration application keeps the installed template and managed prompts.
 	require.ElementsMatch(t, before.Nodes, current.Nodes)
 	require.ElementsMatch(t, before.Edges, current.Edges)
@@ -230,6 +240,8 @@ func TestFactoryConfigurationBuiltInSettingsSurviveReset(t *testing.T) {
 	require.EqualValues(t, 7200, agent.Configuration["executionTimeoutSeconds"])
 	require.Equal(t, false, agent.Configuration["skipSetupCommands"])
 	require.Equal(t, true, agent.Configuration["skipRepositoryCheckout"])
+	require.Equal(t, "team-builds", agent.Configuration["machineType"])
+	require.Equal(t, 7, agent.Concurrency.EffectiveMax())
 }
 
 func TestFactoryConfigurationOmitsDefaultsAndRestoresOmittedOverrides(t *testing.T) {
@@ -291,7 +303,7 @@ func TestFactoryConfigurationOmitsDefaultsAndRestoresOmittedOverrides(t *testing
 	require.False(t, result.Changed)
 }
 
-func TestFactoryConfigurationRejectsRemovedBuiltInAgentFields(t *testing.T) {
+func TestFactoryConfigurationRejectsInvalidBuiltInAgentFields(t *testing.T) {
 	f := newConfigurationFixture(t)
 	for _, setting := range []map[string]any{
 		{"agents": map[string]any{implementationAgentNodeID: map[string]any{"thinking_level": "high"}}},
@@ -299,6 +311,10 @@ func TestFactoryConfigurationRejectsRemovedBuiltInAgentFields(t *testing.T) {
 		{"agent": map[string]any{"execution_timeout_seconds": 7200}},
 		{"agent": map[string]any{"timeout_seconds": 7200}},
 		{"agent": map[string]any{"timeout": "1.5s"}},
+		{"agent": map[string]any{"max_simultaneous_runs": 0}},
+		{"agent": map[string]any{"max_simultaneous_runs": 1.5}},
+		{"agent": map[string]any{"fleet": ""}},
+		{"agent": map[string]any{"fleet": "unavailable-fleet"}},
 	} {
 		bundle := f.export(t)
 		var manifest factoryConfigurationManifest
@@ -334,6 +350,7 @@ func TestFactoryConfigurationRejectsLossyStoredTimeout(t *testing.T) {
 
 func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing.T) {
 	f := newConfigurationFixture(t)
+	seedAutomationTestFleets(t, "discussion-runners")
 	bundle := f.export(t)
 	var manifest factoryConfigurationManifest
 	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
@@ -342,6 +359,7 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 		ID: "handle-feedback", Name: name, Uses: "@superplane/pr-discussion",
 		With: map[string]any{"agent": map[string]any{
 			"additional_instructions": "Keep each response focused.", "timeout": "2h", "thinking_level": "high",
+			"fleet": "discussion-runners", "max_simultaneous_runs": 4,
 		}},
 	})
 	content, err := goyaml.Marshal(manifest)
@@ -364,11 +382,53 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 		require.Equal(t, "Keep each response focused.", node.Configuration["additionalInstructions"])
 		require.EqualValues(t, 7200, node.Configuration["executionTimeoutSeconds"])
 		require.Equal(t, "high", node.Configuration["thinkingLevel"])
+		require.Equal(t, "discussion-runners", node.Configuration["machineType"])
+		require.Equal(t, 4, node.Concurrency.EffectiveMax())
+		require.NotEmpty(t, node.Concurrency.Key)
 	}
 	require.Equal(t, 3, branches)
 	plan = f.plan(t, f.export(t))
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
+	// Each discussion flow can use a different connection in the developer canvas.
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureOrganizationBYOK))
+	const model = "claude-sonnet-4-6"
+	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, f.r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{model})
+	require.NoError(t, err)
+	connections := map[string]map[string]any{}
+	for i := range live.Nodes {
+		node := &live.Nodes[i]
+		if !isFactoryAgentHarness(node.ComponentName()) {
+			continue
+		}
+		id := createReadyOnboardingIntegration(t, f.r.Organization.ID, "claude")
+		connections[node.ID] = map[string]any{"source": "integration", "integration": map[string]any{"name": integrationName(t, f.r.Organization.ID, id)}}
+		node.Ref.Component.Name = "runnerClaudeCode"
+		node.Configuration["model"] = model
+		node.Configuration["credentials"] = connections[node.ID]
+	}
+	require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	bundle = f.export(t)
+	configurationUpdateCatalogAutomation(t, bundle, "handle-feedback", func(automation *factoryConfigurationAutomation) {
+		agent := automation.With["agent"].(map[string]any)
+		delete(agent, "fleet")
+		delete(agent, "max_simultaneous_runs")
+		automation.With["pr_feedback"] = map[string]any{"mention": "@team"}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	for _, reset := range []bool{false, true} {
+		if reset {
+			require.NoError(t, resetTestOrganization(t, f.r))
+		}
+		live = resetTestLiveVersion(t, canvas)
+		for id, credentials := range connections {
+			node := findIntakeNode(live.Nodes, id)
+			require.NotNil(t, node)
+			require.Equal(t, credentials, node.Configuration["credentials"], id)
+			require.Equal(t, "discussion-runners", node.Configuration["machineType"], id)
+			require.Equal(t, 4, node.Concurrency.EffectiveMax(), id)
+		}
+	}
 	for i := range live.Nodes {
 		if !isFactoryAgentHarness(live.Nodes[i].ComponentName()) {
 			continue
