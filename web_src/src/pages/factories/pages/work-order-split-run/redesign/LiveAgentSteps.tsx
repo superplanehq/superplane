@@ -1,7 +1,7 @@
 import type { AgentPromptUsageSeries } from "@/lib/agentRunTelemetry";
 import { cn } from "@/lib/utils";
 import { useRevealAfterPending } from "@/hooks/useRevealAfterPending";
-import { useLiveLogStream } from "@/ui/CanvasPage/RunnerLiveLogDialog/useLiveLogStream";
+import { useLiveLogStream, type LiveLogSnapshotStatus } from "@/ui/CanvasPage/RunnerLiveLogDialog/useLiveLogStream";
 import { Skeleton } from "@/ui/skeleton";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -31,6 +31,7 @@ type RunnerLive = {
   activities: AgentActivity[];
   isStreaming: boolean;
   isLoading: boolean;
+  snapshotStatus: LiveLogSnapshotStatus;
 };
 
 export function LiveAgentSteps({
@@ -54,7 +55,7 @@ export function LiveAgentSteps({
   /** Canvas run page for a failed node. */
   runHref?: string | null;
 }) {
-  const run = useLiveAgentRun(stage, phase, organizationId);
+  const run = useLiveAgentRun(stage, phase, organizationId, compact);
   const note = emptyNote && stage.status !== "running" ? <p className={META_TEXT_CLASSNAME}>{emptyNote}</p> : null;
   if (!organizationId || !phase) {
     return (
@@ -118,7 +119,12 @@ function SettledRunBody({
   return settled.agentSteps.length > 0 ? <AgentStepMarkers stage={settled} expandSteps={expandSteps} /> : note;
 }
 
-function useLiveAgentRun(stage: AutomationStage, phase: SplitRunPhase | undefined, organizationId?: string) {
+function useLiveAgentRun(
+  stage: AutomationStage,
+  phase: SplitRunPhase | undefined,
+  organizationId: string | undefined,
+  compact: boolean,
+) {
   const live = useSplitRunLiveCanvas(organizationId, phase);
   const stream = useMemo(
     () => (live.stream.length > 0 ? live.stream : (phase?.stream ?? [])),
@@ -142,7 +148,7 @@ function useLiveAgentRun(stage: AutomationStage, phase: SplitRunPhase | undefine
   const running = Boolean(runningRunner);
   const liveActivity = activityFromTranscript(runningRunner ? (liveByLine[runningRunner.id]?.activities ?? []) : []);
   const hasLiveContent = (liveActivity?.items.length ?? 0) > 0;
-  const pending = agentLogPending({
+  const readiness = {
     running,
     canvasLoading: live.isLoading,
     canAwaitNotes: Boolean(phase?.appId),
@@ -152,7 +158,10 @@ function useLiveAgentRun(stage: AutomationStage, phase: SplitRunPhase | undefine
     liveStepCount: liveSteps.length,
     settledStepCount: stage.agentSteps.length,
     hasLiveContent,
-  });
+  };
+  const pending =
+    finishedCompactLogPending(compact && Boolean(organizationId), stage.status, readiness) ??
+    agentLogPending(readiness);
   return {
     runners,
     reportLive,
@@ -163,11 +172,20 @@ function useLiveAgentRun(stage: AutomationStage, phase: SplitRunPhase | undefine
     revealSteps: useRevealAfterPending(pending.showLogSkeleton),
     shown: {
       ...stage,
-      agentSteps: agentStepsForLiveRun(stage.agentSteps, liveSteps, pending.streamWaiting, stoppedStatus),
+      agentSteps: agentStepsForLiveRun(
+        stage.agentSteps,
+        pending.preferStoredSteps ? [] : liveSteps,
+        pending.streamWaiting,
+        stoppedStatus,
+      ),
     },
     failedNodes,
     stoppedStatus,
   };
+}
+
+function isFinishedStage(status: AutomationStage["status"]): boolean {
+  return status === "passed" || status === "failed" || status === "cancelled";
 }
 
 function sameRunnerLive(previous: RunnerLive | undefined, next: RunnerLive): boolean {
@@ -175,12 +193,13 @@ function sameRunnerLive(previous: RunnerLive | undefined, next: RunnerLive): boo
     previous &&
       previous.isStreaming === next.isStreaming &&
       previous.isLoading === next.isLoading &&
+      previous.snapshotStatus === next.snapshotStatus &&
       noteSignature(previous.notes) === noteSignature(next.notes) &&
       activitySignature(previous.activities) === activitySignature(next.activities),
   );
 }
 
-function agentLogPending(input: {
+type AgentLogReadiness = {
   running: boolean;
   canvasLoading: boolean;
   canAwaitNotes: boolean;
@@ -190,7 +209,29 @@ function agentLogPending(input: {
   liveStepCount: number;
   settledStepCount: number;
   hasLiveContent: boolean;
-}): { streamWaiting: boolean; showLogSkeleton: boolean } {
+};
+
+type AgentLogPresentation = { streamWaiting: boolean; showLogSkeleton: boolean; preferStoredSteps?: boolean };
+
+function finishedCompactLogPending(
+  compact: boolean,
+  status: AutomationStage["status"],
+  input: AgentLogReadiness,
+): AgentLogPresentation | undefined {
+  if (!compact || input.running || !isFinishedStage(status) || !input.canAwaitNotes) return;
+
+  const snapshots = input.runners.map((line) => input.liveByLine[line.id]?.snapshotStatus ?? "pending");
+  // Historical replay can change which prompt and notes the compact view selects.
+  const hidePartialReplay = input.canvasLoading || snapshots.includes("pending");
+  const hasStoredSteps = input.settledStepCount > 0;
+  return {
+    streamWaiting: false,
+    showLogSkeleton: hidePartialReplay && !hasStoredSteps,
+    preferStoredSteps: hidePartialReplay || (hasStoredSteps && snapshots.includes("unavailable")),
+  };
+}
+
+function agentLogPending(input: AgentLogReadiness): AgentLogPresentation {
   const awaiting = input.canAwaitNotes && input.runners.some((line) => input.liveByLine[line.id] === undefined);
   const loadingLogs = input.runners.some((line) => input.liveByLine[line.id]?.isLoading);
   const pendingFetch = input.canvasLoading || awaiting || loadingLogs;
@@ -295,7 +336,7 @@ function RunnerNotes({
   reportUsage: boolean;
   onLive: (lineId: string, live: RunnerLive) => void;
 }) {
-  const { notes, activities, spend, usageSeries, isStreaming, isLoading } = useRunnerLiveNotes(
+  const { notes, activities, spend, usageSeries, isStreaming, isLoading, snapshotStatus } = useRunnerLiveNotes(
     line,
     organizationId,
     canvasId,
@@ -309,8 +350,8 @@ function RunnerNotes({
     enabled: reportUsage && isRunnerComponent(line.component),
   });
   useEffect(() => {
-    onLive(line.id, { notes, activities, isStreaming, isLoading });
-  }, [activities, isLoading, isStreaming, line.id, notes, onLive]);
+    onLive(line.id, { notes, activities, isStreaming, isLoading, snapshotStatus });
+  }, [activities, isLoading, isStreaming, line.id, notes, onLive, snapshotStatus]);
   return null;
 }
 
@@ -319,13 +360,9 @@ function useRunnerLiveNotes(
   organizationId: string,
   canvasId: string,
   analysisStatus: SplitRunPhaseStatus,
-): {
-  notes: SplitRunStreamLine[];
-  activities: AgentActivity[];
+): RunnerLive & {
   spend: ReturnType<typeof headerSpendFromUsageSeries>;
   usageSeries: AgentPromptUsageSeries[];
-  isStreaming: boolean;
-  isLoading: boolean;
 } {
   const canStream = Boolean(canvasId && line.executionId && isRunnerComponent(line.component));
   const {
@@ -334,6 +371,7 @@ function useRunnerLiveNotes(
     error,
     isStreaming: streamOpen,
     isLoading: streamLoading,
+    snapshotStatus,
     usageSeries,
     activityState,
   } = useLiveLogStream(
@@ -378,6 +416,7 @@ function useRunnerLiveNotes(
     usageSeries: usageSeries ?? [],
     isStreaming,
     isLoading,
+    snapshotStatus,
   };
 }
 
