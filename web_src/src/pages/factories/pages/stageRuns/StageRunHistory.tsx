@@ -62,7 +62,7 @@ export function StageRunHistory({ stageKey }: { stageKey: string }) {
         >
           <thead className="bg-muted/50 text-muted-foreground">
             <tr>
-              {["Automation", "Trigger", "Started", "Run status", "Task outcome", "Duration"].map((label) => (
+              {["Automation", "Trigger", "Started", "Run status", "Duration"].map((label) => (
                 <th key={label} scope="col" className="px-3 py-2 font-medium">
                   {label}
                 </th>
@@ -117,7 +117,6 @@ function StageHistoryBreadcrumb({ stageName }: { stageName: string }) {
 
 function StageHistoryRow({ run }: { run: FactoriesFactoryStageRun }) {
   const board = useStageRuns()!;
-  const tasks = run.createdTasks ?? [];
   const date = run.run?.createdAt;
   const previousDay = date && new Date(date).toDateString() !== new Date(board.now).toDateString();
   const timestamp = previousDay ? new Date(date).toLocaleString() : stageRunTime(date, true);
@@ -147,25 +146,6 @@ function StageHistoryRow({ run }: { run: FactoriesFactoryStageRun }) {
       </td>
       <td className="px-3 py-3">
         <StageRunStatus status={run.status} />
-      </td>
-      <td className="px-3 py-3">
-        {tasks.length ? (
-          <Button
-            variant="link"
-            className="h-auto p-0 text-sm font-normal text-[var(--stage-run-blue)]"
-            onClick={() => (tasks.length === 1 ? board.openTask(tasks[0]) : run.run?.id && board.openRun(run.run.id))}
-          >
-            {tasks.length === 1 ? "Open created task ↗" : `View ${tasks.length} tasks ↗`}
-          </Button>
-        ) : (
-          <span className="text-muted-foreground">
-            {run.run?.state !== "STATE_FINISHED"
-              ? "—"
-              : run.taskOutcome === "no-task"
-                ? "No task created"
-                : "Unavailable"}
-          </span>
-        )}
       </td>
       <td className="whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground">
         {stageRunDuration(run, board.now)}
