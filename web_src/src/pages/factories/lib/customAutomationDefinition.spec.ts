@@ -219,6 +219,23 @@ describe("webhook trigger conversion", () => {
 });
 
 describe("per-trigger run contexts", () => {
+  it.each([undefined, false, true])("preserves PR-opened draft inclusion %s alongside PR updates", (includeDrafts) => {
+    const source = dump({
+      ...newAutomationDefinition("verify"),
+      triggers: [
+        {
+          id: "opened",
+          uses: "pull_request_opened",
+          config: includeDrafts === undefined ? undefined : { include_drafts: includeDrafts },
+        },
+        { id: "updated", uses: "pull_request_updated" },
+      ],
+    });
+    const parsed = parseAutomationForCanvas(source, "verify");
+    const visual = automationDefinitionCanvas(parsed);
+    expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+  });
   it.each([
     ["backlog", "manual", undefined],
     ["verify", "manual", ["workspace"]],
@@ -261,6 +278,7 @@ describe("per-trigger run contexts", () => {
     ["implement", "manual", ["workspace"]],
     ["custom-qa", "manual", ["task", "workspace"]],
     ["verify", "pull_request_updated", ["workspace"]],
+    ["verify", "pull_request_opened", ["task"]],
     ["backlog", "schedule", ["task"]],
     ["backlog", "webhook", ["task"]],
     ["done", "task_leaves_stage", ["workspace"]],

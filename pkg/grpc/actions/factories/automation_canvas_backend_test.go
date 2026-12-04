@@ -545,6 +545,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 		{"verify PR and schedule", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
 		{"verify PR and leave", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE}}},
 		{"verify leave and PR", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC}}},
+		{"verify updated and opened", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, IncludeDrafts: new(false)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -619,12 +620,24 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.NoError(t, db.Save(version).Error)
 			service := automations.Service{Backend: backend}
 			source = strings.Replace(source, "max_simultaneous_runs: 4", "max_simultaneous_runs: 8", 1)
+			opened := customAutomationNode(version.Nodes, "on-pr-opened")
+			updatedTrigger := customAutomationNode(version.Nodes, customAutomationTriggerID)
+			if opened != nil {
+				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
+				source = strings.Replace(source, "include_drafts: false", "include_drafts: true", 1)
+			}
 			adopted, err := service.Update(ctx, r.Organization.ID, id, r.User, source, nil)
 			require.NoError(t, err)
 			require.Equal(t, id, adopted.ID)
 			require.Equal(t, int64(1), adopted.Revision)
 			version, err = models.FindLiveCanvasVersionInTransaction(db, id)
 			require.NoError(t, err)
+			if opened != nil {
+				changed := customAutomationNode(version.Nodes, opened.ID)
+				require.NotNil(t, changed, "draft edits must keep the opened trigger ID")
+				require.Equal(t, false, changed.Configuration["ignoreDrafts"])
+				require.Equal(t, updatedTrigger.Configuration, customAutomationNode(version.Nodes, updatedTrigger.ID).Configuration)
+			}
 			for _, node := range version.Nodes {
 				if isFactoryAgentHarness(node.ComponentName()) {
 					require.Equal(t, 8, node.Concurrency.EffectiveMax())
@@ -666,6 +679,22 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, int64(2), reopened.Revision)
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
+			if opened != nil {
+				// Remove PR-updated while keeping the PR-opened subscription.
+				doc.Triggers = doc.Triggers[1:]
+				require.Equal(t, automationspec.PullRequestOpened, doc.Triggers[0].Uses)
+				source, err := automationspec.Encode(doc.Definition)
+				require.NoError(t, err)
+				_, err = service.Update(ctx, r.Organization.ID, id, r.User, source, nil)
+				require.NoError(t, err)
+				version, err = models.FindLiveCanvasVersionInTransaction(db, id)
+				require.NoError(t, err)
+				require.Nil(t, customAutomationNode(version.Nodes, updatedTrigger.ID))
+				require.Nil(t, customAutomationAgentForRunner(version.Nodes, customAutomationRunnerID))
+				require.Len(t, version.Edges, 1)
+				require.Equal(t, opened.ID, version.Edges[0].SourceID)
+				require.Equal(t, customAutomationPROpenedRunnerID, version.Edges[0].TargetID)
+			}
 			if tc.name == "leave" {
 				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
 				require.NoError(t, err)

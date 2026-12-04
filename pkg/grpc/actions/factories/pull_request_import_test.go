@@ -329,11 +329,14 @@ func TestSearchFactoryPullRequestImportItemsBatchesExistingTasks(t *testing.T) {
 
 func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	r := support.Setup(t)
-	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+	ctx := t.Context()
 	db := database.DB(ctx)
 	factory := seedHandOffFactory(t, r, db)
 	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "implement", "start")
 	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry}})
+	require.NoError(t, err)
+	source, trigger := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "PR opened", "opened")
+	run, err := models.CreateCanvasRunInTransaction(db, source.ID, trigger, models.CanvasRunStateStarted, "")
 	require.NoError(t, err)
 	arrivals := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -343,14 +346,15 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	t.Cleanup(func() { newFactoryGitHubAPI = original })
 	req := &pb.ImportFactoryPullRequestRequest{FactoryId: factory.ID.String(), LineId: line.ID.String(), PullRequestUrl: "https://github.com/acme/app/pull/42"}
 	type outcome struct {
-		result *pb.ImportFactoryPullRequestResponse
-		err    error
+		order   *models.FactoryWorkOrder
+		created bool
+		err     error
 	}
 	outcomes := make(chan outcome, 2)
 	for range 2 {
 		go func() {
-			result, err := ImportFactoryPullRequest(ctx, IntakeDependencies{}, r.Organization.ID.String(), req)
-			outcomes <- outcome{result, err}
+			order, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID)
+			outcomes <- outcome{order, created, err}
 		}()
 	}
 	for range 2 {
@@ -364,11 +368,29 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	first, second := <-outcomes, <-outcomes
 	require.NoError(t, first.err)
 	require.NoError(t, second.err)
-	assert.Equal(t, first.result.Order.GetId(), second.result.Order.GetId())
-	assert.NotEqual(t, first.result.Created, second.result.Created)
+	assert.Equal(t, first.order.ID, second.order.ID)
+	assert.NotEqual(t, first.created, second.created)
+	assert.Equal(t, &run.ID, first.order.SourceRunID)
+	assert.Nil(t, first.order.CreatedByID)
+	stage, err := models.WorkOrderBoardColumn(db, first.order)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasColumnKeyVerify, stage)
+	prs, err := models.ListPullRequestsByWorkOrderIDs(db, []uuid.UUID{first.order.ID})
+	require.NoError(t, err)
+	require.Len(t, prs[first.order.ID], 1)
+	artifacts, err := first.order.ListArtifacts(db)
+	require.NoError(t, err)
+	assert.True(t, hasBranchArtifact(artifacts, "branch", "acme/app"))
 	orders, err := factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{})
 	require.NoError(t, err)
 	assert.Len(t, orders, 1)
+	_, err = first.order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived})
+	require.NoError(t, err)
+	archived, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID)
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, first.order.ID, archived.ID)
+	assert.True(t, archived.IsArchived())
 }
 
 type concurrentImportGitHub struct {
