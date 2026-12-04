@@ -107,10 +107,12 @@ func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvir
 		}
 		return environment
 	}
-	if !session.IsAnalysisSession() {
+	if !session.IsAnalysisSession() && !session.IsTaskAssistant() {
 		return environment
 	}
-	markAnalysisSession(ctx.ExecutionState)
+	if session.IsAnalysisSession() {
+		markAnalysisSession(ctx.ExecutionState)
+	}
 
 	baseURL := RunnerSuperplaneBaseURL(ctx.BaseURL)
 	if baseURL == "" {
@@ -148,6 +150,11 @@ func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvir
 	}
 	if ctx.Logger != nil {
 		ctx.Logger.WithField("planning_session_id", session.ID).Info("attached planning session token")
+	}
+	if session.IsTaskAssistant() {
+		return append(append(environment, planningSessionEnvVars(baseURL, token)...),
+			TaskEnvironmentVariable{Name: EnvSuperplanePlanningID, Value: session.ID.String()},
+			TaskEnvironmentVariable{Name: EnvSuperplanePlanningSessionKind, Value: session.Kind})
 	}
 	// Fail closed. The server rejects score tools the factory has off, so a
 	// lookup failure must not advertise tools the agent cannot use.
@@ -274,4 +281,13 @@ func isLoopbackBaseURL(raw string) bool {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func HasTaskAssistantToken(environment []TaskEnvironmentVariable) bool {
+	for _, item := range environment {
+		if item.Name == EnvSuperplanePlanningSessionKind {
+			return item.Value == models.PlanningSessionKindTaskAssistant
+		}
+	}
+	return false
 }

@@ -122,7 +122,11 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	return b.applyExecutionModelPolicy(resolved)
+	resolved, err = b.applyExecutionModelPolicy(resolved)
+	if err != nil {
+		return nil, err
+	}
+	return b.applyTaskAssistantInstructions(resolved)
 }
 
 func WithoutRunTitleConfiguration(configuration map[string]any) map[string]any {
@@ -1247,6 +1251,33 @@ func (b *NodeConfigurationBuilder) workOrderForRun(run *models.CanvasRun) (*mode
 	}
 	if !errors.Is(err, models.ErrFactoryWorkOrderExecutionNotFound) {
 		return nil, fmt.Errorf("order() could not resolve the work order execution: %w", err)
+	}
+	session, err := models.FindPlanningSessionByRun(b.tx, run.ID)
+	if err == nil && session.IsTaskAssistant() && session.DraftWorkOrderID != nil {
+		order, err := loadExpressionWorkOrder(b.tx, *session.DraftWorkOrderID)
+		if err != nil {
+			return nil, err
+		}
+		matches, err := b.workOrderMatchesCanvas(order)
+		if err != nil || !matches {
+			return nil, err
+		}
+		return order, nil
+	}
+	if err != nil && !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
+		return nil, err
+	}
+	// Configuration is resolved before the first node execution exists.
+	order, err := models.FindWorkOrderByRefinementRun(b.tx, run.ID)
+	if err == nil {
+		matches, err := b.workOrderMatchesCanvas(order)
+		if err != nil || !matches {
+			return nil, err
+		}
+		return order, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
 	return b.workOrderFromPullRequestLink(run.ID)
 }

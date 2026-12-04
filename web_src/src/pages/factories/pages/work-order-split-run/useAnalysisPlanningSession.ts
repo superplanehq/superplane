@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { emptyCreateWithAgentView } from "../createWithAgentDemo";
 import {
   answerPlanningSessionSurvey,
+  openTaskAssistant,
   findPlanningSessionByWorkOrder,
   sendPlanningSessionMessage,
 } from "../planningSessionClient";
@@ -39,6 +40,7 @@ type AnalysisPlanningSessionArgs = {
   factoryId?: string;
   workOrderId?: string;
   enabled: boolean;
+  assistant?: boolean;
   canUpdate: boolean;
   /** Poll a missing session only when a refinement run can still start. */
   refinementCanStart?: boolean;
@@ -80,12 +82,13 @@ function usePlanningSessionLookup(
     factoryId: string;
     workOrderId: string;
     poll: boolean;
+    assistant: boolean;
   },
 ) {
-  const { organizationId, factoryId, workOrderId, enabled, poll } = args;
+  const { organizationId, factoryId, workOrderId, enabled, poll, assistant } = args;
   return useQuery<PlanningSessionPayload | null>({
-    queryKey: workOrderPlanningSessionQueryKey(organizationId, factoryId, workOrderId),
-    queryFn: () => findPlanningSessionByWorkOrder(organizationId, factoryId, workOrderId),
+    queryKey: sessionQueryKey(organizationId, factoryId, workOrderId, assistant),
+    queryFn: () => findPlanningSessionByWorkOrder(organizationId, factoryId, workOrderId, assistant),
     enabled: enabled && Boolean(organizationId && factoryId && workOrderId),
     structuralSharing: (previous, next) =>
       mergePlanningSessionHistory(
@@ -183,6 +186,7 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
     factoryId = "",
     workOrderId = "",
     enabled,
+    assistant = false,
     canUpdate,
     refinementCanStart = false,
     analysisDelivered = false,
@@ -192,12 +196,13 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
   const queryClient = useQueryClient();
   const [composer, setComposer] = useState("");
   const [composerError, setComposerError] = useState("");
-  const queryKey = workOrderPlanningSessionQueryKey(organizationId, factoryId, workOrderId);
+  const queryKey = sessionQueryKey(organizationId, factoryId, workOrderId, assistant);
   const query = usePlanningSessionLookup({
     organizationId,
     factoryId,
     workOrderId,
     enabled,
+    assistant,
     poll: planningSessionNeedsPolling(
       queryClient.getQueryData<PlanningSessionPayload | null>(queryKey),
       refinementCanStart,
@@ -224,7 +229,11 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
   };
 
   const sendMessage = useMutation({
-    mutationFn: (text: string) => sendPlanningSessionMessage(organizationId, factoryId, session?.id ?? "", text),
+    mutationFn: async (text: string) => {
+      const current = session ?? (assistant ? await openTaskAssistant(organizationId, factoryId, workOrderId) : null);
+      if (current && assistant) queryClient.setQueryData(queryKey, current);
+      return sendPlanningSessionMessage(organizationId, factoryId, current?.id ?? "", text);
+    },
     onSuccess: onMutationSuccess,
     onError: onMutationError,
   });
@@ -235,14 +244,19 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
   });
 
   const liveRun = usePlanningSessionLiveRun(organizationId, analysisView(session, composer), analysisDelivered);
-  const view = liveRun.view;
-  const { isLive, canSend } = analysisSendState(
+  const view = assistant && !session ? { ...liveRun.view, machineStatus: "passed" as const } : liveRun.view;
+  const { isLive, canSend: sessionCanSend } = analysisSendState(
     session,
     view.machineStatus,
     canUpdate,
     sendMessage.isPending || answerSurvey.isPending,
     isUploading,
   );
+  const canSend =
+    sessionCanSend ||
+    Boolean(
+      assistant && !session && canUpdate && !query.isLoading && !query.error && !sendMessage.isPending && !isUploading,
+    );
   const submit = (text: string, send: (body: string) => void) => {
     const trimmed = text.trim();
     if (!trimmed || !canSend) {
@@ -265,18 +279,6 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
       return false;
     }
   };
-  const onUploadFiles = async (files: FileList | File[]) => {
-    if (!uploadFiles) {
-      return [];
-    }
-    const uploaded = await uploadFiles(files);
-    if (uploaded.length > 0) {
-      await queryClient.invalidateQueries({
-        queryKey: factoryQueryKeys.workOrderDetail(organizationId, factoryId, workOrderId),
-      });
-    }
-    return uploaded;
-  };
 
   return {
     organizationId,
@@ -295,9 +297,30 @@ export function useAnalysisPlanningSession(args: AnalysisPlanningSessionArgs) {
     showChat: Boolean(session?.id),
     onComposerChange: setComposer,
     onSend,
-    onUploadFiles: uploadFiles ? onUploadFiles : undefined,
+    onUploadFiles: uploadFiles ? uploadSessionFiles(args, queryClient) : undefined,
     onSubmitSurvey: (text: string) => {
       submit(text, answerSurvey.mutate);
     },
+  };
+}
+
+function sessionQueryKey(organizationId: string, factoryId: string, workOrderId: string, assistant: boolean) {
+  const key = workOrderPlanningSessionQueryKey(organizationId, factoryId, workOrderId);
+  return assistant ? [...key, "assistant"] : key;
+}
+
+function uploadSessionFiles(args: AnalysisPlanningSessionArgs, queryClient: QueryClient) {
+  return async (files: FileList | File[]) => {
+    const uploaded = (await args.uploadFiles?.(files)) ?? [];
+    if (uploaded.length > 0) {
+      await queryClient.invalidateQueries({
+        queryKey: factoryQueryKeys.workOrderDetail(
+          args.organizationId ?? "",
+          args.factoryId ?? "",
+          args.workOrderId ?? "",
+        ),
+      });
+    }
+    return uploaded;
   };
 }

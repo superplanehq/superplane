@@ -1,4 +1,6 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { TaskAssistantChat } from "./TaskAssistantChat";
+import { TaskViewToggle } from "./TaskViewToggle";
 
 import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -39,12 +41,14 @@ type SplitRunPopupTabsProps = {
   backlogCustomRunsStatus?: { isError: boolean; isFetching: boolean; retry: () => void };
   footerActions: SplitRunFooterActions;
   resultFooter?: ReactNode;
+  chatFooter?: ReactNode;
   sidebarNote?: ReactNode;
   analysis?: IntentAnalysisChat;
   sourceOnly?: boolean;
   sessionLookupError?: string;
   /** Decision note and actions for the console summary panel. */
   panelReview?: ReactNode;
+  forceTimeline?: boolean;
   header: (views: ReactNode) => ReactNode;
 };
 
@@ -116,7 +120,7 @@ function SplitRunPopupOverview({
  * summary panel carries status, owner, spend, outputs, and the decision
  * actions. A draft with Planning on keeps the refinement view instead.
  */
-export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
+function TaskTimelineView(props: SplitRunPopupTabsProps) {
   const { organizationId, factoryId, factoryKey, orderId, orderNumber, lineId, canUpdate, fixture } = props;
   const stageRunDesign = useStageRunDesign(organizationId);
   return (
@@ -155,6 +159,7 @@ function useConsoleFixture(
 }
 
 function SplitRunPopupTabsContent({
+  forceTimeline = false,
   fixture,
   edits,
   popupData,
@@ -180,7 +185,7 @@ function SplitRunPopupTabsContent({
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
   const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
-  const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
+  const showAutomations = forceTimeline || refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
   const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);
   if (!showAutomations) {
@@ -290,5 +295,36 @@ function backlogHistoryErrorNote(status: SplitRunPopupTabsProps["backlogCustomRu
         {status.isFetching ? "Retrying…" : "Retry"}
       </Button>
     </div>
+  );
+}
+
+export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
+  const { organizationId, factoryId, orderId, edits, fixture, canUpdate, header } = props;
+  const [view, setView] = useState<"chat" | "timeline">("chat");
+  const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
+  if (!organizationId || !factoryId || !orderId) return <TaskTimelineView {...props} />;
+  const navigation = <TaskViewToggle view={view} onChange={setView} />;
+  if (view === "timeline") {
+    return <TaskTimelineView {...props} forceTimeline header={() => header(navigation)} />;
+  }
+  return (
+    <>
+      {header(navigation)}
+      <TaskAssistantChat
+        phases={fixture.phases}
+        footer={props.chatFooter}
+        factoryKey={props.factoryKey}
+        orderNumber={props.orderNumber}
+        key={orderId}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        workOrderId={orderId}
+        title={edits.title}
+        description={edits.description}
+        files={liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined}
+        source={fixture.source}
+        canUpdate={canUpdate && fixture.footer.kind !== "done" && fixture.footer.kind !== "stopped"}
+      />
+    </>
   );
 }

@@ -1172,6 +1172,13 @@ service Factories {
     };
   }
 
+  rpc OpenTaskAssistant(OpenTaskAssistantRequest) returns (FindPlanningSessionByWorkOrderResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/assistant"
+      body: "*"
+    };
+  }
+
   rpc FindPlanningSessionByWorkOrder(FindPlanningSessionByWorkOrderRequest) returns (FindPlanningSessionByWorkOrderResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/planning-session"
@@ -3610,6 +3617,7 @@ enum PlanningSessionKind {
   PLANNING_SESSION_KIND_UNSPECIFIED = 0;
   PLANNING_SESSION_KIND_TASK_CREATION = 1;
   PLANNING_SESSION_KIND_WORK_ORDER_ANALYSIS = 2;
+  PLANNING_SESSION_KIND_TASK_ASSISTANT = 3;
 }
 
 message DescribePlanningSessionRequest {
@@ -3701,9 +3709,15 @@ message DisconnectFactoryCodexConnectionResponse {
   FactoryCodexConnection connection = 1;
 }
 
+message OpenTaskAssistantRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+}
+
 message FindPlanningSessionByWorkOrderRequest {
   string factory_id = 1;
   string work_order_id = 2;
+  PlanningSessionKind kind = 3;
 }
 
 message FindPlanningSessionByWorkOrderResponse {

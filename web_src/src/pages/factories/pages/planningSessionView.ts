@@ -16,7 +16,10 @@ export type PlanningSessionPayload = {
   runnerState?: string;
   blockedByParallelismLimit?: boolean;
   selectableModelKey?: string;
-  kind?: "PLANNING_SESSION_KIND_TASK_CREATION" | "PLANNING_SESSION_KIND_WORK_ORDER_ANALYSIS";
+  kind?:
+    | "PLANNING_SESSION_KIND_TASK_CREATION"
+    | "PLANNING_SESSION_KIND_WORK_ORDER_ANALYSIS"
+    | "PLANNING_SESSION_KIND_TASK_ASSISTANT";
   messages?: PlanningSessionMessagePayload[];
   activities?: PlanningSessionActivityPayload[];
   draft?: { title?: string; description?: string; workOrderId?: string } | null;

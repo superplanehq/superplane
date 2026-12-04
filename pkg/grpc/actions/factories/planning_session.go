@@ -41,7 +41,15 @@ func FindPlanningSessionByWorkOrder(ctx context.Context, organizationID string, 
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to find planning session")
 	}
-	session, err := models.FindPlanningSessionByDraftWorkOrder(db, orgID, factoryID, workOrderID)
+	var session *models.FactoryPlanningSession
+	switch req.GetKind() {
+	case pb.PlanningSessionKind_PLANNING_SESSION_KIND_TASK_ASSISTANT:
+		session, err = models.FindTaskAssistant(db, orgID, factoryID, workOrderID)
+	case pb.PlanningSessionKind_PLANNING_SESSION_KIND_UNSPECIFIED, pb.PlanningSessionKind_PLANNING_SESSION_KIND_WORK_ORDER_ANALYSIS:
+		session, err = models.FindPlanningSessionByDraftWorkOrder(db, orgID, factoryID, workOrderID)
+	default:
+		return nil, factoryErrorToStatus(models.ErrFactoryPlanningSessionInvalid, "unsupported session kind")
+	}
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to find planning session")
 	}
@@ -150,8 +158,10 @@ func sendPlanningSessionMessage(
 		}
 		firstRefinement = isFirstPlanningUserMessage(tx, session.ID)
 		// Taking part in the refinement makes the sender an owner of the draft.
-		if assigned, err = draft.AddAssignee(tx, userID, userID); err != nil {
-			return err
+		if !session.IsTaskAssistant() {
+			if assigned, err = draft.AddAssignee(tx, userID, userID); err != nil {
+				return err
+			}
 		}
 		if !restartAnalysis {
 			return nil
@@ -174,7 +184,7 @@ func sendPlanningSessionMessage(
 		publishDraftAssigneesUpdated(session)
 	}
 	messages.PublishPlanningBoardStatus(session)
-	if firstRefinement {
+	if firstRefinement && !session.IsTaskAssistant() {
 		capturePlanningRefinement(ctx, db, factoryModel, session, interaction)
 	}
 	serialized, err := serializePlanningSession(db, factoryModel, session)
@@ -270,13 +280,20 @@ func lockAnalysisSessionAndDraft(tx *gorm.DB, session *models.FactoryPlanningSes
 		Error; err != nil {
 		return nil, err
 	}
-	if order.State != models.FactoryWorkOrderStateDraft {
+	if order.IsArchived() || order.State == models.FactoryWorkOrderStateClosed || (!session.IsTaskAssistant() && order.State != models.FactoryWorkOrderStateDraft) {
 		return nil, models.ErrFactoryPlanningSessionInvalid
 	}
 	return &order, nil
 }
 
 func restartAnalysisCanvasRun(tx *gorm.DB, factoryModel *models.Factory, session *models.FactoryPlanningSession) ([]models.CanvasEvent, error) {
+	if session.IsTaskAssistant() {
+		event, err := models.StartTaskAssistantRun(tx, session)
+		if err != nil {
+			return nil, err
+		}
+		return []models.CanvasEvent{*event}, nil
+	}
 	if session.DraftWorkOrderID == nil || session.CanvasID == nil {
 		return nil, models.ErrFactoryPlanningSessionInvalid
 	}
@@ -356,7 +373,7 @@ func loadPlanningSession(
 }
 
 func requireAnalysisPlanningSession(session *models.FactoryPlanningSession) error {
-	if session == nil || !session.IsAnalysisSession() {
+	if session == nil || (!session.IsAnalysisSession() && !session.IsTaskAssistant()) {
 		return models.ErrFactoryPlanningSessionInvalid
 	}
 	return nil
@@ -545,6 +562,8 @@ func planningSessionKindToProto(kind string) pb.PlanningSessionKind {
 	switch kind {
 	case models.PlanningSessionKindTaskCreation:
 		return pb.PlanningSessionKind_PLANNING_SESSION_KIND_TASK_CREATION
+	case models.PlanningSessionKindTaskAssistant:
+		return pb.PlanningSessionKind_PLANNING_SESSION_KIND_TASK_ASSISTANT
 	case models.PlanningSessionKindWorkOrderAnalysis:
 		return pb.PlanningSessionKind_PLANNING_SESSION_KIND_WORK_ORDER_ANALYSIS
 	default:
@@ -622,5 +641,5 @@ func planningSessionRuntimes(tx *gorm.DB, sessions []*models.FactoryPlanningSess
 }
 
 func isPlanningSessionAgentNode(nodeID string) bool {
-	return nodeID == intakeAnalysisNodeID || nodeID == backlogRefinementNodeID
+	return nodeID == "task-assistant" || nodeID == intakeAnalysisNodeID || nodeID == backlogRefinementNodeID
 }

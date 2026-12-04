@@ -564,3 +564,8 @@ func (s *FactoryService) ListFactoryStageRuns(ctx context.Context, req *pb.ListF
 func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.DescribeFactoryStageRunRequest) (*pb.DescribeFactoryStageRunResponse, error) {
 	return actions.DescribeFactoryStageRun(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
 }
+
+func (s *FactoryService) OpenTaskAssistant(ctx context.Context, req *pb.OpenTaskAssistantRequest) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.OpenTaskAssistant(ctx, s.intakeDeps, organizationID, req)
+}

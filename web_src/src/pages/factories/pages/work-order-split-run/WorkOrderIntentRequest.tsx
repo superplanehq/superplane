@@ -84,10 +84,18 @@ function analysisRequestChatState(analysis: IntentAnalysisChat) {
   return {
     followKey: analysis.view.executionId || analysis.view.canvasId || "analysis",
     active,
+    showLiveWork: active || analysis.view.machineStatus === "queued",
+    historyLength: analysis.historyLength ?? analysis.view.messages.length,
     showSurvey: hasPendingPlanningQuestions(analysis.view),
-    progressLabel: analysis.canTogglePlan ? undefined : "Creating the first plan…",
+    progressLabel:
+      analysis.mode === "assistant" ? "Working…" : analysis.canTogglePlan ? undefined : "Creating the first plan…",
     placeholder:
-      !analysis.canSend && stopped ? ANALYSIS_PLANNING_COPY.stopped : ANALYSIS_PLANNING_COPY.composerPlaceholder,
+      analysis.composerPlaceholder ??
+      (analysis.mode === "assistant"
+        ? "Message the task assistant"
+        : !analysis.canSend && stopped
+          ? ANALYSIS_PLANNING_COPY.stopped
+          : ANALYSIS_PLANNING_COPY.composerPlaceholder),
   };
 }
 
@@ -100,7 +108,7 @@ function AnalysisRequestChat({
   const state = analysisRequestChatState(analysis);
   const chatSolo = !analysis.planPaneOpen;
   const chatColumnClass = SPLIT_RUN_CHAT_COLUMN_CLASSNAME;
-  const follow = useFollowLogScroll<HTMLDivElement>(state.followKey, analysis.view.messages.length, {
+  const follow = useFollowLogScroll<HTMLDivElement>(state.followKey, state.historyLength, {
     resumeOnBottom: true,
   });
   const chipsWorking =
@@ -135,15 +143,17 @@ function AnalysisRequestChat({
               <RequestMessage description={description} files={files} source={source} asChat />
             </ChatMessageTimestamp>
             <ChatTaskRuns placement={runPlacement} slot="beforeMessages" />
-            <WorkOrderIntentTranscript
-              messages={analysis.view.messages}
-              organizationId={analysis.organizationId}
-              streaming={state.active}
-              files={transcriptFiles}
-              activities={analysis.view.activities}
-              afterMessage={runsAfterMessage(runPlacement)}
-            />
-            {state.active || analysis.view.machineStatus === "queued" ? (
+            {analysis.transcript ?? (
+              <WorkOrderIntentTranscript
+                messages={analysis.view.messages}
+                organizationId={analysis.organizationId}
+                streaming={state.active}
+                files={transcriptFiles}
+                activities={analysis.view.activities}
+                afterMessage={runsAfterMessage(runPlacement)}
+              />
+            )}
+            {state.showLiveWork ? (
               <AnalysisLiveWork
                 machineStatus={analysis.view.machineStatus}
                 runnerState={analysis.view.runnerState}
@@ -153,6 +163,7 @@ function AnalysisRequestChat({
                 executionId={analysis.view.executionId}
                 activities={analysis.view.activities}
                 progressLabel={state.progressLabel}
+                assistant={analysis.mode === "assistant"}
               />
             ) : null}
             <PlanningFailureAlert
@@ -262,10 +273,11 @@ function AnalysisComposer({
         onSubmit={handleSubmit}
       >
         <Label htmlFor="split-run-intent-composer" className="sr-only">
-          {ANALYSIS_PLANNING_COPY.composerPlaceholder}
+          {placeholder}
         </Label>
         <div className="flex flex-col gap-2">
           <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="composer" />
+          {analysis.composerContext}
           <AnalysisComposerField
             analysis={analysis}
             images={images}
