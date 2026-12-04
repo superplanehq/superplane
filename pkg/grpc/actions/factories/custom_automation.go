@@ -24,17 +24,19 @@ import (
 )
 
 const (
-	customAutomationDefaultName      = "Custom automation"
-	customAutomationTriggerID        = "on-pull-request"
-	customAutomationTaskTriggerID    = "on-task"
-	customAutomationColumnStartID    = "column-start"
-	customAutomationRunnerID         = "verify"
-	customAutomationScheduleRunnerID = "schedule-run"
-	customAutomationLeaveRunnerID    = "leave-run"
-	customStageRunnerID              = "stage-run"
-	customStageWebhookRunnerID       = "webhook-run"
-	customAutomationVersion          = 1
-	backlogTaskRunnerName            = "Run automation"
+	customAutomationDefaultName       = "Custom automation"
+	customAutomationTriggerID         = "on-pull-request"
+	customAutomationPROpenedTriggerID = "on-pr-opened"
+	customAutomationPROpenedRunnerID  = "run-pr-opened"
+	customAutomationTaskTriggerID     = "on-task"
+	customAutomationColumnStartID     = "column-start"
+	customAutomationRunnerID          = "verify"
+	customAutomationScheduleRunnerID  = "schedule-run"
+	customAutomationLeaveRunnerID     = "leave-run"
+	customStageRunnerID               = "stage-run"
+	customStageWebhookRunnerID        = "webhook-run"
+	customAutomationVersion           = 1
+	backlogTaskRunnerName             = "Run automation"
 )
 
 const backlogTaskOutputInstructions = `
@@ -53,6 +55,12 @@ const webhookPayloadInstructions = `
 const legacyWebhookPayloadInstructions = `
 
 {{ root().data?.body != nil ? "A webhook started this run. The JSON request body is:\n\n" + toJSON(root().data.body) : "" }}`
+
+const pullRequestOpenedInstructions = `
+
+A pull request opening started this workspace run. Pull request context:
+
+{{ toJSON(root().data.pr) }}`
 
 // Older canvases told the agent to write /tmp/proposal.json. Strip that text
 // from the editor until the next save publishes the create_task instructions.
@@ -322,11 +330,12 @@ func UpdateFactoryCustomAutomation(
 }
 
 type customAutomationTrigger struct {
-	Index      int
-	Mode       pb.FactoryCustomAutomation_StartMode
-	Schedule   *pb.FactoryCustomAutomation_Schedule
-	WebhookID  string
-	RunContext []string
+	Index         int
+	Mode          pb.FactoryCustomAutomation_StartMode
+	Schedule      *pb.FactoryCustomAutomation_Schedule
+	WebhookID     string
+	RunContext    []string
+	IncludeDrafts *bool
 }
 
 type customAutomationSettings struct {
@@ -572,6 +581,7 @@ func parseCustomAutomationTriggers(
 	triggers := make([]customAutomationTrigger, 0, len(input.GetTriggers()))
 	manualCount := 0
 	automaticCount := 0
+	openedCount := 0
 	leaveCount := 0
 	var onlySchedule *pb.FactoryCustomAutomation_Schedule
 	scheduledCount := 0
@@ -591,6 +601,11 @@ func parseCustomAutomationTriggers(
 		case pb.FactoryCustomAutomation_START_MODE_AUTOMATIC:
 			automaticCount++
 			hasAutomatic = true
+		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
+			openedCount++
+			if len(contexts) == 0 {
+				contexts = []string{"workspace"}
+			}
 		case pb.FactoryCustomAutomation_START_MODE_ON_LEAVE:
 			leaveCount++
 			hasLeave = true
@@ -623,17 +638,20 @@ func parseCustomAutomationTriggers(
 				if slices.Contains(contexts[:index], context) {
 					return nil, 0, nil, invalidArgument("Choose each trigger run context once.")
 				}
-				if context == "task" && (mode == pb.FactoryCustomAutomation_START_MODE_SCHEDULED || mode == pb.FactoryCustomAutomation_START_MODE_WEBHOOK) {
-					return nil, 0, nil, invalidArgument("A schedule or webhook runs with no task.")
+				if context == "task" && (mode == pb.FactoryCustomAutomation_START_MODE_SCHEDULED || mode == pb.FactoryCustomAutomation_START_MODE_WEBHOOK || mode == pb.FactoryCustomAutomation_START_MODE_PR_OPENED) {
+					return nil, 0, nil, invalidArgument("This trigger runs without a task.")
 				}
 				if context == "workspace" && (mode == pb.FactoryCustomAutomation_START_MODE_AUTOMATIC || mode == pb.FactoryCustomAutomation_START_MODE_ON_LEAVE) {
 					return nil, 0, nil, invalidArgument("This trigger runs on a task.")
 				}
 			}
 		}
-		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts})
+		if trigger != nil && trigger.IncludeDrafts != nil && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
+			return nil, 0, nil, invalidArgument("Only On PR opened can include drafts.")
+		}
+		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts, IncludeDrafts: trigger.IncludeDrafts})
 	}
-	if manualCount > 1 || automaticCount > 1 || leaveCount > 1 {
+	if manualCount > 1 || automaticCount > 1 || leaveCount > 1 || openedCount > 1 {
 		return nil, 0, nil, invalidArgument("Choose each event trigger once.")
 	}
 	startMode := pb.FactoryCustomAutomation_START_MODE_MANUAL
@@ -645,6 +663,8 @@ func parseCustomAutomationTriggers(
 		startMode = pb.FactoryCustomAutomation_START_MODE_SCHEDULED
 	} else if len(webhooks) > 0 {
 		startMode = pb.FactoryCustomAutomation_START_MODE_WEBHOOK
+	} else if openedCount > 0 {
+		startMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 	} else if !hasManual {
 		startMode = pb.FactoryCustomAutomation_START_MODE_UNSPECIFIED
 	}
@@ -737,6 +757,10 @@ func buildCustomAutomationCanvas(
 	name string,
 	settings *customAutomationSettings,
 ) (*yaml.Canvas, error) {
+	opened := settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_PR_OPENED)
+	if opened && (settings.ColumnKey != models.CanvasColumnKeyVerify || !customAutomationListensOnWorkspace(factory)) {
+		return nil, invalidArgument("On PR opened requires Verify and a GitHub or Bitbucket workspace connection.")
+	}
 	for _, trigger := range settings.Triggers {
 		if trigger.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && slices.Contains(trigger.RunContext, "workspace") && settings.ColumnKey != models.CanvasColumnKeyBacklog && settings.ColumnKey != models.CanvasColumnKeyVerify {
 			return nil, invalidArgument("A workspace manual trigger requires Backlog or Verify.")
@@ -762,7 +786,7 @@ func buildCustomAutomationCanvas(
 	if workspaceScope {
 		repository = models.WorkspaceRepositoriesExpression
 	}
-	if len(settings.Triggers) > 1 || settings.hasWebhookTrigger() || (len(settings.Triggers) == 1 && len(settings.Triggers[0].RunContext) > 1) {
+	if opened || len(settings.Triggers) > 1 || settings.hasWebhookTrigger() || (len(settings.Triggers) == 1 && len(settings.Triggers[0].RunContext) > 1) {
 		return buildMultiTriggerCustomAutomationCanvas(tx, factory, name, settings, repository, integrationID, provider, workspaceScope)
 	}
 	mode := customAutomationStartModeName(settings.StartMode)
@@ -955,6 +979,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 	var webhooks []customAutomationTrigger
 	var columnManual []customAutomationTrigger
 	var verifyLeaves []customAutomationTrigger
+	var opened *customAutomationTrigger
 	for _, trigger := range settings.Triggers {
 		switch trigger.Mode {
 		case pb.FactoryCustomAutomation_START_MODE_MANUAL:
@@ -978,6 +1003,8 @@ func buildMultiTriggerCustomAutomationCanvas(
 			taskIndexes = append(taskIndexes, trigger.Index)
 		case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
 			webhooks = append(webhooks, trigger)
+		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
+			opened = &trigger
 		default:
 			schedules = append(schedules, trigger)
 		}
@@ -1143,6 +1170,11 @@ func buildMultiTriggerCustomAutomationCanvas(
 			600,
 		))
 	}
+	if opened != nil {
+		trigger, agent := buildPullRequestOpenedBranch(tx, factory, settings, *opened, githubHost, integrationID, provider)
+		nodes = append(nodes, trigger, agent)
+		edges = append(edges, yaml.Edge{SourceID: trigger.ID, TargetID: agent.ID, Channel: "default"})
+	}
 
 	description := "Run ordered prompt and Bash automation steps."
 	if backlog && len(schedules) > 0 && hasTask {
@@ -1175,7 +1207,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 				markNoTaskRunner(&doc.Spec.Nodes[i], provider, settings.Icon)
 			}
 			if len(webhooks) > 0 {
-				appendWebhookPayloadInstructions(doc.Spec.Nodes[i].Configuration)
+				appendCustomAutomationPromptInstructions(doc.Spec.Nodes[i].Configuration, webhookPayloadInstructions)
 				doc.Metadata.Description = "Run prompt and Bash steps when a webhook receives a request."
 				if backlog {
 					doc.Metadata.Description += " The agent creates a task."
@@ -1185,6 +1217,41 @@ func buildMultiTriggerCustomAutomationCanvas(
 		}
 	}
 	return doc, nil
+}
+
+func buildPullRequestOpenedBranch(tx *gorm.DB, factory *models.Factory, settings *customAutomationSettings, opened customAutomationTrigger, githubHost, integrationID, provider string) (yaml.Node, yaml.Node) {
+	action := "created"
+	if provider == models.ProviderGitHub {
+		action = "opened"
+	}
+	configuration := map[string]any{
+		"repository":              models.WorkspaceRepositoriesExpression,
+		"actions":                 []any{action},
+		"onlyFactoryPullRequests": false,
+	}
+	if provider == models.ProviderGitHub {
+		configuration["ignoreDrafts"] = opened.IncludeDrafts == nil || !*opened.IncludeDrafts
+	}
+	trigger := yaml.Node{
+		ID: customAutomationPROpenedTriggerID, Name: "On PR opened", Type: yaml.NodeTypeTrigger,
+		Component: prFeedbackTriggerComponent(provider), Configuration: configuration,
+		Integration: &yaml.IntegrationRef{ID: integrationID},
+		Metadata: customAutomationNodeMetadata(provider, settings.Icon, settings.RunsOnTask, func(template map[string]any) {
+			template["startMode"] = models.FactoryCustomAutomationPROpenedMode
+			template["triggerIndex"] = opened.Index
+			if opened.IncludeDrafts != nil {
+				template["includeDrafts"] = *opened.IncludeDrafts
+			}
+		}),
+		Position: yaml.Position{X: 120, Y: 80},
+	}
+	environment := customAutomationCheckoutEnvironment(factory, opened.Mode, githubHost, true)
+	environment = append(environment, checkoutEnvironmentVar("PR_URL", "{{ root().data.pr.url }}"))
+	runnerConfiguration := customAutomationRunnerConfiguration(tx, factory, settings, environment)
+	appendCustomAutomationPromptInstructions(runnerConfiguration, pullRequestOpenedInstructions)
+	agent := customAutomationRunnerNode(customAutomationPROpenedRunnerID, "Run on PR opened", settings, runnerConfiguration, 80)
+	markNoTaskRunner(&agent, provider, settings.Icon)
+	return trigger, agent
 }
 
 func customAutomationRunnerNode(
@@ -1367,7 +1434,7 @@ func celString(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)
 }
 
-func appendWebhookPayloadInstructions(runnerConfiguration map[string]any) {
+func appendCustomAutomationPromptInstructions(runnerConfiguration map[string]any, instructions string) {
 	steps, _ := runnerConfiguration["steps"].([]any)
 	for _, item := range steps {
 		step, _ := item.(map[string]any)
@@ -1375,12 +1442,12 @@ func appendWebhookPayloadInstructions(runnerConfiguration map[string]any) {
 			continue
 		}
 		prompt, _ := step["prompt"].(string)
-		step["prompt"] = prompt + webhookPayloadInstructions
+		step["prompt"] = prompt + instructions
 	}
 }
 
 func stripBacklogTaskInstructions(prompt string) string {
-	for _, suffix := range []string{webhookPayloadInstructions, legacyWebhookPayloadInstructions, backlogTaskOutputInstructions, backlogTaskProposalInstructions} {
+	for _, suffix := range []string{pullRequestOpenedInstructions, webhookPayloadInstructions, legacyWebhookPayloadInstructions, backlogTaskOutputInstructions, backlogTaskProposalInstructions} {
 		prompt = strings.TrimSuffix(prompt, suffix)
 	}
 	return prompt
@@ -1568,6 +1635,10 @@ func preserveCustomAutomationIdentities(version *models.CanvasVersion, doc *yaml
 		}
 		return nil
 	}
+	// PR-opened runs have their own runner when no trigger uses verify.
+	if customAutomationDocHasNode(doc, customAutomationPROpenedRunnerID) {
+		return nil
+	}
 	return errors.New("custom automation agent is missing")
 }
 
@@ -1631,17 +1702,22 @@ func preserveCustomAutomationPRTriggerIdentity(previous *models.Node, doc *yaml.
 	if previous.ComponentName() != "github.onPullRequest" && previous.ComponentName() != "bitbucket.onPullRequest" {
 		return
 	}
+	template, _ := previous.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	expectedID := customAutomationTriggerID
+	if template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+		expectedID = customAutomationPROpenedTriggerID
+	}
 	for i := range doc.Spec.Nodes {
 		trigger := &doc.Spec.Nodes[i]
-		if trigger.ID != customAutomationTriggerID {
+		if trigger.ID != expectedID {
 			continue
 		}
 		trigger.ID = previous.ID
 		if previous.ComponentName() != trigger.Component {
-			trigger.ID = customAutomationTriggerID + "-" + uuid.NewString()
+			trigger.ID = expectedID + "-" + uuid.NewString()
 		}
 		for j := range doc.Spec.Edges {
-			if doc.Spec.Edges[j].SourceID == customAutomationTriggerID {
+			if doc.Spec.Edges[j].SourceID == expectedID {
 				doc.Spec.Edges[j].SourceID = trigger.ID
 			}
 		}
@@ -1650,11 +1726,12 @@ func preserveCustomAutomationPRTriggerIdentity(previous *models.Node, doc *yaml.
 }
 
 type decodedCustomAutomationTrigger struct {
-	index      int
-	mode       pb.FactoryCustomAutomation_StartMode
-	schedule   *pb.FactoryCustomAutomation_Schedule
-	webhookID  string
-	RunContext []string
+	index         int
+	mode          pb.FactoryCustomAutomation_StartMode
+	schedule      *pb.FactoryCustomAutomation_Schedule
+	webhookID     string
+	RunContext    []string
+	includeDrafts *bool
 }
 
 func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([]decodedCustomAutomationTrigger, error) {
@@ -1666,6 +1743,17 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 		}
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 		mode, _ := template["startMode"].(string)
+		if mode == models.FactoryCustomAutomationPROpenedMode {
+			var includeDrafts *bool
+			if include, ok := template["includeDrafts"].(bool); ok {
+				includeDrafts = &include
+			}
+			decoded = append(decoded, decodedCustomAutomationTrigger{
+				index: configInt(template, "triggerIndex"), mode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED,
+				RunContext: []string{"workspace"}, includeDrafts: includeDrafts,
+			})
+			continue
+		}
 		if node.ComponentName() == "onRun" && mode == "" {
 			mode = "automatic"
 		}
@@ -1879,7 +1967,7 @@ func readCustomAutomationVersion(
 		scheduled := 0
 		for _, trigger := range triggers {
 			settings.Triggers = append(settings.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
-				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext,
+				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts,
 			})
 			switch trigger.mode {
 			case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
@@ -1910,7 +1998,7 @@ func readCustomAutomationVersion(
 	if len(settings.Triggers) == 0 {
 		settings.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: triggers[0].mode, Schedule: triggers[0].schedule,
-			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext,
+			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts,
 		}}
 	}
 	if credentials, ok := agent.Configuration["credentials"].(map[string]any); ok {
@@ -1981,7 +2069,7 @@ func stripCustomAutomationBacklogPrompt(steps []*pb.FactoryCustomAutomation_Step
 			last = false
 			continue
 		}
-		steps[i].Prompt = strings.TrimSuffix(strings.TrimSuffix(steps[i].Prompt, webhookPayloadInstructions), legacyWebhookPayloadInstructions)
+		steps[i].Prompt = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(steps[i].Prompt, webhookPayloadInstructions), legacyWebhookPayloadInstructions), pullRequestOpenedInstructions)
 	}
 }
 

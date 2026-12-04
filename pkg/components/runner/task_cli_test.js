@@ -439,6 +439,12 @@ test("each global tool command calls that tool", async () => {
       body: { title: "Slow query", description: "The daily report query." },
     },
     {
+      argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1" },
+    },
+    {
       argv: ["task", "close", "--result", "rejected"],
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",

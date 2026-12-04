@@ -195,13 +195,13 @@
           "type": "array", "items": {
             "type": "object", "required": ["uses"],
             "properties": {
-              "uses": { "type": "string", "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook"] },
+              "uses": { "type": "string", "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook"] },
               "id": { "type": "string" },
               "run_context": { "type": "array", "items": { "type": "string", "enum": ["task", "workspace"] } },
               "config": {
                 "type": "object",
-                "description": "A schedule uses cron and timezone. A webhook uses webhook_id.",
-                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" } }
+                "description": "A schedule uses cron and timezone. A webhook uses webhook_id. A pull_request_opened trigger can include drafts.",
+                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false } }
               }
             }
           }
