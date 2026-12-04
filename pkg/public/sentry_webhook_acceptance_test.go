@@ -25,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const issueWebhookBody = `{"action":"created","installation":{"uuid":"install-1"},"data":{"issue":{"id":"123","title":"Broken deploy","permalink":"https://sentry.io/issues/123/","project":{"slug":"payments"}}}}`
@@ -152,27 +153,85 @@ func TestSentryHostedWebhookRecordsSkippedEventWithoutLiveCanvas(t *testing.T) {
 	assert.Equal(t, 1, receipt.IntegrationCount)
 }
 
-func TestSentryHostedWebhookRejectsBadSignatureAndFailedPersistence(t *testing.T) {
+func TestSentryHostedWebhookRejectsBadSignature(t *testing.T) {
 	resources, server := sentryAdmissionServer(t)
 	_, node := sentryAdmissionConnection(t, resources, map[string]any{"hostedApp": true, "installationUUID": "install-1"})
 
+	var receiptsBefore int64
+	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsBefore).Error)
 	bad := httptest.NewRecorder()
 	server.HandleSentryAppWebhook(bad, signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "wrong"))
 	assert.Equal(t, http.StatusBadRequest, bad.Code)
 	assert.Empty(t, sentryNodeEvents(t, node))
-	var receiptsBefore int64
-	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsBefore).Error)
-
-	request := signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "csecret")
-	ctx, cancel := context.WithCancel(request.Context())
-	cancel()
-	failed := httptest.NewRecorder()
-	server.HandleSentryAppWebhook(failed, request.WithContext(ctx))
-	assert.Equal(t, http.StatusInternalServerError, failed.Code)
-	assert.Empty(t, sentryNodeEvents(t, node))
 	var receiptsAfter int64
 	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsAfter).Error)
 	assert.Equal(t, receiptsBefore, receiptsAfter)
+}
+
+func TestSentryWebhookCanceledDuringAdmission(t *testing.T) {
+	resources, server := sentryAdmissionServer(t)
+	metadata := map[string]any{"hostedApp": true, "installationUUID": "install-1"}
+	_, firstNode := sentryAdmissionConnection(t, resources, metadata)
+	_, secondNode := sentryAdmissionConnection(t, resources, metadata)
+	transport := bindSentryWebhookTestClient(t)
+	logs := captureSentryWebhookLogs(t)
+	req := signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "csecret")
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+
+	var receiptID uuid.UUID
+	var canceledAfterEventInsert bool
+	create := database.Conn().Callback().Create()
+	const callback = "cancel_sentry_admission_after_event_insert"
+	require.NoError(t, create.After("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Error != nil || tx.RowsAffected != 1 {
+			return
+		}
+		switch row := tx.Statement.Dest.(type) {
+		case *models.SentryWebhookReceipt:
+			receiptID = row.ID
+		case *models.CanvasEvent:
+			if row.WorkflowID != firstNode.WorkflowID && row.WorkflowID != secondNode.WorkflowID {
+				return
+			}
+			assert.NotEqual(t, uuid.Nil, receiptID, "receipt must be inserted before the event")
+			// The second connection still needs to dispatch after cancellation.
+			canceledAfterEventInsert = true
+			cancel()
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, create.Remove(callback)) })
+
+	rec := httptest.NewRecorder()
+	server.HandleSentryAppWebhook(rec, req.WithContext(ctx))
+
+	require.True(t, canceledAfterEventInsert, "request did not reach the cancellation point")
+	assert.Equal(t, statusClientClosedRequest, rec.Code)
+	assert.Empty(t, rec.Header().Get(sentryintegration.HeaderWebhookReceipt))
+	assert.Nil(t, transport.lastEvent)
+	assert.Empty(t, sentryNodeEvents(t, firstNode))
+	assert.Empty(t, sentryNodeEvents(t, secondNode))
+	assert.ErrorIs(t, database.Conn().First(&models.SentryWebhookReceipt{}, receiptID).Error, gorm.ErrRecordNotFound)
+	entry := sentryWebhookLogLine(t, logs.String(), "Sentry webhook request canceled")
+	assert.Equal(t, "INFO", entry["severity"])
+	assert.Equal(t, "issue", entry["hook_resource"])
+	assert.EqualValues(t, statusClientClosedRequest, entry["status"])
+}
+
+func TestSentryDirectWebhookCanceledDuringAuthentication(t *testing.T) {
+	resources, server := sentryAdmissionServer(t)
+	integration, node := sentryAdmissionConnection(t, resources, map[string]any{})
+	integrationCtx := contexts.NewIntegrationContext(database.Conn(), nil, integration, resources.Encryptor, resources.Registry, nil)
+	require.NoError(t, integrationCtx.SetSecret("clientSecret", []byte("direct-secret")))
+	transport := bindSentryWebhookTestClient(t)
+	req := sentryConnectionRequest(integration, []byte(issueWebhookBody), "direct-secret")
+	rec := httptest.NewRecorder()
+
+	serveCanceledSentryWebhook(rec, req, server.HandleIntegrationRequest)
+
+	assert.Equal(t, statusClientClosedRequest, rec.Code)
+	assert.Nil(t, transport.lastEvent)
+	assert.Empty(t, sentryNodeEvents(t, node))
 }
 
 func TestSentryDirectWebhookAdmitsOnlyVerifiedEvents(t *testing.T) {

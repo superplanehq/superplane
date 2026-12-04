@@ -202,12 +202,12 @@ func IsWebhookPath(path string) bool {
 // It verifies the signature with the secret of that connection, and for a
 // public app connection it requires the installation of that connection.
 func AuthenticateIntegrationWebhook(integration core.IntegrationContext, signature string, body []byte) error {
-	config, err := (&Sentry{}).loadConfiguration(integration)
+	clientSecret, err := loadClientSecret(integration)
 	if err != nil {
-		return fmt.Errorf("load sentry configuration: %w", err)
+		return fmt.Errorf("load Sentry webhook secret: %w", err)
 	}
 
-	secret := webhookSecretFor(integration, config)
+	secret := webhookSecretFor(integration, clientSecret)
 	if strings.TrimSpace(secret) == "" {
 		return fmt.Errorf("%w: missing client secret", ErrWebhookNotAuthenticated)
 	}
@@ -799,7 +799,7 @@ func (s *Sentry) handleWebhook(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	webhookSecret := webhookSecretFor(ctx.Integration, config)
+	webhookSecret := webhookSecretFor(ctx.Integration, config.ClientSecret)
 	if strings.TrimSpace(webhookSecret) == "" {
 		ctx.Logger.Warn("missing sentry client secret for webhook signature verification")
 		ctx.Response.WriteHeader(http.StatusForbidden)
@@ -1281,7 +1281,7 @@ func (s *Sentry) listUnresolvedIssueResources(ctx core.ListResourcesContext) ([]
 	return resources, nil
 }
 
-func webhookSecretFor(integration core.IntegrationContext, config Configuration) string {
+func webhookSecretFor(integration core.IntegrationContext, clientSecret string) string {
 	metadata := Metadata{}
 	_ = mapstructure.Decode(integration.GetMetadata(), &metadata)
 	if metadata.HostedApp {
@@ -1289,7 +1289,7 @@ func webhookSecretFor(integration core.IntegrationContext, config Configuration)
 			return app.ClientSecret
 		}
 	}
-	return config.ClientSecret
+	return clientSecret
 }
 
 func hostedWebhookInstallationAllowed(integration core.IntegrationContext, payloadUUID string) bool {
@@ -1309,18 +1309,7 @@ func hostedWebhookInstallationAllowed(integration core.IntegrationContext, paylo
 }
 
 func (s *Sentry) loadConfiguration(integration core.IntegrationContext) (Configuration, error) {
-	clientSecret := optionalConfig(integration, "clientSecret")
-
-	// Sentry rotates the client secret when the app is updated via PUT.
-	// If a newer secret was captured automatically, prefer it over the stored config.
-	if secrets, err := integration.GetSecrets(); err == nil {
-		for _, secret := range secrets {
-			if secret.Name == "clientSecret" && len(secret.Value) > 0 {
-				clientSecret = string(secret.Value)
-				break
-			}
-		}
-	}
+	clientSecret, _ := loadClientSecret(integration)
 
 	return Configuration{
 		BaseURL:         normalizeBaseURL(optionalConfig(integration, "baseUrl")),
@@ -1328,6 +1317,20 @@ func (s *Sentry) loadConfiguration(integration core.IntegrationContext) (Configu
 		UserToken:       optionalConfig(integration, "userToken"),
 		ClientSecret:    clientSecret,
 	}, nil
+}
+
+func loadClientSecret(integration core.IntegrationContext) (string, error) {
+	// Prefer the stored secret from an app update over the configured secret.
+	secrets, err := integration.GetSecrets()
+	if err != nil {
+		return optionalConfig(integration, "clientSecret"), err
+	}
+	for _, secret := range secrets {
+		if secret.Name == "clientSecret" && len(secret.Value) > 0 {
+			return string(secret.Value), nil
+		}
+	}
+	return optionalConfig(integration, "clientSecret"), nil
 }
 
 func optionalConfig(integration core.IntegrationContext, name string) string {

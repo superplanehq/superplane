@@ -2,6 +2,7 @@ package public
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -123,16 +124,14 @@ func (s *Server) HandleSentryAppWebhook(w http.ResponseWriter, r *http.Request) 
 
 	integrations, err := models.ListSentryIntegrationsByInstallationUUID(database.DB(r.Context()), summary.InstallationUUID)
 	if err != nil {
-		logging.LogSentryWebhookError("failed to list Sentry app integrations", log.Fields{
+		writeSentryWebhookDatabaseError(w, r, err, "failed to list Sentry app integrations", map[string]string{
 			"installation_uuid": summary.InstallationUUID,
-		}, err)
-		captureSentryWebhookErrorToSentry(r, err, "installation_uuid", summary.InstallationUUID)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		})
 		return
 	}
 	if len(integrations) == 0 {
 		if err := rememberPendingHostedSentryInstall(r, body); err != nil {
-			captureSentryWebhookErrorToSentry(r, err, "installation_uuid", summary.InstallationUUID)
+			captureSentryWebhookErrorToSentry(r, err, map[string]string{"installation_uuid": summary.InstallationUUID})
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -268,7 +267,27 @@ func sentryAppSetupStateFromRequest(r *http.Request) string {
 	return strings.TrimSpace(cookie.Value)
 }
 
-func captureSentryWebhookErrorToSentry(r *http.Request, err error, tags ...string) {
+func writeSentryWebhookDatabaseError(w http.ResponseWriter, r *http.Request, err error, message string, tags map[string]string) {
+	fields := log.Fields{"hook_resource": strings.TrimSpace(r.Header.Get("Sentry-Hook-Resource"))}
+	for key, value := range tags {
+		fields[key] = value
+	}
+	if isSentryWebhookRequestCanceled(r, err) {
+		fields["status"] = statusClientClosedRequest
+		logging.LogSentryWebhookInfo("Sentry webhook request canceled", fields)
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	}
+	logging.LogSentryWebhookError(message, fields, err)
+	captureSentryWebhookErrorToSentry(r, err, tags)
+	http.Error(w, "internal server error", http.StatusInternalServerError)
+}
+
+func isSentryWebhookRequestCanceled(r *http.Request, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled)
+}
+
+func captureSentryWebhookErrorToSentry(r *http.Request, err error, tags map[string]string) {
 	hub := sentry.CurrentHub()
 	if hub == nil || hub.Client() == nil {
 		return
@@ -279,13 +298,8 @@ func captureSentryWebhookErrorToSentry(r *http.Request, err error, tags ...strin
 	})
 }
 
-func applySentryWebhookErrorTags(scope *sentry.Scope, r *http.Request, tags []string) {
-	if len(tags)%2 != 0 {
-		return
-	}
-	for i := 0; i < len(tags); i += 2 {
-		key := tags[i]
-		value := tags[i+1]
+func applySentryWebhookErrorTags(scope *sentry.Scope, r *http.Request, tags map[string]string) {
+	for key, value := range tags {
 		if key == "" || value == "" {
 			continue
 		}
