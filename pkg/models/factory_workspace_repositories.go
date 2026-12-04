@@ -14,6 +14,11 @@ var ErrFactoryPullRequestRepositoryNotInWorkspace = errors.New("pull request rep
 // listens on every repository the workspace may change.
 const WorkspaceRepositoriesExpression = "{{ workspace().repositories }}"
 
+const FactoryCustomAutomationPROpenedMode = "pr_opened"
+
+// FactoryPROpenedEventKeyPrefix identifies admitted taskless PR-opened events.
+const FactoryPROpenedEventKeyPrefix = "opened|"
+
 var workspaceRepositoriesExpressionPattern = regexp.MustCompile(`^\{\{\s*workspace\(\)\.repositories\s*\}\}$`)
 
 func IsWorkspaceRepositoriesExpression(value string) bool {

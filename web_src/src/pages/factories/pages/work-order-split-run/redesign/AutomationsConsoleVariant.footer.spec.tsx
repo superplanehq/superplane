@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn, mock } from "bun:test";
+import * as toast from "@/lib/toast";
+import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import type { FactoriesFactoryPullRequestActivity } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -41,7 +43,195 @@ function feedbackActivity(
   };
 }
 
+function openChecksCard() {
+  const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
+function showRunDetails() {
+  fireEvent.click(screen.getByRole("button", { name: "Show run details" }));
+}
+
 describe("AutomationsConsoleVariant run footer", () => {
+  it("restarts a failed pull request run without agent steps and recovers from a request error", async () => {
+    const now = Date.now();
+    const failed = feedbackActivity("failed", 1, {
+      run: {
+        id: "failed",
+        canvasId: "checks-app",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        createdAt: new Date(now - 120_000).toISOString(),
+      },
+    });
+    const fixture = feedbackFooterFixture([failed]);
+    expect(fixture.phases.find((phase) => phase.runId === "failed")?.stepIndex).toBeUndefined();
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    const requests: Request[] = [];
+    const attemptEvents = new Map<string, string>();
+    let finishRestart: (response: Response) => void = () => {};
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        if (path === "/api/v1/canvases/checks-app/runs/failed") {
+          return Response.json({ run: { ...failed.run, rootEvent: { id: "root-event", nodeId: "root-trigger" } } });
+        }
+        const runId = path.split("/").at(-1) ?? "";
+        if (attemptEvents.has(runId)) {
+          return Response.json({
+            run: {
+              id: runId,
+              canvasId: "checks-app",
+              state: "STATE_FINISHED",
+              result: "RESULT_FAILED",
+              rootEvent: { id: attemptEvents.get(runId), nodeId: "root-trigger" },
+            },
+          });
+        }
+        if (path.endsWith("/reemit")) {
+          requests.push(request);
+          return new Promise<Response>((resolve) => {
+            finishRestart = resolve;
+          });
+        }
+        return originalFetch(input, init);
+      },
+    );
+    const errorToast = spyOn(toast, "showErrorToast").mockImplementation(() => {});
+    const onRerunStep = mock(() => {});
+    try {
+      const view = renderConsole(fixture, {
+        organizationId: "org-1",
+        factoryId: "factory-1",
+        orderId: "order-1",
+        canStopRun: true,
+        onRerunStep,
+      });
+      const invalidate = spyOn(view.client, "invalidateQueries");
+      openChecksCard();
+      const retry = () => screen.getByRole("button", { name: "Retry" });
+      await screen.findByRole("button", { name: "Retry" });
+      fireEvent.click(retry());
+      await waitFor(() => expect(retry()).toBeDisabled());
+      fireEvent.click(retry());
+      await waitFor(() => expect(requests).toHaveLength(1));
+      expect(new URL(requests[0].url).pathname).toBe(
+        "/api/v1/canvases/checks-app/triggers/root-trigger/events/root-event/reemit",
+      );
+      expect(requests[0].method).toBe("POST");
+      expect(requests[0].headers.get("x-organization-id")).toBe("org-1");
+      expect(onRerunStep).not.toHaveBeenCalled();
+      await act(async () => finishRestart(Response.json({ message: "Restart failed" }, { status: 500 })));
+      await waitFor(() => expect(errorToast).toHaveBeenCalled());
+      await waitFor(() => expect(retry()).toBeEnabled());
+      fireEvent.click(retry());
+      await waitFor(() => expect(requests).toHaveLength(2));
+      await act(async () => finishRestart(Response.json({ eventId: "new-event" })));
+      await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
+      await waitFor(() => expect(retry()).toBeDisabled());
+      fireEvent.click(retry());
+      expect(requests).toHaveLength(2);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["canvases"] });
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"),
+      });
+      const newAttempt = (id: string) =>
+        feedbackActivity(id, 0, {
+          run: {
+            id,
+            canvasId: "checks-app",
+            state: "STATE_FINISHED",
+            result: "RESULT_FAILED",
+            createdAt: new Date(id === "new-run" ? now : now - 60_000).toISOString(),
+          },
+        });
+      attemptEvents.set("unrelated-run", "other-event");
+      view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("unrelated-run")]));
+      await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
+      expect(retry()).toBeDisabled();
+      attemptEvents.set("new-run", "new-event");
+      view.rerenderConsole(feedbackFooterFixture([failed, newAttempt("new-run"), newAttempt("unrelated-run")]));
+      await waitFor(() => expect(retry()).toBeEnabled());
+      fireEvent.click(retry());
+      await waitFor(() => expect(requests).toHaveLength(3));
+      await act(async () => finishRestart(Response.json({ message: "Restart failed" }, { status: 500 })));
+      await waitFor(() => expect(retry()).toBeEnabled());
+      view.rerenderConsole(
+        feedbackFooterFixture([
+          failed,
+          feedbackActivity("new-run", 0, { run: { id: "new-run", canvasId: "checks-app", state: "STATE_STARTED" } }),
+        ]),
+      );
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      showRunDetails();
+      expect(
+        screen.getAllByRole("button", { name: "Toggle Fix failing checks", expanded: false }).length,
+      ).toBeGreaterThan(0);
+    } finally {
+      fetchSpy.mockRestore();
+      errorToast.mockRestore();
+    }
+  });
+
+  it.each(["read-only", "passed", "active", "queued", "missing-root", "missing-node", "described-active"])(
+    "does not offer failed-run Retry for %s",
+    async (guard) => {
+      const failed = feedbackActivity("failed", 1, {
+        run: {
+          id: "failed",
+          canvasId: "checks-app",
+          state: "STATE_FINISHED",
+          result: "RESULT_FAILED",
+          createdAt: new Date().toISOString(),
+        },
+      });
+      const activities = guard === "passed" ? [feedbackActivity("passed", 0)] : [failed];
+      if (guard === "active" || guard === "queued") {
+        activities.unshift(
+          feedbackActivity("active", 2, {
+            run: { ...failed.run, id: "active", state: guard === "queued" ? "STATE_PENDING" : "STATE_STARTED" },
+          }),
+        );
+      }
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      const describedRequests: Request[] = [];
+      const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          if (new URL(request.url).pathname === "/api/v1/canvases/checks-app/runs/failed") {
+            describedRequests.push(request);
+            return Response.json({
+              run: {
+                ...failed.run,
+                state: guard === "described-active" ? "STATE_STARTED" : "STATE_FINISHED",
+                rootEvent:
+                  guard === "missing-root"
+                    ? undefined
+                    : { id: "root", nodeId: guard === "missing-node" ? undefined : "trigger" },
+              },
+            });
+          }
+          return originalFetch(input, init);
+        },
+      );
+      try {
+        const view = renderConsole(feedbackFooterFixture(activities), {
+          organizationId: "org-1",
+          canStopRun: guard !== "read-only",
+        });
+        openChecksCard();
+        if (guard.startsWith("missing") || guard === "described-active") {
+          await waitFor(() => expect(describedRequests).toHaveLength(1));
+          await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
+        }
+        expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
   it("keeps repair usage after checks pass and excludes other automations", () => {
     const passed = feedbackActivity("passed", 1, { title: "Checks passed" });
     renderConsole(
@@ -61,7 +251,8 @@ describe("AutomationsConsoleVariant run footer", () => {
         }),
       ]),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-passed");
     expect(footer).toHaveTextContent("$0.36");
     expect(footer).toHaveTextContent("3.5k");
@@ -83,7 +274,8 @@ describe("AutomationsConsoleVariant run footer", () => {
       {},
       ["pr-feedback-latest:agent", 4000, 45],
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-latest");
     expect(footer).toHaveTextContent(usage.expectedCost);
     expect(footer).toHaveTextContent(usage.expectedTokens);
@@ -91,7 +283,8 @@ describe("AutomationsConsoleVariant run footer", () => {
 
   it("omits empty usage for a single run", () => {
     renderConsole(feedbackFooterFixture([feedbackActivity("empty", 1)]));
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-empty");
     expect(footer).not.toHaveTextContent("$");
   });
@@ -106,6 +299,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       ),
     });
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent(formatWorkOrderDateTime(new Date("2026-09-30T00:59:00.000Z")));
     expect(footer).not.toHaveTextContent("Started");
@@ -141,6 +335,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       </QueryClientProvider>,
     );
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent("$0.45");
     expect(footer).toHaveTextContent("2.1k");

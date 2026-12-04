@@ -51,6 +51,14 @@ func (a *Account) IsSessionFresh(issuedAt int64) bool {
 	return issuedAt >= a.PasswordChangedAt.Unix()
 }
 
+// PasswordVersion is the persisted credential version, independent of JWT iat.
+func (a *Account) PasswordVersion() string {
+	if a.PasswordChangedAt == nil {
+		return "never"
+	}
+	return a.PasswordChangedAt.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z")
+}
+
 // IsSessionGenerationCurrent permits legacy tokens only before generation rotation.
 func (a *Account) IsSessionGenerationCurrent(generation *int64, issuedAt int64) bool {
 	if generation != nil {
@@ -153,8 +161,12 @@ func CreateAccountInTransaction(tx *gorm.DB, name, email string) (*Account, erro
 	return account, nil
 }
 
-func ListAccounts(search string, limit, offset int, sortBy, sortDirection string) ([]Account, int64, error) {
-	query := database.Conn().Model(&Account{})
+func ListAccounts(tx *gorm.DB, search string, limit, offset int, sortBy, sortDirection string, installationAdminsOnly bool) ([]Account, int64, error) {
+	query := tx.Model(&Account{})
+
+	if installationAdminsOnly {
+		query = query.Where("installation_admin = ?", true)
+	}
 
 	if search != "" {
 		query = query.Where("name ILIKE ? OR email ILIKE ?", "%"+search+"%", "%"+search+"%")
@@ -204,6 +216,19 @@ func FindAccountByID(id string) (*Account, error) {
 func LockAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
 	var account Account
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&account).Error
+	if err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+// LockAccountByEmail locks the account row for a normalized email.
+// A missing account returns gorm.ErrRecordNotFound.
+func LockAccountByEmail(tx *gorm.DB, email string) (*Account, error) {
+	var account Account
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("email = ?", utils.NormalizeEmail(email)).
+		First(&account).Error
 	if err != nil {
 		return nil, err
 	}

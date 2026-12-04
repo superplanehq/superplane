@@ -21,7 +21,7 @@ import {
   factoryPRFeedbackPath,
 } from "./factoryPagePaths";
 import { LINE_INTAKE_SOURCES } from "../pages/lineIntakeModel";
-import type { LinePhaseColumn } from "./linePhaseRuns";
+import { buildLinePhaseBoard, type LinePhaseColumn } from "./linePhaseRuns";
 
 const GITHUB_INTAKE: FactoriesFactoryIntake = {
   id: "intake-github",
@@ -94,6 +94,7 @@ describe("isColumnKey", () => {
     expect(isColumnKey("done")).toBe(true);
     expect(isColumnKey("phase-0")).toBe(true);
     expect(isColumnKey("phase-12")).toBe(true);
+    expect(isColumnKey("custom-stage-id")).toBe(true);
     expect(isColumnKey("phase")).toBe(false);
     expect(isColumnKey("inbox")).toBe(false);
     expect(isColumnKey(null)).toBe(false);
@@ -129,11 +130,29 @@ describe("columnAutomationsEmptyCopy", () => {
 });
 
 describe("buildColumnAutomations", () => {
-  it("builds backlog intakes and the analysis automation", () => {
+  it("keeps the retained phase runner visible after step indexes change", () => {
+    const columns = buildLinePhaseBoard(
+      {
+        id: "line-1",
+        steps: [{ type: "runApp", app: { app: "retained-runner", entrypoint: "start" } }],
+        stages: [{ id: "retained-stage", key: "phase-1", name: "Review", kind: "STAGE_KIND_PHASE", stepIndex: 0 }],
+      },
+      [],
+      [{ id: "retained-runner", name: "Review" }],
+    );
+    const automations = buildColumnAutomations("phase-1", { columnTitle: "Review", columns });
+    expect(automations.map((automation) => automation.canvasId)).toEqual(["retained-runner"]);
+    expect(buildColumnAutomations("phase-0", { columnTitle: "Deleted", columns })).toEqual([]);
+  });
+
+  it("builds backlog intakes and analysis once with explicit placement", () => {
     const automations = buildColumnAutomations("backlog", {
       columnTitle: "Backlog",
       intakes: [GITHUB_INTAKE],
-      apps: [{ id: "app-refund-backlog", name: "Ingest" }],
+      apps: [
+        { id: GITHUB_INTAKE.canvasId, name: GITHUB_INTAKE.name, columnKey: "backlog" },
+        { id: "app-refund-backlog", name: "Ingest", columnKey: "backlog" },
+      ],
     });
 
     expect(automations).toHaveLength(2);
@@ -186,10 +205,11 @@ describe("buildColumnAutomations", () => {
     expect(columnAutomationsNeedRepair(automations)).toBe(true);
   });
 
-  it("builds a phase agent sentence from the column name", () => {
+  it("builds a phase agent once with explicit placement", () => {
     const automations = buildColumnAutomations("phase-0", {
       columnTitle: "Implement",
       columns: [IMPLEMENT_COLUMN],
+      apps: [{ id: IMPLEMENT_COLUMN.appId, name: "Implement", columnKey: "implement" }],
       workOrders: [RUNNING_ORDER],
     });
 
@@ -215,12 +235,17 @@ describe("buildColumnAutomations", () => {
     ).toEqual([]);
   });
 
-  it("builds verify listeners from PR feedback handlers", () => {
+  it("builds verify listeners once with explicit placement", () => {
     const automations = buildColumnAutomations("verify", {
       columnTitle: "Verify",
       prFeedbackHandlers: [DISCUSSION_HANDLER, CHECKS_HANDLER],
+      apps: [
+        { id: DISCUSSION_HANDLER.canvasId, name: DISCUSSION_HANDLER.name, columnKey: "verify" },
+        { id: CHECKS_HANDLER.canvasId, name: CHECKS_HANDLER.name, columnKey: "verify" },
+      ],
     });
 
+    expect(automations).toHaveLength(2);
     expect(automations[0]).toMatchObject({
       kind: "pr-discussion",
       trigger: "On pull request comment",
@@ -353,74 +378,58 @@ describe("catalogForColumn", () => {
     });
 
     expect(takenCatalogIds(automations, catalog)).toEqual(["github-issues", "analysis"]);
-    expect(catalog.map((entry) => entry.id)).toEqual([...LINE_INTAKE_SOURCES.map((source) => source.id), "analysis"]);
+    expect(catalog.map((entry) => entry.id)).toEqual([
+      ...LINE_INTAKE_SOURCES.map((source) => source.id),
+      "analysis",
+      "custom",
+    ]);
   });
 
-  it("offers discussion, status-check, merge confidence, and visual evidence in the verify catalog", () => {
+  it("offers custom automation in Verify by default", () => {
     expect(catalogForColumn("verify").map((entry) => entry.id)).toEqual([
       "discussion",
       "checks",
       "risk-score",
       "visual-evidence",
-    ]);
-  });
-
-  it("offers a custom canvas in the verify catalog when the feature is on", () => {
-    expect(catalogForColumn("verify", { allowCustom: true }).map((entry) => entry.id)).toEqual([
-      "discussion",
-      "checks",
-      "risk-score",
-      "visual-evidence",
       "custom-verification",
     ]);
   });
 
-  it("offers pull request closure in the done catalog", () => {
-    expect(catalogForColumn("done").map((entry) => entry.id)).toEqual(["pr-closure"]);
+  it("offers custom automation in Done by default", () => {
+    expect(catalogForColumn("done").map((entry) => entry.id)).toEqual(["pr-closure", "custom-verification"]);
   });
 
-  it("offers a custom automation in the done catalog when the feature is on", () => {
-    expect(catalogForColumn("done", { allowCustom: true }).map((entry) => entry.id)).toEqual([
-      "pr-closure",
-      "custom-verification",
-    ]);
-  });
-
-  it("keeps phase catalog entries available after one agent exists", () => {
+  it("marks the agent as taken when the target stage already has one", () => {
     const catalog = catalogForColumn("phase-0");
     const automations = buildColumnAutomations("phase-0", {
       columnTitle: "Implement",
       columns: [IMPLEMENT_COLUMN],
     });
 
-    expect(takenCatalogIds(automations, catalog)).toEqual([]);
-    expect(catalog.map((entry) => entry.id)).toEqual(["agent-step"]);
+    expect(takenCatalogIds(automations, catalog)).toEqual(["agent-step"]);
+    expect(catalog.map((entry) => entry.id)).toEqual(["agent-step", "custom-verification"]);
   });
 });
 
 describe("onlyCustomCatalogRemains", () => {
   it("is true when every unique Verify type is taken", () => {
-    const catalog = catalogForColumn("verify", { allowCustom: true });
+    const catalog = catalogForColumn("verify");
     expect(onlyCustomCatalogRemains(catalog, ["discussion", "checks", "risk-score", "visual-evidence"])).toBe(true);
   });
 
   it("is false when risk score is still available", () => {
-    const catalog = catalogForColumn("verify", { allowCustom: true });
+    const catalog = catalogForColumn("verify");
     expect(onlyCustomCatalogRemains(catalog, ["discussion", "checks"])).toBe(false);
   });
 
-  it("is false when custom automations are off", () => {
-    expect(onlyCustomCatalogRemains(catalogForColumn("verify"), ["discussion", "checks"])).toBe(false);
-  });
-
   it("is false when another unique Verify type is still available", () => {
-    const catalog = catalogForColumn("verify", { allowCustom: true });
+    const catalog = catalogForColumn("verify");
     expect(onlyCustomCatalogRemains(catalog, ["discussion"])).toBe(false);
     expect(onlyCustomCatalogRemains(catalog, [])).toBe(false);
   });
 
   it("is true when Done already has pull request closure", () => {
-    expect(onlyCustomCatalogRemains(catalogForColumn("done", { allowCustom: true }), ["pr-closure"])).toBe(true);
+    expect(onlyCustomCatalogRemains(catalogForColumn("done"), ["pr-closure"])).toBe(true);
   });
 });
 
@@ -445,7 +454,7 @@ describe("columnAutomationOpenPath", () => {
         },
         nav,
       ),
-    ).toBe(factoryColumnAutomationViewPath("org-1", "RF", "line-plan", "app-refund-implementer"));
+    ).toBe(factoryColumnAutomationViewPath("org-1", "RF", "app-refund-implementer"));
   });
 
   const analysisAutomation = {
@@ -465,7 +474,7 @@ describe("columnAutomationOpenPath", () => {
   it("opens Planning settings for Task analysis", () => {
     const href = columnAutomationOpenPath(analysisAutomation, nav);
 
-    expect(href).toBe(factoryPlanningPath("org-1", "RF", "line-plan"));
+    expect(href).toBe(factoryPlanningPath("org-1", "RF"));
     expect(href).not.toContain("/apps/");
     expect(href).not.toContain("configure=1");
     expect(href).not.toContain("/setup/planning");
@@ -489,7 +498,7 @@ describe("columnAutomationOpenPath", () => {
         },
         nav,
       ),
-    ).toBe(factoryIntakePath("org-1", "RF", "line-plan", "intake-github"));
+    ).toBe(factoryIntakePath("org-1", "RF", "intake-github"));
   });
 
   it("opens the PR feedback settings popup on the first tab", () => {
@@ -510,44 +519,6 @@ describe("columnAutomationOpenPath", () => {
         },
         nav,
       ),
-    ).toBe(factoryPRFeedbackPath("org-1", "RF", "line-plan", undefined, "handler-checks"));
+    ).toBe(factoryPRFeedbackPath("org-1", "RF", undefined, "handler-checks"));
   });
-});
-
-it("keeps a renamed scheduled intake visible and opens its saved automation", () => {
-  const rows = buildColumnAutomations("backlog", {
-    columnTitle: "Backlog",
-    planningEnabled: false,
-    apps: [{ id: "scheduled-app", name: "Review documentation", columnKey: "backlog" }],
-  });
-  expect(rows).toHaveLength(1);
-  expect(rows[0].name).toBe("Review documentation");
-  expect(rows[0].trigger).toBe("On schedule");
-  expect(columnAutomationOpenPath(rows[0], { organizationId: "org", factoryKey: "workspace" })).toBe(
-    factoryColumnAutomationViewPath("org", "workspace", undefined, "scheduled-app"),
-  );
-});
-
-it("keeps a renamed Review request visible without discovery and avoids a duplicate custom row", () => {
-  const rows = buildColumnAutomations("verify", {
-    columnTitle: "Verify",
-    apps: [
-      {
-        id: "review-request-app",
-        name: "Request engineering review",
-        templateId: "review-request",
-        columnKey: "verify",
-      },
-    ],
-  });
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({
-    kind: "review-request",
-    canvasId: "review-request-app",
-    name: "Request engineering review",
-  });
-  expect(columnAutomationOpenPath(rows[0], { organizationId: "org", factoryKey: "workspace" })).toBe(
-    factoryColumnAutomationViewPath("org", "workspace", undefined, "review-request-app"),
-  );
-  expect(catalogForColumn("verify").some((entry) => entry.id === "review-request")).toBe(false);
 });

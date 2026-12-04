@@ -1597,6 +1597,19 @@ func ListVCSProviderBindingRepositories(tx *gorm.DB, integrationID uuid.UUID) ([
 	return repositories, err
 }
 
+// ListVCSProviderBindingTaskRepositories keeps configuration-only grants out
+// of task tokens. A repository selected for tasks keeps its ordinary access.
+func ListVCSProviderBindingTaskRepositories(tx *gorm.DB, integrationID uuid.UUID) ([]VCSProviderRepository, error) {
+	configurationSources := tx.Model(&FactoryConfigurationSource{}).
+		Select("1").
+		Where("integration_id = ? AND repository_id = repository.repository_id", integrationID)
+	taskFactories := tx.Model(&Factory{}).
+		Select("1").
+		Where("onboarding_config ->> 'vcs_integration_id' = ?", integrationID.String()).
+		Where("onboarding_config ->> 'app_repository_id' = CAST(repository.repository_id AS text) OR onboarding_config ->> 'backlog_repository_id' = CAST(repository.repository_id AS text)")
+	return ListVCSProviderBindingRepositories(tx.Where("NOT EXISTS (?) OR EXISTS (?)", configurationSources, taskFactories), integrationID)
+}
+
 // SyncVCSProviderBindingRepositories limits a binding to repositories selected
 // by its active Factory workspaces. The transaction lock prevents concurrent
 // workspace updates from replacing each other's grants.
@@ -1638,6 +1651,17 @@ func SyncVCSProviderBindingRepositories(tx *gorm.DB, integrationID uuid.UUID, pr
 			if config.BacklogRepositoryID > 0 {
 				selected[config.BacklogRepositoryID] = struct{}{}
 			}
+		}
+		var sources []FactoryConfigurationSource
+		if err := tx.Model(&FactoryConfigurationSource{}).
+			Select("factory_configuration_sources.repository_id").
+			Joins("JOIN factories ON factories.id = factory_configuration_sources.factory_id AND factories.organization_id = factory_configuration_sources.organization_id").
+			Where("factory_configuration_sources.integration_id = ? AND factory_configuration_sources.enabled = TRUE AND factories.deleted_at IS NULL", integrationID).
+			Find(&sources).Error; err != nil {
+			return err
+		}
+		for _, source := range sources {
+			selected[source.RepositoryID] = struct{}{}
 		}
 
 		if err := tx.Where("integration_id = ?", integrationID).Delete(&VCSProviderIntegrationRepository{}).Error; err != nil {

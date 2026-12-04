@@ -612,7 +612,9 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
-	admin/enterprise_features
+	admin/enterprise_features, \
+	admin/sso, \
+	sso
 REST_API_MODULES := \
 	authorization, \
 	organizations, \
@@ -633,7 +635,9 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
-	admin/enterprise_features
+	admin/enterprise_features, \
+	admin/sso, \
+	sso
 
 pb.gen: dev.test.is.running
 	$(MAKE) pb.gen.go
@@ -720,6 +724,7 @@ image.build:
 	  --build-arg BASE_URL=$(BASE_URL) \
 	  --build-arg VITE_ASSET_BASE_URL=$(VITE_ASSET_BASE_URL) \
 	  --build-arg FRONTEND_PREBUILT=$(FRONTEND_PREBUILT) \
+	  --build-arg GO_BUILD_TAGS=$(GO_BUILD_TAGS) \
 	  --progress plain -t $(IMAGE):$(IMAGE_TAG) .
 
 # CI builds in the app container so Go can use its mounted caches directly.
@@ -727,7 +732,7 @@ image.build:
 IMAGE_PLATFORM?=linux/amd64
 IMAGE_BUILD_DIR?=tmp/image-artifacts
 
-.PHONY: image.ci.up image.prepare image.package test.image
+.PHONY: image.ci.up image.prepare image.package image.scan image.scan.archive test.image
 image.ci.up: ci.app.up
 
 image.prepare:
@@ -737,9 +742,9 @@ image.prepare:
 	  test "$$(go env GOOS)/$$(go env GOARCH)" = "$(IMAGE_PLATFORM)" || { \
 	    echo "Build container must match IMAGE_PLATFORM=$(IMAGE_PLATFORM)" >&2; exit 1; \
 	  }; \
-	  go build -o "$(IMAGE_BUILD_DIR)/app/build/superplane" cmd/server/main.go; \
+	  CGO_ENABLED=0 go build -o "$(IMAGE_BUILD_DIR)/app/build/superplane" cmd/server/main.go; \
 	  mkdir -p "$(IMAGE_BUILD_DIR)/usr/bin"; \
-	  cp /usr/bin/createdb /usr/bin/migrate "$(IMAGE_BUILD_DIR)/usr/bin/"'
+	  cp /usr/bin/migrate "$(IMAGE_BUILD_DIR)/usr/bin/"'
 	$(COMPOSE) exec -T app bash -lc 'cd web_src && NODE_OPTIONS=--max-old-space-size=4096 npx tsc -b'
 
 image.package:
@@ -747,8 +752,17 @@ image.package:
 	  --build-arg ARTIFACTS_STAGE=prebuilt \
 	  --progress plain -t $(IMAGE):$(IMAGE_TAG) "$(IMAGE_BUILD_DIR)"
 
+image.scan:
+	@mkdir -p tmp
+	@set -eu; archive=$$(mktemp tmp/image-scan.XXXXXX); \
+	  trap 'rm -f "$$archive"' EXIT; \
+	  docker save --output "$$archive" $(IMAGE):$(IMAGE_TAG); \
+	  $(MAKE) image.scan.archive IMAGE_ARCHIVE="$$archive"
+
+image.scan.archive:
+	$(COMPOSE) exec -T app bash ./scripts/vulnerability-check.sh --image-archive "/app/$(IMAGE_ARCHIVE)"
+
 test.image:
-	bash scripts/build_image_test.sh
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
 
 image.auth:

@@ -1,3 +1,4 @@
+import { hasHostedDefaultModel } from "@/lib/hostedLLMModels";
 import { onboardingBillingError } from "./onboardingBilling";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
 import { useBYOKAccess } from "@/hooks/useBYOKAccess";
@@ -109,20 +110,15 @@ export function finishOnboardingError(args: {
   return null;
 }
 
-export type OnboardingDestination = { organizationId: string; factoryKey: string; lineId: string };
+export type OnboardingDestination = { organizationId: string; factoryKey: string };
 
 /** The line board, where the new GitHub intake sits at the foot of Backlog. */
 export function afterOnboardingPath(args: OnboardingDestination) {
-  return factoryHomePath(args.organizationId, args.factoryKey, args.lineId);
+  return factoryHomePath(args.organizationId, args.factoryKey);
 }
 
-function navigateAfterFinish(
-  navigate: ReturnType<typeof useNavigate>,
-  organizationId: string,
-  factoryKey: string,
-  lineId: string,
-) {
-  navigate(afterOnboardingPath({ organizationId, factoryKey, lineId }), { replace: true });
+function navigateAfterFinish(navigate: ReturnType<typeof useNavigate>, organizationId: string, factoryKey: string) {
+  navigate(afterOnboardingPath({ organizationId, factoryKey }), { replace: true });
 }
 
 export async function afterWorkspaceProvisioned(args: {
@@ -154,12 +150,12 @@ export async function afterWorkspaceProvisioned(args: {
   }
   args.invalidateAccountOrganizations();
   markWorkspaceGettingStarted(organizationId, args.factoryId);
-  const destination = { organizationId, factoryKey: args.factoryKey, lineId: args.lineId };
+  const destination = { organizationId, factoryKey: args.factoryKey };
   if (args.onProvisioned && !args.skipInitialImport && !args.bypassAnalysis) {
     args.onProvisioned(destination);
     return;
   }
-  navigateAfterFinish(args.navigate, organizationId, args.factoryKey, args.lineId);
+  navigateAfterFinish(args.navigate, organizationId, args.factoryKey);
 }
 
 export async function provisionWorkspace(args: {
@@ -210,7 +206,7 @@ export async function provisionWorkspace(args: {
     backlogRepository: args.backlogRepository,
     issuesSource: apiIssuesSource(args.issuesChoice),
     agentHarness: args.agentPlan.harness,
-    codexSubscription: false,
+    codexSubscription: args.agentPlan.credentialsSource === "subscription",
   });
   const updated = await args.updateOnboarding({ defaultBranch });
   const provisionBranch = branchFromOnboardingUpdate(updated) || defaultBranch;
@@ -319,6 +315,13 @@ async function verifyOnboardingPlan(
   savedPlan: OnboardingAgentPlan | undefined,
 ) {
   try {
+    if (savedPlan?.credentialsSource === "subscription") {
+      const hosted = await usage.refetch();
+      if (hosted.error || !hosted.data || hasHostedDefaultModel(hosted.data)) {
+        throw new Error("SuperPlane could not verify subscription access. Try again.");
+      }
+      return { plan: savedPlan, bypassAnalysis: false };
+    }
     const byokAllowed = await access.verify();
     if (byokAllowed) return { plan: savedPlan, bypassAnalysis: false };
     const hosted = await usage.refetch();

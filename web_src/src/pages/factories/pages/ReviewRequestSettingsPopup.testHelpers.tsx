@@ -11,6 +11,7 @@ import { ColumnAutomationViewHost } from "./ColumnAutomationViewPopup";
 
 interface SettingsOptions {
   legacy?: boolean;
+  yamlManaged?: boolean;
   failSave?: boolean;
   failReviewers?: boolean;
   failRetry?: boolean;
@@ -202,6 +203,7 @@ export function renderSettings(options: SettingsOptions = {}) {
                   factories: [],
                   factory: {
                     id: "factory-1",
+                    configurationSource: { enabled: options.yamlManaged },
                     onboarding: {
                       vcsIntegrationId: "github-1",
                       appRepository: "acme/main",
