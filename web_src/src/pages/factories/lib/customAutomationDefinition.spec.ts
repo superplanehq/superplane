@@ -37,6 +37,9 @@ describe("automation YAML validation", () => {
   it.each([
     { model: "workspace-model" },
     { harness: "superplane" as const },
+    { harness: "claude-code" as const, model: "custom-model" },
+    { harness: "codex" as const, model: "custom-model" },
+    { harness: "openrouter" as const, model: "custom-model" },
     { harness: "codex" as const, credentials: { source: "subscription" as const } },
     { harness: "openrouter" as const, credentials: { source: "hosted" as const } },
   ])("preserves supported agent configuration %j", (agent) => {
@@ -50,8 +53,17 @@ describe("automation YAML validation", () => {
     ["harness: codex\n  credentials: {source: subscription, name: team}", "agent.credentials.name"],
     ["harness: openrouter\n  credentials: {source: hosted, name: team}", "agent.credentials.name"],
     ["harness: claude-code\n  credentials: {source: integration, name: team}", "workspace settings"],
+    ["harness: claude-code\n  credentials: {source: integration}", "agent.credentials.source"],
     ["harness: codex\n  credentials: {source: unknown}", "agent.credentials.source"],
-  ])("rejects unsupported credentials %s", (agent, path) => {
+    ["harness: codex\n  credentials: {}", "agent.credentials.source"],
+    ["harness: codex\n  credentials: null", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: hosted", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: []", "agent.credentials · Enter a mapping."],
+    ["harness: codex\n  credentials: {source: hosted, token: unexpected}", "agent.credentials.token"],
+    ["model: custom-model\n  credentials: {source: hosted}", "agent.harness"],
+    ["harness: unknown", "agent.harness"],
+    ["harness: codex\n  extra: true", "agent.extra"],
+  ])("rejects invalid agent configuration %s", (agent, path) => {
     const source = automationDefinitionYaml(newAutomationDefinition("backlog")) + `agent:\n  ${agent}\n`;
     expect(() => parseAutomationForCanvas(source, "backlog")).toThrow(path);
   });
