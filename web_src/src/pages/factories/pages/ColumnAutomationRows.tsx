@@ -1,7 +1,6 @@
-import { GripVertical, Loader2, Play, Plus, Settings2 } from "lucide-react";
-import { useContext, useRef, type ContextType, type HTMLAttributes } from "react";
+import { GripVertical, Loader2, Plus } from "lucide-react";
+import { useContext, useRef, type HTMLAttributes } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
-import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
@@ -9,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 import { columnAutomationHeadline } from "../lib/columnAutomationHeadline";
 import { COLUMN_AUTOMATIONS_COPY, type ColumnAutomation } from "../lib/columnAutomations";
-import { ColumnAutomationGlyph, type ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
+import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 
 const ROW_CLASSNAME =
   "flex h-6 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-0 text-left text-[12px] leading-4";
@@ -27,8 +26,7 @@ export function ColumnAutomationRows({
   rowCount,
   onRowAction,
   onRun,
-  runPending = false,
-  runningAutomationId,
+  isRunPending,
   onAdd,
   testId,
 }: {
@@ -37,8 +35,7 @@ export function ColumnAutomationRows({
   rowCount: number;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending?: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   onAdd?: () => void;
   testId: string;
 }) {
@@ -60,8 +57,7 @@ export function ColumnAutomationRows({
             automation={automation}
             onRowAction={onRowAction}
             onRun={onRun}
-            runPending={runPending}
-            runningAutomationId={runningAutomationId}
+            isRunPending={isRunPending}
             testId={testId}
           />
         ))
@@ -134,25 +130,22 @@ function ColumnAutomationRow({
   automation,
   onRowAction,
   onRun,
-  runPending,
-  runningAutomationId,
+  isRunPending,
   testId,
 }: {
   automation: ColumnAutomation;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   testId: string;
 }) {
   const disabled = automation.health === "disabled";
   const board = useContext(AutomationRowContext);
-  const stageRuns = useStageRuns();
   const drag = useAutomationRowDrag(automation);
   const run = board.onRun ?? onRun;
   const className = cn(
     ROW_CLASSNAME,
-    stageRuns && "stage-automation-row",
+    "stage-automation-row",
     "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
@@ -160,7 +153,7 @@ function ColumnAutomationRow({
   );
   const details = <AutomationRowDetails automation={automation} testId={testId} />;
   const showRun = Boolean(run && automation.canRunNow);
-  const starting = isRunStarting(board, automation, runningAutomationId);
+  const starting = Boolean(automation.canvasId && (board.isRunPending ?? isRunPending)?.(automation.canvasId));
 
   return (
     <div
@@ -194,7 +187,7 @@ function ColumnAutomationRow({
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
-            disabled={isRunPending(board, automation, runPending)}
+            disabled={starting}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}
             onClick={(event) => {
@@ -203,7 +196,11 @@ function ColumnAutomationRow({
             }}
             className="size-4 shrink-0 p-0 text-muted-foreground hover:text-foreground"
           >
-            <RunIcon starting={starting} stageRuns={Boolean(stageRuns)} />
+            {starting ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+            ) : (
+              <AutomationPlay className="size-3.5" aria-hidden />
+            )}
           </Button>
         </span>
       ) : null}
@@ -221,54 +218,18 @@ function ColumnAutomationRow({
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          <SettingsIcon stageRuns={Boolean(stageRuns)} testId={`${testId}-settings-${automation.id}`} />
+          <AutomationSettings className="size-[13px]" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
   );
 }
 
-/** Board-level pending state wins, so one automation's start does not block the others. */
-function isRunPending(
-  board: ContextType<typeof AutomationRowContext>,
-  automation: ColumnAutomation,
-  runPending: boolean,
-) {
-  return board.isRunPending?.(automation.canvasId ?? "") ?? board.runPending ?? runPending;
-}
-
-/** Boards can start several automations at once, so each row reads its own pending state. */
-function isRunStarting(
-  board: ContextType<typeof AutomationRowContext>,
-  automation: ColumnAutomation,
-  runningAutomationId?: string,
-) {
-  if (automation.canvasId && board.isRunPending) return board.isRunPending(automation.canvasId);
-  const runningId = board.runningAutomationId ?? runningAutomationId;
-  return Boolean(runningId && runningId === automation.canvasId);
-}
-
-function RunIcon({ starting, stageRuns }: { starting: boolean; stageRuns: boolean }) {
-  if (starting) return <Loader2 className="size-3.5 animate-spin" aria-hidden />;
-  const Icon = stageRuns ? AutomationPlay : Play;
-  return <Icon className="size-3.5" aria-hidden />;
-}
-
-function SettingsIcon({ stageRuns, testId }: { stageRuns: boolean; testId: string }) {
-  const Icon = stageRuns ? AutomationSettings : Settings2;
-  return <Icon className={stageRuns ? "size-[13px]" : "size-3.5"} aria-hidden data-testid={testId} />;
-}
-
 function AutomationRowDetails({ automation, testId }: { automation: ColumnAutomation; testId: string }) {
-  const stageRuns = useStageRuns();
   return (
     <>
       <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
-        {stageRuns ? (
-          <StageAutomationGlyph automation={automation} />
-        ) : (
-          <ColumnAutomationGlyph automation={automation} className="size-3.5" />
-        )}
+        <StageAutomationGlyph automation={automation} />
       </span>
       <span className="min-w-0 flex-1 truncate">{columnAutomationHeadline(automation)}</span>
       {automation.health === "needs-repair" ? (

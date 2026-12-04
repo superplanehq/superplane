@@ -5,6 +5,8 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
+import type * as ApiClient from "@/api-client";
+import type { FactoriesFactoryStageRun } from "@/api-client";
 import type * as FactoryData from "@/hooks/useFactoryData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -50,12 +52,10 @@ vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
   }),
 }));
 
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({
-    has: () => true,
-    enabledExperimentalFeatures: [],
-    isLoading: false,
-  }),
+const listTaskRuns = vi.fn<() => Promise<{ data: { runs: FactoriesFactoryStageRun[] } }>>();
+vi.mock("@/api-client", () => ({
+  ...unmockedSrc<typeof ApiClient>("api-client"),
+  factoriesListFactoryStageRuns: () => listTaskRuns(),
 }));
 
 vi.mock("./useAnalysisPlanningSession", () => ({
@@ -147,6 +147,8 @@ function renderPopup(
 
 describe("WorkOrderSplitRunPopup loading mode", () => {
   beforeEach(() => {
+    listTaskRuns.mockReset();
+    listTaskRuns.mockResolvedValue({ data: { runs: [] } });
     lookupState.factoryPending = false;
     lookupState.planning = { enabled: true, clarity: true, confidence: true };
     lookupState.sessionLoading = false;
@@ -155,6 +157,25 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     lookupState.artifactsError = null;
     lookupState.ready = false;
     window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
+  });
+
+  it("shows a task automation run without an experimental feature setting", async () => {
+    listTaskRuns.mockResolvedValueOnce({
+      data: {
+        runs: [
+          {
+            stageKey: "verify",
+            automationName: "Preview deployment",
+            workOrderId: "work-order-1",
+            status: "completed",
+            run: { id: "preview-run", createdAt: new Date().toISOString() },
+          },
+        ],
+      },
+    });
+    renderPopup(undefined, splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER));
+
+    expect(await screen.findByRole("button", { name: /Preview deployment/ })).toBeVisible();
   });
 
   it.each([false, true])("keeps one connected dialog through delayed data (full screen: %s)", (fullPage) => {

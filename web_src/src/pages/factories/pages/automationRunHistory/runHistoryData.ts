@@ -85,7 +85,6 @@ export function toRunActivities(
   run: CanvasesCanvasRun,
   executions: CanvasesCanvasNodeExecution[],
   nodes: SuperplaneComponentsNode[],
-  sourceEventFirst = false,
 ): RunActivity[] {
   const references = run.executions ?? [];
   const ids = new Set(references.map((execution) => execution.id));
@@ -108,8 +107,7 @@ export function toRunActivities(
       outputsLabel: "Event data",
       recordedAt: run.createdAt,
     };
-    if (sourceEventFirst) activities.unshift(sourceEvent);
-    else activities.push(sourceEvent);
+    activities.unshift(sourceEvent);
   }
   for (const item of run.queueItems ?? []) {
     if (!item.id) continue;

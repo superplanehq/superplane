@@ -20,12 +20,10 @@ import {
   SENDER_ROW_CLASSNAME,
   SURVEY_PICK_CLASSNAME,
   SURVEY_SKIPPED_CLASSNAME,
-  USER_BUBBLE_CLASSNAME,
   USER_BUBBLE_FADE_CLASSNAME,
   USER_TURN_CLASSNAME,
 } from "./chatBubbleStyle";
 import { STAGE_AGENT_TEXT, STAGE_USER_BUBBLE } from "./redesign/stageChatStyle";
-import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 const MESSAGE_MARKDOWN = "max-w-none font-sans text-[14px] leading-5 text-foreground [&_p]:!my-0";
 const STAGE_MESSAGE_MARKDOWN = cn(MESSAGE_MARKDOWN, STAGE_AGENT_TEXT);
@@ -169,7 +167,6 @@ const AgentMessage = memo(function AgentMessage({
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const animateWords = useRef(streaming).current;
-  const stageBoard = useStageBoardLayout();
 
   useEffect(() => {
     if (!animateWords || !contentRef.current) return;
@@ -177,24 +174,16 @@ const AgentMessage = memo(function AgentMessage({
   }, [animateWords]);
 
   return (
-    <div
-      className={cn("flex w-full items-start py-0.5", stageBoard ? "px-0" : "px-2")}
-      data-testid="split-run-intent-agent-message"
-    >
+    <div className="flex w-full items-start px-0 py-0.5" data-testid="split-run-intent-agent-message">
       <div
         ref={contentRef}
         className={cn(
           "min-w-0 flex-1 whitespace-normal break-words text-foreground",
-          stageBoard ? STAGE_AGENT_TEXT : "text-[14px] leading-5",
+          STAGE_AGENT_TEXT,
           animateWords ? "sp-stream-words" : "sp-text-reveal",
         )}
       >
-        <MarkdownContent
-          content={text}
-          files={files}
-          variant="workspace"
-          className={stageBoard ? STAGE_MESSAGE_MARKDOWN : MESSAGE_MARKDOWN}
-        />
+        <MarkdownContent content={text} files={files} variant="workspace" className={STAGE_MESSAGE_MARKDOWN} />
       </div>
     </div>
   );
@@ -218,12 +207,11 @@ function ComposerNoteBubble({
   files?: FilesFile[];
   frameClassName: string;
 }) {
-  const bubbleClassName = useStageBoardLayout() ? STAGE_USER_BUBBLE : USER_BUBBLE_CLASSNAME;
   return (
     <div className={frameClassName}>
       <div className={USER_TURN_CLASSNAME} data-testid="split-run-intent-user-note">
         {sender ? <ChatSenderRow display={sender} /> : null}
-        <div className={bubbleClassName}>
+        <div className={STAGE_USER_BUBBLE}>
           <WorkOrderDescription
             description={text}
             files={files}
