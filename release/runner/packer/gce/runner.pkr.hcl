@@ -166,6 +166,15 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
   }
 
+  provisioner "file" {
+    source      = "${path.root}/../audit"
+    destination = "/tmp"
+  }
+
+  provisioner "shell" {
+    inline = ["sudo bash /tmp/audit/install.sh gcp", "rm -rf /tmp/audit"]
+  }
+
   provisioner "shell" {
     script          = "${path.root}/scripts/cleanup.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"

@@ -82,6 +82,10 @@ The chart creates `fleet-manager-config` for the normal `fleet-manager` release.
 Helm stores the Secret content, including `installationAdminToken`, in release
 metadata. Restrict access to Helm release Secrets and command history.
 
+To enable signal audit export, set the provider fields on each cloud fleet in
+`values.yaml`. See [Runner signal audit](../runner/packer/audit/README.md) for
+the required destinations, VM permissions, and rollout order.
+
 The post-install and post-upgrade Job creates missing fleets and updates the
 Runner version and specification of existing fleets. It preserves the current
 `enabled` state. Removing values does not delete a fleet.

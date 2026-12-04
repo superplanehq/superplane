@@ -1,0 +1,14 @@
+[Unit]
+Description=SuperPlane runner audit export to Azure Monitor
+After=network-online.target auditd.service
+Wants=network-online.target
+ConditionPathExists=/etc/superplane-azure-audit.json
+
+[Service]
+Type=exec
+UMask=0077
+ExecStart=/usr/bin/python3 -u /usr/local/lib/superplane-audit/azure_export.py
+Restart=on-failure
+RestartSec=1s
+TimeoutStopSec=6s
+NoNewPrivileges=yes

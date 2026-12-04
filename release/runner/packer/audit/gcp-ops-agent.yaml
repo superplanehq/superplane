@@ -1,0 +1,22 @@
+logging:
+  receivers:
+    superplane_runner_audit:
+      type: files
+      include_paths:
+        - /var/log/superplane-audit/signals.jsonl
+        - /var/log/superplane-audit/identity.jsonl
+  processors:
+    runner_audit_json:
+      type: parse_json
+  service:
+    pipelines:
+      default_pipeline:
+        receivers: []
+      runner_audit:
+        receivers: [superplane_runner_audit]
+        processors: [runner_audit_json]
+metrics:
+  service:
+    pipelines:
+      default_pipeline:
+        receivers: []
