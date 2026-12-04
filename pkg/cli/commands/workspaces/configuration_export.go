@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
 type configurationExportCommand struct {
@@ -24,7 +26,8 @@ type configurationExportCommand struct {
 func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
 	command := &configurationExportCommand{}
 	cmd := &cobra.Command{
-		Use: "export", Short: "Export all stages and automations", Args: cobra.NoArgs,
+		Use: "export", Short: "Export the workspace name, stages, and automations",
+		Long: "Export the workspace name, stages, and automations. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
 	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for the .superplane folder")
@@ -73,7 +76,8 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	byPath := map[string]openapi_client.FactoriesFactoryConfigurationFile{}
 	for _, file := range bundle.GetFiles() {
 		filePath := file.GetPath()
-		if filePath != configurationManifestPath && (!strings.HasPrefix(filePath, ".superplane/") || !configurationReferenceAllowed(strings.TrimPrefix(filePath, ".superplane/"))) {
+		normalized, err := workspaceconfig.NormalizePath(filePath)
+		if err != nil || normalized != filePath || !strings.HasPrefix(filePath, ".superplane/") {
 			return nil, fmt.Errorf("invalid export response: unsafe file path %q", filePath)
 		}
 		if _, exists := byPath[filePath]; exists || !file.HasContent() {
@@ -85,7 +89,7 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	if !exists {
 		return nil, fmt.Errorf("invalid export response: missing manifest content")
 	}
-	references, err := configurationManifestReferences(manifest.GetContent())
+	references, err := workspaceconfig.ManifestReferences(manifest.GetContent(), configurationManifestPath)
 	if err != nil {
 		return nil, err
 	}
@@ -94,9 +98,12 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	}
 	files := make([]openapi_client.FactoriesFactoryConfigurationFile, 0, len(byPath))
 	for _, reference := range references {
-		file, exists := byPath[".superplane/"+reference]
+		file, exists := byPath[reference]
 		if !exists {
 			return nil, fmt.Errorf("invalid export response: missing custom automation %q", reference)
+		}
+		if _, err := automationspec.Parse(file.GetContent()); err != nil {
+			return nil, fmt.Errorf("invalid export response: %s: %w", reference, err)
 		}
 		files = append(files, file)
 	}

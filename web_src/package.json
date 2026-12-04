@@ -80,7 +80,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "elkjs": "^0.10.0",
     "embla-carousel-react": "^8.6.0",
     "html-to-image": "^1.11.11",
@@ -97,7 +97,7 @@
     "react-grid-layout": "^1.5.3",
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^3.0.6",
-    "react-router": "^8.3.0",
+    "react-router": "^8.5.1",
     "react-use-websocket": "^4.0.0",
     "recharts": "^3.8.1",
     "rehype-raw": "^7.0.0",
@@ -155,7 +155,7 @@
   },
   "overrides": {
     "@joshwooding/vite-plugin-react-docgen-typescript": {
-      "glob": "14.0.2"
+      "glob": "14.0.6"
     },
     "js-yaml": "$js-yaml",
     "@humanfs/node": "0.16.8",
@@ -166,7 +166,7 @@
       "fflate": "0.4.9"
     },
     "monaco-editor": {
-      "dompurify": "^3.4.17"
+      "dompurify": "^3.5.1"
     },
     "eslint-plugin-import": {
       "eslint": "$eslint"
@@ -176,7 +176,8 @@
     },
     "eslint-plugin-react": {
       "eslint": "$eslint"
-    }
+    },
+    "cross-spawn": "^7.1.0"
   },
   "msw": {
     "workerDirectory": [

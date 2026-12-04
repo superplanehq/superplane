@@ -8,7 +8,6 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import slackIcon from "@/assets/icons/integrations/slack.svg";
 import webhookIcon from "@/assets/icons/webhook.svg";
@@ -21,6 +20,7 @@ import {
   type OrgUserDisplayLookup,
 } from "@/lib/orgUserDisplay";
 
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
 import { extractArtifactUrl, toArtifactDataRecord } from "../../lib/workOrderArtifact";
 import { reviewCandidateForWorkOrderId } from "../onboarding/first-run/reviewCandidates";
 import { canvasKeyForAutomation } from "./splitRunCanvases";
@@ -34,7 +34,6 @@ export type SplitRunIntakeKind =
   | "jira-issues"
   | "sentry-exceptions"
   | "pagerduty-incidents"
-  | "productive-tasks"
   | "datadog"
   | "linear-issues"
   | "webhook"
@@ -111,7 +110,6 @@ export const INTAKE_PRESENTATION: Record<SplitRunIntakeKind, { name: string; ico
   "jira-issues": { name: "Jira issues", iconSrc: jiraIcon, iconAlt: "Jira" },
   "sentry-exceptions": { name: "Sentry exceptions", iconSrc: sentryIcon, iconAlt: "Sentry" },
   "pagerduty-incidents": { name: "PagerDuty incidents", iconSrc: pagerdutyIcon, iconAlt: "PagerDuty" },
-  "productive-tasks": { name: "Productive tasks", iconSrc: productiveIcon, iconAlt: "Productive" },
   datadog: { name: "Datadog errors", iconSrc: datadogIcon, iconAlt: "Datadog" },
   "linear-issues": { name: "Linear", iconSrc: linearIcon, iconAlt: "Linear" },
   webhook: { name: "Webhook", iconSrc: webhookIcon, iconAlt: "Webhook" },
@@ -127,7 +125,6 @@ const INTAKE_KIND_HINTS: Array<{ pattern: RegExp; kind: SplitRunIntakeKind }> = 
   { pattern: /dependabot/i, kind: "dependabot-alerts" },
   { pattern: /bitbucket/i, kind: "bitbucket-prs" },
   { pattern: /jira/i, kind: "jira-issues" },
-  { pattern: /productive/i, kind: "productive-tasks" },
   { pattern: /pagerduty/i, kind: "pagerduty-incidents" },
   { pattern: /datadog|ddog-gov\.com/i, kind: "datadog" },
   { pattern: /linear/i, kind: "linear-issues" },
@@ -156,11 +153,6 @@ export function sourceTicketLabel(url: string): string {
     return linear;
   }
   const id = hostTicketId(parsed);
-  // Productive.io links carry the organization id where other hosts carry a
-  // name. A number says nothing to a reader, so the task id stands alone.
-  if (parsed.hostname.endsWith("productive.io")) {
-    return id ? `#${id}` : parsed.hostname;
-  }
   const org = parsed.hostname.split(".")[0] ?? parsed.hostname;
   if (id) {
     return `${org}#${id}`;
@@ -195,7 +187,7 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
     // A link on a host that names no source shows the automation that made the task.
     const source = intakeSourceFromHref(
       originHref,
-      knownIntakeKindFromHref(originHref) ?? (automation ? intakeKindForAutomation(automation) : "github-issues"),
+      knownIntakeKindFromHref(originHref) ?? originIntakeKindForAutomation(automation),
       order.origin?.label?.trim() || sourceTicketLabel(originHref),
     );
     return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
@@ -301,6 +293,9 @@ function sourceForAutomation(automation: FactoriesAutomationRef): SplitRunSource
 }
 
 function intakeKindForAutomation(automation: FactoriesAutomationRef): SplitRunIntakeKind | undefined {
+  if (automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return undefined;
+  }
   const key = canvasKeyForAutomation({ id: automation.appId, name: automation.appName });
   if (key === "sentry") {
     return "sentry-exceptions";
@@ -314,6 +309,18 @@ function intakeKindForAutomation(automation: FactoriesAutomationRef): SplitRunIn
     return hinted;
   }
   return key === "intake" ? "github-issues" : undefined;
+}
+
+/** Source of a task link on a host that names no source. */
+function originIntakeKindForAutomation(automation: FactoriesAutomationRef | undefined): SplitRunIntakeKind | undefined {
+  if (!automation) {
+    return "github-issues";
+  }
+  // A custom automation gets such links from outside, such as a webhook request.
+  if (automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return "webhook";
+  }
+  return intakeKindForAutomation(automation);
 }
 
 function intakeSourceFromKind(intakeKind: SplitRunIntakeKind): SplitRunIntakeSource {

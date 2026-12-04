@@ -134,6 +134,7 @@ describe("queued automation card", () => {
           canStopRun
           actionBusy={false}
           onStopRun={onStopRun}
+          onRestartRun={() => {}}
         />
       </QueryClientProvider>
     );
@@ -143,6 +144,7 @@ describe("queued automation card", () => {
     expect(screen.getByText("Waiting for an available agent slot.")).toBeInTheDocument();
     expect(screen.queryByText("40m")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     queued = false;
     view.rerender(ui());
     await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
@@ -228,6 +230,7 @@ describe("queued automation card", () => {
     expect(screen.getByText("Waiting for an available agent slot.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "build: CI" })).toHaveAttribute("href", "https://example.com/build");
     expect(screen.getByText("Repair the failed build.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Checks/ }));
     expect(screen.getByText("Build")).toBeInTheDocument();
     expect(screen.getByText("The build failed.")).toBeInTheDocument();

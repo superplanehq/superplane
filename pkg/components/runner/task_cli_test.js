@@ -31,7 +31,6 @@ const env = {
   SUPERPLANE_RUNNER_TOKEN: "token",
 };
 
-const placeholders = [["task", "move", "--column", "done"]];
 
 test("superplane task artifact add-link attaches the url and label", async () => {
   const requests = [];
@@ -283,8 +282,8 @@ test("superplane task artifact add is not a command", () => {
   assert.doesNotMatch(result.stderr, /task artifact add --url/);
 });
 
-test("other task commands are recognized and do no work", async () => {
-  for (const argv of placeholders) {
+test("task move rejects missing and contradictory destinations before a request", async () => {
+  for (const argv of [["task", "move"], ["task", "move", "--next", "--stage", "done"], ["task", "move", "--next", "--previous"], ["task", "move", "--stage"]]) {
     let stderr = "";
     const code = await main(
       argv,
@@ -295,10 +294,29 @@ test("other task commands are recognized and do no work", async () => {
       { write() {} },
       { write: (chunk) => { stderr += chunk; } },
     );
-    const flagAt = argv.findIndex((arg) => arg.startsWith("--"));
-    const command = argv.slice(0, flagAt === -1 ? argv.length : flagAt).join(" ");
     assert.equal(code, 1, argv.join(" "));
-    assert.match(stderr, new RegExp(`superplane ${command} is not available yet`));
+    assert.match(stderr, /stage|next/);
+  }
+});
+
+test("task move sends both modes through the runner API and prints the result", async () => {
+  for (const [flags, body] of [
+    [["--stage", "custom-review"], {stage: "custom-review"}],
+    [["--column", "custom-review"], {stage: "custom-review"}],
+    [["--previous"], {previous: true}],
+    [["--next"], {next: true}],
+    [["--task", "SP-42", "--next"], {next: true, task: "SP-42"}],
+  ]) {
+    let stdout = "";
+    const result = {id: "task-1", from_stage: "implement", stage: "custom-review", state: "open"};
+    const code = await main(["task", "move", ...flags], env, async (url, options) => {
+      assert.equal(url, "https://app.example/api/v1/runner/task/move");
+      assert.equal(options.method, "POST");
+      assert.deepEqual(JSON.parse(options.body), body);
+      return {ok: true, status: 200, text: async () => JSON.stringify(result)};
+    }, {write: chunk => {stdout += chunk;}}, {write() {}});
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), result);
   }
 });
 
@@ -311,6 +329,7 @@ test("task help lists a command for every global tool", async () => {
     "superplane task owner suggest",
     "superplane task owner assign",
     "superplane task list",
+    "superplane task get",
     "superplane task create",
     "superplane task close",
     "superplane task plan",
@@ -327,9 +346,22 @@ test("task help lists a command for every global tool", async () => {
     "superplane task check remove",
     "superplane task pr open",
     "superplane task pr list",
+    "superplane task move",
+    "superplane task attach",
   ]) {
     assert.match(stdout, new RegExp(line));
   }
+});
+
+test("task attach sends the task through the runner API", async () => {
+  let stdout = "";
+  const code = await main(["task", "attach", "--task", "SP-42"], env, async (url, options) => {
+    assert.equal(url, "https://app.example/api/v1/runner/task/attach");
+    assert.deepEqual(JSON.parse(options.body), {task: "SP-42"});
+    return {ok: true, status: 200, text: async () => '{"stage":{"key":"custom-wait"}}'};
+  }, {write: chunk => {stdout += chunk;}}, {write() {}});
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(stdout), {stage: {key: "custom-wait"}});
 });
 
 test("each global tool command calls that tool", async () => {
@@ -405,6 +437,12 @@ test("each global tool command calls that tool", async () => {
       method: "POST",
       url: "https://app.example/api/v1/runner/tasks",
       body: { title: "Slow query", description: "The daily report query." },
+    },
+    {
+      argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1" },
     },
     {
       argv: ["task", "close", "--result", "rejected"],
@@ -557,18 +595,38 @@ test("superplane task check list uses SUPERPLANE_TASK_ID when --task is omitted"
   assert.match(stderr, /usage: superplane task check list \[--task TASK\]/);
 });
 
-test("a placeholder with a missing flag does not claim to run", async () => {
+test("task move reports an API error with a nonzero exit code", async () => {
   let stderr = "";
   const code = await main(
-    ["task", "move"],
+    ["task", "move", "--next"],
     env,
-    async () => {
-      throw new Error("fetch must not run");
-    },
+    async () => ({ok: false, status: 409, text: async () => "Calling run has no current task stage"}),
     { write() {} },
     { write: (chunk) => { stderr += chunk; } },
   );
   assert.equal(code, 1);
-  assert.match(stderr, /usage: superplane task move --column COLUMN/);
-  assert.doesNotMatch(stderr, /not available yet/);
+  assert.match(stderr, /Calling run has no current task stage/);
+});
+
+test("task get sends one selector to the runner API", async () => {
+  for (const [flags, query] of [
+    [["--task", "SP-42"], "task=SP-42"],
+    [["--pull-request", "https://github.com/acme/app/pull/42"], "pull_request=https%3A%2F%2Fgithub.com%2Facme%2Fapp%2Fpull%2F42"],
+    [["--number", "42", "--repository", "acme/app"], "number=42&repository=acme%2Fapp"],
+    [["--commit", "0123abc"], "commit=0123abc"],
+  ]) {
+    let requested = "";
+    const code = await main(["task", "get", ...flags], env, async (url) => {
+      requested = url;
+      return {ok: true, status: 200, text: async () => JSON.stringify({key: "SP-42"})};
+    }, {write() {}}, {write() {}});
+    assert.equal(code, 0, flags.join(" "));
+    assert.equal(requested, `https://app.example/api/v1/runner/task/get?${query}`);
+  }
+  for (const flags of [[], ["--task", "SP-42", "--commit", "0123abc"], ["--repository", "acme/app"]]) {
+    const code = await main(["task", "get", ...flags], env, async () => {
+      throw new Error("fetch must not run");
+    }, {write() {}}, {write() {}});
+    assert.equal(code, 1, flags.join(" "));
+  }
 });

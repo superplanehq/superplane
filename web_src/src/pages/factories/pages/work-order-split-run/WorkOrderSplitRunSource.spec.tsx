@@ -1,11 +1,17 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "bun:test";
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 
 import type { SplitRunSource } from "./splitRunSource";
 import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
+
+const stageRunDesign = { current: true };
+vi.mock("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
+beforeEach(() => {
+  stageRunDesign.current = true;
+});
 
 const AUTOMATION_SOURCE: SplitRunSource = {
   kind: "automation",
@@ -109,27 +115,56 @@ describe("WorkOrderSplitRunSource", () => {
   });
 
   it("names an automation source with its name and the SuperPlane mark", () => {
-    renderInFactory(AUTOMATION_SOURCE);
+    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
 
     expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "SuperPlane" })).toBeInTheDocument();
   });
 
-  for (const compact of [false, true]) {
-    it(`links the task to the run that created it (compact: ${compact})`, () => {
-      renderInFactory(AUTOMATION_SOURCE, compact);
+  it("links the task to the run that created it", () => {
+    renderInFactory(AUTOMATION_SOURCE);
 
-      const link = screen.getByRole("link", { name: "View run" });
-      expect(link.getAttribute("href")).toBe(
-        "/org-1/workspaces/sp/lines/line-1?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
+    const row = screen.getByTestId("split-run-source-run-row");
+    expect(row).toHaveTextContent("Source run");
+    const link = within(row).getByRole("link", { name: "View run" });
+    expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
+  });
+
+  it("keeps the inline run link to the automation page when stage runs are off", () => {
+    stageRunDesign.current = false;
+    renderInFactory(AUTOMATION_SOURCE);
+
+    expect(screen.queryByTestId("split-run-source-run-row")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
+      "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
+    );
+  });
+
+  it("leaves the run link out of the compact source header", () => {
+    renderInFactory(AUTOMATION_SOURCE, true);
+
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
+
+  it("shows no run link when the task has no source run", () => {
+    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
+
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the run history link on phones", () => {
+    const desktopWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    try {
+      renderInFactory(AUTOMATION_SOURCE);
+
+      expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
+        "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
       );
-    });
-
-    it(`shows no run link when the task has no source run (compact: ${compact})`, () => {
-      renderInFactory({ ...AUTOMATION_SOURCE, run: undefined }, compact);
-
-      expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
-    });
-  }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: desktopWidth });
+    }
+  });
 });

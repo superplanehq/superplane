@@ -16,11 +16,8 @@ import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
-  FEATURE_FACTORY_AS_CODE,
   FEATURE_FACTORY_DATADOG_INTAKE,
-  FEATURE_FACTORY_PRODUCTIVE_INTAKE,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
-  FEATURE_FACTORY_WEBHOOK_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -41,18 +38,15 @@ import {
   factoryJiraIntakeSetupPath,
   factoryLinearIntakeSetupPath,
   factoryPlanningPath,
-  factoryProductiveIntakeSetupPath,
   factoryPRFeedbackPath,
   factoryPRFeedbackSetupPath,
   factoryRiskScoreSetupPath,
   factorySentryIntakeSetupPath,
-  firstFactoryLineId,
 } from "../lib/factoryPagePaths";
 import { factoryCustomAutomationSetupPath } from "../lib/customAutomationPaths";
 import {
   ACME_ONBOARDING_FACTORY,
   ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT,
-  ACME_ONBOARDING_LINE_ID,
   DEFAULT_FACTORY_PLANNING,
   DRAFT_WORK_ORDER,
   factoryWithPlanning,
@@ -73,7 +67,13 @@ import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
-import { canvasQuery, canvasWithoutAgent, implementerCanvas } from "./linesPageCanvasFixtures";
+import {
+  canvasQuery,
+  canvasWithoutAgent,
+  closureCanvas,
+  implementerCanvas,
+  mergeConfidenceCanvas,
+} from "./linesPageCanvasFixtures";
 import { REVIEW_CANDIDATE_WORK_ORDERS } from "./onboarding/first-run/reviewCandidates";
 
 function withBoardChecks(orders: FactoriesWorkOrder[]): FactoriesWorkOrderSummary[] {
@@ -99,7 +99,7 @@ const ICON_VIEW: FactoryPreviewFlags = {
 };
 
 function renderLinesBoard(
-  path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+  path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
   openCreateWorkOrder = vi.fn(),
   factory: FactoriesFactory = REFUND_FACTORY,
   previewFlags: FactoryPreviewFlags | null = null,
@@ -381,6 +381,8 @@ async function resetLinesBoardMocks() {
     if (canvasId === "app-refund-implementer") {
       return canvasQuery(implementerCanvas);
     }
+    if (canvasId === "app-pr-closure") return canvasQuery(closureCanvas);
+    if (canvasId === "app-risk-score") return canvasQuery(mergeConfidenceCanvas);
     return canvasQuery(canvasWithoutAgent);
   });
   updateCanvasVersionMutateAsync.mockReset().mockResolvedValue({});
@@ -485,6 +487,11 @@ describe("LinesPage custom Backlog runs", () => {
   it("explains unavailable custom history and retries without hiding cached runs", async () => {
     const [order] = REVIEW_CANDIDATE_WORK_ORDERS;
     const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockRejectedValue(new Error("History unavailable"));
+    const listStageRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRunSummaries").mockResolvedValue({
+      data: { stages: [] },
+      request: new Request("http://localhost/stage-runs/summary"),
+      response: new Response(),
+    });
     try {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: { ...order, checks: [] } });
@@ -518,6 +525,7 @@ describe("LinesPage custom Backlog runs", () => {
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
+      listStageRuns.mockRestore();
     }
   });
 });
@@ -525,6 +533,47 @@ describe("LinesPage custom Backlog runs", () => {
 describe("LinesPage board", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
+  });
+
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -595,11 +644,7 @@ describe("LinesPage board", () => {
       open: idleBoardPage(),
       done: idleBoardPage(),
     });
-    view.rerender(
-      <LinesBoardSpecHarness
-        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-      />,
-    );
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
 
     expect(screen.queryByRole("status", { name: "Loading tasks" })).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-backlog-column-scroll")).toHaveAttribute("data-reveal");
@@ -612,7 +657,7 @@ describe("LinesPage board", () => {
       columnColors: { backlog: "sky" },
     });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`);
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
 
     await user.click(screen.getByTestId("lines-backlog-menu"));
     await user.click(screen.getByTestId("lines-backlog-menu-color-sky"));
@@ -681,7 +726,7 @@ describe("LinesPage board", () => {
       expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}/lines/${REFUND_LINE_PLAN_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}`,
     );
     expect(screen.getByTestId("lines-detail-page")).not.toHaveClass("animate-in");
   });
@@ -736,7 +781,7 @@ describe("LinesPage board", () => {
   it("keeps the current line when a card opens from a second line", async () => {
     useFactoryWorkOrders.mockReturnValue({ data: REVIEW_CANDIDATE_WORK_ORDERS });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`);
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
 
     await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
 
@@ -749,7 +794,7 @@ describe("LinesPage board", () => {
       expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}`,
     );
   });
 
@@ -769,16 +814,16 @@ describe("LinesPage board", () => {
     await user.click(screen.getByTestId("lines-test-back"));
     expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 
   it("redirects to the first board when a missing line id is opened", async () => {
     const user = userEvent.setup();
-    const missingLinePath = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/line-missing`;
+    const missingLinePath = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`;
     render(
       <LinesBoardSpecHarness
-        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
+        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`}
         factory={REFUND_FACTORY}
         navigateTo={missingLinePath}
       />,
@@ -789,7 +834,7 @@ describe("LinesPage board", () => {
     await user.click(screen.getByTestId("lines-test-navigate"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, firstFactoryLineId(REFUND_FACTORY)),
+      factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(screen.getByTestId("lines-detail-page")).toBeInTheDocument();
   });
@@ -827,6 +872,25 @@ describe("LinesPage board", () => {
     expect(screen.queryByTestId("lines-done-automations")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-board-view-menu")).toBeInTheDocument();
   });
+});
+
+const customStageFactory = (name = "QA"): FactoriesFactory => ({
+  ...REFUND_FACTORY,
+  lines: (REFUND_FACTORY.lines ?? []).map((line) =>
+    line.id === REFUND_LINE_PLAN_ID
+      ? {
+          ...line,
+          columnColors: { "custom-qa": "blue" },
+          stages: [
+            { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+            { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
+            { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
+            { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+            { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+          ],
+        }
+      : line,
+  ),
 });
 
 describe("LinesPage board stages", () => {
@@ -897,46 +961,87 @@ describe("LinesPage board stages", () => {
     expect(screen.getByTestId("lines-custom-stage-custom-docs")).not.toHaveTextContent("Docs stage passed");
   });
 
-  const customStageFactory = (name = "QA"): FactoriesFactory => ({
-    ...REFUND_FACTORY,
-    lines: (REFUND_FACTORY.lines ?? []).map((line) =>
-      line.id === REFUND_LINE_PLAN_ID
-        ? {
-            ...line,
-            columnColors: { "custom-qa": "blue" },
-            stages: [
-              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
-              { id: "phase-0", key: "phase-0", name: "Implement", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
-              { id: "custom", key: "custom-qa", name, kind: "STAGE_KIND_PHASE" },
-              { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
-              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
-            ],
-          }
-        : line,
-    ),
-  });
   const renameCustomStage = (name: string, titleId = "lines-column-title-custom-qa") => {
     fireEvent.click(screen.getByTestId(titleId));
     const input = screen.getByTestId(`${titleId}-input`);
     fireEvent.change(input, { target: { value: name } });
     fireEvent.keyDown(input, { key: "Enter" });
   };
-  it.each([false, true])(
-    "opens custom-stage automation configuration from a saved board row (YAML: %s)",
-    async (yamlEnabled) => {
-      const fetch = yamlEnabled
-        ? vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-            Response.json({
-              id: "app-qa",
-              factory_id: PRIMARY_FACTORY_ID,
-              stage: "custom-qa",
-              name: "Check QA",
-              revision: 1,
-              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - use: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
-            }),
-          )
-        : undefined;
-      if (yamlEnabled) enabledExperimentalFeatures.add(FEATURE_FACTORY_AS_CODE);
+  it("keeps saved manual custom-stage work runnable after the automation becomes automatic", async () => {
+    const automation = {
+      id: "app-qa",
+      name: "Check QA",
+      columnKey: "custom-qa",
+      templateId: "custom-verification",
+    };
+    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+      data: {
+        customAutomation: {
+          automation,
+          settings: { startMode: "START_MODE_AUTOMATIC", triggers: [{ startMode: "START_MODE_AUTOMATIC" }] },
+        },
+      },
+      request: new Request("http://localhost/automation"),
+      response: new Response(),
+    });
+    const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+      data: { runId: "manual-qa-run" },
+      request: new Request("http://localhost/automation/run"),
+      response: new Response(),
+    });
+    const order: FactoriesWorkOrder = {
+      id: "wo-manual-qa",
+      number: "123",
+      title: "Review QA",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          id: "dispatch-manual-qa",
+          line: { id: REFUND_LINE_PLAN_ID, name: "plan-and-implement" },
+          state: "STATE_ACTIVE",
+          currentStageKey: "custom-qa",
+          steps: [{ appId: automation.id, stageKey: "custom-qa", manualStart: true }],
+        },
+      ],
+    };
+    try {
+      useFactoryAutomations.mockReturnValue({ data: [automation] });
+      useFactoryWorkOrders.mockReturnValue({ data: [order] });
+      useWorkOrder.mockReturnValue({ data: order });
+      renderLinesBoard(undefined, vi.fn(), customStageFactory());
+      await waitFor(() => expect(describeAutomation).toHaveBeenCalled());
+      expect(screen.queryByRole("button", { name: "Run automation" })).not.toBeInTheDocument();
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Open Review QA" }));
+      const popup = await screen.findByTestId("work-order-split-run");
+      const run = await within(popup).findByRole("button", { name: "Run" });
+      expect(run).toBeEnabled();
+      await userEvent.setup().click(run);
+      await waitFor(() =>
+        expect(runAutomation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: { factoryId: PRIMARY_FACTORY_ID, automationId: automation.id },
+            body: { workOrderId: order.id },
+          }),
+        ),
+      );
+    } finally {
+      describeAutomation.mockRestore();
+      runAutomation.mockRestore();
+    }
+  });
+  it("opens custom-stage YAML editing without separate enrollment", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        id: "app-qa",
+        factory_id: PRIMARY_FACTORY_ID,
+        stage: "custom-qa",
+        name: "Check QA",
+        revision: 1,
+        yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
+      }),
+    );
+    try {
       useFactoryAutomations.mockReturnValue({ data: [{ id: "app-qa", name: "Check QA", columnKey: "custom-qa" }] });
       renderLinesBoard(undefined, vi.fn(), customStageFactory());
       await userEvent
@@ -946,16 +1051,15 @@ describe("LinesPage board stages", () => {
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("customAutomation=app-qa");
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=custom-qa");
       expect(updateCanvasVersionMutateAsync).not.toHaveBeenCalled();
-      if (yamlEnabled) {
-        await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
-        expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
-        await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
-        expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
-        expect(fetch?.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-        fetch?.mockRestore();
-      }
-    },
-  );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
+      expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
+      expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   const editStages = async () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("lines-board-view-menu"));
@@ -1058,10 +1162,9 @@ describe("LinesPage board stages", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const dialog = screen.getByTestId("save-line-stages-dialog");
     expect(dialog).toHaveTextContent(
-      "Saving a custom-stage deletion also deletes automations that execute in that stage.",
+      "Saving a stage deletion deletes its execution automations and requests cancellation of unfinished runs.",
     );
-    expect(dialog).toHaveTextContent("Automations that only appear there stay in the workspace.");
-    expect(dialog).toHaveTextContent("Removing a system stage keeps its automations.");
+    expect(dialog).toHaveTextContent("Automations that execute in a retained stage stay in the workspace.");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Discard" }));
@@ -1306,7 +1409,7 @@ describe("LinesPage board stages", () => {
           : line,
       ),
     });
-    const path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`;
+    const path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`;
     const view = renderLinesBoard(path, vi.fn(), factoryWithStageName("Implement"));
 
     await user.click(screen.getByTestId("lines-column-title-phase-0"));
@@ -1382,7 +1485,7 @@ describe("LinesPage board automations", () => {
   it("opens intake settings on the first tab when an automation icon is clicked", async () => {
     useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`);
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
 
     await user.click(screen.getByTestId(`lines-backlog-automation-rows-row-${GITHUB_ISSUES_INTAKE_ID}`));
 
@@ -1397,19 +1500,14 @@ describe("LinesPage board automations", () => {
     enabledExperimentalFeatures.add(FEATURE_WORKSPACE_SKILLS);
     useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-implementer", name: "Implement" }] });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`);
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
 
     await user.click(screen.getByTestId("lines-phase-0-automation-rows-row-step-0-app-refund-implementer"));
 
     expect(screen.queryByTestId("column-automations-popup")).not.toBeInTheDocument();
     const location = screen.getByTestId("lines-test-location");
     expect(location).toHaveTextContent(
-      factoryColumnAutomationViewPath(
-        "org-1",
-        PRIMARY_FACTORY_ROUTE_SEGMENT,
-        REFUND_LINE_PLAN_ID,
-        "app-refund-implementer",
-      ),
+      factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "app-refund-implementer"),
     );
     expect(location).not.toHaveTextContent("/apps/");
     expect(location).not.toHaveTextContent("configure=1");
@@ -1437,13 +1535,13 @@ describe("LinesPage board automations", () => {
   it("opens Planning settings from the Task analysis row", async () => {
     useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-backlog", name: "Ingest" }] });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`);
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
 
     await user.click(screen.getByTestId("lines-backlog-automation-rows-row-analysis-app-refund-backlog"));
 
     expect(screen.queryByTestId("column-automations-popup")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPlanningPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryPlanningPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(screen.getByTestId("planning-settings")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).not.toHaveTextContent("configure=1");
@@ -1452,17 +1550,13 @@ describe("LinesPage board automations", () => {
   it("opens Planning settings from the Task analysis row before setup is confirmed", async () => {
     useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-backlog", name: "Ingest" }] });
     const user = userEvent.setup();
-    renderLinesBoard(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
-      vi.fn(),
-      PLANNING_OPEN_FACTORY,
-    );
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`, vi.fn(), PLANNING_OPEN_FACTORY);
 
     await user.click(screen.getByTestId("lines-backlog-automation-rows-row-analysis-app-refund-backlog"));
 
     expect(screen.queryByTestId("planning-setup")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPlanningPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryPlanningPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(screen.getByTestId("planning-settings")).toBeInTheDocument();
   });
@@ -1508,13 +1602,7 @@ describe("LinesPage board automations", () => {
     await user.click(screen.getByTestId("lines-verify-automation-rows-row-handler-discussion"));
     expect(screen.queryByTestId("column-automations-popup")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPRFeedbackPath(
-        "org-1",
-        PRIMARY_FACTORY_ROUTE_SEGMENT,
-        REFUND_LINE_PLAN_ID,
-        undefined,
-        "handler-discussion",
-      ),
+      factoryPRFeedbackPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, undefined, "handler-discussion"),
     );
 
     unmount();
@@ -1522,7 +1610,7 @@ describe("LinesPage board automations", () => {
     await user.click(screen.getByTestId("lines-done-automation-rows-row-closure-app-pr-closure"));
     expect(screen.queryByTestId("column-automations-popup")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, "app-pr-closure"),
+      factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "app-pr-closure"),
     );
   });
 
@@ -1548,7 +1636,7 @@ describe("LinesPage board automations", () => {
     await user.click(within(verify).getByTestId("lines-verify-listener-handler-checks"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}/lines/${REFUND_LINE_PLAN_ID}?prFeedback=1&prFeedbackHandler=handler-checks`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}?prFeedback=1&prFeedbackHandler=handler-checks`,
     );
   });
 
@@ -1577,7 +1665,7 @@ describe("LinesPage board automations", () => {
 
     expect(screen.getByTestId("checks-pr-feedback-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, "checks"),
+      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "checks"),
     );
     expect(createFactoryPRFeedbackHandler).not.toHaveBeenCalled();
   });
@@ -1591,7 +1679,7 @@ describe("LinesPage board automations", () => {
 
     expect(screen.getByTestId("discussion-pr-feedback-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, "comments"),
+      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "comments"),
     );
     expect(createFactoryPRFeedbackHandler).not.toHaveBeenCalled();
   });
@@ -1722,7 +1810,7 @@ describe("LinesPage next steps", () => {
 
     expect(screen.getByTestId("discussion-pr-feedback-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, "comments"),
+      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "comments"),
     );
     expect(createFactoryPRFeedbackHandler).not.toHaveBeenCalled();
   });
@@ -1738,7 +1826,7 @@ describe("LinesPage next steps", () => {
 
     expect(screen.getByTestId("checks-pr-feedback-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, "checks"),
+      factoryPRFeedbackSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "checks"),
     );
     expect(createFactoryPRFeedbackHandler).not.toHaveBeenCalled();
   });
@@ -1749,7 +1837,7 @@ describe("LinesPage board extras", () => {
     await resetLinesBoardMocks();
   });
 
-  it("hides Add automation on Backlog and shows it on Verify and Done", async () => {
+  it("offers Add automation on Backlog, Verify, and Done", async () => {
     useFactoryPRFeedbackHandlers.mockReturnValue({
       data: [{ id: "handler-discussion", source: "SOURCE_PULL_REQUEST_DISCUSSION", healthy: true }],
       isPending: false,
@@ -1758,7 +1846,7 @@ describe("LinesPage board extras", () => {
     renderLinesBoard();
 
     await user.click(screen.getByTestId("lines-backlog-menu"));
-    expect(screen.queryByRole("menuitem", { name: "Add automation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Add automation" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
     await user.click(screen.getByTestId("lines-verify-menu"));
@@ -1794,7 +1882,7 @@ describe("LinesPage board extras", () => {
     await user.click(screen.getByTestId("add-column-automation-template-risk-score"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryRiskScoreSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryRiskScoreSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
   });
 
@@ -1820,7 +1908,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.queryByTestId("add-column-automation-picker")).not.toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryCustomAutomationSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryCustomAutomationSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
   });
 
@@ -1833,7 +1921,7 @@ describe("LinesPage board extras", () => {
     await user.click(screen.getByTestId("add-column-automation-template-custom-verification"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryCustomAutomationSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryCustomAutomationSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
   });
 
@@ -1862,34 +1950,141 @@ describe("LinesPage board extras", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-        factoryColumnAutomationViewPath(
-          "org-1",
-          PRIMARY_FACTORY_ROUTE_SEGMENT,
-          REFUND_LINE_PLAN_ID,
-          "canvas-scheduled",
-        ),
+        factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, "canvas-scheduled"),
       );
     });
     expect(screen.getByTestId("column-automation-view")).toBeInTheDocument();
     expect(screen.queryByLabelText("What should the agent look for?")).not.toBeInTheDocument();
   });
 
-  it("deletes a custom Verify automation from the view modal", async () => {
-    useFactoryAutomations.mockReturnValue({
-      data: [{ id: "app-create-env", name: "Create env", columnKey: "verify" }],
+  it.each([
+    {
+      id: "app-create-env",
+      name: "Create env",
+      columnKey: "verify",
+      row: "lines-verify-automation-rows-row-custom-app-create-env",
+      templateId: undefined,
+    },
+    {
+      id: "app-pr-closure",
+      name: "PR Closure",
+      columnKey: undefined,
+      row: "lines-done-automation-rows-row-closure-app-pr-closure",
+      templateId: "pr-closure",
+    },
+    {
+      id: "app-risk-score",
+      name: "Merge confidence",
+      columnKey: "verify",
+      row: "lines-verify-automation-rows-row-risk-score-app-risk-score",
+      templateId: "risk-score",
+    },
+  ])("deletes $name from the view modal", async ({ id, name, columnKey, row, templateId }) => {
+    const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/runs"),
+      response: new Response(),
     });
-    deleteFactoryAutomationMutateAsync.mockResolvedValueOnce(undefined);
+    try {
+      useFactoryAutomations.mockReturnValue({
+        data: [{ id, name, columnKey, templateId }],
+      });
+      let completeDeletion = () => {};
+      const deletion = new Promise<void>((resolve) => {
+        completeDeletion = resolve;
+      });
+      deleteFactoryAutomationMutateAsync.mockImplementationOnce(async () => {
+        await deletion;
+        useFactoryAutomations.mockReturnValue({ data: [] });
+      });
+      const user = userEvent.setup();
+      renderLinesBoard();
+
+      await user.click(screen.getByTestId(row));
+      const popup = screen.getByTestId(templateId ? "merge-confidence-config" : "column-automation-view");
+      const deleteTestId = templateId ? "merge-confidence-config-delete" : "column-automation-view-delete";
+      expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
+      if (templateId === "pr-closure") {
+        expect(within(popup).queryByRole("tab")).not.toBeInTheDocument();
+        expect(await within(popup).findByText("No runs yet")).toBeInTheDocument();
+      }
+      if (templateId === "risk-score") {
+        await user.click(within(popup).getByRole("tab", { name: "Runs" }));
+        expect(within(popup).getByTestId(deleteTestId)).toBeVisible();
+      }
+      await user.click(within(popup).getByTestId(deleteTestId));
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+      const cancellation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(cancellation).getByRole("button", { name: "Keep automation" }));
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+      expect(popup).toBeInTheDocument();
+      await user.click(within(popup).getByTestId(deleteTestId));
+      const confirmation = templateId ? screen.getByRole("alertdialog") : popup;
+      await user.click(within(confirmation).getByRole("button", { name: "Delete automation" }));
+      expect(popup).toBeInTheDocument();
+      completeDeletion();
+
+      await waitFor(() => {
+        expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith(id);
+        expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledTimes(1);
+        // Poll a boolean to avoid formatting the Happy DOM tree before unmount.
+        expect(popup.isConnected).toBe(false);
+      });
+      if (id === "app-pr-closure") {
+        await user.click(await screen.findByTestId("lines-done-menu"));
+        await user.click(screen.getByTestId("lines-done-menu-add-automation"));
+        expect(screen.getByTestId("add-column-automation-template-pr-closure")).toBeEnabled();
+      }
+    } finally {
+      listRuns.mockRestore();
+    }
+  });
+
+  it.each(["app-pr-closure", "app-risk-score"])(
+    "hides deletion without workspace update permission for %s",
+    async (id) => {
+      permissions.canUpdateFactories = false;
+      useFactoryAutomations.mockReturnValue({ data: [{ id, name: id }] });
+      renderLinesBoard(factoryColumnAutomationViewPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, id));
+      const popup = await screen.findByTestId("merge-confidence-config");
+      expect(within(popup).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+      expect(deleteFactoryAutomationMutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps PR Closure available when deletion fails", async () => {
+    const { showErrorToast } = await import("@/lib/toast");
+    const deletionError = new Error("Deletion unavailable");
+    deleteFactoryAutomationMutateAsync.mockRejectedValueOnce(deletionError);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    renderLinesBoard();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("lines-done-automation-rows-row-closure-app-pr-closure"));
+    const popup = screen.getByTestId("merge-confidence-config");
+    await user.click(within(popup).getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete automation" }));
+    await waitFor(() => expect(showErrorToast).toHaveBeenCalledWith(deletionError.message));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep automation" }));
+    expect(popup).toBeInTheDocument();
+    expect(screen.getByTestId("lines-done-automation-rows-row-closure-app-pr-closure")).toBeInTheDocument();
+  });
+
+  it("readds task analysis through the Backlog automation picker", async () => {
+    createFactoryAutomationMutateAsync.mockResolvedValueOnce({ id: "new-analysis" });
     const user = userEvent.setup();
     renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-verify-automation-rows-row-custom-app-create-env"));
-    expect(screen.getByTestId("column-automation-view")).toBeInTheDocument();
-    await user.click(screen.getByTestId("column-automation-view-delete"));
-    await user.click(screen.getByTestId("column-automation-view-delete-confirm"));
-
-    await waitFor(() => {
-      expect(deleteFactoryAutomationMutateAsync).toHaveBeenCalledWith("app-create-env");
-    });
+    await user.click(screen.getByTestId("lines-backlog-menu"));
+    await user.click(screen.getByTestId("lines-backlog-menu-add-automation"));
+    await user.click(screen.getByTestId("add-column-automation-template-analysis"));
+    await waitFor(() =>
+      expect(createFactoryAutomationMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ templateId: "backlog" }),
+      ),
+    );
+    expect(screen.queryByTestId("add-column-automation-picker")).not.toBeInTheDocument();
   });
 
   it("lists two intakes on the same source", () => {
@@ -1907,19 +2102,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("line-intake-source-intake-triage")).toHaveTextContent("Listening to Triage issues");
   });
 
-  it("hides webhook intake when the organization feature is off", async () => {
-    const user = userEvent.setup();
-    renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-backlog-menu"));
-    await user.click(screen.getByTestId("lines-backlog-menu-add-intake"));
-
-    expect(screen.getByTestId("add-intake-template-github-issues")).toBeInTheDocument();
-    expect(screen.queryByTestId("add-intake-template-webhook")).not.toBeInTheDocument();
-  });
-
-  it("opens webhook intake setup in a modal on the board", async () => {
-    enabledExperimentalFeatures.add(FEATURE_FACTORY_WEBHOOK_INTAKE);
+  it("opens webhook intake setup without optional features in a modal on the board", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
     const location = screen.getByTestId("lines-test-location").textContent;
@@ -1943,7 +2126,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.getByTestId("github-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryGitHubIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryGitHubIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
@@ -2000,13 +2183,11 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("add-intake-template-sentry-exceptions")).not.toHaveTextContent(
       ADD_INTAKE_COPY.comingSoon,
     );
-    expect(screen.getByTestId("add-intake-template-productive-tasks")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
     expect(screen.getByTestId("add-intake-template-datadog")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
     expect(screen.getByTestId("add-intake-template-linear-issues")).toBeEnabled();
     expect(screen.getByTestId("add-intake-template-linear-issues")).not.toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
     expect(screen.getByTestId("add-intake-template-notion")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
 
-    await user.click(screen.getByTestId("add-intake-template-productive-tasks"));
     await user.click(screen.getByTestId("add-intake-template-datadog"));
 
     expect(screen.queryByTestId("jira-intake-setup")).not.toBeInTheDocument();
@@ -2030,7 +2211,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.getByTestId("datadog-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryDatadogIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryDatadogIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
@@ -2050,7 +2231,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.getByTestId("linear-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryLinearIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryLinearIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
@@ -2070,13 +2251,12 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("add-intake-template-linear-issues")).toBeEnabled();
     expect(screen.getByTestId("add-intake-template-notion")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
     expect(screen.queryByTestId("add-intake-template-pagerduty-incidents")).not.toBeInTheDocument();
-    expect(screen.getByTestId("add-intake-template-productive-tasks")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
 
     await user.click(screen.getByTestId("add-intake-template-sentry-exceptions"));
 
     expect(screen.getByTestId("sentry-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factorySentryIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factorySentryIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
@@ -2091,7 +2271,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.getByTestId("dependabot-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryDependabotIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryDependabotIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
@@ -2126,40 +2306,18 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("add-intake-template-github-issues")).toBeInTheDocument();
     expect(screen.getByTestId("add-intake-template-jira-issues")).toBeInTheDocument();
     expect(screen.getByTestId("add-intake-template-sentry-exceptions")).toBeInTheDocument();
-    expect(screen.getByTestId("add-intake-template-productive-tasks")).toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
 
     await user.click(screen.getByTestId("add-intake-template-jira-issues"));
     expect(screen.getByTestId("jira-intake-setup")).toBeInTheDocument();
     expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryJiraIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
+      factoryJiraIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
-  });
-
-  it("opens guided Productive.io setup from the overflow menu", async () => {
-    enabledExperimentalFeatures.add(FEATURE_FACTORY_PRODUCTIVE_INTAKE);
-    const user = userEvent.setup();
-    renderLinesBoard();
-
-    await user.click(screen.getByTestId("lines-backlog-menu"));
-    await user.click(screen.getByTestId("lines-backlog-menu-add-intake"));
-
-    const productive = screen.getByTestId("add-intake-template-productive-tasks");
-    expect(productive).toBeEnabled();
-    expect(screen.getByTestId("add-intake-template-jira-issues")).toBeEnabled();
-    expect(screen.getByTestId("add-intake-template-jira-issues")).not.toHaveTextContent(ADD_INTAKE_COPY.comingSoon);
-
-    await user.click(productive);
-
-    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryProductiveIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID),
-    );
-    expect(createFactoryIntakeMutateAsync).not.toHaveBeenCalled();
   });
 
   it("sends a legacy Jira OAuth return to the setup page", () => {
     renderLinesBoard(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}?jiraIntake=1&jiraIntegrationId=int-new`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?jiraIntake=1&jiraIntegrationId=int-new`,
       vi.fn(),
       REFUND_FACTORY,
       LANE_BANNERS,
@@ -2167,7 +2325,7 @@ describe("LinesPage board extras", () => {
 
     expect(screen.getByTestId("jira-intake-setup")).toBeInTheDocument();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      factoryJiraIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, REFUND_LINE_PLAN_ID, {
+      factoryJiraIntakeSetupPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT, {
         integrationId: "int-new",
       }),
     );
@@ -2176,7 +2334,7 @@ describe("LinesPage board extras", () => {
   it("shows only declared intakes", () => {
     useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
     renderLinesBoard(
-      `/org-1/workspaces/${ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT}/lines/${ACME_ONBOARDING_LINE_ID}`,
+      `/org-1/workspaces/${ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT}`,
       vi.fn(),
       ACME_ONBOARDING_FACTORY,
       LANE_BANNERS,
@@ -2229,7 +2387,7 @@ describe("LinesPage board extras", () => {
   it("does not list intake runs under the GitHub issues row", () => {
     useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
     renderLinesBoard(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}?intake=1&intakeId=${GITHUB_ISSUES_INTAKE_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?intake=1&intakeId=${GITHUB_ISSUES_INTAKE_ID}`,
       vi.fn(),
       REFUND_FACTORY,
       LANE_BANNERS,
@@ -2383,6 +2541,68 @@ describe("LinesPage stage editing", () => {
     await waitFor(() => expect(screen.queryByTestId("line-stage-edit-toolbar")).not.toBeInTheDocument());
   });
 
+  it.each(["keyboard", "drag"])(
+    "keeps a %s draft and blocks confirmation after the saved stages change",
+    async (interaction) => {
+      const user = userEvent.setup();
+      const view = renderLinesBoard();
+      await enterStageEditing(user);
+      if (interaction === "keyboard")
+        await user.type(screen.getByTestId("lines-stage-reorder-phase-0"), "{ArrowRight}");
+      const handle = screen.getByTestId("lines-stage-reorder-phase-0");
+      if (interaction === "drag") {
+        // Start the first drag before the saved stages refresh.
+        fireEvent.dragStart(handle, { dataTransfer: { effectAllowed: "none", setData: vi.fn() } });
+        fireEvent.dragEnter(screen.getByTestId("lines-stage-shell-phase-1"));
+      }
+      const draftOrder = stageShellOrder();
+      if (interaction === "keyboard") await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+      const updatedFactory: FactoriesFactory = {
+        ...REFUND_FACTORY,
+        lines: REFUND_FACTORY.lines?.map((line) =>
+          line.id === REFUND_LINE_PLAN_ID
+            ? {
+                ...line,
+                stages: [
+                  { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG", autoAdvance: true },
+                  {
+                    id: "phase-0",
+                    key: "phase-0",
+                    name: "Synced implementation",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 0,
+                    autoAdvance: true,
+                  },
+                  {
+                    id: "phase-1",
+                    key: "phase-1",
+                    name: "Verify changes",
+                    kind: "STAGE_KIND_PHASE",
+                    stepIndex: 1,
+                    autoAdvance: true,
+                  },
+                  { id: "verify", key: "verify", name: "Verify", kind: "STAGE_KIND_PHASE", autoAdvance: false },
+                  { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE", autoAdvance: true },
+                ] satisfies FactoryLineStage[],
+              }
+            : line,
+        ),
+      };
+      view.rerender(<LinesBoardSpecHarness factory={updatedFactory} />);
+      if (interaction === "drag") {
+        fireEvent.dragEnd(handle);
+        await user.click(screen.getByRole("button", { name: "Save changes" }));
+      }
+      const confirmation = within(screen.getByTestId("save-line-stages-dialog"));
+      await user.click(confirmation.getByRole("button", { name: "Save changes" }));
+
+      expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+      expect(confirmation.getByRole("alert")).toBeVisible();
+      expect(stageShellOrder()).toEqual(draftOrder);
+    },
+  );
+
   it("restores the saved order when changes are discarded", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
@@ -2507,7 +2727,7 @@ describe("LinesPage board editing", () => {
 
   it("opens backlog settings in a modal and does not open a canvas", async () => {
     const user = userEvent.setup();
-    const linePath = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`;
+    const linePath = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`;
     renderLinesBoard();
 
     await user.click(screen.getByTestId("lines-backlog-menu"));
@@ -2584,10 +2804,10 @@ describe("LinesPage board editing", () => {
     expect(screen.queryByTestId("lines-backlog-menu-edit-automation")).not.toBeInTheDocument();
   });
 
-  it("opens Set parallelism and saves a new cap", async () => {
+  it.each([false, true])("saves a new parallelism cap with YAML management set to %s", async (yamlManaged) => {
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     const user = userEvent.setup();
-    renderLinesBoard();
+    renderLinesBoard(undefined, undefined, { ...REFUND_FACTORY, configurationSource: { enabled: yamlManaged } });
 
     await user.click(screen.getByTestId("lines-phase-menu-0"));
     expect(screen.getByTestId("lines-phase-menu-0-parallelism")).toHaveTextContent("Set parallelism (10)");
@@ -2646,18 +2866,12 @@ describe("LinesPage board editing", () => {
     updateFactoryLineMutateAsync.mockImplementation(async (input) => {
       updateLineIsPending.value = true;
       view.rerender(
-        <LinesBoardSpecHarness
-          path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-          factory={REFUND_FACTORY}
-        />,
+        <LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} factory={REFUND_FACTORY} />,
       );
       await Promise.resolve();
       updateLineIsPending.value = false;
       view.rerender(
-        <LinesBoardSpecHarness
-          path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-          factory={REFUND_FACTORY}
-        />,
+        <LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} factory={REFUND_FACTORY} />,
       );
       return {
         id: REFUND_LINE_PLAN_ID,
@@ -3079,11 +3293,7 @@ describe("LinesPage Implement phase window", () => {
       const at = new Date(Date.now() + index * 1000).toISOString();
       orders[index] = dispatchDraftToImplement(drafts[index], at);
       useFactoryWorkOrders.mockReturnValue({ data: [...orders] });
-      view.rerender(
-        <LinesBoardSpecHarness
-          path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-        />,
-      );
+      view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
 
       await waitFor(() => {
         expect(implementPhaseCards()).toHaveLength(index + 1);
@@ -3182,11 +3392,7 @@ describe("LinesPage Implement phase window", () => {
       open: idleBoardPage(),
       done: idleBoardPage(),
     });
-    view.rerender(
-      <LinesBoardSpecHarness
-        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-      />,
-    );
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
 
     const pending = screen.getByTestId("lines-phase-column-scroll-0");
     pending.scrollTop = 40;
@@ -3200,11 +3406,7 @@ describe("LinesPage Implement phase window", () => {
       open: idleBoardPage(),
       done: idleBoardPage(),
     });
-    view.rerender(
-      <LinesBoardSpecHarness
-        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-      />,
-    );
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
 
     expect(screen.getByTestId("lines-phase-column-scroll-0").scrollTop).toBe(1760);
   });
@@ -3216,8 +3418,8 @@ describe("LinesPage Implement phase window", () => {
     const user = userEvent.setup();
     render(
       <LinesBoardSpecHarness
-        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`}
-        navigateTo={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`}
+        path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`}
+        navigateTo={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?lineId=${REFUND_LINE_HOTFIX_ID}`}
       />,
     );
 
@@ -3229,14 +3431,14 @@ describe("LinesPage Implement phase window", () => {
     await user.click(screen.getByTestId("lines-test-navigate"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?lineId=${REFUND_LINE_HOTFIX_ID}`,
     );
     expect(screen.getByTestId("lines-backlog-column-scroll").scrollTop).toBe(0);
 
     await user.click(screen.getByTestId("lines-test-back"));
 
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
     expect(screen.getByTestId("lines-backlog-column-scroll").scrollTop).toBe(1760);
   });

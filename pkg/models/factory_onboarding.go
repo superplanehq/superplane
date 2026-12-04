@@ -49,6 +49,7 @@ var factoryOnboardingRepositoryPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
 // FactoryOnboardingConfig stores durable wizard choices and provisioned
 // resource IDs. Empty strings mean the field has not been saved yet.
 type FactoryOnboardingConfig struct {
+	BacklogAutomationRemoved   bool   `json:"backlog_automation_removed,omitempty"`
 	InitialOnboardingAttemptID string `json:"initial_onboarding_attempt_id,omitempty"`
 	VCSIntegrationID           string `json:"vcs_integration_id,omitempty"`
 	// VCSProvider is the Git host. Empty means GitHub. Existing rows stay empty.
@@ -57,16 +58,18 @@ type FactoryOnboardingConfig struct {
 	AppRepository      string `json:"app_repository,omitempty"`
 	AppRepositoryID    int64  `json:"app_repository_id,omitempty"`
 	// AppRepositoryExternalID is the Bitbucket repository UUID. GitHub leaves it empty.
-	AppRepositoryExternalID string `json:"app_repository_external_id,omitempty"`
-	BacklogRepository       string `json:"backlog_repository,omitempty"`
-	BacklogRepositoryID     int64  `json:"backlog_repository_id,omitempty"`
-	DefaultBranch           string `json:"default_branch,omitempty"`
-	IssuesSource            string `json:"issues_source,omitempty"`
-	AgentHarness            string `json:"agent_harness,omitempty"`
-	CodexDefaultOwnerID     string `json:"codex_default_owner_id,omitempty"`
-	CodexSubscription       bool   `json:"codex_subscription,omitempty"`
-	ProvisionedAppID        string `json:"provisioned_app_id,omitempty"`
-	ProvisionedLineID       string `json:"provisioned_line_id,omitempty"`
+	AppRepositoryExternalID  string   `json:"app_repository_external_id,omitempty"`
+	BacklogRepository        string   `json:"backlog_repository,omitempty"`
+	BacklogRepositoryID      int64    `json:"backlog_repository_id,omitempty"`
+	DefaultBranch            string   `json:"default_branch,omitempty"`
+	IssuesSource             string   `json:"issues_source,omitempty"`
+	AgentHarness             string   `json:"agent_harness,omitempty"`
+	CodexDefaultOwnerID      string   `json:"codex_default_owner_id,omitempty"`
+	CodexSubscription        bool     `json:"codex_subscription,omitempty"`
+	CodexAssignmentMode      string   `json:"codex_assignment_mode,omitempty"`
+	CodexAssignmentMemberIDs []string `json:"codex_assignment_member_ids,omitempty"`
+	ProvisionedAppID         string   `json:"provisioned_app_id,omitempty"`
+	ProvisionedLineID        string   `json:"provisioned_line_id,omitempty"`
 }
 
 // FactoryOnboardingPatch carries optional field updates for a partial merge.
@@ -74,21 +77,23 @@ type FactoryOnboardingConfig struct {
 // (including clearing when the pointed string is empty, or when an enum is
 // cleared to the empty string).
 type FactoryOnboardingPatch struct {
-	VCSIntegrationID        *string
-	VCSProvider             *string
-	AgentIntegrationID      *string
-	AppRepository           *string
-	AppRepositoryID         *int64
-	AppRepositoryExternalID *string
-	BacklogRepository       *string
-	BacklogRepositoryID     *int64
-	DefaultBranch           *string
-	IssuesSource            *string
-	AgentHarness            *string
-	CodexDefaultOwnerID     *string
-	CodexSubscription       *bool
-	ProvisionedAppID        *string
-	ProvisionedLineID       *string
+	VCSIntegrationID         *string
+	VCSProvider              *string
+	AgentIntegrationID       *string
+	AppRepository            *string
+	AppRepositoryID          *int64
+	AppRepositoryExternalID  *string
+	BacklogRepository        *string
+	BacklogRepositoryID      *int64
+	DefaultBranch            *string
+	IssuesSource             *string
+	AgentHarness             *string
+	CodexDefaultOwnerID      *string
+	CodexSubscription        *bool
+	CodexAssignmentMode      *string
+	CodexAssignmentMemberIDs *[]string
+	ProvisionedAppID         *string
+	ProvisionedLineID        *string
 }
 
 func ValidateFactoryOnboardingIssuesSource(source string) error {
@@ -245,12 +250,22 @@ func (f *Factory) HasInitialOnboardingAttempt(attemptID uuid.UUID) bool {
 // UpdateOnboarding merges a partial patch into the stored config. It does not
 // change completion status.
 func (f *Factory) UpdateOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
-	merged, err := f.OnboardingConfigAfter(patch)
-	if err != nil {
-		return err
-	}
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := f.LockForUpdate(tx); err != nil {
+			return err
+		}
+		merged, err := f.OnboardingConfigAfter(patch)
+		if err != nil {
+			return err
+		}
+		return f.persistOnboarding(tx, merged, f.OnboardingCompletedAt)
+	})
+}
 
-	return f.persistOnboarding(tx, merged, f.OnboardingCompletedAt)
+func (f *Factory) SetBacklogAutomationRemoved(tx *gorm.DB, removed bool) error {
+	config := f.OnboardingConfigValue()
+	config.BacklogAutomationRemoved = removed
+	return f.persistOnboarding(tx, config, f.OnboardingCompletedAt)
 }
 
 // CompleteOnboarding merges an optional patch, validates readiness, and sets
@@ -275,29 +290,37 @@ func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) 
 }
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
-	now := time.Now()
-	updates := map[string]any{
-		"onboarding_config": datatypes.NewJSONType(config),
-		"updated_at":        now,
-	}
-	if completedAt != nil {
-		updates["onboarding_completed_at"] = *completedAt
-	} else {
-		updates["onboarding_completed_at"] = nil
-	}
+	return tx.Transaction(func(tx *gorm.DB) error {
+		saveRotation := config.CodexAssignmentMode != "" || len(config.CodexAssignmentMemberIDs) > 0 || len(f.OnboardingConfigValue().CodexAssignmentMemberIDs) > 0
+		now := time.Now()
+		updates := map[string]any{
+			"onboarding_config": datatypes.NewJSONType(config),
+			"updated_at":        now,
+		}
+		if completedAt != nil {
+			updates["onboarding_completed_at"] = *completedAt
+		} else {
+			updates["onboarding_completed_at"] = nil
+		}
 
-	err := tx.Model(f).
-		Where("organization_id = ? AND id = ?", f.OrganizationID, f.ID).
-		Updates(updates).
-		Error
-	if err != nil {
-		return err
-	}
+		err := tx.Model(f).
+			Where("organization_id = ? AND id = ?", f.OrganizationID, f.ID).
+			Updates(updates).
+			Error
+		if err != nil {
+			return err
+		}
+		if saveRotation {
+			if err := f.saveCodexAssignmentRotation(tx, config); err != nil {
+				return err
+			}
+		}
 
-	f.OnboardingConfig = datatypes.NewJSONType(config)
-	f.OnboardingCompletedAt = completedAt
-	f.UpdatedAt = now
-	return nil
+		f.OnboardingConfig = datatypes.NewJSONType(config)
+		f.OnboardingCompletedAt = completedAt
+		f.UpdatedAt = now
+		return nil
+	})
 }
 
 func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch FactoryOnboardingPatch) (FactoryOnboardingConfig, error) {
@@ -370,6 +393,25 @@ func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch Factory
 	if patch.CodexSubscription != nil {
 		next.CodexSubscription = *patch.CodexSubscription
 	}
+	if patch.CodexAssignmentMode != nil {
+		mode := strings.TrimSpace(*patch.CodexAssignmentMode)
+		if mode != "" && mode != FactoryCodexAssignmentModeRoundRobin {
+			return FactoryOnboardingConfig{}, ErrFactoryCodexAssignmentModeInvalid
+		}
+		next.CodexAssignmentMode = mode
+	}
+	if patch.CodexAssignmentMemberIDs != nil {
+		seen := make(map[uuid.UUID]bool, len(*patch.CodexAssignmentMemberIDs))
+		next.CodexAssignmentMemberIDs = make([]string, 0, len(*patch.CodexAssignmentMemberIDs))
+		for _, value := range *patch.CodexAssignmentMemberIDs {
+			id, err := uuid.Parse(strings.TrimSpace(value))
+			if err != nil || id == uuid.Nil || seen[id] {
+				return FactoryOnboardingConfig{}, ErrFactoryCodexAssignmentMembersInvalid
+			}
+			seen[id] = true
+			next.CodexAssignmentMemberIDs = append(next.CodexAssignmentMemberIDs, id.String())
+		}
+	}
 	if patch.ProvisionedAppID != nil {
 		value := strings.TrimSpace(*patch.ProvisionedAppID)
 		if err := validateOptionalUUID(value, ErrFactoryOnboardingInvalidAppID); err != nil {
@@ -428,7 +470,7 @@ func CountFactoriesUsingVCSIntegration(tx *gorm.DB, organizationID, integrationI
 	var count int64
 	err := tx.Model(&Factory{}).
 		Where("organization_id = ?", organizationID).
-		Where("onboarding_config->>'vcs_integration_id' = ?", integrationID.String()).
+		Where("onboarding_config->>'vcs_integration_id' = ? OR EXISTS (SELECT 1 FROM factory_configuration_sources AS source WHERE source.factory_id = factories.id AND source.organization_id = factories.organization_id AND source.integration_id = ? AND source.enabled = TRUE)", integrationID.String(), integrationID).
 		Count(&count).
 		Error
 	return count, err

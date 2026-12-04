@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { EllipsisVertical } from "lucide-react";
 
-import { factoriesListFactoryCodexUsage, type FactoriesCodexMemberUsage } from "@/api-client";
+import {
+  factoriesListFactoryCodexUsage,
+  type FactoriesCodexMemberUsage,
+  type FactoriesFactoryOnboarding,
+} from "@/api-client";
+import { buildOrgUserDisplayMap } from "@/lib/orgUserDisplay";
+import { WorkspaceCodexAssignment } from "./WorkspaceCodexAssignment";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/Table/table";
 import { Button } from "@/components/ui/button";
@@ -27,12 +33,14 @@ export function WorkspaceCodexMembers({
   canUpdate,
   defaultOwnerId,
   onChangeDefaultOwner,
+  onboarding,
 }: {
   organizationId: string;
   factoryId: string;
   canUpdate: boolean;
   defaultOwnerId?: string;
   onChangeDefaultOwner: (ownerId: string) => void;
+  onboarding?: FactoriesFactoryOnboarding;
 }) {
   const query = useQuery({
     queryKey: ["factories", organizationId, factoryId, "codex-usage"],
@@ -54,8 +62,26 @@ export function WorkspaceCodexMembers({
     }),
   );
 
+  const memberNames = new Map(
+    [...buildOrgUserDisplayMap(organizationUsers.data ?? [])].map(([id, user]) => [id, user.name]),
+  );
+
   return (
     <section aria-label="Connected ChatGPT members" className="space-y-3">
+      <WorkspaceCodexAssignment
+        key={JSON.stringify([
+          organizationId,
+          factoryId,
+          onboarding?.codexAssignmentMode,
+          onboarding?.codexAssignmentMemberIds,
+        ])}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        onboarding={onboarding}
+        members={query.data ?? []}
+        memberNames={memberNames}
+        canUpdate={canUpdate}
+      />
       {query.isPending ? (
         <p role="status" className="text-xs text-muted-foreground">
           Loading connected members...

@@ -2,6 +2,7 @@ package factories
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -138,15 +139,6 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		},
 		createTitle:       "{{ root().data.incident.title }}",
 		createDescription: "{{ root().data.incident.html_url }}",
-	},
-	models.FactoryIntakeSourceProductiveTasks: {
-		name:                 "Productive tasks",
-		description:          "Create a work order when a Productive task is created.",
-		triggerComponent:     "productive.onTask",
-		triggerName:          "On Task",
-		triggerConfiguration: map[string]any{"actions": intakeProductiveTriggerActions(defaultProductiveIntakeSettings())},
-		createTitle:          "{{ root().data.data.attributes.title }}",
-		createDescription:    "{{ root().data.data.attributes.description }}",
 	},
 	models.FactoryIntakeSourceJiraIssues: {
 		name:             "Jira issues",
@@ -568,8 +560,14 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 	if request.Source == models.FactoryIntakeSourceGitHubIssues {
 		configuration["actions"] = intakeTriggerActionsFor(deriveGitHubIssueListening(intakeSettingsOrDefault(request.Source, request.Settings)))
 	}
-	if request.Source == models.FactoryIntakeSourceProductiveTasks {
-		configuration["actions"] = intakeProductiveTriggerActions(request.Settings)
+	settings := intakeSettingsOrDefault(request.Source, request.Settings)
+	switch request.Source {
+	case models.FactoryIntakeSourceJiraIssues:
+		configuration["events"] = intakeTriggerEventsFor(settings)
+	case models.FactoryIntakeSourceSentryExceptions:
+		configuration["actions"] = intakeSentryActionsFor(settings)
+	case models.FactoryIntakeSourceDatadog:
+		configuration["alertTransitions"] = intakeDatadogAlertTransitions(settings)
 	}
 	if request.Source == models.FactoryIntakeSourceLinearIssues {
 		applyLinearTriggerConfiguration(configuration, linearTriggerSettings(request.Settings, configuration))
@@ -588,14 +586,19 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 }
 
 func intakeTriggerMetadata(source string, settings intakeSettings) map[string]any {
-	if source != models.FactoryIntakeSourceJiraIssues {
-		return nil
+	settings = intakeSettingsOrDefault(source, settings)
+	metadata := map[string]any{"intakeConfidencePct": settings.ConfidencePct}
+	if settings.listeningConfigured {
+		metadata["intakeExplicitIssueEvents"] = true
 	}
-	return jiraCompletionMetadata(intakeSettingsOrDefault(source, settings))
+	if source == models.FactoryIntakeSourceJiraIssues {
+		maps.Copy(metadata, jiraCompletionMetadata(settings))
+	}
+	return metadata
 }
 
 func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSettings {
-	if settings.ConfidencePct != 0 {
+	if settings.configured || settings.ConfidencePct != 0 {
 		return settings
 	}
 	if source == models.FactoryIntakeSourceJiraIssues {
@@ -603,9 +606,6 @@ func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSetti
 	}
 	if source == models.FactoryIntakeSourceSentryExceptions {
 		return defaultSentryIntakeSettings()
-	}
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		return defaultProductiveIntakeSettings()
 	}
 	if source == models.FactoryIntakeSourceDependabotAlerts {
 		return defaultDependabotIntakeSettings()

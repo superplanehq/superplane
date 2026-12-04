@@ -18,15 +18,15 @@ let eligibleMembers = [
   { userId: "alice", eligible: true },
   { userId: "bob", eligible: false },
 ];
-let eligibilityPending = false;
-let eligibilityError = false;
-const refetchEligibility = vi.fn(async () => ({}));
+let isPending = false;
+let isError = false;
+const refetch = vi.fn(async () => ({}));
 vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
   useFactoryOwnerEligibility: () => ({
     data: { members: eligibleMembers },
-    isPending: eligibilityPending,
-    isError: eligibilityError,
-    refetch: refetchEligibility,
+    isPending,
+    isError,
+    refetch,
   }),
 }));
 vi.mock("../codex/CodexConnectionSetupDialog", () => ({
@@ -44,43 +44,9 @@ describe("IntakeDefaultOwnerField", () => {
       { userId: "alice", eligible: true },
       { userId: "bob", eligible: false },
     ];
-    eligibilityPending = false;
-    eligibilityError = false;
-    refetchEligibility.mockClear();
-  });
-
-  it.each(["pending", "error"])("suppresses connection prompts while eligibility is %s", (state) => {
-    eligibleMembers = [
-      { userId: "alice", eligible: false },
-      { userId: "bob", eligible: false },
-    ];
-    eligibilityPending = state === "pending";
-    eligibilityError = state === "error";
-    const onChange = vi.fn();
-    render(
-      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
-    );
-
-    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
-    expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
-    expect(screen.getByText("This owner must reconnect Codex before tasks can run.")).toBeInTheDocument();
-    if (state === "error") {
-      expect(screen.getByRole("alert")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      expect(refetchEligibility).toHaveBeenCalledTimes(1);
-    }
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("offers Codex connection when only another member is eligible", () => {
-    eligibleMembers = [
-      { userId: "alice", eligible: false },
-      { userId: "bob", eligible: true },
-    ];
-    render(<IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="" required onChange={vi.fn()} />);
-    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Connect Codex" })).toBeInTheDocument();
+    isPending = false;
+    isError = false;
+    refetch.mockClear();
   });
 
   it("requires a connected new owner and preserves a disconnected saved owner", async () => {
@@ -139,4 +105,68 @@ describe("IntakeDefaultOwnerField", () => {
       expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
     },
   );
+
+  it("offers Codex connection when only another member is eligible", () => {
+    eligibleMembers = [
+      { userId: "alice", eligible: false },
+      { userId: "bob", eligible: true },
+    ];
+    render(<IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="" required onChange={vi.fn()} />);
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Connect Codex" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { pending: true, error: false, value: "removed" },
+    { pending: true, error: false, value: "bob" },
+    { pending: false, error: true, value: "removed" },
+    { pending: false, error: true, value: "bob" },
+  ])("preserves independent owner notices while eligibility is unavailable (%j)", ({ pending, error, value }) => {
+    isPending = pending;
+    isError = error;
+    eligibleMembers = value === "bob" ? [{ userId: "bob", eligible: false }] : [];
+    const onChange = vi.fn();
+    render(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value={value} required onChange={onChange} />,
+    );
+
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeDisabled();
+    expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
+    if (error) {
+      expect(screen.getByRole("alert")).toHaveTextContent("SuperPlane could not load connected members.");
+    } else {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+    const reconnectNotice = screen.queryByText("This owner must reconnect Codex before tasks can run.");
+    if (value === "bob") {
+      expect(reconnectNotice).toBeInTheDocument();
+    } else {
+      expect(reconnectNotice).not.toBeInTheDocument();
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("retries eligibility and updates notices without changing the saved owner", () => {
+    isError = true;
+    eligibleMembers = [{ userId: "bob", eligible: false }];
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    isError = false;
+    eligibleMembers = [{ userId: "bob", eligible: true }];
+    rerender(
+      <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("This owner must reconnect Codex before tasks can run.")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Bob");
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

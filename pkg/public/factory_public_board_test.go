@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,18 +83,50 @@ func TestPublicFactoryBoardReturnsDisplayFieldsOnly(t *testing.T) {
 	assert.Equal(t, factory.URLID, board.URLId)
 }
 
-func TestPublicFactoryBoardAcceptsCurrentWorkspaceKey(t *testing.T) {
+func TestPublicFactoryBoardReturnsNotFoundForInvalidWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, reference := range []string{"default", "playground", "A", "AB1", "aaaa"} {
+		t.Run(reference, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + reference + "/lines/" + line.ID.String() + "/board",
+			})
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "Not found\n", response.Body.String())
+		})
+	}
+
+	t.Run("websocket", func(t *testing.T) {
+		response := execRequest(server, requestParams{
+			method: http.MethodGet,
+			path:   "/ws/public/organizations/" + r.Organization.Slug + "/workspaces/default/lines/" + line.ID.String(),
+		})
+		assert.Equal(t, http.StatusNotFound, response.Code)
+		assert.Equal(t, "Not found\n", response.Body.String())
+	})
+}
+
+func TestPublicFactoryBoardAcceptsWorkspaceReferences(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 	server, _, _ := setupTestServer(r, t)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 
 	factory, line := openPublicLine(t, r, true)
-	response := execRequest(server, requestParams{
-		method: http.MethodGet,
-		path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + factory.Key + "/lines/" + line.ID.String() + "/board",
-	})
-	require.Equal(t, http.StatusOK, response.Code)
+	for _, reference := range []string{factory.Key, strings.ToLower(factory.Key), factory.ID.String()} {
+		t.Run(reference, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method: http.MethodGet,
+				path:   "/api/v1/public/organizations/" + r.Organization.Slug + "/workspaces/" + reference + "/lines/" + line.ID.String() + "/board",
+			})
+			require.Equal(t, http.StatusOK, response.Code)
+		})
+	}
 }
 
 func TestPublicFactoryBoardAcceptsStaleKeyPrefix(t *testing.T) {
@@ -126,6 +159,7 @@ func TestAnonymousFactoryOrderRoutesStayUnauthorized(t *testing.T) {
 		"/app/templates",
 		r.AuthService,
 		false,
+		nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -300,6 +334,35 @@ func TestAssemblePublicBoardUsesSavedStageOrder(t *testing.T) {
 	assert.Equal(t, "QA", board.Columns[1].Title)
 	assert.Equal(t, "purple", board.Columns[1].Color)
 	assert.Empty(t, board.Columns[1].Cards)
+}
+
+func TestPublicBoardKeepsRetainedPhaseCardsAfterStepCompaction(t *testing.T) {
+	appID, lineID, orderID := uuid.New(), uuid.New(), uuid.New()
+	index := 0
+	line := &models.FactoryLine{ID: lineID, Steps: []models.FactoryLineStep{{AppID: appID}},
+		Stages: []models.FactoryLineStage{
+			{Key: "backlog", Kind: models.FactoryLineStageBacklog},
+			{Key: "phase-1", Name: "Implement", Kind: models.FactoryLineStagePhase, StepIndex: &index},
+			{Key: "done", Kind: models.FactoryLineStageDone},
+		}}
+	for _, queued := range []bool{false, true} {
+		dispatch := models.FactoryWorkOrderLineDispatchRecord{
+			FactoryWorkOrderLineDispatch: models.FactoryWorkOrderLineDispatch{LineID: lineID, CurrentStageKey: "phase-1"},
+			Executions:                   []models.FactoryWorkOrderExecutionRecord{{FactoryWorkOrderExecution: models.FactoryWorkOrderExecution{StepIndex: 1, Status: models.FactoryWorkOrderExecutionStatusRunning}}},
+		}
+		if queued {
+			dispatch.Executions = nil
+			dispatch.QueueItem = &models.FactoryWorkOrderQueueItemRecord{FactoryWorkOrderQueueItem: models.FactoryWorkOrderQueueItem{StepIndex: 1, StageKey: "phase-1"}}
+		}
+		board := assemblePublicBoard(&models.Factory{}, line,
+			[]models.FactoryWorkOrder{{ID: orderID, Title: "Retained task", State: models.FactoryWorkOrderStateOpen}},
+			map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord{orderID: {dispatch}}, nil, nil, nil,
+			[]models.Canvas{{ID: appID, Name: "Implement"}}, nil, nil)
+		require.Len(t, board.Columns, 3)
+		assert.Equal(t, "phase-1", board.Columns[1].Key)
+		require.Len(t, board.Columns[1].Cards, 1)
+		assert.Equal(t, "Retained task", board.Columns[1].Cards[0].Title)
+	}
 }
 
 func TestPublicBoardDependabotIntakeUsesDependabotIcon(t *testing.T) {

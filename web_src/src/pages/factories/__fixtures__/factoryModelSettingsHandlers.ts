@@ -62,9 +62,16 @@ function personalConnectionRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         json: {
           subscription: true,
           ownershipChangeAllowed: true,
-          members: ORGANIZATION_USERS.map((user) => ({
-            userId: user.id,
-            eligible: user.id === STORYBOOK_ME_USER_ID && fixture.codexConnection?.status === "ready",
+          members: [
+            ...new Set([
+              ...ORGANIZATION_USERS.map((user) => user.id),
+              ...(fixture.codexMembers ?? []).flatMap((member) => (member.userId ? [member.userId] : [])),
+            ]),
+          ].map((userId) => ({
+            userId,
+            eligible:
+              (userId === STORYBOOK_ME_USER_ID && fixture.codexConnection?.status === "ready") ||
+              (fixture.codexMembers ?? []).some((member) => member.userId === userId),
           })),
         },
       }),

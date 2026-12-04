@@ -47,10 +47,10 @@ function renderColumn() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/org-1/workspaces/newws/lines/line-1"]}>
+      <MemoryRouter initialEntries={["/org-1/workspaces/newws"]}>
         <Routes>
           <Route
-            path="/org-1/workspaces/newws/lines/:lineId"
+            path="/org-1/workspaces/newws"
             element={
               <>
                 <BacklogColumn
@@ -91,7 +91,7 @@ describe("BacklogColumn schedule start", () => {
     runAutomation.mockReset();
   });
 
-  it("opens the created run after the start request returns", async () => {
+  it("stays on the board after the start request returns", async () => {
     const user = userEvent.setup();
     let resolveRun: (value: { runId: string }) => void = () => undefined;
     runAutomation.mockReturnValue(
@@ -108,11 +108,8 @@ describe("BacklogColumn schedule start", () => {
 
     resolveRun({ runId: "run-42" });
 
-    await waitFor(() => expect(screen.getByTestId("url")).toHaveTextContent("automationRun=run-42"));
-    const url = screen.getByTestId("url").textContent ?? "";
-    expect(url).toContain("customAutomation=canvas-1");
-    expect(url).toContain("automationColumn=backlog");
-    expect(url).toContain("automationTab=runs");
+    await waitFor(() => expect(runButton).toBeEnabled());
+    expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
     expect(runAutomation).toHaveBeenCalledWith({ automationId: "canvas-1", workOrderId: "" });
   });
 

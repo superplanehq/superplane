@@ -41,11 +41,26 @@ const COMMANDS = [
     tool: "list_tasks",
   },
   {
+    words: ["task", "get"],
+    usage: "superplane task get (--task TASK | --pull-request URL | --number N [--repository OWNER/NAME] | --commit SHA | --origin URL)",
+    flags: ["task", "pull-request", "number", "repository", "commit", "origin"],
+    alias: { "pull-request": "pull_request" },
+    tool: "get_task",
+  },
+  {
     words: ["task", "create"],
-    usage: "superplane task create --title TITLE [--description TEXT]",
-    flags: ["title", "description"],
+    usage: "superplane task create --title TITLE [--description TEXT] [--origin URL]",
+    flags: ["title", "description", "origin"],
     required: ["title"],
     tool: "create_task",
+  },
+  {
+    words: ["task", "import-pull-request"],
+    usage: "superplane task import-pull-request --pull-request URL --line LINE_ID",
+    flags: ["pull-request", "line"],
+    alias: { "pull-request": "pull_request_url", line: "line_id" },
+    required: ["pull_request_url", "line_id"],
+    tool: "import_pull_request",
   },
   {
     words: ["task", "close"],
@@ -171,9 +186,18 @@ const COMMANDS = [
   },
   {
     words: ["task", "move"],
-    usage: "superplane task move --column COLUMN",
-    flags: ["column"],
-    required: ["column"],
+    usage: "superplane task move [--task TASK] (--stage STAGE | --next | --previous)",
+    flags: ["task", "stage", "column", "next", "previous"],
+    boolean: ["next", "previous"],
+    alias: { column: "stage" },
+    tool: "move_task",
+  },
+  {
+    words: ["task", "attach"],
+    usage: "superplane task attach --task TASK",
+    flags: ["task"],
+    required: ["task"],
+    tool: "attach_task",
   },
 ];
 

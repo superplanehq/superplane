@@ -7,13 +7,13 @@ import (
 )
 
 func Test__Get(t *testing.T) {
-	t.Run("factory as code is available and disabled by default", func(t *testing.T) {
+	t.Run("factory as code is released", func(t *testing.T) {
 		f, ok := Get("factory-as-code")
 		assert.True(t, ok)
 		assert.False(t, Exists("automations-as-code"))
 		assert.False(t, Exists("factory_as_code"))
 		assert.False(t, f.Hidden)
-		assert.False(t, IsReleased(f.ID))
+		assert.True(t, IsReleased(f.ID))
 	})
 
 	t.Run("model status is visible and unreleased", func(t *testing.T) {
@@ -31,12 +31,14 @@ func Test__Get(t *testing.T) {
 		assert.Equal(t, FeatureFactories, f.ID)
 	})
 
-	t.Run("known id returns factory productive intake feature", func(t *testing.T) {
-		f, ok := Get(FeatureFactoryProductiveIntake)
-		assert.True(t, ok)
-		assert.Equal(t, FeatureFactoryProductiveIntake, f.ID)
-		assert.Equal(t, "Factory Productive Intake", f.Label)
-		assert.Equal(t, "Add Productive intake from the Backlog column menu", f.Description)
+	t.Run("retired Productive intake flag is absent", func(t *testing.T) {
+		_, ok := Get("factory_productive_intake")
+		assert.False(t, ok)
+	})
+
+	t.Run("retired webhook intake flag is absent", func(t *testing.T) {
+		_, ok := Get("factory_webhook_intake")
+		assert.False(t, ok)
 	})
 
 	t.Run("known id returns factory datadog intake feature", func(t *testing.T) {
@@ -84,12 +86,12 @@ func Test__Get(t *testing.T) {
 		assert.Equal(t, Feature{}, feature)
 	})
 
-	t.Run("known id returns pull request merge feature", func(t *testing.T) {
+	t.Run("known id returns pull request status feature", func(t *testing.T) {
 		f, ok := Get(FeatureFactoryPullRequestMerge)
 		assert.True(t, ok)
 		assert.Equal(t, FeatureFactoryPullRequestMerge, f.ID)
-		assert.Equal(t, "Pull Request Merge", f.Label)
-		assert.Equal(t, "Show the Mergeable chip on task cards and the Merge button on pull request review", f.Description)
+		assert.Equal(t, "Pull Request Status", f.Label)
+		assert.Equal(t, "Show pull request status and the Mergeable badge on task cards", f.Description)
 		assert.Nil(t, f.Released)
 	})
 
@@ -177,7 +179,7 @@ func Test__Get(t *testing.T) {
 func Test__Exists(t *testing.T) {
 	assert.True(t, Exists(FeatureFactories))
 	assert.True(t, Exists(FeatureFactories))
-	assert.True(t, Exists(FeatureFactoryProductiveIntake))
+	assert.False(t, Exists("factory_productive_intake"))
 	assert.True(t, Exists(FeatureFactoryDatadogIntake))
 	assert.True(t, Exists(FeatureOrganizationBYOK))
 	assert.True(t, Exists(FeatureOrganizationBYOKCustomProvider))

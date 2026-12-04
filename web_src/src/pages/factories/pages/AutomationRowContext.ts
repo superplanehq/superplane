@@ -10,4 +10,5 @@ export const AutomationRowContext = createContext<{
   onRun?: (card: ColumnAutomation) => void;
   runPending?: boolean;
   runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
 }>({});
