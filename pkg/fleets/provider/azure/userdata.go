@@ -19,14 +19,16 @@ var userDataTemplate = template.Must(template.New("userdata").Funcs(template.Fun
 
 type userData struct {
 	provider.RunnerBootstrap
-	TagsValue string
+	TagsValue             string
+	AuditLogsIngestionURL string
+	IdentityID            string
 }
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
 
-func buildUserData(request provider.RunnerBootstrap) ([]byte, error) {
+func buildUserData(request provider.RunnerBootstrap, ingestionURL, identityID string) ([]byte, error) {
 	switch {
 	case strings.TrimSpace(request.RunnerID) == "":
 		return nil, fmt.Errorf("runner ID is required")
@@ -47,7 +49,9 @@ func buildUserData(request provider.RunnerBootstrap) ([]byte, error) {
 		return nil, fmt.Errorf("encode runner tags: %w", err)
 	}
 	var output bytes.Buffer
-	if err := userDataTemplate.Execute(&output, userData{RunnerBootstrap: request, TagsValue: tags}); err != nil {
+	if err := userDataTemplate.Execute(&output, userData{
+		RunnerBootstrap: request, TagsValue: tags, AuditLogsIngestionURL: ingestionURL, IdentityID: identityID,
+	}); err != nil {
 		return nil, fmt.Errorf("render Azure runner bootstrap: %w", err)
 	}
 	return output.Bytes(), nil

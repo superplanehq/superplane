@@ -179,6 +179,15 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
   }
 
+  provisioner "file" {
+    source      = "${path.root}/../audit"
+    destination = "/tmp"
+  }
+
+  provisioner "shell" {
+    inline = ["sudo bash /tmp/audit/install.sh azure", "rm -rf /tmp/audit"]
+  }
+
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; {{ .Vars }} sudo -E sh '{{ .Path }}'"
     inline = [

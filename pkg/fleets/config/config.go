@@ -134,6 +134,7 @@ type Azure struct {
 	SubnetID               string            `json:"subnetId"`
 	NetworkSecurityGroupID string            `json:"networkSecurityGroupId"`
 	IdentityID             string            `json:"identityId"`
+	AuditLogsIngestionURL  string            `json:"auditLogsIngestionUrl"`
 	Zones                  []string          `json:"zones"`
 	DiskSizeGB             int32             `json:"diskSizeGb"`
 	EphemeralOSDisk        bool              `json:"ephemeralOSDisk"`
@@ -148,6 +149,7 @@ type GCP struct {
 	Architecture        string            `json:"architecture"`
 	Subnetwork          string            `json:"subnetwork"`
 	ServiceAccountEmail string            `json:"serviceAccountEmail"`
+	AuditLogs           bool              `json:"auditLogs"`
 	NetworkTags         []string          `json:"networkTags"`
 	DiskSizeGB          int64             `json:"diskSizeGb"`
 	DiskType            string            `json:"diskType"`
@@ -298,6 +300,7 @@ func (c *Config) applyDefaults() {
 			fleet.Azure.NetworkSecurityGroupID,
 		)
 		fleet.Azure.IdentityID = strings.TrimSpace(fleet.Azure.IdentityID)
+		fleet.Azure.AuditLogsIngestionURL = strings.TrimSpace(fleet.Azure.AuditLogsIngestionURL)
 		fleet.Azure.Zones = nonEmpty(fleet.Azure.Zones)
 		fleet.GCP.applyDefaults()
 		fleet.Docker.Image = strings.TrimSpace(fleet.Docker.Image)
