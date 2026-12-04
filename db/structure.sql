@@ -609,7 +609,8 @@ CREATE TABLE public.factory_configuration_automations (
     stage_key text NOT NULL,
     manifest_id text NOT NULL,
     canvas_id uuid NOT NULL,
-    binding jsonb DEFAULT '{}'::jsonb NOT NULL
+    binding jsonb DEFAULT '{}'::jsonb NOT NULL,
+    supplied_inputs jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -7621,7 +7622,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261203162014	f
+20261204155918	f
 \.
 
 

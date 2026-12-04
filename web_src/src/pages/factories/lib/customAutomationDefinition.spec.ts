@@ -11,6 +11,29 @@ import {
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
+  it("keeps input declarations and references in serialized automation YAML", () => {
+    const source = `apiVersion: v2
+kind: Automation
+name: Check deployment
+inputs:
+  destination: {type: string, format: uuid, description: Destination line}
+  dry_run: {type: boolean, default: false, enum: [false, true]}
+  retries: {type: number, default: 0}
+triggers: [{uses: manual}]
+steps:
+  - name: Check
+    prompt: 'Check {{ inputs.destination }}.'
+`;
+    const definition = parseAutomationForCanvas(source, "verify");
+    const edited = parseAutomationForCanvas(automationDefinitionYaml({ ...definition, name: "Review" }), "verify");
+    expect(edited.inputs).toEqual({
+      destination: { type: "string", format: "uuid", description: "Destination line" },
+      dry_run: { type: "boolean", default: false, enum: [false, true] },
+      retries: { type: "number", default: 0 },
+    });
+    expect(edited.steps[0]?.prompt).toBe("Check {{ inputs.destination }}.");
+  });
+
   it.each([{ bash: "pwd" }, { prompt: "Review repo/README.md." }])("rejects a directory on step %j", (body) => {
     const step = { name: "Review", ...body };
     const first = { name: "Start", bash: "pwd" };
