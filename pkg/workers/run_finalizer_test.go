@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/registry"
 	testconsumer "github.com/superplanehq/superplane/test/consumer"
@@ -126,7 +127,172 @@ func Test__RunFinalizer_FinalizesRunAfterQueueItemDeleted(t *testing.T) {
 	assert.NotNil(t, updatedRun.FinishedAt)
 }
 
-func Test__RunFinalizer_EndsPlanningSessionWhenRunFails(t *testing.T) {
+func Test__RunFinalizer_RetriesTaskNotificationWhenRunFailsDespitePassedExecution(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.Conn()
+	amqpURL, _ := config.RabbitMQURL()
+	finalizer := NewRunFinalizer(amqpURL, r.Registry)
+	canvas, run, _ := setupPassedComponentRun(t, r)
+	session := attachPlanningSessionToRun(t, r, canvas.ID, run.ID)
+	factory, err := models.FindFactory(db, session.OrganizationID, session.FactoryID)
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Refine feature", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(session).Update("draft_work_order_id", order.ID).Error)
+	require.NoError(t, order.RecordRefinementRun(db, run.ID))
+	require.NoError(t, db.Create(&models.FactoryWorkOrderAttachedRun{
+		WorkOrderID: order.ID, RunID: run.ID, StageKey: "backlog",
+	}).Error)
+	attached, err := factory.CreateWorkOrder(db, "Waiting task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderAttachedRun{
+		WorkOrderID: attached.ID, RunID: run.ID, StageKey: "backlog",
+	}).Error)
+	require.NoError(t, run.AddError(db, "agent failed", config.MaxPayloadSize()))
+
+	router := NewEventRouter(amqpURL)
+	events, err := models.ListCanvasEvents(db, canvas.ID, "component-1", 10, nil)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.NoError(t, router.LockAndProcessEvent(finalizer.logger, events[0], time.Now()))
+
+	var published []messages.FactoryWorkOrderNotificationMessage
+	brokerUnavailable := true
+	t.Cleanup(messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		if brokerUnavailable && message.OrderID == attached.ID.String() {
+			return fmt.Errorf("broker unavailable")
+		}
+		published = append(published, message)
+		return nil
+	}))
+	require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+	updatedRun, err := models.FindUnscopedCanvasRun(db, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasRunResultFailed, updatedRun.Result)
+	now := time.Now()
+	require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), now))
+	require.Len(t, published, 1)
+	require.Equal(t, order.ID.String(), published[0].OrderID)
+
+	brokerUnavailable = false
+	// A fresh worker can recover the pending notification without finalizing the run again.
+	restarted := NewRunFinalizer(amqpURL, r.Registry)
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(30*time.Second)))
+	require.Len(t, published, 1)
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(2*time.Minute)))
+	require.NoError(t, restarted.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerSweep))
+	require.NoError(t, restarted.sweepRunFailureNotifications(t.Context(), now.Add(3*time.Minute)))
+	var notifiedOrders []string
+	for _, message := range published {
+		notifiedOrders = append(notifiedOrders, message.OrderID)
+		assert.Equal(t, factoryevents.EventTypeOrderRunFailed, message.EventType)
+		assert.Equal(t, run.ID.String(), message.RunID)
+		assert.Equal(t, canvas.Name, message.AutomationName)
+	}
+	assert.ElementsMatch(t, []string{order.ID.String(), attached.ID.String()}, notifiedOrders)
+}
+
+func Test__RunFinalizer_NotifiesOnlyCommittedFailedInvocations(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.Conn()
+	amqpURL, _ := config.RabbitMQURL()
+	finalizer := NewRunFinalizer(amqpURL, r.Registry)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Ship feature", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement task", "onRun")
+	published := captureWorkOrderNotifications(t)
+
+	newRun := func(callbacks []core.RunCallback) *models.CanvasRun {
+		run := createPendingRun(t, canvas.ID, entry, callbacks)
+		require.NoError(t, run.Start(db))
+		return run
+	}
+	visible := newRun(nil)
+	require.NoError(t, visible.SetFactoryStage(db, factory.ID, uuid.Nil, order.ID, "implement", "Implement"))
+	require.NoError(t, db.Model(visible).Update("factory_context", visible.FactoryContext).Error)
+
+	// This child inherits the task association from the visible run.
+	require.NoError(t, order.RecordRefinementRun(db, visible.ID))
+	child := newRun(nil)
+	require.NoError(t, db.Model(child).Updates(map[string]any{"parent_run_id": visible.ID, "factory_context": nil}).Error)
+	require.NoError(t, child.AddError(db, "internal error", config.MaxPayloadSize()))
+	require.NoError(t, finalizer.finalizeRun(canvas.ID, child.ID, runFinalizerTriggerEventTerminal))
+	storedChild, err := models.FindUnscopedCanvasRun(db, child.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasRunResultFailed, storedChild.Result)
+
+	for _, scenario := range []struct {
+		name       string
+		result     string
+		associated bool
+		rollsBack  bool
+	}{
+		{name: "passed", result: models.CanvasRunResultPassed, associated: true},
+		{name: "cancelled", result: models.CanvasRunResultCancelled, associated: true},
+		{name: "unrelated failure", result: models.CanvasRunResultFailed},
+		{name: "rolled back failure", result: models.CanvasRunResultFailed, associated: true, rollsBack: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var callbacks []core.RunCallback
+			if scenario.rollsBack {
+				callbacks = []core.RunCallback{{When: core.RunCallbackWhenFinished, On: "unsupported"}}
+			}
+			run := newRun(callbacks)
+			if scenario.associated {
+				require.NoError(t, order.RecordRefinementRun(db, run.ID))
+			}
+			switch scenario.result {
+			case models.CanvasRunResultFailed:
+				require.NoError(t, run.AddError(db, "run error", config.MaxPayloadSize()))
+			case models.CanvasRunResultCancelled:
+				require.NoError(t, db.Model(run).Update("state", models.CanvasRunStateCancelling).Error)
+			}
+			err := finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal)
+			stored, loadErr := models.FindUnscopedCanvasRun(db, run.ID)
+			require.NoError(t, loadErr)
+			if scenario.rollsBack {
+				require.Error(t, err)
+				assert.Equal(t, models.CanvasRunStateStarted, stored.State)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, scenario.result, stored.Result)
+		})
+	}
+	require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), time.Now()))
+	require.Empty(t, *published)
+
+	// A distinct invocation for the same task gets its own notification.
+	rerun := newRun(nil)
+	require.NoError(t, rerun.SetFactoryStage(db, factory.ID, uuid.Nil, order.ID, "implement", "Implement"))
+	require.NoError(t, db.Model(rerun).Update("factory_context", rerun.FactoryContext).Error)
+	require.NoError(t, db.Model(canvas).Update("name", "Renamed automation").Error)
+	for _, run := range []*models.CanvasRun{visible, rerun} {
+		require.NoError(t, run.AddError(db, "run error", config.MaxPayloadSize()))
+		require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+		require.NoError(t, finalizer.sweepRunFailureNotifications(t.Context(), time.Now()))
+	}
+	require.Len(t, *published, 2)
+	assert.Equal(t, visible.ID.String(), (*published)[0].RunID)
+	assert.Equal(t, rerun.ID.String(), (*published)[1].RunID)
+	assert.Equal(t, visible.FactoryContext.Data().AutomationName, (*published)[0].AutomationName)
+}
+
+func captureWorkOrderNotifications(t *testing.T) *[]messages.FactoryWorkOrderNotificationMessage {
+	t.Helper()
+	var published []messages.FactoryWorkOrderNotificationMessage
+	t.Cleanup(messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		published = append(published, message)
+		return nil
+	}))
+	return &published
+}
+
+func Test__RunFinalizer_EndsPlanningSessionWhenRunIsCancelled(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 
