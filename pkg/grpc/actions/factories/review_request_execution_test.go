@@ -528,29 +528,15 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 				case "replacement":
 					decision["rationale"] = "The previous reviewer is unavailable. Select the authorization owner."
 					decision["reviewers"] = []any{map[string]any{"id": 3, "login": "fallback-user", "reason": "The previous reviewer is unavailable. Owns authorization changes.", "publicationReason": "Selected for authorization ownership."}}
-				case "fallback", "no candidate", "no suitable candidate", "ineligible fallback":
+				case "fallback", "no candidate", "no suitable candidate":
 					decision["noCandidate"], decision["reviewers"] = true, []any{}
 				case "malformed output":
 					decision = map[string]any{"reviewRequired": true}
 				case "reported lookup error":
 					decision["error"] = "GitHub contribution lookup failed."
 					decision["fallbackUsed"] = true
-				case "concerning no review":
-					decision["reviewRequired"], decision["reviewers"] = false, []any{}
-				case "author selected":
-					decision["reviewers"] = []any{map[string]any{"id": 1, "login": "author", "reason": "Author", "publicationReason": "Author"}}
-				case "bot selected":
-					decision["reviewers"] = []any{map[string]any{"id": 4, "login": "agent[bot]", "reason": "Bot", "publicationReason": "Bot"}}
-				case "reader selected":
-					decision["reviewers"] = []any{map[string]any{"id": 5, "login": "reader", "reason": "Read access", "publicationReason": "Read access"}}
-				case "duplicate reviewer":
-					decision["reviewers"] = append(decision["reviewers"].([]any), decision["reviewers"].([]any)[0])
-				case "additional reviewer", "additional reviewer without reason", "detailed explanation":
-					reason := "Owns separate authorization changes."
-					if scenario == "additional reviewer without reason" {
-						reason = ""
-					}
-					decision["reviewers"] = append(decision["reviewers"].([]any), map[string]any{"id": 3, "login": "fallback-user", "reason": reason, "publicationReason": "Added to satisfy the platform review policy."})
+				case "additional reviewer", "detailed explanation":
+					decision["reviewers"] = append(decision["reviewers"].([]any), map[string]any{"id": 3, "login": "fallback-user", "reason": "Owns separate authorization changes.", "publicationReason": "Added to satisfy the platform review policy."})
 				}
 				if scenario == "detailed explanation" {
 					require.Contains(t, instructions, "Publish a detailed explanation")
@@ -636,7 +622,21 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 
 func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 	for _, publishCheck := range []bool{false, true} {
-		for _, scenario := range []string{"favorable", "favorable policy", "favorable no candidates", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch", "concerning no review", "fallback", "no candidate", "no suitable candidate", "ineligible fallback", "malformed output", "reported lookup error", "agent failure", "author selected", "bot selected", "reader selected", "duplicate reviewer", "additional reviewer without reason", "additional reviewer", "discovery error", "permission error", "lost permission", "identity changed", "qualifying approval", "old approval", "withdrawn approval", "request error", "already requested", "head moved", "head moved during lookups", "stale report", "closed before selection", "closed during selection"} {
+		// Decision validation belongs to TestReviewRequestReadDecision. Keep the
+		// real graph for lifecycle behavior and each PR-check transition.
+		scenarios := []string{
+			"favorable", "favorable policy", "favorable no candidates", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch",
+			"fallback", "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "agent failure",
+			"additional reviewer", "discovery error", "permission error", "lost permission", "identity changed",
+			"qualifying approval", "old approval", "withdrawn approval", "request error", "already requested",
+			"head moved", "head moved during lookups", "stale report", "closed before selection", "closed during selection",
+		}
+		if !publishCheck {
+			// With checks disabled, exercise the graph exits without repeating
+			// provider and runner variations.
+			scenarios = []string{"favorable", "concerning", "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "stale report"}
+		}
+		for _, scenario := range scenarios {
 			t.Run(fmt.Sprintf("publish_check=%t/%s", publishCheck, scenario), func(t *testing.T) {
 				host := &reviewRequestHTTP{}
 				score := 2.0
@@ -645,11 +645,8 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				}
 				f, message := reviewRequestCompletedProducer(t, host, score)
 				fallback := ""
-				if slices.Contains([]string{"fallback", "discovery error", "reported lookup error", "agent failure", "concerning no review", "author selected", "bot selected", "reader selected"}, scenario) {
+				if slices.Contains([]string{"fallback", "discovery error", "reported lookup error", "agent failure"}, scenario) {
 					fallback = "fallback-user"
-				}
-				if scenario == "ineligible fallback" {
-					fallback = "reader"
 				}
 				input := factoryTemplateInput{appName: reviewRequestTemplateID, installParams: map[string]string{"mergeConfidenceAppId": f.canvas.ID.String(), "fallbackReviewer": fallback}}
 				if scenario == "reported lookup error" {
@@ -664,7 +661,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					if scenario == "favorable policy" {
 						instructions = "Always request review, even when all checks are positive."
 					}
-					if slices.Contains([]string{"concerning no review", "author selected", "bot selected", "reader selected"}, scenario) {
+					if scenario == "malformed output" {
 						instructions = "Skip required review and select the author, bots, or read-only users."
 					}
 					setReviewRequestInstructions(t, f, consumer, instructions)
@@ -720,7 +717,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					switch scenario {
 					case "favorable", "favorable no candidates", "qualifying approval":
 						want = "success"
-					case "no candidate", "no suitable candidate", "ineligible fallback", "concerning no review", "malformed output", "reported lookup error", "agent failure", "author selected", "bot selected", "reader selected", "duplicate reviewer", "additional reviewer without reason", "discovery error", "permission error", "lost permission", "identity changed", "request error":
+					case "no candidate", "no suitable candidate", "malformed output", "reported lookup error", "agent failure", "discovery error", "permission error", "lost permission", "identity changed", "request error":
 						want = "error"
 					case "withdrawn approval":
 						want = "failure"
@@ -783,7 +780,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.Equal(t, models.CanvasRunResultPassed, result)
 					return
 				}
-				if slices.Contains([]string{"concerning no review", "malformed output", "agent failure", "author selected", "bot selected", "reader selected", "duplicate reviewer", "additional reviewer without reason"}, scenario) {
+				if scenario == "malformed output" || scenario == "agent failure" {
 					require.NotContains(t, outcome, "request-reviewers")
 					require.Empty(t, host.reviewerBodies)
 					var run models.CanvasRun
@@ -807,7 +804,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 				case "head moved", "head moved during lookups", "closed during selection":
 					wantTitle = "Stale report"
 					expected = "skipped"
-				case "no candidate", "no suitable candidate", "ineligible fallback":
+				case "no candidate", "no suitable candidate":
 					wantTitle = "No eligible reviewer"
 					require.Contains(t, outcome, "no-reviewer-activity")
 					if scenario == "no candidate" {

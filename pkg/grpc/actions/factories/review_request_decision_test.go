@@ -79,6 +79,7 @@ func TestReviewRequestReadDecision(t *testing.T) {
 		{name: "ineligible identity", decision: strings.Replace(valid, `"id":2`, `"id":1`, 1), fails: true},
 		{name: "changed login", decision: strings.Replace(valid, "octocat", "another-user", 1), fails: true},
 		{name: "blank reason", decision: strings.Replace(valid, "Owns the changed code.", " ", 1), fails: true},
+		{name: "second reviewer without reason", decision: strings.Replace(valid, `}]`, `},{"id":3,"login":"fallback-user","reason":"","publicationReason":"Selected for authorization ownership."}]`, 1), fails: true},
 		{name: "missing publication reason", decision: strings.Replace(valid, `,"publicationReason":"Selected for code ownership."`, "", 1), fails: true},
 		{name: "blank publication reason", decision: strings.Replace(valid, "Selected for code ownership.", " ", 1), fails: true},
 		{name: "non-string publication reason", decision: strings.Replace(valid, `"publicationReason":"Selected for code ownership."`, `"publicationReason":123`, 1), fails: true},
