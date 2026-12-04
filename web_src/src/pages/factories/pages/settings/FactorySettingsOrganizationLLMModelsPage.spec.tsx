@@ -14,9 +14,11 @@ import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
 
 import { renderPage } from "./organizationLLMModels.spec.render";
+import { assignmentSettingsCases } from "./organizationLLMModels.assignment.spec.cases";
 import { subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
+const saveAssignment = vi.fn();
 const switchSource = vi.fn();
 let canUpdate = true;
 let canConnect = true;
@@ -101,6 +103,9 @@ vi.mock("@/hooks/useOrganizationData", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("../onboarding/useFactoryOnboarding", () => ({
+  useFactoryOnboarding: () => ({ mutateAsync: saveAssignment, isPending: false, error: null }),
+}));
 vi.mock("@/lib/toast", () => ({ showSuccessToast: vi.fn(), showErrorToast: vi.fn() }));
 
 describe("workspace LLM model settings", () => {
@@ -161,6 +166,7 @@ describe("workspace LLM model settings", () => {
           ],
         },
       } as never);
+    saveAssignment.mockReset().mockResolvedValue({});
     saveModels.mockReset().mockResolvedValue({});
     switchSource.mockReset().mockResolvedValue({});
     vi.mocked(showErrorToast).mockClear();
@@ -486,6 +492,13 @@ describe("workspace LLM model settings", () => {
     renderPage("AGENT_HARNESS_CODEX", true);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Other member")).toBeInTheDocument();
+  });
+
+  assignmentSettingsCases({
+    saveAssignment,
+    setCanUpdate: (value) => {
+      canUpdate = value;
+    },
   });
 
   subscriptionModelSourceSwitchCases({

@@ -9,6 +9,7 @@ import type { useConnectedIntegrations, useIntegrationResources } from "@/hooks/
 import { prepareData } from "@/pages/app/workflowPageHelpers";
 import { TooltipProvider } from "@/ui/tooltip";
 
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 import { PRFeedbackSettingsPopup } from "./PRFeedbackSettingsPopup";
 import { PLANNING_REVIEW_DRAFT, type PlanningReviewDraft } from "./planningReviewMockup";
 import type { PRFeedbackDraftSettings, PRFeedbackSettingsTab } from "./prFeedbackSettingsModel";
@@ -70,21 +71,29 @@ export function renderChecksPopup(
   settings: PRFeedbackDraftSettings = checksDraft(),
   organizationId?: string,
   githubIntegrationId?: string,
-  vcsProvider?: string,
+  { vcsProvider, yamlManaged = false }: { vcsProvider?: string; yamlManaged?: boolean } = {},
 ) {
   render(
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <PRFeedbackSettingsPopup
-          organizationId={organizationId}
-          githubIntegrationId={githubIntegrationId}
-          vcsProvider={vcsProvider}
-          settings={settings}
-          onSave={onSave}
-          onDelete={vi.fn()}
-          onClose={vi.fn()}
-          fixed={false}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: organizationId ?? "org-1",
+            factoryId: "factory-1",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PRFeedbackSettingsPopup
+            organizationId={organizationId}
+            githubIntegrationId={githubIntegrationId}
+            vcsProvider={vcsProvider}
+            settings={settings}
+            onSave={onSave}
+            onDelete={vi.fn()}
+            onClose={vi.fn()}
+            fixed={false}
+          />
+        </FactorySettingsLayoutContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -92,6 +101,31 @@ export function renderChecksPopup(
 }
 
 const automationGraph = prFeedbackGraph();
+
+export const prFeedbackRunHistory = {
+  data: {
+    pages: [
+      {
+        runs: [
+          {
+            id: "run-pr-1",
+            canvasId: "app-pr-feedback",
+            state: "STATE_FINISHED",
+            result: "RESULT_PASSED",
+            createdAt: "2026-05-01T12:00:00Z",
+            rootEvent: { nodeId: "comment", customName: "Please fix the lint error" },
+          },
+        ],
+      },
+    ],
+  },
+  isPending: false,
+  isError: false,
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  fetchNextPage: vi.fn(),
+  refetch: vi.fn(),
+};
 
 function prFeedbackGraph(): IntakeAutomationGraph {
   const { nodes, edges } = prepareData({
@@ -165,6 +199,7 @@ export function renderAgentSettingsPopup(
     withAgent = true,
     agentLoading = false,
     agentDraft = PLANNING_REVIEW_DRAFT,
+    yamlManaged = false,
     probe,
   }: {
     initialPath?: string;
@@ -172,6 +207,7 @@ export function renderAgentSettingsPopup(
     withAgent?: boolean;
     agentLoading?: boolean;
     agentDraft?: PlanningReviewDraft | null;
+    yamlManaged?: boolean;
     probe?: ReactNode;
   } = {},
 ) {
@@ -206,7 +242,15 @@ export function renderAgentSettingsPopup(
     wrapper: ({ children }) => (
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <MemoryRouter initialEntries={[initialPath]}>
-          {children}
+          <FactorySettingsLayoutContext.Provider
+            value={{
+              organizationId: "org-1",
+              factoryId: "factory-1",
+              factory: { configurationSource: { enabled: yamlManaged } },
+            }}
+          >
+            {children}
+          </FactorySettingsLayoutContext.Provider>
           {probe}
         </MemoryRouter>
       </QueryClientProvider>

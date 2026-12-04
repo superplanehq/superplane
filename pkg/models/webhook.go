@@ -333,7 +333,7 @@ func SoftDeleteWebhookIfUnreferenced(tx *gorm.DB, webhookID uuid.UUID) error {
 		}
 		return err
 	}
-	if webhook.IsManaged() {
+	if webhook.IsManaged() || webhook.IsConfigurationSync() {
 		return nil
 	}
 
@@ -481,6 +481,16 @@ func ListDeletedWebhooks() ([]Webhook, error) {
 	return webhooks, nil
 }
 
+// LockUnscopedWebhook locks a hook even if it was retired during provisioning.
+func LockUnscopedWebhook(tx *gorm.DB, id uuid.UUID) (*Webhook, error) {
+	var webhook Webhook
+	err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&webhook, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &webhook, nil
+}
+
 func LockWebhook(tx *gorm.DB, ID uuid.UUID, integrationNames []string) (*Webhook, error) {
 	var webhook Webhook
 
@@ -508,6 +518,7 @@ func LockDeletedWebhook(tx *gorm.DB, ID uuid.UUID) (*Webhook, error) {
 		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 		Where("id = ?", ID).
 		Where("deleted_at IS NOT NULL").
+		Where("NOT (COALESCE(configuration->>'type', '') = ? AND state = ? AND updated_at > ?)", WebhookTypeFactoryConfigurationSync, WebhookStateProvisioning, time.Now().Add(-2*time.Minute)).
 		First(&webhook).
 		Error
 
@@ -523,8 +534,10 @@ func LockDeletedWebhook(tx *gorm.DB, ID uuid.UUID) (*Webhook, error) {
 // the process crashes during the external API call (Phase 2).
 func ResetStuckProvisioningWebhooks(tx *gorm.DB, integrationNames []string) (int64, error) {
 	result := withRegisteredWebhookIntegration(tx, integrationNames).
+		Unscoped().
 		Model(&Webhook{}).
 		Where("state = ?", WebhookStateProvisioning).
+		Where("(COALESCE(configuration->>'type', '') <> ? AND deleted_at IS NULL) OR (configuration->>'type' = ? AND updated_at <= ?)", WebhookTypeFactoryConfigurationSync, WebhookTypeFactoryConfigurationSync, time.Now().Add(-2*time.Minute)).
 		Updates(map[string]any{
 			"state":      WebhookStatePending,
 			"updated_at": time.Now(),

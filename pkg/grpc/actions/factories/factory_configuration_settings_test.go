@@ -111,11 +111,14 @@ func TestFactoryConfigurationPinnedBindingsSurviveResetAndRepositoryRefresh(t *t
 	})
 	owner := models.FactoryConfigurationAutomation{OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, LineID: f.line.ID, StageKey: "verify", ManifestID: "pinned-risk", CanvasID: risk.ID, Binding: datatypes.JSONMap{"integration_id": pinned, "resource_id": "acme/pinned"}}
 	require.NoError(t, owner.Save(db))
-	// Legacy identities can disagree. Reset must retain the first owner.
+	// Saving a moved automation replaces its earlier ownership record.
 	laterOwner := owner
 	laterOwner.StageKey = "zzz"
-	laterOwner.Binding = datatypes.JSONMap{"integration_id": integration, "resource_id": "acme/later"}
-	require.NoError(t, db.Create(&laterOwner).Error)
+	require.NoError(t, laterOwner.Save(db))
+	owners, err := models.ListFactoryConfigurationAutomations(db, f.r.Organization.ID, f.factory.ID)
+	require.NoError(t, err)
+	require.Len(t, owners, 2)
+	require.Equal(t, "zzz", configurationMapping(t, risk).StageKey)
 	repository = "acme/changed"
 	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository}))
 	require.NoError(t, resetTestOrganization(t, f.r))
@@ -160,23 +163,14 @@ func TestFactoryConfigurationResetKeepsReboundIntakeTrigger(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			f := configurationCatalogFixture(t)
 			templateID := intakeTemplateID(source)
-			automation := configurationCatalogEntry(t, f, templateID)
-			bundle := configurationCatalogBundle(t, f, automation, templateID)
-			plan := f.plan(t, bundle)
-			require.Empty(t, plan.Diagnostics)
-			_, err := f.apply(bundle, plan.BaseStateToken)
-			require.NoError(t, err)
+			automation, _ := configurationCatalogInstalledIntake(t, f, templateID)
+			bundle := f.export(t)
 			canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
 			require.NoError(t, err)
 			binding := *automation.Binding
-			if source == models.FactoryIntakeSourceDatadog {
-				binding.IntegrationID = createReadyOnboardingIntegration(t, f.r.Organization.ID, "datadog")
-				configureConfigurationCatalogIntegration(t, f, binding.IntegrationID, "datadog")
-			} else {
-				binding.ResourceID = "second"
-			}
+			binding.ResourceID = "second"
 			configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(candidate *factoryConfigurationAutomation) { candidate.Binding = &binding })
-			plan = f.plan(t, bundle)
+			plan := f.plan(t, bundle)
 			require.Empty(t, plan.Diagnostics)
 			_, err = f.apply(bundle, plan.BaseStateToken)
 			require.NoError(t, err)

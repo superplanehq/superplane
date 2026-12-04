@@ -4,6 +4,7 @@ import { Editor } from "@monaco-editor/react";
 
 import { Textarea } from "@/components/ui/textarea";
 import { useTheme } from "@/contexts/useTheme";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 
 import type { PlanningReviewStepKind } from "./planningReviewMockup";
 
@@ -41,8 +42,9 @@ export function PlanningReviewStepBody({
   testId: string;
 }) {
   const { resolvedTheme } = useTheme();
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
 
-  if (kind === "prompt" && skills) {
+  if (kind === "prompt" && skills && !configurationReadOnly) {
     return (
       <SkillPromptTextarea
         skillHref={skillHref}
@@ -59,6 +61,7 @@ export function PlanningReviewStepBody({
     return (
       <Textarea
         value={value}
+        readOnly={configurationReadOnly}
         onChange={(event) => onChange(event.target.value)}
         placeholder="Tell the agent what to do in this step."
         aria-label={label}
@@ -81,6 +84,7 @@ export function PlanningReviewStepBody({
         theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
         onChange={(next) => onChange(next ?? "")}
         options={{
+          readOnly: configurationReadOnly,
           ariaLabel: label,
           minimap: { enabled: false },
           lineNumbers: "off",
