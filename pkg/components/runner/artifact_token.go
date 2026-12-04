@@ -170,6 +170,9 @@ func customAutomationWorkOrderID(tx *gorm.DB, factoryModel *models.Factory, even
 	if event == nil {
 		return uuid.Nil, ErrArtifactRunScopeNotFound
 	}
+	if envelope, ok := objectMap(event.Data.Data()); ok && envelope["type"] == "github.pullRequestActivity" {
+		return uuid.Nil, ErrArtifactRunScopeNotFound
+	}
 	payload, ok := objectMap(models.RootEventSourcePayload(event.Data.Data()))
 	if !ok {
 		return uuid.Nil, ErrArtifactRunScopeNotFound
