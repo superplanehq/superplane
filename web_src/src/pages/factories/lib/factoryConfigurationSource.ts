@@ -61,3 +61,7 @@ export function factoryConfigurationSourceProvider(
 ): "github" | "bitbucket" {
   return source?.provider === "bitbucket" ? "bitbucket" : "github";
 }
+
+export function factoryConfigurationSourceProviderName(source?: FactoriesFactoryConfigurationSourceSnapshot): string {
+  return factoryConfigurationSourceProvider(source) === "bitbucket" ? "Bitbucket" : "GitHub";
+}
