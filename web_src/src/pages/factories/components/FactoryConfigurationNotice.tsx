@@ -5,11 +5,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useOptionalFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+import { factoryConfigurationSourceProviderName } from "../lib/factoryConfigurationSource";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { cn } from "@/lib/utils";
 import { useState, type ComponentProps, type PointerEvent, type ReactElement, type SyntheticEvent } from "react";
 
-const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
+const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
 
 const LOCKED_CONTROLS = [
   "fieldset[disabled] button,fieldset[disabled] input,fieldset[disabled] select,fieldset[disabled] textarea",
@@ -120,6 +121,7 @@ export function FactoryConfigurationNotice({
   const workspace = factory ?? context?.factory;
   const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
+  const providerName = factoryConfigurationSourceProviderName(source.source);
 
   const settingsUrl = resolveGitHubSyncSettingsUrl(organizationId, workspace, context);
 
@@ -127,7 +129,7 @@ export function FactoryConfigurationNotice({
     <Tooltip>
       <TooltipTrigger asChild>
         <Badge asChild variant="outline" className="font-normal">
-          <Link href={settingsUrl}>GitHub sync</Link>
+          <Link href={settingsUrl}>{providerName} sync</Link>
         </Badge>
       </TooltipTrigger>
       <TooltipContent side="bottom" align="start" className="max-w-sm break-words">
