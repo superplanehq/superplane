@@ -1185,19 +1185,20 @@ func Test__ConcurrentPurchasesThatExceedTheMaximumSendOneUpdate(t *testing.T) {
 	}
 	close(start)
 
-	succeeded, aborted := 0, 0
+	succeeded, rejected := 0, 0
 	for range 2 {
 		err := <-results
 		if err == nil {
 			succeeded++
 			continue
 		}
-		require.Equal(t, codes.Aborted, grpcerrors.Code(err), err.Error())
-		aborted++
+		// The second request can see a purchase in progress or a plan already at its seat limit.
+		require.Contains(t, []codes.Code{codes.Aborted, codes.InvalidArgument}, grpcerrors.Code(err), err.Error())
+		rejected++
 	}
 
 	assert.Equal(t, 1, succeeded)
-	assert.Equal(t, 1, aborted)
+	assert.Equal(t, 1, rejected)
 	assert.Equal(t, 1, f.patchCount())
 	assert.Equal(t, 5, f.purchasedSeats())
 }

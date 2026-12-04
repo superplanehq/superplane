@@ -16,6 +16,8 @@ import {
   savedAutomation,
   resetModalHooks,
   sourceSync,
+  timeoutEdits,
+  automationWithTimeouts,
 } from "./customAutomationModalTestSupport";
 
 const createApp = vi.fn(async () => {});
@@ -313,18 +315,14 @@ describe("custom automation YAML draft", () => {
     expect(screen.getByRole("button", { name: "Add step" })).toBeEnabled();
   });
 
-  it.each(["backlog", "custom-qa"] as const)(
-    "round-trips visual and YAML edits on %s without changing identity",
-    async (stage) => {
-      const placed = { ...savedAutomation, stage };
-      const fetch = vi
-        .spyOn(globalThis, "fetch")
-        .mockImplementation(async (_url, init) =>
-          Response.json(init?.method === "PUT" ? { ...placed, revision: 2 } : placed),
-        );
-      const onClose = renderModal("?customAutomation=custom-1", "custom-1", stage, true);
+  it.each(timeoutEdits)(
+    "round-trips visual and YAML edits with %s timeouts without changing identity",
+    async (location, top, nested, next, [timeout, agentTimeout]) => {
+      const { placed, fetch } = automationWithTimeouts(location, top, nested);
+      const onClose = renderModal("?customAutomation=custom-1", "custom-1", placed.stage, true);
       const user = userEvent.setup();
       expect(await screen.findByLabelText("Automation name")).toHaveValue("Preview");
+      act(() => hooks.editConfiguration({ executionTimeoutSeconds: next }));
       await user.click(screen.getByRole("button", { name: /Review.*Review the preview/ }));
       fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Review changes" } });
 
@@ -333,11 +331,14 @@ describe("custom automation YAML draft", () => {
       fireEvent.change(screen.getByLabelText("Automation name"), { target: { value: "Board preview" } });
       await user.click(screen.getByRole("button", { name: "Edit YAML" }));
       const projected = (screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value;
-      expect(load(projected)).toMatchObject({
+      const result = load(projected) as { timeout?: string; agent?: Record<string, unknown> };
+      expect(result).toMatchObject({
         name: "Board preview",
-        agent: (load(savedYaml) as Record<string, unknown>).agent,
         steps: [{ name: "Print marker" }, { name: "Review changes", prompt: "Review the preview." }],
       });
+      const original = load(placed.yaml) as { agent?: Record<string, unknown> };
+      expect(result.timeout).toBe(timeout);
+      expect(result.agent).toEqual(original.agent && { ...original.agent, timeout: agentTimeout });
       const edited = `# Unsaved comment\n${projected.replace("echo original", "echo edited")}`;
       fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: edited } });
       await user.click(screen.getByRole("button", { name: "Open visual editor" }));
