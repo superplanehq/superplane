@@ -213,6 +213,7 @@ function TriggerCard({
   factoryId: string;
   factoryKey: string;
 }) {
+  const includeDraftsId = useId();
   const configurable = repeatableTriggerMode(trigger.mode);
   const stageLabel = useCustomAutomationStageLabel(columnKey);
   return (
@@ -257,8 +258,9 @@ function TriggerCard({
       ) : null}
       {trigger.mode === "pr_opened" ? (
         <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
-          <Label className="flex items-center gap-2">
+          <Label htmlFor={includeDraftsId} className="flex items-center gap-2">
             <Checkbox
+              id={includeDraftsId}
               checked={trigger.includeDrafts ?? false}
               onChange={(event) => onIncludeDraftsChange(event.target.checked)}
             />

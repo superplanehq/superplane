@@ -679,6 +679,22 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, int64(2), reopened.Revision)
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
+			if opened != nil {
+				// Remove PR-updated while keeping the PR-opened subscription.
+				doc.Triggers = doc.Triggers[1:]
+				require.Equal(t, automationspec.PullRequestOpened, doc.Triggers[0].Uses)
+				source, err := automationspec.Encode(doc.Definition)
+				require.NoError(t, err)
+				_, err = service.Update(ctx, r.Organization.ID, id, r.User, source, nil)
+				require.NoError(t, err)
+				version, err = models.FindLiveCanvasVersionInTransaction(db, id)
+				require.NoError(t, err)
+				require.Nil(t, customAutomationNode(version.Nodes, updatedTrigger.ID))
+				require.Nil(t, customAutomationAgentForRunner(version.Nodes, customAutomationRunnerID))
+				require.Len(t, version.Edges, 1)
+				require.Equal(t, opened.ID, version.Edges[0].SourceID)
+				require.Equal(t, customAutomationPROpenedRunnerID, version.Edges[0].TargetID)
+			}
 			if tc.name == "leave" {
 				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
 				require.NoError(t, err)

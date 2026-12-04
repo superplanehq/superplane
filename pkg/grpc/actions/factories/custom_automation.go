@@ -1635,6 +1635,10 @@ func preserveCustomAutomationIdentities(version *models.CanvasVersion, doc *yaml
 		}
 		return nil
 	}
+	// PR-opened runs have their own runner when no trigger uses verify.
+	if customAutomationDocHasNode(doc, customAutomationPROpenedRunnerID) {
+		return nil
+	}
 	return errors.New("custom automation agent is missing")
 }
 
