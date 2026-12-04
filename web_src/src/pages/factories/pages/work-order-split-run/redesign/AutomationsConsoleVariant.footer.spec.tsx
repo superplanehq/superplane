@@ -43,6 +43,15 @@ function feedbackActivity(
   };
 }
 
+function openChecksCard() {
+  const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
+function showRunDetails() {
+  fireEvent.click(screen.getByRole("button", { name: "Show run details" }));
+}
+
 describe("AutomationsConsoleVariant run footer", () => {
   it("restarts a failed pull request run without agent steps and recovers from a request error", async () => {
     const now = Date.now();
@@ -100,7 +109,7 @@ describe("AutomationsConsoleVariant run footer", () => {
         onRerunStep,
       });
       const invalidate = spyOn(view.client, "invalidateQueries");
-      fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+      openChecksCard();
       const retry = () => screen.getByRole("button", { name: "Retry" });
       await screen.findByRole("button", { name: "Retry" });
       fireEvent.click(retry());
@@ -155,6 +164,7 @@ describe("AutomationsConsoleVariant run footer", () => {
         ]),
       );
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      showRunDetails();
       expect(
         screen.getAllByRole("button", { name: "Toggle Fix failing checks", expanded: false }).length,
       ).toBeGreaterThan(0);
@@ -210,8 +220,7 @@ describe("AutomationsConsoleVariant run footer", () => {
           organizationId: "org-1",
           canStopRun: guard !== "read-only",
         });
-        const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
-        if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+        openChecksCard();
         if (guard.startsWith("missing") || guard === "described-active") {
           await waitFor(() => expect(describedRequests).toHaveLength(1));
           await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
@@ -242,7 +251,8 @@ describe("AutomationsConsoleVariant run footer", () => {
         }),
       ]),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-passed");
     expect(footer).toHaveTextContent("$0.36");
     expect(footer).toHaveTextContent("3.5k");
@@ -264,7 +274,8 @@ describe("AutomationsConsoleVariant run footer", () => {
       {},
       ["pr-feedback-latest:agent", 4000, 45],
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-latest");
     expect(footer).toHaveTextContent(usage.expectedCost);
     expect(footer).toHaveTextContent(usage.expectedTokens);
@@ -272,7 +283,8 @@ describe("AutomationsConsoleVariant run footer", () => {
 
   it("omits empty usage for a single run", () => {
     renderConsole(feedbackFooterFixture([feedbackActivity("empty", 1)]));
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-empty");
     expect(footer).not.toHaveTextContent("$");
   });
@@ -287,6 +299,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       ),
     });
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent(formatWorkOrderDateTime(new Date("2026-09-30T00:59:00.000Z")));
     expect(footer).not.toHaveTextContent("Started");
@@ -322,6 +335,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       </QueryClientProvider>,
     );
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent("$0.45");
     expect(footer).toHaveTextContent("2.1k");

@@ -11,19 +11,17 @@ import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 export function columnAutomationRowsSubheader(args: {
   title: string;
   stageKey?: string;
-  stageRuns?: boolean;
   automations?: ColumnAutomation[];
   rowCount?: number;
   disclosure?: ColumnAutomationDisclosureState;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending?: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   onAdd?: () => void;
   testId: string;
 }): ReactNode {
   if (!args.rowCount || !args.automations) {
-    return args.stageKey && args.stageRuns ? (
+    return args.stageKey ? (
       <StageRunSections
         stageKey={args.stageKey}
         title={args.title}
@@ -42,8 +40,7 @@ export function columnAutomationRowsSubheader(args: {
       rowCount={args.rowCount}
       onRowAction={args.onRowAction}
       onRun={args.onRun}
-      runPending={args.runPending}
-      runningAutomationId={args.runningAutomationId}
+      isRunPending={args.isRunPending}
       onAdd={args.onAdd}
       testId={args.testId}
     />
