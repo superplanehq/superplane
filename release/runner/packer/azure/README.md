@@ -37,6 +37,72 @@ turns off secure boot and vTPM. Plugin azure-arm 2.3.3 then omits
 `securityProfile`. The Gen2 source image builds a Standard Gen2 VM.
 Virtual machines created from that image can still use Trusted Launch.
 
+## Azure Monitor logs
+
+Set `azure.dataCollectionRuleId` to enable native Azure Monitor Agent
+collection. Fleet Manager associates that existing data collection rule
+(DCR) with each new VM and installs the `AzureMonitorLinuxAgent` extension.
+The extension authenticates with the VM's existing `azure.identityId`.
+Without a DCR setting, Fleet Manager does not install the extension.
+
+Prepare a Log Analytics workspace and a Linux DCR in the same region. Keep
+them outside the VM lifecycle and set table retention before activation.
+Create a custom table named `RunnerLogs_CL` with these columns:
+
+| Column | Type |
+| --- | --- |
+| `TimeGenerated` | datetime |
+| `RawData` | string |
+| `FilePath` | string |
+| `Computer` | string |
+
+Use [runner-logs.dcr.json](runner-logs.dcr.json) as the DCR request body.
+Replace its location and workspace resource ID before creating the rule.
+It collects syslog at `Info` and higher levels into `Syslog`, and runner and
+cloud-init files into `RunnerLogs_CL`. The image enables Ubuntu's standard
+rsyslog service, which provides system and kernel messages. No custom
+collector or signal audit rules are installed.
+
+```yaml
+azure:
+  dataCollectionRuleId: /subscriptions/SUBSCRIPTION/resourceGroups/LOGS_GROUP/providers/Microsoft.Insights/dataCollectionRules/runners
+```
+
+Fleet Manager needs VM extension read/write permissions, DCR association
+read/write permissions on runner VMs, and read access to the selected DCR.
+These include `Microsoft.Compute/virtualMachines/extensions/write`,
+`Microsoft.Insights/dataCollectionRuleAssociations/write`, and
+`Microsoft.Insights/dataCollectionRules/read`. Allow VM access to IMDS,
+Azure Monitor configuration and ingestion endpoints, and extension downloads.
+The API and workers do not need additional credentials or Secret keys.
+
+Query the workspace with the VM's full Azure resource ID:
+
+```kusto
+union Syslog, RunnerLogs_CL
+| where TimeGenerated > ago(24h)
+| where _ResourceId =~ "/subscriptions/SUBSCRIPTION/resourceGroups/RUNNERS_GROUP/providers/Microsoft.Compute/virtualMachines/VM_NAME"
+| order by TimeGenerated asc
+```
+
+The extension is configured after VM provisioning. Very short runs and early
+boot entries can precede agent readiness; collection does not guarantee a
+complete boot history or the final event before deletion. Monitor setup is
+best effort and logs failures in Fleet Manager without rejecting the runner.
+Inspect the VM extension status and
+`/var/opt/microsoft/azuremonitoragent/log/mdsd.err` if ingestion fails.
+
+Build both architectures with rsyslog before enabling the DCR setting.
+Prepare the workspace, table, DCR, network access, and Fleet Manager role
+permissions first. Deploy the new Fleet Manager and chart, then enable the
+setting on a disposable fleet. Verify a `logger` message, service events,
+runner output, and cloud-init records. Repeat after reboot and verify
+retrieval after VM deletion before production rollout.
+
+Both Azure templates include this provisioning change in Launchpad's
+existing hash inputs. A new runner binary is not required. No automatic
+alerts are created, and system logs do not guarantee signal sender attribution.
+
 ## Build
 
 Install Packer 1.16.1 or later. Authenticate with Azure CLI. Initialize the

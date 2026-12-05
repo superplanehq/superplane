@@ -7,6 +7,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/monitor/armmonitor"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v6"
 )
 
@@ -25,11 +26,15 @@ type ComputeAPI interface {
 	DeleteVM(ctx context.Context, resourceGroup, name string) error
 	ListVMs(ctx context.Context, resourceGroup string) ([]armcompute.VirtualMachine, error)
 	ListNICs(ctx context.Context, resourceGroup string) ([]armnetwork.Interface, error)
+	CreateVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) error
+	AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error
 }
 
 type sdkCompute struct {
-	vms  *armcompute.VirtualMachinesClient
-	nics *armnetwork.InterfacesClient
+	vms          *armcompute.VirtualMachinesClient
+	nics         *armnetwork.InterfacesClient
+	extensions   *armcompute.VirtualMachineExtensionsClient
+	associations *armmonitor.DataCollectionRuleAssociationsClient
 }
 
 func NewSDK(subscriptionID string, credential azcore.TokenCredential) (ComputeAPI, error) {
@@ -47,7 +52,33 @@ func NewSDK(subscriptionID string, credential azcore.TokenCredential) (ComputeAP
 	if err != nil {
 		return nil, fmt.Errorf("create Azure network interface client: %w", err)
 	}
-	return &sdkCompute{vms: vms, nics: nics}, nil
+	extensions, err := armcompute.NewVirtualMachineExtensionsClient(subscriptionID, credential, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create Azure VM extension client: %w", err)
+	}
+	associations, err := armmonitor.NewDataCollectionRuleAssociationsClient(subscriptionID, credential, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create Azure Monitor association client: %w", err)
+	}
+	return &sdkCompute{vms: vms, nics: nics, extensions: extensions, associations: associations}, nil
+}
+
+func (s *sdkCompute) CreateVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) error {
+	poller, err := s.extensions.BeginCreateOrUpdate(ctx, resourceGroup, name, "AzureMonitorLinuxAgent", extension, nil)
+	if err != nil {
+		return err
+	}
+	_, err = poller.PollUntilDone(ctx, nil)
+	return err
+}
+
+func (s *sdkCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {
+	_, err := s.associations.Create(ctx, resourceID, "superplane-runner-logs", &armmonitor.DataCollectionRuleAssociationsClientCreateOptions{
+		Body: &armmonitor.DataCollectionRuleAssociationProxyOnlyResource{
+			Properties: &armmonitor.DataCollectionRuleAssociationProxyOnlyResourceProperties{DataCollectionRuleID: to.Ptr(ruleID)},
+		},
+	})
+	return err
 }
 
 func (s *sdkCompute) CreateNIC(
