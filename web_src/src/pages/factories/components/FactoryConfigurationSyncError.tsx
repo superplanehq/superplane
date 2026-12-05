@@ -1,3 +1,4 @@
+import type { FactoriesFactoryConfigurationSourceSnapshot } from "@/api-client";
 import {
   factoryConfigurationFailure,
   factoryConfigurationSourceProviderName,
@@ -8,6 +9,15 @@ import {
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { WorkspaceWarning } from "./WorkspaceWarning";
+
+function selectSyncWarningSource(
+  needsWebhookSetup: boolean,
+  currentSource?: FactoriesFactoryConfigurationSourceSnapshot,
+  failedAttemptSource?: FactoriesFactoryConfigurationSourceSnapshot,
+): FactoriesFactoryConfigurationSourceSnapshot | undefined {
+  if (needsWebhookSetup) return currentSource;
+  return failedAttemptSource ?? currentSource;
+}
 
 export function FactoryConfigurationSyncError({
   source,
@@ -22,7 +32,7 @@ export function FactoryConfigurationSyncError({
   const needsWebhookSetup = Boolean(webhookError || webhookMissing);
   if (!failure && !needsWebhookSetup) return null;
   const providerName = factoryConfigurationSourceProviderName(
-    needsWebhookSetup ? source?.source : (failure?.source ?? source?.source),
+    selectSyncWarningSource(needsWebhookSetup, source?.source, failure?.source),
   );
   const diagnostic = failure?.diagnostics?.[0];
   return (
