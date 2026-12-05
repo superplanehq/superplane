@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -171,7 +172,7 @@ func Test_DeleteRole(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("delete role reassigns groups to viewer role", func(t *testing.T) {
+	t.Run("delete role reassigns groups to the operator role", func(t *testing.T) {
 		customRoleForGroup := &authorization.RoleDefinition{
 			Name:       "test-role-for-group",
 			DomainType: models.DomainTypeOrganization,
@@ -187,15 +188,35 @@ func Test_DeleteRole(t *testing.T) {
 		require.NoError(t, err)
 
 		groupName := "test-group-role-reassign"
-		err = r.AuthService.CreateGroup(orgID, models.DomainTypeOrganization, groupName, "test-role-for-group", "Test Group", "Test Group")
+		err = r.AuthService.CreateGroup(orgID, models.DomainTypeOrganization, groupName, customRoleForGroup.Name, "Test Group", "Test Group")
 		require.NoError(t, err)
 
-		resp, err := DeleteRole(ctx, models.DomainTypeOrganization, orgID, "test-role-for-group", r.AuthService)
+		updateErr := errors.New("group update failed")
+		failingAuth := groupUpdateFailureAuth{Authorization: r.AuthService, err: updateErr}
+		_, err = DeleteRole(ctx, models.DomainTypeOrganization, orgID, customRoleForGroup.Name, failingAuth)
+		require.ErrorIs(t, err, updateErr)
+		require.Equal(t, codes.Internal, grpcerrors.Code(err))
+		_, err = r.AuthService.GetRoleDefinition(ctx, customRoleForGroup.Name, models.DomainTypeOrganization, orgID)
+		require.NoError(t, err, "the role must remain after group reassignment fails")
+		groupRole, err := r.AuthService.GetGroupRole(ctx, orgID, models.DomainTypeOrganization, groupName)
+		require.NoError(t, err)
+		require.Equal(t, customRoleForGroup.Name, groupRole)
+
+		resp, err := DeleteRole(ctx, models.DomainTypeOrganization, orgID, customRoleForGroup.Name, r.AuthService)
 		require.NoError(t, err)
 		assert.NotNil(t, resp)
 
-		groupRole, err := r.AuthService.GetGroupRole(context.Background(), orgID, models.DomainTypeOrganization, groupName)
+		groupRole, err = r.AuthService.GetGroupRole(ctx, orgID, models.DomainTypeOrganization, groupName)
 		require.NoError(t, err)
 		assert.Equal(t, models.RoleOrgOperator, groupRole)
 	})
+}
+
+type groupUpdateFailureAuth struct {
+	authorization.Authorization
+	err error
+}
+
+func (a groupUpdateFailureAuth) UpdateGroup(_, _, _, _, _, _ string) error {
+	return a.err
 }
