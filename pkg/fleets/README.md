@@ -76,10 +76,14 @@ Set `aws.region` on every AWS fleet. Fleet Manager currently uses one AWS
 SDK credential configuration and creates a regional EC2 client for each fleet.
 
 Set `aws.cloudWatch.logGroupName` on a fleet to send
-`superplane-runner.service` output to CloudWatch Logs. The runner AMI must
-contain the Amazon CloudWatch Agent. Fleet Manager writes the runtime agent
-configuration, uses the fleet's `aws.region`, names the stream after the EC2
-instance ID, and starts the agent before it installs and starts the runner.
+runner output, system journal entries, and cloud-init logs to CloudWatch Logs.
+The runner AMI must contain an Amazon CloudWatch Agent with native `journald`
+support. Fleet Manager writes the runtime agent configuration and uses the
+fleet's `aws.region`. The runner stream uses the EC2 instance ID. System and
+cloud-init streams use that ID with `/system`, `/cloud-init`, or
+`/cloud-init-output` appended. The agent starts before the runner. See the
+[AWS runner AMI guide](../../release/runner/packer/aws/README.md#investigate-runner-stops)
+for queries and rollout requirements.
 Logging setup is best effort and does not prevent the runner from starting.
 The log group must already exist, and `aws.iamInstanceProfile` must name an
 instance profile that permits `logs:CreateLogStream`, `logs:DescribeLogGroups`,
@@ -94,6 +98,12 @@ allows `ssm:UpdateInstanceInformation` and the
 Its trust policy must allow EC2 to assume the role. The example sets
 `aws.iamInstanceProfile` to `superplane-runner-instance-profile` and leaves
 `aws.keyName` empty because Session Manager does not require an SSH key.
+
+Azure fleets can set `azure.dataCollectionRuleId` to associate an existing
+Linux DCR and install the native Azure Monitor Agent on each VM. The DCR
+selects a retained Log Analytics workspace and the system and text logs to
+collect. See the [Azure logging guide](../../release/runner/packer/azure/README.md#azure-monitor-logs)
+for required permissions, the DCR example, and retrieval queries.
 
 Azure fleets also require `runnerReleaseBaseUrl`. Bootstrap uses the same
 archive layout and `install.sh` flow as AWS. Set `azure.imageId` to one of
@@ -136,6 +146,15 @@ for arm64. `gcp.diskType` defaults to `pd-balanced`. Leave
 `gcp.serviceAccountEmail` empty to start instances without a service
 account. Runner tasks then cannot get Google Cloud credentials from the
 metadata server. Use `gcp.networkTags` to apply firewall rules.
+
+Set `gcp.cloudLogging: true` to start the baked Google Cloud Ops Agent for
+system, runner, and cloud-init logs. This requires `gcp.serviceAccountEmail`
+with `roles/logging.logWriter` and `roles/monitoring.metricWriter` for native
+agent health metrics. Host metrics collection remains disabled. See the
+[Google Cloud logging guide](../../release/runner/packer/gce/README.md#cloud-logging)
+for deployment prerequisites and queries. Cloud log export is optional and
+disabled by default on Azure and GCP. The local Docker Fleet Manager does
+not start these agents.
 
 GCP labels allow only lowercase letters, digits, underscores, and dashes. The
 top-level `id` and each GCP fleet `id` must follow that rule. Fleet Manager

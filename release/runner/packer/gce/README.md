@@ -16,6 +16,52 @@ media tools script stays in `../aws/scripts` because it is not specific
 to one cloud. Keep the tool version defaults the same as
 `../aws/runner.pkr.hcl`.
 
+## Cloud Logging
+
+The image includes the Google Cloud Ops Agent. It remains disabled until a
+fleet sets `gcp.cloudLogging: true`. Set `gcp.serviceAccountEmail` to the VM
+service account and grant it `roles/logging.logWriter` and
+`roles/monitoring.metricWriter` in the destination project. The native agent
+exports its own health metrics even when host metrics are disabled. Enable
+the Logging and Monitoring APIs. Fleet Manager must have
+`iam.serviceAccounts.actAs` for that account. VMs need access to the metadata
+server and Google Logging and Monitoring APIs through
+Private Google Access or Cloud NAT. Keep the log bucket outside the VM
+lifecycle and configure its retention before activation.
+
+The native agent collects the system journal, runner output, and both
+cloud-init files. Log IDs are `system`, `runner`, `cloud_init`, and
+`cloud_init_output`. The system pipeline excludes debug entries. Default
+system-file collection and host metrics are disabled to avoid duplicate logs
+and unnecessary host metrics. Bootstrap starts the agent before the
+runner download and redirects runner output to its collected file.
+
+```yaml
+gcp:
+  cloudLogging: true
+  serviceAccountEmail: runner@PROJECT_ID.iam.gserviceaccount.com
+```
+
+Query a VM's retained logs with its numeric instance ID:
+
+```bash
+gcloud logging read \
+  "resource.type=\"gce_instance\" AND resource.labels.instance_id=\"$INSTANCE_ID\" AND (log_id(\"system\") OR log_id(\"runner\") OR log_id(\"cloud_init\") OR log_id(\"cloud_init_output\"))" \
+  --project "$PROJECT_ID" --freshness=24h --format=json
+```
+
+Build compatible images before enabling the setting. The agent configuration
+is part of the Packer template, which Launchpad already includes in its image
+hash. No additional hash inputs or agent download at task time are required.
+
+On a disposable VM, send a unique `logger` message and confirm all four log
+sources in Cloud Logging. Repeat after reboot. Test a controlled SIGTERM and
+retrieve exported records after VM deletion before a production rollout.
+Inspect `journalctl -u 'google-cloud-ops-agent*'` if export fails.
+An export setup failure does not prevent runner installation. Abrupt VM
+deletion can still lose final records. System logs do not guarantee signal
+sender attribution, and this change does not configure automatic alerts.
+
 ## Build
 
 Install Packer 1.16.1 or later. Authenticate with an account that can create

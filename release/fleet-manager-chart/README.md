@@ -86,6 +86,20 @@ The post-install and post-upgrade Job creates missing fleets and updates the
 Runner version and specification of existing fleets. It preserves the current
 `enabled` state. Removing values does not delete a fleet.
 
+## Cloud log collection
+
+Configure logging per fleet. AWS uses `aws.cloudWatch.logGroupName`. GCP uses
+`gcp.cloudLogging: true` with `gcp.serviceAccountEmail`. Azure uses
+`azure.dataCollectionRuleId` with the existing `azure.identityId`. The chart
+passes these fields to Fleet Manager. Azure and GCP logging remain disabled
+when these optional settings are absent.
+
+Prepare the retained destinations, VM identity permissions, network access,
+and compatible images before activation. Azure also requires Fleet Manager
+permissions to install VM extensions and associate DCRs. See the provider
+logging guides in [Fleet Manager](../../pkg/fleets/README.md). The agent
+credentials belong to the runner VMs; API and worker credentials do not change.
+
 ## Token rotation
 
 Open the setup wizard again to create a new personal token and generate a new

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v6"
@@ -53,6 +54,7 @@ type Config struct {
 	SubnetID               string
 	NetworkSecurityGroupID string
 	IdentityID             string
+	DataCollectionRuleID   string
 	Zones                  []string
 	DiskSizeGB             int32
 	EphemeralOSDisk        bool
@@ -77,6 +79,7 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	config.SubnetID = strings.TrimSpace(config.SubnetID)
 	config.NetworkSecurityGroupID = strings.TrimSpace(config.NetworkSecurityGroupID)
 	config.IdentityID = strings.TrimSpace(config.IdentityID)
+	config.DataCollectionRuleID = strings.TrimSpace(config.DataCollectionRuleID)
 	config.Zones = nonEmpty(config.Zones)
 	switch {
 	case config.FleetManagerID == "":
@@ -101,6 +104,12 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 		return nil, fmt.Errorf("Azure identity ID is required")
 	case client == nil:
 		return nil, fmt.Errorf("Azure compute client is required")
+	}
+	if config.DataCollectionRuleID != "" {
+		rule, err := arm.ParseResourceID(config.DataCollectionRuleID)
+		if err != nil || !strings.EqualFold(rule.ResourceType.String(), "Microsoft.Insights/dataCollectionRules") || rule.SubscriptionID == "" || rule.ResourceGroupName == "" {
+			return nil, fmt.Errorf("azure.dataCollectionRuleId must identify an Azure Monitor data collection rule")
+		}
 	}
 	image, err := parseGalleryImageID(config.ImageID)
 	if err != nil {
@@ -220,7 +229,7 @@ func vmNameFromNIC(name string) (string, bool) {
 }
 
 func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, error) {
-	return buildUserData(request)
+	return buildUserData(request, p.config.DataCollectionRuleID != "")
 }
 
 func (p *Provider) Create(
@@ -266,6 +275,11 @@ func (p *Provider) Create(
 			p.vmParameters(request, name, *nic.ID, zone, sshKey, tags),
 		)
 		if err == nil {
+			if p.config.DataCollectionRuleID != "" {
+				if err := p.configureLogging(ctx, name); err != nil {
+					p.log.Warn("Azure runner log setup failed", slog.String("vm_name", name), slog.Any("error", err))
+				}
+			}
 			resource := provider.Resource{
 				ID:        name,
 				RunnerID:  request.RunnerID,
