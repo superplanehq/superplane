@@ -23,6 +23,10 @@ func DeleteRole(ctx context.Context, domainType, domainID, roleName string, auth
 		return nil, grpcerrors.NotFound(err, "role not found")
 	}
 
+	if authService.IsDefaultRole(roleName, domainType) {
+		return nil, grpcerrors.InvalidArgument(nil, "invalid role delete request")
+	}
+
 	if domainType == models.DomainTypeOrganization {
 		if err := reassignGroupsForDeletedRole(ctx, authService, domainID, domainType, roleName); err != nil {
 			return nil, err
