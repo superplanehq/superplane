@@ -35,7 +35,30 @@ describe("workspace automatic sync warning", () => {
     });
   }
 
-  it("names the failed attempt provider after the configuration source changes", () => {
+  it("names the current provider when webhook setup is required and an earlier attempt failed", () => {
+    render(
+      <MemoryRouter>
+        <FactoryConfigurationSyncError
+          source={{
+            enabled: true,
+            status: "failed",
+            webhookStatus: "missing",
+            source: { provider: "bitbucket" },
+            diagnosticAttempt: { source: { provider: "github" } },
+          }}
+          settingsUrl="/workspace/agent#github-sync"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("heading", { name: "Bitbucket automatic sync is unavailable" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sync now" })).toHaveAttribute("href", "/workspace/agent#github-sync");
+  });
+
+  it.each([
+    { currentProvider: "github", attemptSource: { provider: "bitbucket" }, expectedSource: "failed attempt" },
+    { currentProvider: "bitbucket", attemptSource: undefined, expectedSource: "current" },
+  ])("names the $expectedSource provider in the failure warning", ({ currentProvider, attemptSource }) => {
     render(
       <MemoryRouter>
         <FactoryConfigurationSyncError
@@ -43,15 +66,15 @@ describe("workspace automatic sync warning", () => {
             enabled: true,
             status: "failed",
             webhookStatus: "ready",
-            source: { provider: "github" },
-            diagnosticAttempt: { source: { provider: "bitbucket" } },
+            source: { provider: currentProvider },
+            diagnosticAttempt: { source: attemptSource },
           }}
           settingsUrl="/workspace/agent#github-sync"
         />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Bitbucket configuration sync failed");
+    expect(screen.getByRole("heading", { name: "Bitbucket configuration sync failed" })).toBeVisible();
     expect(screen.getByRole("link", { name: "View sync errors" })).toHaveAttribute(
       "href",
       "/workspace/agent#github-sync",
