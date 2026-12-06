@@ -405,7 +405,10 @@ func TestConfigurationRejectsUnsafeCustomFiles(t *testing.T) {
 			case "backslash":
 				reference = "..\\custom.yaml"
 			case "symlink":
-				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(directory, "automations")))
+				target := filepath.Join(directory, "shared")
+				require.NoError(t, os.Mkdir(target, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(target, "custom.yaml"), []byte("kind: Automation\n"), 0600))
+				require.NoError(t, os.Symlink("shared", filepath.Join(directory, "automations")))
 			}
 			manifest := strings.Replace(configurationManifest, "\"@superplane/implement\"", "'"+reference+"'", 1)
 			input := filepath.Join(directory, "main.yml")
@@ -634,12 +637,23 @@ func TestConfigurationRejectsUnsafeManifestInputs(t *testing.T) {
 	}
 }
 
-func TestConfigurationReadsStdinAndFilesystemRoot(t *testing.T) {
-	for _, scenario := range []string{"stdin", "filesystem root"} {
+func TestConfigurationReadsManifests(t *testing.T) {
+	for _, scenario := range []string{"stdin", "filesystem root", "symlink above bundle root"} {
 		t.Run(scenario, func(t *testing.T) {
 			args := []string{"plan", "--workspace", "example", "-f", "-"}
-			if scenario == "filesystem root" {
-				args = []string{"plan", "--workspace", "example", "--root", "/", "-f", writeConfigurationInput(t)}
+			switch scenario {
+			case "filesystem root":
+				manifestPath, err := filepath.EvalSymlinks(writeConfigurationInput(t))
+				require.NoError(t, err)
+				args = []string{"plan", "--workspace", "example", "--root", "/", "-f", manifestPath}
+			case "symlink above bundle root":
+				project := t.TempDir()
+				bundle := filepath.Join(project, ".superplane")
+				require.NoError(t, os.Mkdir(bundle, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(bundle, "main.yml"), []byte(configurationManifest), 0600))
+				linkedProject := filepath.Join(t.TempDir(), "project")
+				require.NoError(t, os.Symlink(project, linkedProject))
+				args = []string{"plan", "--workspace", "example", "-f", filepath.Join(linkedProject, ".superplane", "main.yml")}
 			}
 			calls := 0
 			root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {

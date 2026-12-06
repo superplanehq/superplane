@@ -195,36 +195,41 @@ func readConfigurationReference(directory *os.Root, reference string) (string, e
 	return string(content), err
 }
 
-// Walk from the filesystem root so selected directories cannot hide symlinks.
 func openConfigurationInputDirectory(directory string) (*os.Root, error) {
 	absolute, err := filepath.Abs(directory)
 	if err != nil {
 		return nil, err
 	}
-	rootPath := filepath.VolumeName(absolute) + string(filepath.Separator)
-	root, err := os.OpenRoot(rootPath)
+	name := filepath.Base(absolute)
+	if name == string(filepath.Separator) {
+		return os.OpenRoot(absolute)
+	}
+
+	// The bundle can sit below an ancestor symlink such as /tmp on macOS.
+	parent, err := os.OpenRoot(filepath.Dir(absolute))
 	if err != nil {
 		return nil, err
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(absolute, rootPath), string(filepath.Separator)) {
-		if part == "" {
-			continue
-		}
-		info, err := root.Lstat(part)
-		if err != nil {
-			root.Close()
-			return nil, err
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			root.Close()
-			return nil, fmt.Errorf("%s must be a directory without symbolic links", part)
-		}
-		next, err := root.OpenRoot(part)
+	defer parent.Close()
+	expected, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !expected.IsDir() {
+		return nil, fmt.Errorf("%s must be a directory without symbolic links", name)
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := root.Stat(".")
+	if err != nil {
 		root.Close()
-		if err != nil {
-			return nil, err
-		}
-		root = next
+		return nil, err
+	}
+	if !os.SameFile(expected, actual) {
+		root.Close()
+		return nil, fmt.Errorf("%s changed while opening the bundle root", name)
 	}
 	return root, nil
 }
