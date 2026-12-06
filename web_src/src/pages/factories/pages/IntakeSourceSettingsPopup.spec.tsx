@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
@@ -19,14 +20,12 @@ import {
   DEFAULT_GITHUB_INTAKE_SETTINGS,
   DEFAULT_SENTRY_INTAKE_SETTINGS,
   INTAKE_SETTINGS_COPY,
-  type IntakeSettingsTab,
 } from "./intakeSourceSettingsModel";
 import { JIRA_COMPLETION_COLUMN_COPY } from "./jiraCompletionColumnCopy";
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
 import type { IntakeAutomationGraph } from "./useIntakeAutomationCanvas";
-import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
 
 const { useInfiniteCanvasRuns } = vi.hoisted(() => ({
@@ -85,6 +84,7 @@ useInfiniteCanvasRuns.mockReturnValue({
 });
 
 const githubAutomationGraph = githubIntakeGraph();
+const linearSettings = { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "team-1" };
 
 /** Same pipeline the canvas editor uses, so the popup renders editor nodes. */
 function githubIntakeGraph(): IntakeAutomationGraph {
@@ -131,66 +131,40 @@ function githubIntakeGraph(): IntakeAutomationGraph {
   };
 }
 
-function renderPopup(
-  props: {
-    onSave?: (next: typeof DEFAULT_GITHUB_INTAKE_SETTINGS) => void;
-    onClose?: () => void;
-    canvasId?: string;
-    agent?: PlanningReviewAgentSlot;
-    canEdit?: boolean;
-    initialTab?: IntakeSettingsTab;
-    page?: boolean;
-    labelOptions?: string[];
-    labelOptionsLoading?: boolean;
-    sourceId?: LineIntakeSourceId;
-    settings?: typeof DEFAULT_GITHUB_INTAKE_SETTINGS;
-    organizationId?: string;
-    integrationId?: string;
-    resourceId?: string;
-    deleteError?: string;
-    onDelete?: () => void | Promise<void>;
-  } = {},
-) {
-  return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+function renderPopup(props: Partial<ComponentProps<typeof IntakeSourceSettingsPopup>> = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const popup = (sourceId: LineIntakeSourceId | undefined) => (
+    <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
             <IntakeSourceSettingsPopup
-              canEdit={props.canEdit ?? true}
+              canEdit
               accessLoading={false}
               settings={
-                props.settings ??
-                (props.sourceId === "sentry-exceptions"
+                sourceId === "sentry-exceptions"
                   ? DEFAULT_SENTRY_INTAKE_SETTINGS
-                  : props.sourceId === "jira-issues"
+                  : sourceId === "jira-issues"
                     ? { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Jira issues" }
-                    : props.sourceId === "pagerduty-incidents"
+                    : sourceId === "pagerduty-incidents"
                       ? { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "PagerDuty incidents" }
-                      : DEFAULT_GITHUB_INTAKE_SETTINGS)
+                      : DEFAULT_GITHUB_INTAKE_SETTINGS
               }
-              sourceId={props.sourceId}
-              organizationId={props.organizationId}
-              integrationId={props.integrationId}
-              resourceId={props.resourceId}
-              labelOptions={props.labelOptions ?? ["bug", "enhancement"]}
-              labelOptionsLoading={props.labelOptionsLoading}
+              labelOptions={["bug", "enhancement"]}
               automationGraph={githubAutomationGraph}
-              onSave={props.onSave ?? vi.fn()}
-              deleteError={props.deleteError}
-              onDelete={props.onDelete}
-              canvasId={props.canvasId}
-              agent={props.agent}
-              onClose={props.onClose ?? vi.fn()}
-              initialTab={props.initialTab}
-              page={props.page}
+              onSave={vi.fn()}
+              onClose={vi.fn()}
               fixed={false}
+              {...props}
+              sourceId={sourceId}
             />
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(popup(props.sourceId));
+  return { ...view, rerenderSource: (sourceId: LineIntakeSourceId) => view.rerender(popup(sourceId)) };
 }
 
 afterEach(() => {
@@ -508,13 +482,17 @@ describe("IntakeSourceSettingsPopup", () => {
   });
 
   it.each([
-    ["Only issues in selected projects", "All projects"],
-    ["Only issues with selected labels", "All issues"],
-  ] as const)("requires a selection for %s, also after a tab change", async (choice, allChoice) => {
+    ["Only issues in selected projects", "All projects", { linearLabels: ["To Do"] }, "Search projects"],
+    ["Only issues with selected labels", "All issues", { linearProjectIds: ["todo"] }, "Search or add a label"],
+  ])("requires a selection for %s, also after a tab change", async (choice, allChoice, retainedSelection, search) => {
     const user = userEvent.setup();
+    const onSave = vi.fn();
+    const onClose = vi.fn();
     renderPopup({
       sourceId: "linear-issues",
-      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "team-1" },
+      settings: { ...linearSettings, ...retainedSelection, linearTeamId: " team-1 " },
+      onSave,
+      onClose,
     });
 
     const save = () => screen.getByTestId("intake-source-settings-save");
@@ -527,6 +505,36 @@ describe("IntakeSourceSettingsPopup", () => {
     expect(save()).toBeDisabled();
     await user.click(screen.getByRole("radio", { name: allChoice }));
     expect(save()).toBeEnabled();
+    await user.click(screen.getByRole("radio", { name: choice }));
+    await user.click(screen.getByRole("combobox", { name: search }));
+    await user.click(screen.getByRole("option", { name: "To Do" }));
+    expect(save()).toBeEnabled();
+    await user.click(save());
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ linearTeamId: "team-1", linearProjectIds: ["todo"], linearLabels: ["To Do"] }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves GitHub intake with retained empty Linear filter choices", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const { rerenderSource } = renderPopup({
+      sourceId: "linear-issues",
+      settings: linearSettings,
+      onSave,
+    });
+
+    await user.click(screen.getByRole("radio", { name: "Only issues in selected projects" }));
+    await user.click(screen.getByRole("radio", { name: "Only issues with selected labels" }));
+    expect(screen.getByTestId("intake-source-settings-save")).toBeDisabled();
+
+    rerenderSource("github-issues");
+    const save = screen.getByRole("button", { name: "Save changes" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ linearProjectIds: [], linearLabels: [] }));
   });
 
   it("saves an older Linear intake that has projects and no team unchanged", async () => {
