@@ -2,6 +2,7 @@ import { getBackgroundColorClass } from "@/lib/colors";
 import type React from "react";
 import { renderTimeAgo, renderWithTimeAgo } from "@/components/TimeAgo";
 import type { TriggerEventContext, TriggerRenderer, TriggerRendererContext } from "../types";
+import type { MetadataItem } from "@/ui/metadataList";
 import type { TriggerProps } from "@/ui/trigger";
 import rootlyIcon from "@/assets/icons/integrations/rootly.svg";
 import type { IncidentEvent } from "./types";
@@ -19,6 +20,27 @@ interface OnEventEventData extends IncidentEvent {
   incident?: IncidentSummary;
   event_type?: string;
 }
+
+interface TimelineEventConfiguration {
+  incidentStatus?: string[];
+  severity?: string[];
+  service?: string[];
+  team?: string[];
+  eventSource?: string[];
+  visibility?: string;
+}
+
+const filterMetadataDefinitions: readonly {
+  field: Exclude<keyof TimelineEventConfiguration, "visibility">;
+  icon: MetadataItem["icon"];
+  label: string;
+}[] = [
+  { field: "incidentStatus", icon: "funnel", label: "Status" },
+  { field: "severity", icon: "alert-circle", label: "Severity" },
+  { field: "service", icon: "layers", label: "Service" },
+  { field: "team", icon: "users", label: "Team" },
+  { field: "eventSource", icon: "activity", label: "Source" },
+];
 
 /**
  * Renderer for the "rootly.onIncidentTimelineEvent" trigger type
@@ -44,50 +66,8 @@ export const onEventTriggerRenderer: TriggerRenderer = {
 
   getTriggerProps: (context: TriggerRendererContext) => {
     const { node, definition, lastEvent } = context;
-    const configuration = node.configuration as {
-      incidentStatus?: string[];
-      severity?: string[];
-      service?: string[];
-      team?: string[];
-      eventSource?: string[];
-      visibility?: string;
-    };
-    const metadataItems = [];
-
-    if (configuration?.incidentStatus?.length) {
-      metadataItems.push({
-        icon: "funnel",
-        label: `Status: ${configuration.incidentStatus.join(", ")}`,
-      });
-    }
-
-    if (configuration?.severity?.length) {
-      metadataItems.push({
-        icon: "alert-circle",
-        label: `Severity: ${configuration.severity.join(", ")}`,
-      });
-    }
-
-    if (configuration?.service?.length) {
-      metadataItems.push({
-        icon: "layers",
-        label: `Service: ${configuration.service.join(", ")}`,
-      });
-    }
-
-    if (configuration?.team?.length) {
-      metadataItems.push({
-        icon: "users",
-        label: `Team: ${configuration.team.join(", ")}`,
-      });
-    }
-
-    if (configuration?.eventSource?.length) {
-      metadataItems.push({
-        icon: "activity",
-        label: `Source: ${configuration.eventSource.join(", ")}`,
-      });
-    }
+    const configuration = node.configuration as TimelineEventConfiguration | undefined;
+    const metadataItems = buildFilterMetadata(configuration);
 
     if (configuration?.visibility) {
       metadataItems.push({
@@ -122,6 +102,18 @@ export const onEventTriggerRenderer: TriggerRenderer = {
     return props;
   },
 };
+
+function buildFilterMetadata(configuration?: TimelineEventConfiguration): MetadataItem[] {
+  const items: MetadataItem[] = [];
+  for (const { field, icon, label } of filterMetadataDefinitions) {
+    const values = configuration?.[field];
+    if (values?.length) {
+      items.push({ icon, label: `${label}: ${values.join(", ")}` });
+    }
+  }
+
+  return items;
+}
 
 function buildSubtitle(content: string, createdAt?: string): string | React.ReactNode {
   if (content && createdAt) {
