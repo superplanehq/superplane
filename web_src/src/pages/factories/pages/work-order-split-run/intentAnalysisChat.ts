@@ -9,6 +9,9 @@ import type { PlanChipStatus } from "./planChipStatus";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 
 export type IntentAnalysisChat = {
+  mode?: "assistant";
+  composerContext?: ReactNode;
+  composerPlaceholder?: string;
   organizationId: string;
   requestCreatedAt?: string;
   factoryId?: string;
@@ -41,4 +44,6 @@ export type IntentAnalysisChat = {
   modelSelect?: ReactNode;
   /** Content above the request in the chat log. The phone task page puts the task header and activity here. */
   leading?: ReactNode;
+  transcript?: ReactNode;
+  historyLength?: number;
 };

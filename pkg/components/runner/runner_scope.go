@@ -75,7 +75,7 @@ func validateRunnerExecution(db *gorm.DB, scope *RunnerScope) (*models.CanvasNod
 
 func validatePlanningRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 	session, err := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.PlanningSessionID)
-	if err != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || !session.IsAnalysisSession() {
+	if err != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || (!session.IsAnalysisSession() && !session.IsTaskAssistant()) {
 		return fmt.Errorf("runner planning session does not match")
 	}
 	return nil

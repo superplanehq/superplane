@@ -139,6 +139,11 @@ func (r *dispatchFileRewriter) resolve() {
 	execution, err := models.FindWorkOrderExecutionForRun(db, r.exec.RunID)
 	if err == nil {
 		r.workOrderID = execution.WorkOrderID
+		return
+	}
+	session, err := models.FindPlanningSessionByRun(db, r.exec.RunID)
+	if err == nil && session.IsTaskAssistant() && session.DraftWorkOrderID != nil && session.OrganizationID == r.organizationID && session.FactoryID == r.factoryID {
+		r.workOrderID = *session.DraftWorkOrderID
 	}
 }
 

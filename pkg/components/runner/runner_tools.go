@@ -14,6 +14,8 @@ const (
 	RunnerFlowMergeConfidence RunnerFlow = "merge_confidence"
 	RunnerFlowSchedule        RunnerFlow = "schedule"
 
+	ScopeAutomationsRead   RunnerToolScope = "automations:read"
+	ScopeAutomationsRun    RunnerToolScope = "automations:run"
 	ScopeMembersRead       RunnerToolScope = "members:read"
 	ScopeOwnerRead         RunnerToolScope = "owner:read"
 	ScopeOwnerWrite        RunnerToolScope = "owner:write"
@@ -42,6 +44,9 @@ type RunnerTool struct {
 }
 
 var runnerTools = []RunnerTool{
+	{Name: "list_automations", Scope: ScopeAutomationsRead},
+	{Name: "list_automation_runs", Scope: ScopeAutomationsRead},
+	{Name: "run_automation", Scope: ScopeAutomationsRun},
 	{Name: "list_members", Scope: ScopeMembersRead},
 	{Name: "assign_task_owner", Scope: ScopeOwnerWrite},
 	{Name: "suggest_task_owner", Scope: ScopeOwnerRead},

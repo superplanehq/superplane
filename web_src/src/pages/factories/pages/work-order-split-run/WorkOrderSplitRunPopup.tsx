@@ -258,6 +258,9 @@ function AnalysisWorkOrderPopup({
         backlogCustomRunsStatus={backlogCustomRunsStatus}
         footerActions={footerActions}
         resultFooter={descriptionReview}
+        chatFooter={
+          <div className="shrink-0 border-t px-5 py-3">{analysisPopupReview({ ...reviewArgs, compact: true })}</div>
+        }
         sidebarNote={!unified && showSidebarNote ? review : undefined}
         analysis={stripAnalysis}
         sourceOnly={sourceOnly}

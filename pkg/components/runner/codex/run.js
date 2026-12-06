@@ -101,7 +101,7 @@ function withoutEmbeddedAnalysisProtocol(prompt) {
 }
 
 function applyAnalysisContinuation(taskDir, promptCount, prompt) {
-  if (!planningAnalysisEnabled()) {
+  if (!planningAnalysisEnabled() && !taskAssistantEnabled()) {
     return prompt;
   }
   const mod = loadAnalysisProtocolModule();
@@ -148,6 +148,10 @@ function planningEnabled(env = process.env) {
     planningAnalysisEnabled(env) &&
     envFlag(env, "SUPERPLANE_PLANNING_SESSION_ID")
   );
+}
+
+function taskAssistantEnabled(env = process.env) {
+  return env.SUPERPLANE_PLANNING_SESSION_KIND === "task_assistant";
 }
 
 function planningAnalysisEnabled(env = process.env) {
@@ -224,7 +228,7 @@ function writeSessionID(taskDir, sessionID) {
 }
 
 function codexSessionForPrompt(promptCount, sessionID, env = process.env) {
-  if (planningAnalysisEnabled(env) && envFlag(env, "SUPERPLANE_ANALYSIS_REWIND")) {
+  if ((planningAnalysisEnabled(env) || taskAssistantEnabled(env)) && envFlag(env, "SUPERPLANE_ANALYSIS_REWIND")) {
     return "";
   }
   if (Number(promptCount) < 1) {
@@ -699,7 +703,7 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${redactSubscription(JSON.stringify(safePayload))}\n`);
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planning) {
+  if (planning || taskAssistantEnabled()) {
     await require(path.join(sp, "agent_message.js")).recordAgentMessage(
       safePayload.result,
     );

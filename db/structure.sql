@@ -814,7 +814,8 @@ CREATE TABLE public.factory_planning_sessions (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     selectable_model_key text DEFAULT ''::text NOT NULL,
     kind text NOT NULL,
-    CONSTRAINT factory_planning_sessions_kind_check CHECK ((kind = ANY (ARRAY['task_creation'::text, 'work_order_analysis'::text]))),
+    origin_run_id uuid,
+    CONSTRAINT factory_planning_sessions_kind_check CHECK ((kind = ANY (ARRAY['task_creation'::text, 'work_order_analysis'::text, 'custom_automation'::text, 'task_assistant'::text]))),
     CONSTRAINT factory_planning_sessions_task_creation_creator_check CHECK (((kind <> 'task_creation'::text) OR (created_by_user_id IS NOT NULL)))
 );
 
@@ -4594,6 +4595,20 @@ CREATE INDEX idx_factory_planning_sessions_factory_open ON public.factory_planni
 --
 
 CREATE INDEX idx_factory_planning_sessions_open_heartbeat ON public.factory_planning_sessions USING btree (heartbeat_at) WHERE (state <> 'ended'::text);
+
+
+--
+-- Name: idx_factory_planning_sessions_origin_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_factory_planning_sessions_origin_run ON public.factory_planning_sessions USING btree (origin_run_id) WHERE (origin_run_id IS NOT NULL);
+
+
+--
+-- Name: idx_factory_planning_sessions_task_assistant; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_factory_planning_sessions_task_assistant ON public.factory_planning_sessions USING btree (organization_id, factory_id, draft_work_order_id) WHERE (kind = 'task_assistant'::text);
 
 
 --
