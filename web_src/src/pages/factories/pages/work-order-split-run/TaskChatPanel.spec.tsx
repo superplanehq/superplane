@@ -69,10 +69,9 @@ function renderPanel() {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return render(
-    <TaskChatPanel organizationId="org-1" factoryId="factory-1" workOrderId="order-1" canUpdate />,
-    { wrapper },
-  );
+  return render(<TaskChatPanel organizationId="org-1" factoryId="factory-1" workOrderId="order-1" canUpdate />, {
+    wrapper,
+  });
 }
 
 describe("TaskChatPanel", () => {
