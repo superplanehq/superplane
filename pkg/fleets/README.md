@@ -69,12 +69,10 @@ If provider permissions restrict the `superplane_fleet_manager_id` tag, use the
 derived ownership ID in those restrictions for an organization manager. Existing
 installation policies keep their configured manager ID.
 
-For installation managers, List always returns containers with this Fleet Manager ID,
-including owned runners that remain on a previous network. When a Docker fleet
-sets `network`, List also returns unlabeled managed runners on that network.
-An upgrade can then clean up containers created before this label existed.
-List still ignores runners that carry a different Fleet Manager ID.
-Organization managers never adopt unlabeled containers through this fallback.
+Docker discovery requires this Fleet Manager's ownership label and the matching
+fleet label, including for containers on a previous network. Containers without
+an ownership label or with another manager's label are excluded. Older unlabeled
+containers require manual cleanup.
 
 Each AWS fleet can define additional `resourceTags`. Fleet Manager applies
 them to runner instances and root volumes. Additional tags cannot override the
