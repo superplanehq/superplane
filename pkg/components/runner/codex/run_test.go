@@ -1089,7 +1089,8 @@ func TestCodexExecArgsUsesDeveloperInstructionsForAnalysis(t *testing.T) {
 
 	joined := strings.Join(args, " ")
 	assert.Contains(t, joined, "developer_instructions=")
-	assert.Contains(t, joined, "propose_plan")
+	assert.Contains(t, joined, "add_artifact")
+	assert.NotContains(t, joined, "Call propose_plan")
 	assert.Contains(t, joined, "Do not call propose_plan, propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.NotContains(t, joined, "Call propose_spec")
 	assert.NotContains(t, joined, "Call propose_clarity")

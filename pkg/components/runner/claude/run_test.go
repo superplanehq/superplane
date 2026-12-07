@@ -252,7 +252,8 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	assert.Contains(t, analysis, "propose_plan")
+	assert.Contains(t, analysis, "add_artifact")
+	assert.NotContains(t, analysis, "Call propose_plan")
 	assert.NotContains(t, analysis, "Call propose_clarity")
 	assert.NotContains(t, analysis, "Call propose_confidence")
 	assert.NotContains(t, analysis, "propose_update")
