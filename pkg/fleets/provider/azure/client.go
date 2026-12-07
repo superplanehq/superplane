@@ -26,7 +26,7 @@ type ComputeAPI interface {
 	DeleteVM(ctx context.Context, resourceGroup, name string) error
 	ListVMs(ctx context.Context, resourceGroup string) ([]armcompute.VirtualMachine, error)
 	ListNICs(ctx context.Context, resourceGroup string) ([]armnetwork.Interface, error)
-	CreateVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) error
+	EnsureVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) (bool, error)
 	AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error
 }
 
@@ -63,13 +63,26 @@ func NewSDK(subscriptionID string, credential azcore.TokenCredential) (ComputeAP
 	return &sdkCompute{vms: vms, nics: nics, extensions: extensions, associations: associations}, nil
 }
 
-func (s *sdkCompute) CreateVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) error {
-	poller, err := s.extensions.BeginCreateOrUpdate(ctx, resourceGroup, name, "AzureMonitorLinuxAgent", extension, nil)
-	if err != nil {
-		return err
+func (s *sdkCompute) EnsureVMExtension(ctx context.Context, resourceGroup, name string, extension armcompute.VirtualMachineExtension) (bool, error) {
+	existing, err := s.extensions.Get(ctx, resourceGroup, name, "AzureMonitorLinuxAgent", nil)
+	if err != nil && !isNotFound(err) {
+		return false, err
 	}
-	_, err = poller.PollUntilDone(ctx, nil)
-	return err
+	if err == nil {
+		state := ""
+		if existing.Properties != nil && existing.Properties.ProvisioningState != nil {
+			state = *existing.Properties.ProvisioningState
+		}
+		switch state {
+		case "Succeeded":
+			return true, nil
+		case "Failed", "Canceled": // Retry only terminal failures.
+		default:
+			return false, nil
+		}
+	}
+	_, err = s.extensions.BeginCreateOrUpdate(ctx, resourceGroup, name, "AzureMonitorLinuxAgent", extension, nil)
+	return false, err
 }
 
 func (s *sdkCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {

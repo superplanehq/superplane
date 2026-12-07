@@ -68,8 +68,8 @@ type Provider struct {
 	image  galleryImageReference
 	log    *slog.Logger
 
-	loggingMu         sync.Mutex
-	configuredLogging map[string]string
+	loggingMu     sync.Mutex
+	loggingSetups map[string]*loggingSetup
 }
 
 func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) {
@@ -142,7 +142,7 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	}
 	return &Provider{
 		client: client, config: config, image: image, log: log,
-		configuredLogging: make(map[string]string),
+		loggingSetups: make(map[string]*loggingSetup),
 	}, nil
 }
 
@@ -335,6 +335,12 @@ func (p *Provider) Delete(ctx context.Context, resource provider.Resource) error
 	if name == "" {
 		return fmt.Errorf("Azure VM name is required")
 	}
+	p.loggingMu.Lock()
+	if setup := p.loggingSetups[name]; setup != nil {
+		setup.cancel()
+		delete(p.loggingSetups, name)
+	}
+	p.loggingMu.Unlock()
 	err := p.client.DeleteVM(ctx, p.config.ResourceGroup, name)
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("delete Azure runner %s: %w", name, err)

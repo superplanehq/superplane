@@ -45,11 +45,15 @@ Prepare a retained Log Analytics workspace and a Linux DCR in the same region.
 Create `RunnerLogs_CL` with `TimeGenerated` (datetime) and `RawData`,
 `FilePath`, and `Computer` (string). Adapt [runner-logs.dcr.json](runner-logs.dcr.json)
 with your region and workspace ID. It collects syslog, runner output, and
-cloud-init logs.
+cloud-init logs. The rule matches cloud-init timestamps; undated output uses
+[newline fallback](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-log-text#time-formats).
+Runner output stays in the journal and reaches `Syslog`
+through rsyslog. Standard journal and syslog rotation applies.
 
 Grant Fleet Manager VM extension read/write, DCR association read/write,
-and DCR read permissions. Allow VM access to IMDS, Azure Monitor endpoints,
-and extension downloads. Build new images, upgrade Fleet Manager and its
+and DCR read permissions. Use the VM identity per [AMA requirements](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-requirements).
+Monitoring Metrics Publisher is documented for the [Logs Ingestion API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/logs-ingestion-api-overview), which this agent does not call.
+Allow VM access to IMDS, Azure Monitor endpoints, and extension downloads. Build new images, upgrade Fleet Manager and its
 chart, then enable the setting. No runner binary release is required.
 
 Query the workspace with the VM resource ID:
@@ -62,7 +66,10 @@ union Syslog, RunnerLogs_CL
 
 If export fails, check Fleet Manager logs, extension status, and
 `/var/opt/microsoft/azuremonitoragent/log/mdsd.err`.
-Fleet checks retry failed setup with a shared one-minute limit.
+Setup runs in the background. Fleet checks inspect pending extensions and
+retry terminal failures without resubmitting an active installation.
+VM deletion cancels setup and clears its cached state. Restart Fleet Manager
+after removing a fleet from its startup configuration.
 Verify reboot and retained logs after deletion on a disposable VM.
 Agent startup can miss early events; final events and SIGTERM attribution
 are not guaranteed. Automatic alerts are not configured.

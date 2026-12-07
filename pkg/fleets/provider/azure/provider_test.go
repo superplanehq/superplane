@@ -35,15 +35,21 @@ type fakeCompute struct {
 	monitoringCalls []string
 	monitoringError error
 	extensionError  error
+	associationHook func(context.Context) error
 }
 
-func (f *fakeCompute) CreateVMExtension(_ context.Context, _, _ string, extension armcompute.VirtualMachineExtension) error {
+func (f *fakeCompute) EnsureVMExtension(_ context.Context, _, _ string, extension armcompute.VirtualMachineExtension) (bool, error) {
 	f.monitoringCalls = append(f.monitoringCalls, "extension")
 	f.extension = &extension
-	return f.extensionError
+	return f.extensionError == nil, f.extensionError
 }
 
-func (f *fakeCompute) AssociateDataCollectionRule(_ context.Context, resourceID, ruleID string) error {
+func (f *fakeCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {
+	if f.associationHook != nil {
+		if err := f.associationHook(ctx); err != nil {
+			return err
+		}
+	}
 	f.monitoringCalls = append(f.monitoringCalls, resourceID, ruleID)
 	return f.monitoringError
 }
@@ -71,6 +77,9 @@ func TestCreateConfiguresOptionalAzureMonitor(t *testing.T) {
 			})
 			if err != nil || resource.ID != "sprunner-runner1" {
 				t.Fatalf("create runner: %+v, %v", resource, err)
+			}
+			if scenario != "disabled" {
+				waitForLogging(t, p, resource.ID)
 			}
 			if scenario == "disabled" {
 				if len(client.monitoringCalls) != 0 {
@@ -409,7 +418,7 @@ func TestBuildBootstrapDownloadsPublicArtifact(t *testing.T) {
 			if output, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
 			}
-			if strings.Contains(body, "StandardOutput=append:/var/log/superplane-runner.log") != enabled {
+			if strings.Contains(body, "StandardOutput=journal") != enabled {
 				t.Fatal("Azure log file configuration must follow the DCR setting")
 			}
 		})

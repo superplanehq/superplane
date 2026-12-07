@@ -13,10 +13,69 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/monitor/armmonitor"
 	"github.com/superplanehq/superplane/pkg/fleets/provider"
 )
+
+func TestLoggingDoesNotBlockFleetOperations(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	client := &fakeCompute{associationHook: func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	config := newTestProvider(t, client).config
+	config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+	p, err := New(client, config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := make(chan error, 1)
+	var resource provider.Resource
+	go func() {
+		var err error
+		resource, err = p.Create(context.Background(), provider.CreateRequest{
+			RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap"),
+		})
+		created <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("logging setup did not start")
+	}
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("optional logging blocked runner creation")
+	}
+	checked := make(chan error, 1)
+	go func() {
+		_, err := p.List(context.Background(), "fleet-a")
+		if err == nil {
+			err = p.Delete(context.Background(), resource)
+		}
+		checked <- err
+	}()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("optional logging blocked fleet checks or deletion")
+	}
+}
 
 func TestLoggingRecoversDuringFleetChecks(t *testing.T) {
 	for _, stage := range []string{"association", "extension"} {
@@ -39,9 +98,11 @@ func TestLoggingRecoversDuringFleetChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			waitForLogging(t, p, resource.ID)
 			listRunner := func() {
 				t.Helper()
 				resources, err := p.List(context.Background(), "fleet-a")
+				waitForLogging(t, p, resource.ID)
 				if err != nil || len(resources) != 1 || resources[0].ID != resource.ID {
 					t.Fatalf("monitoring must not hide the runner: %v, %v", resources, err)
 				}
@@ -94,6 +155,9 @@ func TestAzureMonitorRequestsIncludeAssociationAndManagedIdentity(t *testing.T) 
 			if !ok || time.Until(deadline) > time.Minute {
 				t.Fatal("optional monitoring setup must have a deadline within one minute")
 			}
+			if request.Method == http.MethodGet {
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"ResourceNotFound"}}`)), Request: request}, nil
+			}
 			if request.Method != http.MethodPut {
 				t.Fatalf("unexpected method: %s", request.Method)
 			}
@@ -121,7 +185,9 @@ func TestAzureMonitorRequestsIncludeAssociationAndManagedIdentity(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.configureLogging(context.Background(), "sprunner-test"); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := p.configureLogging(ctx, "sprunner-test"); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/virtualMachines/sprunner-test/providers/Microsoft.Insights/dataCollectionRuleAssociations/superplane-runner-logs") ||
@@ -135,5 +201,54 @@ func TestAzureMonitorRequestsIncludeAssociationAndManagedIdentity(t *testing.T) 
 	identity := properties["settings"].(map[string]any)["authentication"].(map[string]any)["managedIdentity"].(map[string]any)
 	if properties["publisher"] != "Microsoft.Azure.Monitor" || properties["type"] != "AzureMonitorLinuxAgent" || identity["identifier-value"] != config.IdentityID {
 		t.Fatalf("extension body: %v", bodies[1])
+	}
+}
+
+func waitForLogging(t *testing.T, p *Provider, name string) {
+	t.Helper()
+	p.loggingMu.Lock()
+	setup := p.loggingSetups[name]
+	p.loggingMu.Unlock()
+	if setup == nil {
+		t.Fatal("logging setup was not scheduled")
+	}
+	select {
+	case <-setup.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("logging request did not finish")
+	}
+}
+
+func TestAzureMonitorExtensionPreservesActiveInstall(t *testing.T) {
+	for _, state := range []string{"Creating", "Updating", "Succeeded", "Failed", "Canceled"} {
+		t.Run(state, func(t *testing.T) {
+			writes := 0
+			options := &arm.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: monitorTransport(func(request *http.Request) (*http.Response, error) {
+				if request.Method == http.MethodPut {
+					writes++
+				}
+				body, _ := json.Marshal(map[string]any{"properties": map[string]any{"provisioningState": state}})
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body))), Request: request}, nil
+			})}}
+			extensions, err := armcompute.NewVirtualMachineExtensionsClient("sub", monitorCredential{}, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &sdkCompute{extensions: extensions}
+			ready, err := client.EnsureVMExtension(context.Background(), "group", "vm", armcompute.VirtualMachineExtension{Location: to.Ptr("eastus")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ready != (state == "Succeeded") {
+				t.Fatalf("ready = %v for %s", ready, state)
+			}
+			expectedWrites := 0
+			if state == "Failed" || state == "Canceled" {
+				expectedWrites = 1
+			}
+			if writes != expectedWrites {
+				t.Fatalf("extension writes = %d for %s", writes, state)
+			}
+		})
 	}
 }

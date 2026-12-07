@@ -3,12 +3,12 @@ set -euxo pipefail
 
 {{if .CloudLogging -}}
 configure_logging() {
-  install -m 0644 /dev/null /var/log/superplane-runner.log || return 1
   install -d -m 0755 /etc/systemd/system/superplane-runner.service.d || return 1
   cat > /etc/systemd/system/superplane-runner.service.d/20-logging.conf <<'RUNNER_LOGGING' || return 1
 [Service]
-StandardOutput=append:/var/log/superplane-runner.log
-StandardError=append:/var/log/superplane-runner.log
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=superplane-runner
 RUNNER_LOGGING
 }
 if ! configure_logging; then

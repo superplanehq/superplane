@@ -181,8 +181,11 @@ build {
 
   provisioner "shell" {
     inline = [
-      "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog",
-      "sudo systemctl enable rsyslog.service && sudo rsyslogd -N1",
+      "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog logrotate",
+      "sudo install -d -m 0755 /etc/systemd/journald.conf.d",
+      "printf '[Journal]\\nForwardToSyslog=yes\\n' | sudo tee /etc/systemd/journald.conf.d/20-superplane-logging.conf >/dev/null",
+      "sudo logrotate --debug /etc/logrotate.conf",
+      "sudo systemctl enable rsyslog.service logrotate.timer && sudo rsyslogd -N1",
       "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
     ]
   }

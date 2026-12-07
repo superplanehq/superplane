@@ -20,9 +20,15 @@
         "logLevels": ["Info", "Notice", "Warning", "Error", "Critical", "Alert", "Emergency"]
       }],
       "logFiles": [{
-        "name": "runner-files",
+        "name": "cloud-init",
         "streams": ["Custom-RunnerLogs"],
-        "filePatterns": ["/var/log/superplane-runner.log", "/var/log/cloud-init.log", "/var/log/cloud-init-output.log"],
+        "filePatterns": ["/var/log/cloud-init.log"],
+        "format": "text",
+        "settings": {"text": {"recordStartTimestampFormat": "YYYY-MM-DD HH:MM:SS"}}
+      }, {
+        "name": "cloud-init-output",
+        "streams": ["Custom-RunnerLogs"],
+        "filePatterns": ["/var/log/cloud-init-output.log"],
         "format": "text",
         "settings": {"text": {"recordStartTimestampFormat": "ISO 8601"}}
       }]
