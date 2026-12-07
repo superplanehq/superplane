@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { useFleetConfiguration } from "@/hooks/useFleetConfiguration";
 import type { FleetSection } from "@/lib/organizationFleetConfiguration";
 import { FleetConfigurationFields } from "./FleetConfigurationFields";
-import { MachinePlanAction } from "./MachinePlanAction";
 
 const sections = [
   { id: "version", title: "Runner version", description: "Runner release used by this fleet." },
@@ -48,22 +47,15 @@ export function FleetSettings({
               <p className="mt-1 text-[12px] text-muted-foreground">{description}</p>
             </div>
             {canConfigure && editing !== id && (
-              <MachinePlanAction
-                organizationId={organizationId}
-                label={`Change ${title.toLowerCase()}`}
-                resumeAction={`edit-fleet-${id}`}
-                onResume={() => setEditing(id)}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={editing !== null}
+                aria-label={`Change ${title.toLowerCase()}`}
+                onClick={() => setEditing(id)}
               >
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={editing !== null}
-                  aria-label={`Change ${title.toLowerCase()}`}
-                  onClick={() => setEditing(id)}
-                >
-                  Change
-                </Button>
-              </MachinePlanAction>
+                Change
+              </Button>
             )}
           </div>
           {editing === id && canConfigure ? (

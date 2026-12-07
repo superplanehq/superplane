@@ -9,8 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -115,36 +113,6 @@ func TestEnabledRunnerFleetsForOrganization(t *testing.T) {
 
 	_, err = models.FindEnabledRunnerFleetForOrganization(db, firstOrganization.ID, disabledFleet.Slug)
 	assert.ErrorIs(t, err, models.ErrRunnerFleetNotFound)
-}
-
-func TestOwnMachinePlanRestriction(t *testing.T) {
-	r := support.Setup(t)
-	t.Setenv(billing.BillingEnabledEnv, "yes")
-	db := database.DB(t.Context())
-	org := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationRunners))
-	_, err := billingmodels.ActivateOrganizationBillingPlan(db, org, "pay_as_you_go")
-	require.NoError(t, err)
-	shared := newTestRunnerFleet()
-	owned := newOrganizationTestRunnerFleet(org, "own-machine")
-	require.NoError(t, shared.Create(db))
-	require.NoError(t, owned.Create(db))
-	fleets, err := models.ListEnabledRunnerFleetsForOrganization(db, org)
-	require.NoError(t, err)
-	var slugs []string
-	for _, fleet := range fleets {
-		slugs = append(slugs, fleet.Slug)
-	}
-	require.Contains(t, slugs, shared.Slug)
-	require.NotContains(t, slugs, owned.Slug)
-	_, err = models.FindEnabledRunnerFleetForOrganization(db, org, owned.Slug)
-	require.ErrorIs(t, err, models.ErrOrganizationRunnersDisabled)
-	require.ErrorIs(t, owned.RequireAdmission(db), models.ErrOrganizationRunnersDisabled)
-	require.NoError(t, shared.RequireAdmission(db))
-	require.NoError(t, billingmodels.SetOrganizationFeatureGrant(db, billingmodels.OrganizationFeatureGrant{
-		OrganizationID: org, FeatureKey: billing.FeatureOwnMachines, Enabled: true,
-	}))
-	require.NoError(t, owned.RequireAdmission(db))
 }
 
 func TestRunnerFleetIDCanBeReusedByDifferentOrganizations(t *testing.T) {

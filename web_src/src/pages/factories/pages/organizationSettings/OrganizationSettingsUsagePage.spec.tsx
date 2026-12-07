@@ -33,7 +33,6 @@ describe("OrganizationSettingsUsagePage", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Usage" })).toBeInTheDocument();
-    expect(screen.getByLabelText("No limit")).toBeInTheDocument();
     expect(screen.getByText("Review task spend for this workspace.")).toBeInTheDocument();
     expect(
       screen.getByText("This list does not show which credit grant paid. Your keys spend is estimated."),
@@ -96,7 +95,6 @@ describe("OrganizationSettingsUsagePage", () => {
     expect(await screen.findByRole("heading", { name: "Usage" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export all usage as CSV" })).toBeInTheDocument();
     expect(screen.getByText("Your keys spend is estimated.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("No limit")).not.toBeInTheDocument();
     expect(
       screen.queryByText("This list does not show which credit grant paid. Your keys spend is estimated."),
     ).not.toBeInTheDocument();

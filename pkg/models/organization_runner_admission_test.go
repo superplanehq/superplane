@@ -7,8 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/datatypes"
@@ -55,7 +53,7 @@ func TestOrganizationRunnerAssignmentsProceedConcurrently(t *testing.T) {
 // Scheduling and reservation are separate admission boundaries. This test
 // protects queued work from flag bypass while preserving committed work.
 func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
-	for _, disable := range []string{"feature", "fleet", "plan"} {
+	for _, disable := range []string{"feature", "fleet"} {
 		t.Run(disable, func(t *testing.T) {
 			f := newRunnerCapacityTest(t, new(3))
 			fleet := newOrganizationTestRunnerFleet(f.organizationID, "private-amd64")
@@ -67,14 +65,10 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 			require.Len(t, scheduled, 2)
 			runner := f.runner(fleet.ID)
 			require.NoError(t, active.Reserve(f.db, runner.ID))
-			switch disable {
-			case "feature":
+			if disable == "feature" {
 				require.NoError(t, models.DisableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
-			case "fleet":
+			} else {
 				require.NoError(t, fleet.SetEnabled(f.db, false))
-			case "plan":
-				f.plan.Features = nil
-				require.NoError(t, billingmodels.SaveBillingPlan(f.db, f.plan))
 			}
 			idle := f.runner(fleet.ID)
 			reservation, err := idle.ReserveNextTask(f.db)
@@ -99,10 +93,6 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 			assert.Empty(t, scheduled)
 			require.NoError(t, models.EnableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
 			require.NoError(t, fleet.SetEnabled(f.db, true))
-			if disable == "plan" {
-				f.plan.Features = []string{billing.FeatureOwnMachines}
-				require.NoError(t, billingmodels.SaveBillingPlan(f.db, f.plan))
-			}
 			scheduled, err = models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 3)
 			require.NoError(t, err)
 			require.Len(t, scheduled, 1)

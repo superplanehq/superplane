@@ -2,7 +2,6 @@ import { getResponseErrorMessage } from "@/lib/errors";
 
 export type BillingPlan = {
   id?: string;
-  updated_at?: string;
   key: string;
   name: string;
   category: string;
@@ -23,25 +22,9 @@ export type BillingPlan = {
   features: string[];
 };
 
-export function canSyncTeamSeatPrice(plan: BillingPlan, assigned: boolean) {
-  return (
-    assigned &&
-    plan.key === "team" &&
-    plan.category === "paid" &&
-    plan.per_seat &&
-    Boolean(plan.polar_product_id?.trim())
-  );
-}
-
 // The admin list adds delete_disabled_reason and assigned. They are display
 // metadata only and never belong in the editable plan or in POST and PUT payloads.
 export type BillingPlanListItem = BillingPlan & { delete_disabled_reason: string | null; assigned: boolean };
-
-export function billingPlanSaveBody(plan: BillingPlan, original?: BillingPlanListItem) {
-  if (!original || original.price_cents === plan.price_cents) return plan;
-  if (!canSyncTeamSeatPrice(original, original.assigned) || !canSyncTeamSeatPrice(plan, original.assigned)) return plan;
-  return { ...plan, sync_team_price_cents: plan.price_cents };
-}
 
 export function toEditableBillingPlan({
   delete_disabled_reason: _reason,

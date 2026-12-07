@@ -1,5 +1,4 @@
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { AccessControlPlanGate } from "./AccessControlPlanGate";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -211,24 +210,17 @@ export function GroupMembersPage() {
                 allowed={canUpdateGroups || permissionsLoading}
                 message="You don't have permission to update groups."
               >
-                <AccessControlPlanGate
-                  organizationId={orgId ?? ""}
-                  feature="groups"
-                  action="update"
-                  label={`Rename ${group?.spec?.displayName ?? "group"}`}
+                <div
+                  className="flex items-center gap-2 rounded-md px-2 py-1 transition group-hover:bg-white/50 border-1 border-transparent group-hover:border-gray-300 dark:group-hover:bg-white/10 cursor-text"
+                  onClick={handleEditGroupName}
                 >
-                  <div
-                    className="flex items-center gap-2 rounded-md px-2 py-1 transition group-hover:bg-white/50 border-1 border-transparent group-hover:border-gray-300 dark:group-hover:bg-white/10 cursor-text"
-                    onClick={handleEditGroupName}
-                  >
-                    <Heading level={2} className="text-2xl font-semibold text-gray-800 dark:text-white">
-                      {group?.spec?.displayName}
-                    </Heading>
-                    <span className="opacity-0 group-hover:opacity-100 text-xs font-medium text-gray-500 border-1 border-gray-300 rounded px-2 py-0.5">
-                      Edit
-                    </span>
-                  </div>
-                </AccessControlPlanGate>
+                  <Heading level={2} className="text-2xl font-semibold text-gray-800 dark:text-white">
+                    {group?.spec?.displayName}
+                  </Heading>
+                  <span className="opacity-0 group-hover:opacity-100 text-xs font-medium text-gray-500 border-1 border-gray-300 rounded px-2 py-0.5">
+                    Edit
+                  </span>
+                </div>
               </PermissionTooltip>
             )}
           </div>
@@ -241,21 +233,14 @@ export function GroupMembersPage() {
           message="You don't have permission to update group members."
           className="w-full"
         >
-          <AccessControlPlanGate
-            organizationId={orgId ?? ""}
-            feature="groups"
-            action="update"
-            label="Add group members"
-          >
-            <AddMembersSection
-              ref={addMembersSectionRef}
-              organizationId={orgId!}
-              groupName={groupName!}
-              showRoleSelection={false}
-              onMemberAdded={handleMemberAdded}
-              className="w-full"
-            />
-          </AccessControlPlanGate>
+          <AddMembersSection
+            ref={addMembersSectionRef}
+            organizationId={orgId!}
+            groupName={groupName!}
+            showRoleSelection={false}
+            onMemberAdded={handleMemberAdded}
+            className="w-full"
+          />
         </PermissionTooltip>
 
         {/* Group members table */}

@@ -1,14 +1,7 @@
 import type { OrganizationsBillingPlanOption, OrganizationsDescribeOrganizationBillingResponse } from "@/api-client";
 import { useOrganizationBilling } from "./useOrganizationBilling";
 
-export type TeamUpgradeFeature =
-  | "members"
-  | "byo_key"
-  | "parallelism"
-  | "budgets"
-  | "own_machines"
-  | "custom_roles"
-  | "groups";
+export type TeamUpgradeFeature = "members" | "byo_key" | "parallelism";
 
 export function useTeamUpgradePlan(
   organizationId: string | undefined,

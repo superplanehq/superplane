@@ -21,7 +21,6 @@ import {
 import { FleetForm } from "./FleetForm";
 import { FleetSettings } from "./FleetSettings";
 import { ConnectRunner } from "./ConnectRunner";
-import { MachinePlanAction } from "./MachinePlanAction";
 
 function Capacity({ organizationId, fleetId }: { organizationId: string; fleetId: string }) {
   const capacity = useOrganizationFleetCapacity(organizationId, fleetId);
@@ -48,16 +47,9 @@ export function OrganizationFleets({
   const catalog = access.catalog;
   const actions =
     access.canConfigure && !creating ? (
-      <MachinePlanAction
-        organizationId={organizationId}
-        label="Create fleet"
-        resumeAction="create-fleet"
-        onResume={() => setCreating(true)}
-      >
-        <Button size="sm" onClick={() => setCreating(true)}>
-          Create fleet
-        </Button>
-      </MachinePlanAction>
+      <Button size="sm" onClick={() => setCreating(true)}>
+        Create fleet
+      </Button>
     ) : null;
   const content = (
     <div className="space-y-5 text-[13px]">
@@ -196,24 +188,11 @@ function FleetDetails({
         </div>
         {access.canConfigure && (
           <div className="flex items-center gap-2">
-            {record.enabled ? (
-              <>
-                <FleetEnabledButton organizationId={organizationId} fleet={record} refresh={refresh} />
-                <MachinePlanAction
-                  organizationId={organizationId}
-                  label="Connect runner"
-                  resumeAction="connect-runner"
-                  onResume={() => setConnecting(true)}
-                >
-                  <Button size="sm" onClick={() => setConnecting(true)}>
-                    Connect runner
-                  </Button>
-                </MachinePlanAction>
-              </>
-            ) : (
-              <MachinePlanAction organizationId={organizationId} label="Enable fleet">
-                <FleetEnabledButton organizationId={organizationId} fleet={record} refresh={refresh} />
-              </MachinePlanAction>
+            <FleetEnabledButton organizationId={organizationId} fleet={record} refresh={refresh} />
+            {record.enabled && (
+              <Button size="sm" onClick={() => setConnecting(true)}>
+                Connect runner
+              </Button>
             )}
           </div>
         )}

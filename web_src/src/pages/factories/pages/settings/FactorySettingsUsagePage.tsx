@@ -2,8 +2,6 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useFactoryUsage } from "@/hooks/useFactoryUsage";
 import { useUpdateFactory } from "@/hooks/useFactoryData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
-import { useResumeTeamAction, useSettingPlanAccess } from "@/hooks/useSettingPlanAccess";
-import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { usePermissions } from "@/contexts/usePermissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -89,33 +87,43 @@ function FactorySettingsUsageReport({ data }: { data: FactoriesDescribeFactoryUs
   );
 }
 
-export function HostedSpendLimitCard() {
+function HostedSpendLimitCard() {
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
   const { data } = useFactoryUsage(organizationId, factoryId);
   const { canAct } = usePermissions();
   const canUpdate = canAct("factories", "update");
-  const access = useSettingPlanAccess(organizationId, "budgets");
   const updateFactory = useUpdateFactory(organizationId, factoryId);
   const currentBudget = factory.hostedSpendBudgetCents;
-  const hasLimit = currentBudget != null;
+  const hasLimit = currentBudget !== undefined && currentBudget !== null;
   const [noLimit, setNoLimit] = useState(!hasLimit);
-  const [dollars, setDollars] = useState(() => budgetDollars(currentBudget));
+  const [dollars, setDollars] = useState(hasLimit ? centsToDollarInput(Number(currentBudget)) : "");
   const limitCents = parseDollarInputToCents(dollars);
   const canSaveLimit = limitCents !== null;
 
   useEffect(() => {
-    setNoLimit(currentBudget == null);
-    setDollars(budgetDollars(currentBudget));
+    const nextHasLimit = currentBudget !== undefined && currentBudget !== null;
+    setNoLimit(!nextHasLimit);
+    setDollars(nextHasLimit ? centsToDollarInput(Number(currentBudget)) : "");
   }, [currentBudget]);
 
-  useResumeTeamAction("set-budget", canUpdate && access.granted, () => setNoLimit(false));
-
-  const save = async (budget: number | null) => {
+  const save = async () => {
+    if (limitCents === null) {
+      showErrorToast("Enter a valid spend limit in USD.");
+      return;
+    }
     try {
       await updateFactory.mutateAsync({
-        hostedSpendBudgetCents: budget,
+        hostedSpendBudgetCents: limitCents,
       });
-      if (budget === null) setNoLimit(true);
+      showSuccessToast("Hosted spend limit saved.");
+    } catch (error) {
+      showErrorToast(getApiErrorMessage(error, "Unable to save hosted spend limit."));
+    }
+  };
+
+  const clearLimit = async () => {
+    try {
+      await updateFactory.mutateAsync({ hostedSpendBudgetCents: null });
       showSuccessToast("Hosted spend limit saved.");
     } catch (error) {
       showErrorToast(getApiErrorMessage(error, "Unable to save hosted spend limit."));
@@ -123,19 +131,15 @@ export function HostedSpendLimitCard() {
   };
 
   const handleNoLimitChange = (checked: boolean) => {
-    if (checked && hasLimit) {
-      void save(null);
-      return;
-    }
     setNoLimit(checked);
+    if (checked && hasLimit) {
+      void clearLimit();
+    }
   };
-  const canEdit = canUpdate && !access.restricted && !access.loading;
-  const canClear = canUpdate && hasLimit;
 
   return (
     <div className={`${factoryCardClassName} p-4`}>
       <p className="workspace-section-title">Hosted spend limit</p>
-      {access.restricted && canUpdate && <WorkspaceBudgetOffer organizationId={organizationId} hasLimit={hasLimit} />}
       <div className="mt-3 flex items-center justify-between gap-3">
         <Label htmlFor="hosted-spend-no-limit" className="text-[13px]">
           No limit
@@ -143,7 +147,7 @@ export function HostedSpendLimitCard() {
         <Switch
           id="hosted-spend-no-limit"
           checked={noLimit}
-          disabled={updateFactory.isPending || !(canEdit || canClear)}
+          disabled={!canUpdate || updateFactory.isPending}
           onCheckedChange={handleNoLimitChange}
         />
       </div>
@@ -158,7 +162,7 @@ export function HostedSpendLimitCard() {
             value={dollars}
             placeholder="50.00"
             onChange={(event) => setDollars(event.target.value)}
-            disabled={!canEdit || updateFactory.isPending}
+            disabled={!canUpdate || updateFactory.isPending}
           />
           <p className="mt-2 text-[13px] text-muted-foreground">
             Enter an amount in USD. SuperPlane-hosted runs stop when this workspace reaches the limit.
@@ -169,55 +173,27 @@ export function HostedSpendLimitCard() {
           This workspace can use remaining organization hosted credit.
         </p>
       )}
-      <WorkspaceRemainingBudget data={data} />
-      {canEdit && !noLimit && (
-        <Button
-          className="mt-3"
-          type="button"
-          onClick={() => {
-            if (limitCents !== null) void save(limitCents);
-          }}
-          disabled={updateFactory.isPending || !canSaveLimit}
-        >
-          {updateFactory.isPending ? "Saving..." : "Save hosted spend limit"}
-        </Button>
-      )}
-    </div>
-  );
-}
-
-function budgetDollars(budget?: string) {
-  return budget == null ? "" : centsToDollarInput(Number(budget));
-}
-
-function WorkspaceBudgetOffer({ organizationId, hasLimit }: { organizationId: string; hasLimit: boolean }) {
-  return (
-    <div className="mt-3">
-      <TeamUpgradeAction
-        organizationId={organizationId}
-        feature="budgets"
-        label={hasLimit ? "Change spend limit" : "Set spend limit"}
-        resumeAction="set-budget"
-        fallback={<p>Your plan does not include workspace spend limits.</p>}
-      />
-    </div>
-  );
-}
-
-function WorkspaceRemainingBudget({ data }: { data?: FactoriesDescribeFactoryUsageResponse }) {
-  return (
-    <>
       {data?.factoryRemainingCreditWarning ? (
         <p className="mt-3 text-[13px] text-amber-700 dark:text-amber-400">
           Hosted credit for this workspace is low. SuperPlane-hosted runs stop when remaining credit is empty.
         </p>
       ) : null}
-      {data?.hostedSpendBudgetCents != null ? (
+      {data?.hostedSpendBudgetCents !== undefined && data.hostedSpendBudgetCents !== null ? (
         <p className="mt-3 text-[13px] text-muted-foreground">
           Remaining in this workspace: {formatUsdCents(parseWorkOrderMetric(data.factoryRemainingCreditCents))} of{" "}
           {formatUsdCents(parseWorkOrderMetric(data.hostedSpendBudgetCents))}.
         </p>
       ) : null}
-    </>
+      {canUpdate && !noLimit ? (
+        <Button
+          className="mt-3"
+          type="button"
+          onClick={() => void save()}
+          disabled={updateFactory.isPending || !canSaveLimit}
+        >
+          {updateFactory.isPending ? "Saving..." : "Save hosted spend limit"}
+        </Button>
+      ) : null}
+    </div>
   );
 }

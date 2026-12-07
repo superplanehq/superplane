@@ -1,5 +1,4 @@
 import { Heading } from "@/components/Heading/heading";
-import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import React, { useEffect, useMemo, useState } from "react";
@@ -14,7 +13,6 @@ export function CreateGroupPage() {
   const navigate = useNavigate();
   const { organizationId } = useParams<{ organizationId: string }>();
   const orgId = organizationId;
-  const canCreate = usePermissions().canAct("groups", "create");
   usePageTitle(["Create Group"]);
 
   const [groupName, setGroupName] = useState("");
@@ -24,8 +22,6 @@ export function CreateGroupPage() {
 
   const { data: roles = [], isLoading: loadingRoles } = useOrganizationRoles(orgId || "");
   const createGroupMutation = useCreateGroup(orgId || "");
-  const selectedRoleExists = roles.some((role) => role.metadata?.name === selectedRole);
-  const readyToCreate = canCreate && !!groupName.trim() && selectedRoleExists && !isCreating;
 
   useReportPageReady(!loadingRoles);
 
@@ -48,7 +44,7 @@ export function CreateGroupPage() {
   }, [sortedRoles, selectedRole]);
 
   const handleCreateGroup = async () => {
-    if (!readyToCreate || !orgId) return;
+    if (!groupName.trim() || !selectedRole || !orgId) return;
 
     setIsCreating(true);
     setError(null);
@@ -175,7 +171,11 @@ export function CreateGroupPage() {
 
           {/* Action Buttons */}
           <div className="flex items-center gap-3">
-            <Button onClick={handleCreateGroup} disabled={!readyToCreate} className="flex items-center gap-2">
+            <Button
+              onClick={handleCreateGroup}
+              disabled={!groupName.trim() || !selectedRole || isCreating || roles.length === 0}
+              className="flex items-center gap-2"
+            >
               {isCreating ? "Creating..." : "Create Group"}
             </Button>
 

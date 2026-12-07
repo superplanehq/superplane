@@ -86,7 +86,7 @@ function BillingSeatBounds({
 }) {
   const { minimum, coveredInvitations, invitationsWithoutSeat } = bounds;
   if (occupied == null) {
-    return <p role="alert">Could not load seat usage. Reload the page and try again.</p>;
+    return <p role="alert">Could not load seat usage. Refresh billing settings and try again.</p>;
   }
   if (maximum != null && maximum < minimum) {
     return <p role="alert">Current members exceed this plan's seat maximum. Contact an organization admin.</p>;
@@ -94,7 +94,7 @@ function BillingSeatBounds({
   return (
     <div className="space-y-1 text-sm">
       <p className="text-muted-foreground">
-        {maximum == null ? `Select at least ${countOf(minimum, "seat")}.` : `Select ${minimum} to ${maximum} seats.`}
+        {maximum == null ? `Select at least ${minimum} seats.` : `Select ${minimum} to ${maximum} seats.`}
       </p>
       {coveredInvitations > 0 && (
         <p className="text-muted-foreground">

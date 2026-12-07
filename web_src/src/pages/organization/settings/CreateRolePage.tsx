@@ -1,7 +1,6 @@
 import { Heading } from "@/components/Heading/heading";
 import { NotFoundPage } from "@/components/NotFoundPage";
 import { usePermissions } from "@/contexts/usePermissions";
-import { AccessControlPlanGate } from "./AccessControlPlanGate";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { useEffect, useState } from "react";
@@ -428,23 +427,10 @@ function hiddenRolePermissions(permissions?: AuthorizationPermission[]): RolePer
 }
 
 export function CreateRolePage() {
-  const { roleName, organizationId } = useParams();
-  const editor = <RoleEditor orgId={organizationId} roleNameParam={roleName} />;
-  if (isDefaultRole(roleName)) return editor;
-  return (
-    <AccessControlPlanGate
-      organizationId={organizationId ?? ""}
-      feature="custom_roles"
-      action={roleName ? "update" : "create"}
-      label={roleName ? "Edit role" : "Create role"}
-    >
-      {editor}
-    </AccessControlPlanGate>
-  );
-}
-
-function RoleEditor({ orgId, roleNameParam }: { orgId?: string; roleNameParam?: string }) {
+  const { roleName: roleNameParam } = useParams<{ roleName?: string }>();
   const navigate = useNavigate();
+  const { organizationId } = useParams<{ organizationId: string }>();
+  const orgId = organizationId;
   const isEditMode = !!roleNameParam;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
 

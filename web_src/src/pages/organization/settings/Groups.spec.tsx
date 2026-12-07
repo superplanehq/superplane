@@ -1,6 +1,5 @@
 import type { GroupsGroup, RolesRole } from "@/api-client";
 import { organizationKeys } from "@/hooks/useOrganizationData";
-import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "bun:test";
@@ -12,61 +11,9 @@ vi.mock("@/hooks/useReportPageReady", () => ({ useReportPageReady: vi.fn() }));
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({ canAct: () => true, isLoading: false }),
 }));
-let installationFeatures: string[] = [];
-vi.mock("@/contexts/useAccount", () => ({
-  useAccount: () => ({
-    account: { billing_enabled: true, license: { edition: "enterprise", features: installationFeatures } },
-  }),
-}));
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-afterEach(() => {
-  queryClient.clear();
-  installationFeatures = [];
-});
-
-it.each([
-  { licensed: true, orgGrant: false, offered: true },
-  { licensed: true, orgGrant: true, offered: false },
-  { licensed: false, orgGrant: false, offered: false },
-])(
-  "checks installation and organization group grants before offering Team ($licensed/$orgGrant)",
-  ({ licensed, orgGrant, offered }) => {
-    installationFeatures = licensed ? ["groups"] : [];
-    queryClient.setQueryData(organizationKeys.groups("org-1"), []);
-    queryClient.setQueryData(organizationKeys.roles("org-1"), []);
-    queryClient.setQueryData(organizationKeys.details("org-1"), { enterpriseFeatures: orgGrant ? ["groups"] : [] });
-    queryClient.setQueryData(organizationBillingQueryKey("org-1"), {
-      billingEnabled: true,
-      catalogKey: "pay_as_you_go",
-      occupiedSeats: 3,
-      productFeatures: { groups: false },
-      availablePlans: [
-        {
-          key: "team",
-          checkoutAvailable: true,
-          perSeat: true,
-          name: "Team",
-          priceCents: "2000",
-          productFeatures: ["groups"],
-        },
-      ],
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <Groups organizationId="org-1" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    if (offered) {
-      fireEvent.click(screen.getByRole("button", { name: "Create group" }));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-    } else {
-      expect(screen.getByRole("button", { name: "Create New Group" })).toBeEnabled();
-    }
-  },
-);
+afterEach(() => queryClient.clear());
 
 function rowOrder() {
   return screen

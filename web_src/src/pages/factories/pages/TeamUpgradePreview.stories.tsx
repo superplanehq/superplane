@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { CircleDollarSign, GitPullRequest, Group, KeyRound, Server, ShieldCheck, UsersRound } from "lucide-react";
+import { GitPullRequest, KeyRound, UsersRound } from "lucide-react";
 import { useId, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,7 +12,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TeamUpgradeDialog } from "@/pages/organization/settings/TeamUpgradeDialog";
 import { formatUsdCents } from "../lib/workOrderUsage";
 
@@ -60,86 +59,6 @@ const scenarios = {
     title: "Run more tasks at once with Team",
     benefit: "Team removes this plan's five-task limit. Your organization has 3 members.",
     seats: 3,
-  },
-  budget: {
-    page: "Usage",
-    icon: CircleDollarSign,
-    item: "Spend limits",
-    description: "Set a hosted usage budget for the Engineering workspace.",
-    action: "Set a budget",
-    title: "Set a spend limit with Team",
-    benefit: "Choose a hosted usage limit for this workspace. Your organization has 3 members.",
-    seats: 3,
-    form: {
-      heading: "Set a budget",
-      fields: (
-        <>
-          <PreviewInput label="Limit in USD" type="number" defaultValue="50" min="0" step="0.01" />
-        </>
-      ),
-      submit: "Save budget",
-      confirmation: "Budget saved in this preview.",
-    },
-  },
-  machine: {
-    page: "Fleets",
-    icon: Server,
-    item: "Engineering fleet",
-    description: "Connect a runner to run tasks on a machine your organization manages.",
-    action: "Connect runner",
-    title: "Run tasks on your own machines with Team",
-    benefit: "Connect your machine to the Engineering fleet. Your organization has 3 members.",
-    seats: 3,
-    form: {
-      heading: "Connect runner",
-      fields: (
-        <PreviewSelect label="Runner lifecycle" options={["Run one task, then exit", "Keep running for more tasks"]} />
-      ),
-      submit: "Generate registration",
-      confirmation: "Registration generated in this preview.",
-    },
-  },
-  role: {
-    page: "Roles",
-    icon: ShieldCheck,
-    item: "Custom roles",
-    description: "Choose which organization permissions to give a role.",
-    action: "Create role",
-    title: "Create a custom role with Team",
-    benefit: "Give members the permissions their work requires. Your organization has 3 members.",
-    seats: 3,
-    form: {
-      heading: "Create role",
-      fields: (
-        <>
-          <PreviewInput label="Role name" defaultValue="Release reviewer" />
-          <PreviewSelect label="Permission" options={["View organization", "View members"]} />
-        </>
-      ),
-      submit: "Create role",
-      confirmation: "Role created in this preview.",
-    },
-  },
-  group: {
-    page: "Groups",
-    icon: Group,
-    item: "User groups",
-    description: "Manage permissions for several members together.",
-    action: "Create group",
-    title: "Create a user group with Team",
-    benefit: "Assign a role to everyone in a group. Your organization has 3 members.",
-    seats: 3,
-    form: {
-      heading: "Create group",
-      fields: (
-        <>
-          <PreviewInput label="Group name" defaultValue="Release managers" />
-          <PreviewSelect label="Role" options={["Member", "Admin"]} />
-        </>
-      ),
-      submit: "Create group",
-      confirmation: "Group created in this preview.",
-    },
   },
 };
 
@@ -282,27 +201,6 @@ function PreviewInput({ label, ...props }: ComponentProps<typeof Input> & { labe
   );
 }
 
-function PreviewSelect({ label, options }: { label: string; options: string[] }) {
-  const id = useId();
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={id}>{label}</Label>
-      <Select defaultValue={options[0]}>
-        <SelectTrigger id={id}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
 const meta = {
   title: "Factories/Pages/Team upgrade preview",
   parameters: { layout: "fullscreen" },
@@ -313,7 +211,3 @@ type Story = StoryObj<typeof meta>;
 export const InviteEleventhMember: Story = { render: () => <TeamUpgradePreview scenario="invite" /> };
 export const ConnectProviderKey: Story = { render: () => <TeamUpgradePreview scenario="provider" /> };
 export const QueuedTask: Story = { render: () => <TeamUpgradePreview scenario="queue" /> };
-export const SetBudget: Story = { render: () => <TeamUpgradePreview scenario="budget" /> };
-export const ConnectOwnMachine: Story = { render: () => <TeamUpgradePreview scenario="machine" /> };
-export const CreateCustomRole: Story = { render: () => <TeamUpgradePreview scenario="role" /> };
-export const CreateUserGroup: Story = { render: () => <TeamUpgradePreview scenario="group" /> };

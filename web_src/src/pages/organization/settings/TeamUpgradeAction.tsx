@@ -20,10 +20,6 @@ const offers = {
     "Run more tasks at once with Team",
     "Your queued tasks start automatically when capacity becomes available.",
   ],
-  budgets: ["Set a spend limit with Team", "Limit hosted usage in a workspace."],
-  own_machines: ["Connect your machines with Team", "Run tasks on machines your organization manages."],
-  custom_roles: ["Create a custom role with Team", "Choose which permissions to give a role."],
-  groups: ["Manage groups with Team", "Organize members into groups."],
 } as const;
 
 type TeamUpgradeActionProps = {
@@ -31,7 +27,6 @@ type TeamUpgradeActionProps = {
   feature: TeamUpgradeFeature;
   label: string;
   resumeAction?: string;
-  returnPath?: string;
   onCheckoutStart?: () => void;
   fallback?: ReactNode;
   seatsForInvitation?: number;
@@ -52,7 +47,6 @@ function TeamCheckoutOffer({
   feature,
   label,
   resumeAction = feature,
-  returnPath,
   onCheckoutStart,
   plan,
   billing,
@@ -72,7 +66,7 @@ function TeamCheckoutOffer({
   if (!canAct("org", "update"))
     return <p className="text-sm text-muted-foreground">Ask a billing manager to upgrade to Team.</p>;
   const [title, description] = offers[feature];
-  const destination = teamUpgradeReturnPath(returnPath ?? location.pathname + location.search, resumeAction);
+  const destination = teamUpgradeReturnPath(location.pathname + location.search, resumeAction);
   const checkout = async (seats: number) => {
     if (submitting.current) return;
     submitting.current = true;

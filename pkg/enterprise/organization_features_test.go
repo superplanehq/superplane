@@ -9,8 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -198,33 +196,6 @@ func TestOrganizationEnterpriseFeatureListAndEffective(t *testing.T) {
 	effective, err = active.Effective(ctx, uuid.Nil)
 	require.NoError(t, err)
 	assert.Empty(t, effective)
-}
-
-func TestBillingPlanGrantsOnlyLicensedRoleFeatures(t *testing.T) {
-	t.Setenv(billing.BillingEnabledEnv, "yes")
-	resetEnterpriseGrants(t)
-	org := createLifecycleOrg(t, "feature-plan")
-	db := database.DB(t.Context())
-	plan := billingmodels.BillingPlan{
-		Key: "roles_" + uuid.NewString()[:8], Name: "Roles", Category: "paid", Visibility: "private",
-		CreditFrequency: "none", CreditExpiration: "never", Features: []string{"groups", "custom_roles"},
-	}
-	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
-	_, err := billingmodels.SetAdminOrganizationPlan(db, org.ID, plan.Key, nil)
-	require.NoError(t, err)
-	active := NewOrganizationFeatures(staticLicense{status: activeStatus(uuid.New(), licensing.FeatureGroups)})
-	effective, err := active.Effective(t.Context(), org.ID)
-	require.NoError(t, err)
-	require.Equal(t, []licensing.Feature{licensing.FeatureGroups}, effective)
-	lookup := DatabaseGrantLookup{}
-	granted, err := lookup.HasGrant(t.Context(), org.ID, licensing.FeatureGroups)
-	require.NoError(t, err)
-	require.True(t, granted)
-	_, err = billingmodels.ActivateOrganizationBillingPlan(db, org.ID, "pay_as_you_go")
-	require.NoError(t, err)
-	granted, err = lookup.HasGrant(t.Context(), org.ID, licensing.FeatureGroups)
-	require.NoError(t, err)
-	require.False(t, granted)
 }
 
 func createFeatureAccount(t *testing.T) *models.Account {

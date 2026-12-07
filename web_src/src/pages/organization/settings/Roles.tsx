@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import { Link } from "react-router";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { AccessControlPlanGate } from "./AccessControlPlanGate";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { defaultOrganizationRoleSortIndex, isDefaultOrganizationRole } from "@/lib/organizationRoles";
 import type { RolesRole } from "../../../api-client/types.gen";
@@ -103,9 +102,7 @@ export function Roles({ organizationId }: RolesProps) {
             allowed={canCreateRoles || permissionsLoading}
             message="You don't have permission to create roles."
           >
-            <AccessControlPlanGate organizationId={organizationId} feature="custom_roles">
-              <NewRoleButton canCreate={canCreateRoles} organizationId={organizationId} />
-            </AccessControlPlanGate>
+            <NewRoleButton canCreate={canCreateRoles} organizationId={organizationId} />
           </PermissionTooltip>
         </div>
         <div className="px-6 pb-6">

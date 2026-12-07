@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { BillingHelp } from "./BillingHelp";
 import { PolarProductSelect } from "./PolarProductSelect";
-import { canSyncTeamSeatPrice, type BillingPlan, type FeatureDefinition } from "./billingPlansApi";
+import type { BillingPlan, FeatureDefinition } from "./billingPlansApi";
 type PlanFieldsProps = { plan: BillingPlan; onChange: (plan: BillingPlan) => void };
 type PlanPricingProps = PlanFieldsProps & { assigned: boolean };
 
@@ -304,7 +304,7 @@ function PlanNumbers({
 }: PlanPricingProps & { section: string; savedPolarPrice?: number }) {
   const update = (patch: Partial<BillingPlan>) => onChange({ ...plan, ...patch });
   const numberFields = planNumberFields(plan, assigned);
-  const polarManagedPrice = usesPolarSeatPrice(plan) && !canSyncTeamSeatPrice(plan, assigned);
+  const polarManagedPrice = usesPolarSeatPrice(plan);
   return (
     <>
       {section === "Pricing" && polarManagedPrice && (
@@ -395,7 +395,6 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
   const locked = isPolarLocked(plan, assigned);
   const legacy = plan.key === "business_legacy";
   const perSeat = plan.per_seat;
-  const reconcileSeatPrice = canSyncTeamSeatPrice(plan, assigned);
   const fields: {
     key: keyof BillingPlan;
     label: string;
@@ -410,12 +409,10 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
       key: "price_cents",
       label: "Price (USD)",
       unit: "USD",
-      help: reconcileSeatPrice
-        ? "Enter the active monthly seat price from the linked Polar product."
-        : locked
-          ? "Pricing is locked because this plan is linked to a Polar product."
-          : "The plan price in US dollars.",
-      locked: (locked && !reconcileSeatPrice) || legacy,
+      help: locked
+        ? "Pricing is locked because this plan is linked to a Polar product."
+        : "The plan price in US dollars.",
+      locked: locked || legacy,
       section: "Pricing",
     },
     {

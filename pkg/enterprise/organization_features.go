@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -79,8 +78,7 @@ func (s *OrganizationFeatures) List(ctx context.Context, orgID uuid.UUID) ([]Org
 	}
 
 	status := s.status()
-	views, err := resolvedFeatureViews(ctx, status, orgID, grants, names)
-	return views, status.State == licensing.StateActive, err
+	return featureViews(status, orgID, grants, names), status.State == licensing.StateActive, nil
 }
 
 // Set replaces the organization's grants with keys. New rows record actor.
@@ -161,10 +159,7 @@ func (s *OrganizationFeatures) Effective(ctx context.Context, orgID uuid.UUID) (
 		return nil, err
 	}
 
-	views, err := resolvedFeatureViews(ctx, s.status(), orgID, grants, nil)
-	if err != nil {
-		return nil, err
-	}
+	views := featureViews(s.status(), orgID, grants, nil)
 	features := make([]licensing.Feature, 0, len(views))
 	for _, view := range views {
 		if view.Effective {
@@ -173,32 +168,6 @@ func (s *OrganizationFeatures) Effective(ctx context.Context, orgID uuid.UUID) (
 	}
 
 	return features, nil
-}
-
-func resolvedFeatureViews(ctx context.Context, status licensing.Status, orgID uuid.UUID, grants []models.OrganizationEnterpriseFeature, names map[uuid.UUID]string) ([]OrganizationFeatureView, error) {
-	views := featureViews(status, orgID, grants, names)
-	if !billing.Enabled() {
-		return views, nil
-	}
-	var product map[string]bool
-	for i := range views {
-		v := &views[i]
-		if !v.Licensed || v.Effective || !planCanGrant(licensing.Feature(v.Key)) {
-			continue
-		}
-		if product == nil {
-			var err error
-			product, err = billing.ResolveProductFeatures(database.DB(ctx), orgID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if product[v.Key] {
-			v.Effective = true
-			v.Source = "billing"
-		}
-	}
-	return views, nil
 }
 
 func featureViews(status licensing.Status, orgID uuid.UUID, grants []models.OrganizationEnterpriseFeature, names map[uuid.UUID]string) []OrganizationFeatureView {

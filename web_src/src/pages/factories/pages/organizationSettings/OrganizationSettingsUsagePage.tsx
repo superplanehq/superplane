@@ -29,7 +29,6 @@ import {
 } from "../../lib/workOrderUsage";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "../settings/FactorySettingsCard";
 import { useFactorySettingsLayout } from "../settings/factorySettingsLayoutContext";
-import { HostedSpendLimitCard } from "../settings/FactorySettingsUsagePage";
 import {
   quantizeSpendingNow,
   rangeForPreset,
@@ -104,7 +103,6 @@ export function OrganizationSettingsUsagePage() {
         </>
       }
     >
-      {billingProductEnabled && <HostedSpendLimitCard />}
       <p className="text-[13px] text-muted-foreground">
         {billingProductEnabled
           ? "This list does not show which credit grant paid. Your keys spend is estimated."

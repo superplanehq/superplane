@@ -153,16 +153,6 @@ func ListBillingPlans(tx *gorm.DB) ([]BillingPlan, error) {
 }
 
 func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan) error {
-	return SaveBillingPlanWithVerifiedPrice(tx, plan, nil)
-}
-
-// VerifiedSeatPrice records the linked product and unit price confirmed by an administrator and by Polar.
-type VerifiedSeatPrice struct {
-	ProductID  string
-	PriceCents int64
-}
-
-func SaveBillingPlanWithVerifiedPrice(tx *gorm.DB, plan *BillingPlan, verified *VerifiedSeatPrice) error {
 	if err := validateBillingPlan(plan); err != nil {
 		return err
 	}
@@ -171,9 +161,6 @@ func SaveBillingPlanWithVerifiedPrice(tx *gorm.DB, plan *BillingPlan, verified *
 			return err
 		}
 		if plan.ID == uuid.Nil {
-			if verified != nil {
-				return fmt.Errorf("%w: select an existing Team plan", ErrCatalogPlan)
-			}
 			plan.ID = uuid.New()
 			return inner.Create(plan).Error
 		}
@@ -181,10 +168,14 @@ func SaveBillingPlanWithVerifiedPrice(tx *gorm.DB, plan *BillingPlan, verified *
 		if err := inner.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", plan.ID).Error; err != nil {
 			return err
 		}
+		if current.UsesPolarSeatPrice() && plan.UsesPolarSeatPrice() && *current.PolarProductID == *plan.PolarProductID {
+			// The webhook owns the price; a stale admin form must not replace it.
+			plan.PriceCents = current.PriceCents
+		}
 		if current.Key != plan.Key {
 			return fmt.Errorf("%w: plan keys cannot change", ErrCatalogPlan)
 		}
-		if err := resolveAdminPlanPrice(inner, &current, plan, verified); err != nil {
+		if err := checkLinkedPlanChange(inner, &current, plan); err != nil {
 			return err
 		}
 		if current.IsSystem() && current.Category != plan.Category {
@@ -194,32 +185,6 @@ func SaveBillingPlanWithVerifiedPrice(tx *gorm.DB, plan *BillingPlan, verified *
 		return inner.Save(plan).Error
 	})
 	return billingPlanConflictError(err)
-}
-
-// The caller holds the plan row lock, shared with subscription assignment and product updates.
-func resolveAdminPlanPrice(tx *gorm.DB, current, next *BillingPlan, verified *VerifiedSeatPrice) error {
-	sameSeatProduct := current.UsesPolarSeatPrice() && next.UsesPolarSeatPrice() && *current.PolarProductID == *next.PolarProductID
-	if verified == nil {
-		if sameSeatProduct {
-			// An ordinary admin save must not overwrite a newer webhook price.
-			next.PriceCents = current.PriceCents
-		}
-		return checkLinkedPlanChange(tx, current, next)
-	}
-	if !sameSeatProduct || current.Key != "team" || verified.ProductID != *current.PolarProductID || verified.PriceCents != next.PriceCents {
-		return fmt.Errorf("%w: sync the seat price on the existing linked Team product", ErrCatalogPlan)
-	}
-	if !current.UpdatedAt.Equal(next.UpdatedAt.Truncate(time.Microsecond)) {
-		return fmt.Errorf("%w: the plan changed. Reload the plan and review the price", ErrCatalogPlan)
-	}
-	assigned, err := ListAssignedBillingPlanIDs(tx, []uuid.UUID{current.ID})
-	if err != nil {
-		return err
-	}
-	if !assigned.Contains(current.ID) {
-		return fmt.Errorf("%w: unused seat plan prices sync automatically", ErrCatalogPlan)
-	}
-	return nil
 }
 
 // billingPlanConflictError maps the unique constraints on plan keys and Polar

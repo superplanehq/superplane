@@ -1,7 +1,4 @@
-import { Link, useParams } from "react-router";
-import { useAccount } from "@/contexts/useAccount";
-import { usePermissions } from "@/contexts/usePermissions";
-import { Button } from "@/components/ui/button";
+import { useParams } from "react-router";
 
 import { Members } from "@/pages/organization/settings/Members";
 import { OrganizationFleets, OrganizationFleetDetails } from "@/pages/organization/settings/fleets/OrganizationFleets";
@@ -20,28 +17,8 @@ function useOrganizationId() {
 
 export function FactoryOrganizationMembersPage() {
   const organizationId = useOrganizationId();
-  const { account } = useAccount();
-  const { hasPermission } = usePermissions();
-  const features = account?.license?.features ?? [];
   return (
-    <FactorySettingsPageFrame
-      title="Members"
-      subtitle="Invite people and manage organization access."
-      actions={
-        <>
-          {features.includes("groups") && hasPermission("groups", "read") && (
-            <Button variant="outline" size="sm" asChild>
-              <Link to={`/${organizationId}/settings/groups`}>Groups</Link>
-            </Button>
-          )}
-          {features.includes("custom_roles") && hasPermission("roles", "read") && (
-            <Button variant="outline" size="sm" asChild>
-              <Link to={`/${organizationId}/settings/roles`}>Roles</Link>
-            </Button>
-          )}
-        </>
-      }
-    >
+    <FactorySettingsPageFrame title="Members" subtitle="Invite people and manage organization access.">
       <Members organizationId={organizationId} />
     </FactorySettingsPageFrame>
   );

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -415,7 +414,6 @@ func newRunnerCapacityTest(t *testing.T, limit *int) *runnerCapacityTest {
 		CreditFrequency:   "none",
 		CreditExpiration:  "never",
 		ParallelTaskLimit: limit,
-		Features:          []string{billing.FeatureOwnMachines},
 	}
 	require.NoError(t, billingmodels.SaveBillingPlan(f.db, f.plan))
 	_, err := billingmodels.SetAdminOrganizationPlan(f.db, f.organizationID, f.plan.Key, nil)

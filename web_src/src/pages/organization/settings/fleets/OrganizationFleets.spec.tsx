@@ -6,10 +6,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
 import { PermissionsContext } from "@/contexts/permissionsContextState";
 import { OrganizationFleets, OrganizationFleetDetails } from "./OrganizationFleets";
-import { fleet, fleetCapacityResponse, payAsYouGoFleetBilling } from "./fleetTestFixtures";
-import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
+import { fleetCapacityResponse } from "./fleetTestFixtures";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
 
+const fleet = {
+  id: "self-hosted",
+  enabled: true,
+  runnerVersion: "v1",
+  spec: {
+    operatingSystem: "linux",
+    architecture: "amd64",
+    cpuMillicores: 1000,
+    memoryMb: 1024,
+    diskGb: 20,
+    capabilities: ["docker"],
+  },
+};
 const syntheticToken = "synthetic-registration-secret";
 const originalConfig = client.getConfig();
 let enabled: boolean;
@@ -23,8 +35,6 @@ let createFailure: boolean;
 let terminateConflict: boolean;
 let capacityFailure: boolean;
 let registryFailure: boolean;
-let billingEnabled = false;
-vi.mock("@/contexts/useAccount", () => ({ useAccount: () => ({ account: { billing_enabled: billingEnabled } }) }));
 let requests: Request[];
 let bodies: Record<string, unknown>[];
 let queryClient: QueryClient;
@@ -52,7 +62,6 @@ function runnerHost() {
 
 function mount(path = "/org-1/fleets", organizationId = "org-1") {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (billingEnabled) queryClient.setQueryData(organizationBillingQueryKey(organizationId), payAsYouGoFleetBilling);
   return render(
     <QueryClientProvider client={queryClient}>
       <PermissionsContext.Provider
@@ -94,7 +103,6 @@ async function generateRegistration() {
 }
 
 beforeEach(() => {
-  billingEnabled = false;
   enabled = true;
   writable = true;
   fleets = [structuredClone(fleet)];
@@ -183,18 +191,6 @@ afterEach(() => {
 });
 
 describe("organization fleet management", () => {
-  it("offers Team to connect a runner while keeping fleet shutdown available", async () => {
-    billingEnabled = true;
-    mount("/org-1/fleets/self-hosted");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect runner" }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(bodies).toHaveLength(0);
-    fireEvent.keyDown(document, { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: "Disable fleet" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm disable" }));
-    await waitFor(() => expect(bodies).toContainEqual({ enabled: false }));
-  });
-
   it("restores configuration when Retry reloads a recovered feature registry", async () => {
     registryFailure = true;
     mount();
