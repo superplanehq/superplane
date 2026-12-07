@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -251,6 +252,15 @@ func UpdateFactoryCustomAutomation(
 		if err != nil {
 			return err
 		}
+		if authored != nil {
+			document, _, err := automationspec.ParseStored(authored.Source)
+			if err == nil && len(document.Inputs) > 0 {
+				return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep its input declarations and references.")
+			}
+			if err == nil && automationUsesGitHubPullRequestSettings(document) {
+				return grpcerrors.FailedPrecondition(nil, "Use the YAML editor to change this automation's GitHub trigger or tool grants.")
+			}
+		}
 		settings, err := customAutomationSettingsForSave(tx, factory, req.GetSettings(), ownerID)
 		if err != nil {
 			return err
@@ -329,13 +339,20 @@ func UpdateFactoryCustomAutomation(
 	return &pb.UpdateFactoryCustomAutomationResponse{CustomAutomation: automation}, nil
 }
 
+func automationUsesGitHubPullRequestSettings(document *automationspec.Document) bool {
+	return len(document.GitHubPullRequestTools) > 0 || slices.ContainsFunc(document.Triggers, func(trigger automationspec.Trigger) bool {
+		return trigger.Uses == automationspec.GitHubPullRequest
+	})
+}
+
 type customAutomationTrigger struct {
-	Index         int
-	Mode          pb.FactoryCustomAutomation_StartMode
-	Schedule      *pb.FactoryCustomAutomation_Schedule
-	WebhookID     string
-	RunContext    []string
-	IncludeDrafts *bool
+	Index             int
+	Mode              pb.FactoryCustomAutomation_StartMode
+	Schedule          *pb.FactoryCustomAutomation_Schedule
+	WebhookID         string
+	RunContext        []string
+	IncludeDrafts     *bool
+	GitHubPullRequest *automationspec.TriggerConfig
 }
 
 type customAutomationSettings struct {
@@ -380,6 +397,10 @@ func (settings *customAutomationSettings) manualTriggerSupportsTask(trigger cust
 
 func (settings *customAutomationSettings) hasWebhookTrigger() bool {
 	return settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_WEBHOOK)
+}
+
+func (settings *customAutomationSettings) hasGitHubPullRequestActivity() bool {
+	return slices.ContainsFunc(settings.Triggers, func(trigger customAutomationTrigger) bool { return trigger.GitHubPullRequest != nil })
 }
 
 // A custom stage line step starts from a Manual or task_enters_stage trigger.
@@ -537,7 +558,7 @@ func validateCustomAutomationRunContext(runsOnTask *bool, triggers []customAutom
 
 func validateCustomAutomationWebhooks(tx *gorm.DB, factory *models.Factory, triggers []customAutomationTrigger) error {
 	for _, trigger := range triggers {
-		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
+		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK || trigger.GitHubPullRequest != nil {
 			continue
 		}
 		webhookID, err := uuid.Parse(trigger.WebhookID)
@@ -1107,7 +1128,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 			edges = append(edges, yaml.Edge{SourceID: triggerID, TargetID: scheduleRunnerID, Channel: "default"})
 		}
 		for offset, webhook := range webhooks {
-			node := customAutomationWebhookNode(provider, settings, webhook, 240+(len(schedules)+offset+1)*180)
+			node := customAutomationWebhookNode(provider, integrationID, settings, webhook, 240+(len(schedules)+offset+1)*180)
 			nodes = append(nodes, node)
 			edges = append(edges, yaml.Edge{SourceID: node.ID, TargetID: scheduleRunnerID, Channel: "default"})
 		}
@@ -1213,10 +1234,26 @@ func buildMultiTriggerCustomAutomationCanvas(
 					doc.Metadata.Description += " The agent creates a task."
 				}
 			}
+			setGitHubPullRequestPayloadEnv(doc.Spec.Nodes[i].Configuration, settings.hasGitHubPullRequestActivity())
 			break
 		}
 	}
 	return doc, nil
+}
+
+func setGitHubPullRequestPayloadEnv(configuration map[string]any, enabled bool) {
+	environment, _ := configuration["environment"].([]any)
+	if len(environment) == 0 && !enabled {
+		return
+	}
+	environment = slices.DeleteFunc(slices.Clone(environment), func(item any) bool {
+		entry, _ := item.(map[string]any)
+		return entry["name"] == "GITHUB_PULL_REQUEST_EVENT"
+	})
+	if enabled {
+		environment = append(environment, checkoutEnvironmentVar("GITHUB_PULL_REQUEST_EVENT", `{{ root().type == "github.pullRequestActivity" ? toJSON(root().data.body) : "" }}`))
+	}
+	configuration["environment"] = environment
 }
 
 func buildPullRequestOpenedBranch(tx *gorm.DB, factory *models.Factory, settings *customAutomationSettings, opened customAutomationTrigger, githubHost, integrationID, provider string) (yaml.Node, yaml.Node) {
@@ -1338,8 +1375,8 @@ func customAutomationNodeMetadata(provider, icon string, runsOnTask *bool, apply
 	return metadata
 }
 
-func customAutomationWebhookNode(provider string, settings *customAutomationSettings, webhook customAutomationTrigger, y int) yaml.Node {
-	return yaml.Node{
+func customAutomationWebhookNode(provider, integrationID string, settings *customAutomationSettings, webhook customAutomationTrigger, y int) yaml.Node {
+	node := yaml.Node{
 		ID:            "webhook-" + webhook.WebhookID,
 		Name:          "Webhook",
 		Type:          yaml.NodeTypeTrigger,
@@ -1351,6 +1388,16 @@ func customAutomationWebhookNode(provider string, settings *customAutomationSett
 		}),
 		Position: yaml.Position{X: 120, Y: y},
 	}
+	if pr := webhook.GitHubPullRequest; pr != nil {
+		actions := pr.Actions
+		if len(actions) == 0 {
+			actions = []string{"opened"}
+		}
+		node.ID, node.Name, node.Component = "github-pr-activity", "GitHub Pull Request Activity", "github.onPullRequest"
+		node.Integration = &yaml.IntegrationRef{ID: integrationID}
+		node.Configuration = map[string]any{"repository": pr.Repository, "actions": stringsToAny(actions), "workspaceActivity": true}
+	}
+	return node
 }
 
 func columnStartConfiguration() map[string]any {
@@ -1702,6 +1749,9 @@ func preserveCustomAutomationPRTriggerIdentity(previous *models.Node, doc *yaml.
 	if previous.ComponentName() != "github.onPullRequest" && previous.ComponentName() != "bitbucket.onPullRequest" {
 		return
 	}
+	if previous.Configuration["workspaceActivity"] == true {
+		return
+	}
 	template, _ := previous.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 	expectedID := customAutomationTriggerID
 	if template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
@@ -1726,12 +1776,13 @@ func preserveCustomAutomationPRTriggerIdentity(previous *models.Node, doc *yaml.
 }
 
 type decodedCustomAutomationTrigger struct {
-	index         int
-	mode          pb.FactoryCustomAutomation_StartMode
-	schedule      *pb.FactoryCustomAutomation_Schedule
-	webhookID     string
-	RunContext    []string
-	includeDrafts *bool
+	index             int
+	mode              pb.FactoryCustomAutomation_StartMode
+	schedule          *pb.FactoryCustomAutomation_Schedule
+	webhookID         string
+	RunContext        []string
+	includeDrafts     *bool
+	githubPullRequest *automationspec.TriggerConfig
 }
 
 func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([]decodedCustomAutomationTrigger, error) {
@@ -1763,6 +1814,13 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 				RunContext: []string{"workspace"},
 				mode:       pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
 				webhookID:  configString(node.Configuration, "webhook"),
+			})
+			continue
+		}
+		if node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
+			decoded = append(decoded, decodedCustomAutomationTrigger{
+				index: configInt(template, "triggerIndex"), RunContext: []string{"workspace"}, mode: pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
+				githubPullRequest: &automationspec.TriggerConfig{Repository: configString(node.Configuration, "repository"), Actions: metadataStrings(node.Configuration, "actions")},
 			})
 			continue
 		}

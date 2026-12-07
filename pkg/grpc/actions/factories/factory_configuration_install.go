@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/yaml"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -227,6 +228,13 @@ func replaceConfigurationCanvasReferences(nodes []models.Node, replacements map[
 func saveFactoryConfigurationOwnership(tx *gorm.DB, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, canvasID uuid.UUID) error {
 	// Save retains an existing binding when YAML moves an automation.
 	owner := models.FactoryConfigurationAutomation{OrganizationID: target.factory.OrganizationID, FactoryID: target.factory.ID, LineID: target.line.ID, StageKey: stage.key, ManifestID: desired.ID, CanvasID: canvasID}
+	if desired.document != nil {
+		// A non-nil empty map clears previously supplied values.
+		owner.SuppliedInputs = datatypes.JSONMap(desired.With)
+		if owner.SuppliedInputs == nil {
+			owner.SuppliedInputs = datatypes.JSONMap{}
+		}
+	}
 	return owner.Save(tx)
 }
 

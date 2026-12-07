@@ -36,13 +36,14 @@ const (
 )
 
 type factoryPullRequestMergeability struct {
-	CanMerge       bool
-	BlockedReason  pb.FactoryPullRequestMergeability_BlockedReason
-	Message        string
-	AllowedMethods []pb.FactoryPullRequestMergeability_MergeMethod
-	HeadSHA        string
-	PullRequest    *models.FactoryPullRequest
-	canRetry       bool
+	CanMerge         bool
+	BlockedReason    pb.FactoryPullRequestMergeability_BlockedReason
+	Message          string
+	AllowedMethods   []pb.FactoryPullRequestMergeability_MergeMethod
+	HeadSHA          string
+	PullRequest      *models.FactoryPullRequest
+	githubRepository *github.Repository
+	canRetry         bool
 }
 
 func loadFactoryPullRequestForMergeability(
@@ -121,7 +122,15 @@ func evaluateFactoryPullRequestMergeability(
 	if active {
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_ACTIVE_RUN, mergeBlockedActiveRun), nil
 	}
+	result, err = evaluateLiveGitHubMergeability(ctx, client, result, githubPR)
+	if err != nil {
+		return recoverFactoryPullRequestMergeability(ctx, factory, result, err)
+	}
+	return result, nil
+}
 
+func evaluateLiveGitHubMergeability(ctx context.Context, client factoryGitHubAPI, result *factoryPullRequestMergeability, githubPR *github.PullRequest) (*factoryPullRequestMergeability, error) {
+	pullRequest := result.PullRequest
 	if githubPR.GetDraft() || strings.EqualFold(githubPR.GetMergeableState(), "draft") {
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_DRAFT, mergeBlockedDraft), nil
 	}
@@ -134,7 +143,7 @@ func evaluateFactoryPullRequestMergeability(
 
 	unfinished, failed, err := evaluatePullRequestChecks(ctx, client, pullRequest.Repository, result.HeadSHA)
 	if err != nil {
-		return recoverFactoryPullRequestMergeability(ctx, factory, result, fmt.Errorf("evaluate pull request checks: %w", err))
+		return result, fmt.Errorf("evaluate pull request checks: %w", err)
 	}
 	if unfinished {
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, mergeBlockedChecksUnfinished), nil
@@ -145,8 +154,9 @@ func evaluateFactoryPullRequestMergeability(
 
 	repository, err := client.FindRepository(pullRequest.Repository)
 	if err != nil {
-		return recoverFactoryPullRequestMergeability(ctx, factory, result, fmt.Errorf("find repository: %w", err))
+		return result, fmt.Errorf("find repository: %w", err)
 	}
+	result.githubRepository = repository
 	result.AllowedMethods = allowedMergeMethods(repository)
 	if len(result.AllowedMethods) == 0 {
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_UNSPECIFIED, mergeBlockedConflicting), nil

@@ -612,7 +612,8 @@ CREATE TABLE public.factory_configuration_automations (
     stage_key text NOT NULL,
     manifest_id text NOT NULL,
     canvas_id uuid NOT NULL,
-    binding jsonb DEFAULT '{}'::jsonb NOT NULL
+    binding jsonb DEFAULT '{}'::jsonb NOT NULL,
+    supplied_inputs jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 

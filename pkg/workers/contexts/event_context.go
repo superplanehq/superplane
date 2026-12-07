@@ -1,9 +1,11 @@
 package contexts
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +89,10 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 }
 
 func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any) (any, string, bool, error) {
+	if payloadType == "github.pullRequestActivity" {
+		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
+		return payload, key, suppress, nil
+	}
 	if node == nil || node.Type != models.NodeTypeTrigger ||
 		(payloadType != "github.pullRequest" && payloadType != "bitbucket.pullRequest") {
 		return payload, "", false, nil
@@ -154,6 +160,59 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, payload any) (string, bool) 
 		return "", true
 	}
 	return pullRequestID + "|" + revision, false
+}
+
+func githubPullRequestActivityPolicy(tx *gorm.DB, node *models.CanvasNode, payload any) (string, bool) {
+	if node == nil || node.Type != models.NodeTypeTrigger || node.ComponentName() != "github.onPullRequest" || node.AppInstallationID == nil {
+		return "", true
+	}
+	config := node.Configuration.Data()
+	template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	if config["workspaceActivity"] != true || template["id"] != models.FactoryAppTemplateCustomAutomationID {
+		return "", true
+	}
+	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(tx, node.WorkflowID)
+	if err != nil || canvas.FactoryID == nil {
+		return "", true
+	}
+	factory, err := models.FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return "", true
+	}
+	setup := factory.OnboardingConfigValue()
+	if setup.EffectiveVCSProvider() != models.ProviderGitHub || !strings.EqualFold(setup.VCSIntegrationID, node.AppInstallationID.String()) {
+		return "", true
+	}
+	integration, err := models.FindIntegrationInTransaction(tx, canvas.OrganizationID, *node.AppInstallationID)
+	if err != nil || integration.AppName != models.ProviderGitHub || integration.State != models.IntegrationStateReady {
+		return "", true
+	}
+	envelope, _ := payload.(map[string]any)
+	body, _ := envelope["body"].(map[string]any)
+	repo, _ := body["repository"].(map[string]any)
+	repository, _ := repo["full_name"].(string)
+	action, _ := body["action"].(string)
+	actions, _ := config["actions"].([]any)
+	if repository == "" || !strings.EqualFold(repository, fmt.Sprint(config["repository"])) || !slices.Contains(actions, any(action)) {
+		return "", true
+	}
+	if allowed, err := factory.IsWorkspaceRepository(tx, repository); err != nil || !allowed {
+		return "", true
+	}
+	pullRequest, _ := body["pull_request"].(map[string]any)
+	number, ok := pullRequest["number"].(float64)
+	if !ok || number <= 0 || number != float64(int64(number)) {
+		return "", true
+	}
+	delivery, _ := envelope["delivery"].(string)
+	if delivery == "" {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return "", true
+		}
+		delivery = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	return fmt.Sprintf("github-pr-activity:%s:%x", action, sha256.Sum256([]byte(delivery))), false
 }
 
 func (s *EventContext) resolveCustomName(payload any, rootPayload any) (*string, error) {

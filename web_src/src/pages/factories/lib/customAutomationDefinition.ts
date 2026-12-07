@@ -46,6 +46,7 @@ export type AutomationDefinition = {
   timeout?: string;
   fleet?: string;
   max_simultaneous_runs?: number;
+  inputs?: Record<string, unknown>;
   agent?: AutomationAgent;
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
@@ -91,6 +92,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "timeout",
     "fleet",
     "max_simultaneous_runs",
+    "inputs",
     "agent",
     "triggers",
     "steps",
@@ -128,6 +130,8 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     timeout,
     fleet: optionalText(document.fleet, "fleet"),
     max_simultaneous_runs: limit,
+    // Preserve declarations for YAML edits. The server validates their contract.
+    inputs: optionalMapping(document.inputs, "inputs"),
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -351,10 +355,14 @@ function parseStep(value: unknown, index: number): AutomationStep {
   return { name, bash, secrets };
 }
 
-function mapping(value: unknown, path: string, fields: string[]): Record<string, unknown> {
+function optionalMapping(value: unknown, path: string) {
+  return value === undefined ? undefined : mapping(value, path);
+}
+
+function mapping(value: unknown, path: string, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) problem(path, "Enter a mapping.");
   for (const field of Object.keys(value)) {
-    if (!fields.includes(field)) {
+    if (fields && !fields.includes(field)) {
       const replacements: Record<string, string> = {
         use: "uses",
         utc_offset: "timezone",
