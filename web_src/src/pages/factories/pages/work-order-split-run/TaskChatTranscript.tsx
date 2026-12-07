@@ -13,7 +13,7 @@ type TaskChatTranscriptProps = {
   chat: FactoriesTaskChat | null;
   canUpdate: boolean;
   busy?: boolean;
-  onAnswer: (messageId: string, option: string) => void;
+  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
   onUnpin: (messageId: string) => void;
@@ -118,7 +118,7 @@ function TranscriptItem({
   item: TaskChatTranscriptItem;
   canAct: boolean;
   busy: boolean;
-  onAnswer: (messageId: string, option: string) => void;
+  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
@@ -152,7 +152,7 @@ function MessageRow({
   message: FactoriesTaskChatMessage;
   canAct: boolean;
   busy: boolean;
-  onAnswer: (messageId: string, option: string) => void;
+  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
@@ -163,24 +163,28 @@ function MessageRow({
     <article className="rounded-md border px-3 py-2 text-sm">
       <p className="whitespace-pre-wrap">{message.text}</p>
       {question && question.state === "open"
-        ? question.questions.map((item) => (
-            <div key={item.prompt} className="mt-2 flex flex-wrap gap-2">
+        ? question.questions.map((item, index) => (
+            <div key={`${item.prompt}-${index}`} className="mt-2 flex flex-wrap gap-2">
               <span className="w-full text-xs text-muted-foreground">
                 {question.automationName || "Automation"}
                 {item.prompt ? `: ${item.prompt}` : ""}
               </span>
-              {item.options.map((option) => (
-                <Button
-                  key={option.label}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canAct || busy}
-                  onClick={() => message.id && onAnswer(message.id, option.label)}
-                >
-                  {option.startsWork ? `Start ${option.label}` : option.label}
-                </Button>
-              ))}
+              {item.answered ? (
+                <span className="text-xs text-muted-foreground">Answered: {item.answered}</span>
+              ) : (
+                item.options.map((option) => (
+                  <Button
+                    key={option.label}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!canAct || busy}
+                    onClick={() => message.id && onAnswer(message.id, option.label, index)}
+                  >
+                    {optionButtonLabel(option)}
+                  </Button>
+                ))
+              )}
             </div>
           ))
         : null}
@@ -197,6 +201,13 @@ function MessageRow({
       ) : null}
     </article>
   );
+}
+
+function optionButtonLabel(option: { label: string; startsWork: boolean }) {
+  if (!option.startsWork || option.label.startsWith("Start ")) {
+    return option.label;
+  }
+  return `Start ${option.label}`;
 }
 
 function ActionCard({

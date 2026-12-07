@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -171,30 +172,99 @@ func jsonData(value any) (datatypes.JSON, error) {
 	return datatypes.JSON(encoded), nil
 }
 
-// ChosenQuestionOption returns the option the user selected.
-func ChosenQuestionOption(message *TaskChatMessage, label string) (TaskChatQuestionOption, error) {
-	if message == nil || message.Kind != TaskChatMessageQuestion {
-		return TaskChatQuestionOption{}, ErrTaskChatQuestionClosed
+type storedTaskChatQuestion struct {
+	Prompt     string                   `json:"prompt"`
+	Options    []TaskChatQuestionOption `json:"options"`
+	Answer     string                   `json:"answer,omitempty"`
+	AnsweredBy string                   `json:"answered_by,omitempty"`
+}
+
+type storedTaskChatQuestions struct {
+	State     string                   `json:"state"`
+	Questions []storedTaskChatQuestion `json:"questions"`
+}
+
+// ChosenQuestionOption returns one unanswered option on a question card.
+func ChosenQuestionOption(message *TaskChatMessage, index int, label string) (TaskChatQuestionOption, error) {
+	payload, err := decodeTaskChatQuestions(message)
+	if err != nil {
+		return TaskChatQuestionOption{}, err
 	}
-	var payload struct {
-		State     string                  `json:"state"`
-		Questions []TaskChatQuestionInput `json:"questions"`
+	if index < 0 || index >= len(payload.Questions) {
+		return TaskChatQuestionOption{}, ErrTaskChatQuestionInvalid
 	}
-	if len(message.Data) > 0 {
-		if err := json.Unmarshal(message.Data, &payload); err != nil {
-			return TaskChatQuestionOption{}, err
-		}
-	}
-	if payload.State != TaskChatQuestionOpen {
+	question := payload.Questions[index]
+	if strings.TrimSpace(question.Answer) != "" {
 		return TaskChatQuestionOption{}, ErrTaskChatQuestionClosed
 	}
 	wanted := strings.TrimSpace(label)
-	for _, question := range payload.Questions {
-		for _, option := range question.Options {
-			if option.Label == wanted {
-				return option, nil
-			}
+	for _, option := range question.Options {
+		if option.Label == wanted {
+			return option, nil
 		}
 	}
 	return TaskChatQuestionOption{}, ErrTaskChatQuestionInvalid
+}
+
+// AnswerTaskChatQuestion records one answer. The card closes when every
+// question has an answer.
+func AnswerTaskChatQuestion(tx *gorm.DB, message *TaskChatMessage, index int, label string, userID uuid.UUID) error {
+	if message == nil || message.ID == uuid.Nil {
+		return ErrTaskChatQuestionInvalid
+	}
+	var locked TaskChatMessage
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "id = ?", message.ID).Error; err != nil {
+		return err
+	}
+	payload, err := decodeTaskChatQuestions(&locked)
+	if err != nil {
+		return err
+	}
+	if index < 0 || index >= len(payload.Questions) {
+		return ErrTaskChatQuestionInvalid
+	}
+	if strings.TrimSpace(payload.Questions[index].Answer) != "" {
+		return ErrTaskChatQuestionClosed
+	}
+	wanted := strings.TrimSpace(label)
+	matched := false
+	for _, option := range payload.Questions[index].Options {
+		if option.Label == wanted {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return ErrTaskChatQuestionInvalid
+	}
+	payload.Questions[index].Answer = wanted
+	payload.Questions[index].AnsweredBy = userID.String()
+	payload.State = TaskChatQuestionAnswered
+	for _, question := range payload.Questions {
+		if strings.TrimSpace(question.Answer) == "" {
+			payload.State = TaskChatQuestionOpen
+			break
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&locked).Update("data", datatypes.JSON(encoded)).Error
+}
+
+func decodeTaskChatQuestions(message *TaskChatMessage) (storedTaskChatQuestions, error) {
+	if message == nil || message.Kind != TaskChatMessageQuestion {
+		return storedTaskChatQuestions{}, ErrTaskChatQuestionClosed
+	}
+	var payload storedTaskChatQuestions
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return storedTaskChatQuestions{}, err
+		}
+	}
+	if payload.State != "" && payload.State != TaskChatQuestionOpen {
+		return storedTaskChatQuestions{}, ErrTaskChatQuestionClosed
+	}
+	return payload, nil
 }

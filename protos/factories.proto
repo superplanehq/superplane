@@ -4244,6 +4244,7 @@ message AnswerTaskChatQuestionRequest {
   string work_order_id = 2;
   string message_id = 3;
   string option = 4;
+  int32 question_index = 5;
 }
 
 message AnswerTaskChatQuestionResponse { TaskChat chat = 1; }

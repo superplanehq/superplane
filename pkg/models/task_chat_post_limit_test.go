@@ -72,6 +72,38 @@ func TestStopRunningTaskChatActionMarksThatRun(t *testing.T) {
 	assert.Equal(t, "running", states[otherRun.String()])
 }
 
+func TestAnswerTaskChatQuestionLeavesTheOtherQuestionOpen(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Two questions", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	message, err := chat.AskQuestions(db, uuid.New(), "", "Planning", []models.TaskChatQuestionInput{
+		{Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
+		{Prompt: "Start implementation?", Options: []models.TaskChatQuestionOption{{Label: "Wait"}, {Label: "Implement"}}},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, models.AnswerTaskChatQuestion(db, message, 0, "Short", r.User))
+	require.ErrorIs(t, models.AnswerTaskChatQuestion(db, message, 0, "Long", r.User), models.ErrTaskChatQuestionClosed)
+
+	reloaded, err := chat.FindMessage(db, message.ID)
+	require.NoError(t, err)
+	open := map[string]any{}
+	require.NoError(t, json.Unmarshal(reloaded.Data, &open))
+	assert.Equal(t, "open", open["state"])
+
+	require.NoError(t, models.AnswerTaskChatQuestion(db, reloaded, 1, "Implement", r.User))
+	reloaded, err = chat.FindMessage(db, message.ID)
+	require.NoError(t, err)
+	closed := map[string]any{}
+	require.NoError(t, json.Unmarshal(reloaded.Data, &closed))
+	assert.Equal(t, "answered", closed["state"])
+}
+
 func TestOpenTaskChatQuestionFeedsTheBoard(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

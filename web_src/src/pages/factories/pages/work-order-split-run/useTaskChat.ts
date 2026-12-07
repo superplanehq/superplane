@@ -93,12 +93,12 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     onSuccess: store,
   });
   const answer = useMutation({
-    mutationFn: async (input: { messageId: string; option: string }) => {
+    mutationFn: async (input: { messageId: string; option: string; questionIndex: number }) => {
       const response = await factoriesAnswerTaskChatQuestion(
         withOrganizationHeader({
           organizationId,
           path: { ...path, messageId: input.messageId },
-          body: { option: input.option },
+          body: { option: input.option, questionIndex: input.questionIndex },
         }),
       );
       return response.data?.chat;

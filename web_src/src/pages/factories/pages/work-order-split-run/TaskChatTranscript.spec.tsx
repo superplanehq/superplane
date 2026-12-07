@@ -93,7 +93,7 @@ describe("TaskChatTranscript", () => {
     expect(screen.getByText("Planning: Which copy?")).toBeTruthy();
     expect(screen.getByText("Planning: Start implementation?")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Start Implement" }));
-    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement");
+    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement", 1);
     await user.click(screen.getByRole("button", { name: "Start Lint" }));
     expect(handlers.onConfirm).toHaveBeenCalledWith("action-3", undefined);
   });

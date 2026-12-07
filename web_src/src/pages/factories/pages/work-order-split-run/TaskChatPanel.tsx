@@ -67,7 +67,7 @@ export function TaskChatPanel({
             chat={chat.chat}
             canUpdate={canUpdate && !readOnly}
             busy={chat.busy}
-            onAnswer={(messageId, option) => chat.answer({ messageId, option })}
+            onAnswer={(messageId, option, questionIndex) => chat.answer({ messageId, option, questionIndex })}
             onConfirm={(messageId, choice) => chat.confirm({ messageId, choice })}
             onReject={(messageId) => chat.reject(messageId)}
             onUnpin={(messageId) => chat.unpin(messageId)}

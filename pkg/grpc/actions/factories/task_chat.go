@@ -120,11 +120,12 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if findErr != nil {
 			return findErr
 		}
-		option, optionErr := models.ChosenQuestionOption(message, req.GetOption())
+		questionIndex := int(req.GetQuestionIndex())
+		option, optionErr := models.ChosenQuestionOption(message, questionIndex, req.GetOption())
 		if optionErr != nil {
 			return optionErr
 		}
-		if err := markQuestionAnswered(tx, message, option.Label, userID); err != nil {
+		if err := models.AnswerTaskChatQuestion(tx, message, questionIndex, option.Label, userID); err != nil {
 			return err
 		}
 		if option.Action == nil {
@@ -489,21 +490,6 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 		}
 	}
 	return nil
-}
-
-func markQuestionAnswered(tx *gorm.DB, message *models.TaskChatMessage, label string, userID uuid.UUID) error {
-	var payload map[string]any
-	if err := json.Unmarshal(message.Data, &payload); err != nil {
-		return err
-	}
-	payload["state"] = models.TaskChatQuestionAnswered
-	payload["answer"] = label
-	payload["answered_by"] = userID.String()
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	return tx.Model(message).Update("data", datatypes.JSON(encoded)).Error
 }
 
 func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskChatCard) error {
