@@ -7,10 +7,86 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 const taskChatInstructionPrecedence = "Later explicit user instructions and user-approved revisions override earlier wording on the same point."
+
+const taskChatRevisionLimit = 64 * 1024
+
+type taskChatRevision struct {
+	PullRequest string `json:"pull_request,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+}
+
+// NormalizeTaskChatRevision accepts a pull request on this task and a branch.
+// It returns the stored JSON and the text the run receives.
+func NormalizeTaskChatRevision(tx *gorm.DB, order *FactoryWorkOrder, raw datatypes.JSON) (datatypes.JSON, string, error) {
+	revision, err := parseTaskChatRevision(raw)
+	if err != nil || (revision.PullRequest == "" && revision.Branch == "") {
+		return nil, "", err
+	}
+	if revision.PullRequest != "" {
+		if order == nil {
+			return nil, "", ErrTaskChatRevision
+		}
+		requests, err := ListFactoryPullRequests(tx, order.FactoryID, FactoryPullRequestFilter{WorkOrderID: &order.ID})
+		if err != nil {
+			return nil, "", err
+		}
+		found := false
+		for _, request := range requests {
+			if request.URL == revision.PullRequest {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, "", ErrTaskChatRevision
+		}
+	}
+	encoded, err := json.Marshal(revision)
+	if err != nil {
+		return nil, "", err
+	}
+	text, err := taskChatRevisionText(encoded)
+	return encoded, text, err
+}
+
+func parseTaskChatRevision(raw datatypes.JSON) (taskChatRevision, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return taskChatRevision{}, nil
+	}
+	if len(raw) > taskChatRevisionLimit {
+		return taskChatRevision{}, ErrTaskChatRevision
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	var revision taskChatRevision
+	if err := decoder.Decode(&revision); err != nil {
+		return taskChatRevision{}, ErrTaskChatRevision
+	}
+	revision.PullRequest = strings.TrimSpace(revision.PullRequest)
+	revision.Branch = strings.TrimSpace(revision.Branch)
+	return revision, nil
+}
+
+func taskChatRevisionText(raw datatypes.JSON) (string, error) {
+	revision, err := parseTaskChatRevision(raw)
+	if err != nil || (revision.PullRequest == "" && revision.Branch == "") {
+		return "", err
+	}
+	var lines []string
+	if revision.PullRequest != "" {
+		lines = append(lines, "Pull request: "+revision.PullRequest)
+	}
+	if revision.Branch != "" {
+		lines = append(lines, "Branch: "+revision.Branch)
+	}
+	return strings.Join(lines, "\n"), nil
+}
 
 // TaskChatDispatchInstructions is the text added to one run's dispatch copy.
 // Saved automation instructions stay unchanged.
@@ -23,17 +99,26 @@ func TaskChatDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) 
 	if err != nil && !errors.Is(err, ErrTaskChatNotFound) {
 		return "", err
 	}
-	if request != nil && strings.TrimSpace(request.Instructions) != "" {
-		var body strings.Builder
-		body.WriteString("Instructions for this run\n")
-		body.WriteString(taskChatInstructionPrecedence)
-		body.WriteString("\n\n")
-		body.WriteString(strings.TrimSpace(request.Instructions))
-		if revision := strings.TrimSpace(string(request.Revision)); revision != "" && revision != "null" && revision != "{}" {
-			body.WriteString("\n\nUpdate this existing work:\n")
-			body.WriteString(revision)
+	if request != nil {
+		revisionText, revisionErr := taskChatRevisionText(request.Revision)
+		if revisionErr != nil {
+			return "", revisionErr
 		}
-		parts = append(parts, body.String())
+		instructions := strings.TrimSpace(request.Instructions)
+		if instructions != "" || revisionText != "" {
+			var body strings.Builder
+			body.WriteString("Instructions for this run\n")
+			body.WriteString(taskChatInstructionPrecedence)
+			if instructions != "" {
+				body.WriteString("\n\n")
+				body.WriteString(instructions)
+			}
+			if revisionText != "" {
+				body.WriteString("\n\nUpdate this existing work:\n")
+				body.WriteString(revisionText)
+			}
+			parts = append(parts, body.String())
+		}
 	}
 	chat, err := FindTaskChatByRun(tx, runID)
 	if err != nil && !errors.Is(err, ErrTaskChatNotFound) {

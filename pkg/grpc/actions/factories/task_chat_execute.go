@@ -67,13 +67,16 @@ func prepareTaskChatStart(
 		return nil, nil, models.ErrTaskChatRequestConflict
 	}
 	if strings.TrimSpace(input.RequestID) != "" {
-		revision := strings.TrimSpace(string(input.Revision))
+		revision, revisionText, err := models.NormalizeTaskChatRevision(tx, order, input.Revision)
+		if err != nil {
+			return nil, nil, err
+		}
 		request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
 			RequestID:       input.RequestID,
-			PayloadHash:     models.TaskChatRunRequestHash(input.Automation, input.Instructions, revision, input.Intent),
+			PayloadHash:     models.TaskChatRunRequestHash(input.Automation, input.Instructions, revisionText, input.Intent),
 			AutomationID:    input.Automation,
 			Instructions:    input.Instructions,
-			Revision:        input.Revision,
+			Revision:        revision,
 			ActingUserID:    &input.Actor,
 			OriginMessageID: &input.OriginID,
 		})

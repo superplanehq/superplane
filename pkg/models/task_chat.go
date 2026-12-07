@@ -66,6 +66,7 @@ var (
 	ErrArtifactBaseVersionNeeded = errors.New("base_version is required to update an existing artifact")
 	ErrTaskChatWaitIdle          = errors.New("task chat wait is idle")
 	ErrTaskChatOrigin            = errors.New("the origin message is not from this turn")
+	ErrTaskChatRevision          = errors.New("the revision is not a pull request or branch on this task")
 )
 
 type TaskChat struct {
