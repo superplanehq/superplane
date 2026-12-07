@@ -84,12 +84,9 @@ func ParsePlanningSessionToken(signer *jwt.Signer, token string) (*PlanningSessi
 	return &scope, nil
 }
 
-func HasPlanningSessionToken(environment []TaskEnvironmentVariable) bool {
-	for _, item := range environment {
-		if item.Name == EnvSuperplanePlanningID && strings.TrimSpace(item.Value) != "" {
-			return true
-		}
-	}
+func HasPlanningSessionToken(_ []TaskEnvironmentVariable) bool {
+	// Task chat replaced the planning session. A leftover session id does
+	// not select the planning runtime.
 	return false
 }
 
