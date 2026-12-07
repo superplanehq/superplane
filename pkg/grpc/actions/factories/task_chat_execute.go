@@ -32,7 +32,7 @@ type taskChatCard struct {
 	NamedByUser     bool                       `json:"named_by_user"`
 }
 
-type taskChatEffects struct {
+type TaskChatEffects struct {
 	Events        []models.CanvasEvent
 	Cancellations []*models.RunCancellationResult
 	Runs          []*models.CanvasRun
@@ -59,7 +59,7 @@ func prepareTaskChatStart(
 	order *models.FactoryWorkOrder,
 	chat *models.TaskChat,
 	input taskChatStartInput,
-) (*taskChatCard, *taskChatEffects, error) {
+) (*taskChatCard, *TaskChatEffects, error) {
 	if err := order.TaskChatActionsAllowed(); err != nil {
 		return nil, nil, err
 	}
@@ -170,7 +170,7 @@ func prepareTaskChatStart(
 
 type taskChatStarted struct {
 	runID   uuid.UUID
-	effects taskChatEffects
+	effects TaskChatEffects
 }
 
 func runTaskChatStart(
@@ -217,7 +217,7 @@ func runTaskChatStart(
 	if err != nil {
 		return nil, err
 	}
-	started := &taskChatStarted{effects: taskChatEffects{Cancellations: placement.Cancellations}}
+	started := &taskChatStarted{effects: TaskChatEffects{Cancellations: placement.Cancellations}}
 	if placement.Started != nil && placement.Started.Run != nil {
 		started.runID = placement.Started.Run.ID
 		started.effects.Runs = append(started.effects.Runs, placement.Started.Run)

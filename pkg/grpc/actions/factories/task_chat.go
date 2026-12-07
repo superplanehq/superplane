@@ -52,7 +52,7 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	if err := assertTaskChatBilling(db, orgID); err != nil {
 		return nil, err
 	}
-	var events []models.CanvasEvent
+	var effects *TaskChatEffects
 	var chat *models.TaskChat
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var ensureErr error
@@ -71,13 +71,17 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 		if err := attachTaskChatFiles(tx, chat, message.ID, orgID, req.GetFileIds()); err != nil {
 			return err
 		}
-		events, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
-		return err
+		events, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+		if wakeErr != nil {
+			return wakeErr
+		}
+		effects = &TaskChatEffects{Events: events}
+		return nil
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
 	}
-	publishTaskChatWake(factoryModel, order, events)
+	PublishTaskChatEffects(factoryModel, order, effects)
 	body, err := taskChatResponse(db, factoryModel, order, chat)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
@@ -98,7 +102,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		return nil, grpcerrors.InvalidArgument(err, "Invalid question.")
 	}
 	db := database.DB(ctx)
-	var events []models.CanvasEvent
+	var effects *TaskChatEffects
 	var chat *models.TaskChat
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var ensureErr error
@@ -126,14 +130,18 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			return err
 		}
 		if option.Action == nil {
-			events, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
-			return err
+			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+			if wakeErr != nil {
+				return wakeErr
+			}
+			effects = &TaskChatEffects{Events: woke}
+			return nil
 		}
 		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
 			return err
 		}
 		instructions := "Question: " + message.Text + "\nAnswer: " + option.Label
-		card, effects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
+		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 			Automation:   option.Action.Automation,
 			Instructions: instructions,
 			RequestID:    "question:" + message.ID.String() + ":" + option.Label,
@@ -148,15 +156,13 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if _, err := storeTaskChatCard(tx, chat, card, userID); err != nil {
 			return err
 		}
-		if effects != nil {
-			events = effects.Events
-		}
+		effects = startEffects
 		return nil
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
-	publishTaskChatWake(factoryModel, order, events)
+	PublishTaskChatEffects(factoryModel, order, effects)
 	body, err := taskChatResponse(db, factoryModel, order, chat)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
@@ -188,7 +194,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 	}
 	db := database.DB(ctx)
 	var chat *models.TaskChat
-	var events []models.CanvasEvent
+	var started *TaskChatEffects
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var ensureErr error
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
@@ -243,9 +249,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		if err := saveTaskChatCard(tx, message, &card); err != nil {
 			return err
 		}
-		if effects != nil {
-			events = effects.Events
-		}
+		started = effects
 		_, err = chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind:         models.TaskChatMessageDecision,
 			Text:         message.Text,
@@ -258,7 +262,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
 	}
-	publishTaskChatWake(factoryModel, order, events)
+	PublishTaskChatEffects(factoryModel, order, started)
 	body, err := taskChatResponse(db, factoryModel, order, chat)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
@@ -433,6 +437,17 @@ func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskCh
 }
 
 func recomputeTaskChatCard(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, card *taskChatCard) (string, error) {
+	if card.Type == models.TaskChatActionMoveTask {
+		preview, err := order.PreviewTaskChatMove(tx, card.Stage)
+		if err != nil {
+			return "", err
+		}
+		effects := models.TaskChatSideEffects{}
+		if preview != nil {
+			effects = preview.SideEffects
+		}
+		return models.TaskChatSideEffectFingerprint(effects), nil
+	}
 	if card.Type != models.TaskChatActionStartAutomation || card.CanvasID == "" {
 		return card.Fingerprint, nil
 	}
@@ -461,7 +476,7 @@ func executeConfirmedCard(
 	card *taskChatCard,
 	actor uuid.UUID,
 	choice string,
-) (*taskChatEffects, error) {
+) (*TaskChatEffects, error) {
 	switch card.Type {
 	case models.TaskChatActionStartAutomation:
 		canvasID, err := uuid.Parse(card.CanvasID)
@@ -496,7 +511,7 @@ func executeConfirmedCard(
 		if err != nil {
 			return nil, err
 		}
-		effects := &taskChatEffects{Cancellations: moved.Cancellations}
+		effects := &TaskChatEffects{Cancellations: moved.Cancellations}
 		for _, step := range moved.Started {
 			if step != nil && step.Run != nil {
 				effects.Runs = append(effects.Runs, step.Run)
@@ -516,17 +531,36 @@ func executeConfirmedCard(
 		if err != nil {
 			return nil, err
 		}
-		return &taskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, nil
+		return &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, nil
 	default:
 		return nil, models.ErrTaskChatActionClosed
 	}
 }
 
-func publishTaskChatWake(factoryModel *models.Factory, order *models.FactoryWorkOrder, events []models.CanvasEvent) {
+// PublishTaskChatEffects starts runs and cancellation drains after the
+// database transaction commits, then tells the UI to refresh the chat.
+func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryWorkOrder, effects *TaskChatEffects) {
 	if factoryModel == nil || order == nil {
 		return
 	}
-	workersctx.PublishWorkOrderCreatedEvents(factoryModel.OrganizationID, events)
+	if effects != nil {
+		workersctx.PublishWorkOrderCreatedEvents(factoryModel.OrganizationID, effects.Events)
+		for _, stop := range effects.Cancellations {
+			if stop == nil || stop.Run == nil {
+				continue
+			}
+			messages.PublishRunCancellationDrain(stop.Run.WorkflowID, stop.Drain)
+			if stop.NewlyCancelling {
+				_ = messages.NewCanvasRunMessage(stop.Run.WorkflowID.String(), stop.Run.ID.String()).Publish()
+			}
+		}
+		for _, run := range effects.Runs {
+			if run == nil {
+				continue
+			}
+			_ = messages.NewCanvasRunMessage(run.WorkflowID.String(), run.ID.String()).PublishPending()
+		}
+	}
 	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), "task_chat")
 }
 

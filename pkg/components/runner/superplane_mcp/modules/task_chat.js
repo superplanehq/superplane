@@ -40,6 +40,40 @@ async function listRuns(_input, client) {
   return client.request("GET", "/api/v1/runner/task-chat/runs");
 }
 
+async function getRun(input, client) {
+  const runID = text(input, "run_id");
+  if (!runID) throw new Error("run_id is required");
+  return client.request("GET", `/api/v1/runner/task-chat/runs/${encodeURIComponent(runID)}`);
+}
+
+async function stopRun(input, client) {
+  const runID = text(input, "run_id");
+  const intent = text(input, "intent");
+  const origin = text(input, "origin_message_id");
+  if (!runID) throw new Error("run_id is required");
+  if (intent !== "explicit" && intent !== "inferred") throw new Error("intent must be explicit or inferred");
+  if (!origin) throw new Error("origin_message_id is required");
+  return client.request("POST", "/api/v1/runner/task-chat/stop", {
+    run_id: runID,
+    intent,
+    origin_message_id: origin,
+  });
+}
+
+async function moveTask(input, client) {
+  const stage = text(input, "stage");
+  const intent = text(input, "intent");
+  const origin = text(input, "origin_message_id");
+  if (!stage) throw new Error("stage is required");
+  if (intent !== "explicit" && intent !== "inferred") throw new Error("intent must be explicit or inferred");
+  if (!origin) throw new Error("origin_message_id is required");
+  return client.request("POST", "/api/v1/runner/task-chat/move", {
+    stage,
+    intent,
+    origin_message_id: origin,
+  });
+}
+
 async function searchHistory(input, client) {
   const query = new URLSearchParams();
   const q = text(input, "query");
@@ -136,6 +170,46 @@ module.exports = {
         inputSchema: { type: "object", properties: {} },
       },
       handler: listRuns,
+    },
+    {
+      definition: {
+        name: "get_run",
+        description: "Read one run of this task: status, artifact versions, checks, and questions.",
+        inputSchema: { type: "object", properties: { run_id: { type: "string" } }, required: ["run_id"] },
+      },
+      handler: getRun,
+    },
+    {
+      definition: {
+        name: "stop_run",
+        description: "Stop one run of this task. Pass intent explicit only when the user asked to stop that run. A run the user did not start from chat needs confirmation.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            run_id: { type: "string" },
+            intent: { type: "string", enum: ["explicit", "inferred"] },
+            origin_message_id: { type: "string" },
+          },
+          required: ["run_id", "intent", "origin_message_id"],
+        },
+      },
+      handler: stopRun,
+    },
+    {
+      definition: {
+        name: "move_task",
+        description: "Move this task to a stage. Pass the stage key. Pass intent explicit only when the user asked for that stage. Closing the task needs confirmation.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            stage: { type: "string" },
+            intent: { type: "string", enum: ["explicit", "inferred"] },
+            origin_message_id: { type: "string" },
+          },
+          required: ["stage", "intent", "origin_message_id"],
+        },
+      },
+      handler: moveTask,
     },
     {
       definition: {

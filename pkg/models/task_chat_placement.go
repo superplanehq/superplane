@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,6 +68,56 @@ func (o *FactoryWorkOrder) PreviewTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*
 	from := placementCurrentStage(o, dispatch)
 	preview.SideEffects = previewSideEffects(from, stage, stages, steps, index, openRunIDs(tx, dispatch))
 	return preview, nil
+}
+
+// PreviewTaskChatMove computes the side effects of moving the task to a stage.
+// stageRef is a stage key or a stage name. It does not change the task.
+func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*TaskChatStartPreview, error) {
+	line, dispatch, err := o.placementLine(tx)
+	if err != nil {
+		return nil, err
+	}
+	if line == nil {
+		return nil, ErrFactoryTaskMoveInvalid
+	}
+	steps, stages, err := placementPlan(tx, line, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	stage, found := matchPlacementStage(stages, stageRef)
+	if !found {
+		return nil, ErrFactoryTaskMoveInvalid
+	}
+	from := placementCurrentStage(o, dispatch)
+	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key}
+	if from != stage.Key {
+		effects.CancelsRunIDs = openRunIDs(tx, dispatch)
+		for _, step := range steps {
+			if step.StageKey == stage.Key && step.StartMode != "manual" {
+				effects.EntryAutomationIDs = append(effects.EntryAutomationIDs, step.AppID.String())
+			}
+		}
+	}
+	if stage.AutoAdvanceEnabled() {
+		if next, ok := nextStage(stages, stage.Key); ok {
+			effects.AutoAdvanceStage = next.Key
+			effects.AutoAdvanceCloses = next.Kind == FactoryLineStageDone
+		}
+	}
+	return &TaskChatStartPreview{OwnerStage: stage.Key, StageKind: stage.Kind, SideEffects: effects}, nil
+}
+
+func matchPlacementStage(stages []FactoryLineStage, stageRef string) (FactoryLineStage, bool) {
+	stageRef = strings.TrimSpace(stageRef)
+	if stage, found := stageByKey(stages, stageRef); found {
+		return stage, true
+	}
+	for _, stage := range stages {
+		if strings.EqualFold(stage.Name, stageRef) || strings.EqualFold(stage.Key, stageRef) {
+			return stage, true
+		}
+	}
+	return FactoryLineStage{}, false
 }
 
 // PlaceAutomation moves the task to the automation's stage when needed and

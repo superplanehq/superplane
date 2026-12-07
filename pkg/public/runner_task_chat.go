@@ -8,12 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
-	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -87,11 +86,11 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
 		return
 	}
-	var events []models.CanvasEvent
+	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var startErr error
-		result, events, startErr = factoryactions.StartTaskChatAutomationFromRunner(r.Context(), s.taskChatDeps(), tx, factoryModel, order, factoryactions.RunnerTaskChatStart{
+		result, effects, startErr = factoryactions.StartTaskChatAutomationFromRunner(r.Context(), s.taskChatDeps(), tx, factoryModel, order, factoryactions.RunnerTaskChatStart{
 			Automation:   body.Automation,
 			Instructions: body.Instructions,
 			RequestID:    body.RequestID,
@@ -106,7 +105,7 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		writeTaskChatActionError(w, err)
 		return
 	}
-	s.publishTaskChatEvents(factoryModel, order, events)
+	factoryactions.PublishTaskChatEffects(factoryModel, order, effects)
 	status := http.StatusOK
 	if result["status"] == "accepted" {
 		status = http.StatusCreated
@@ -222,6 +221,142 @@ func (s *Server) handleRunnerTaskChatRuns(w http.ResponseWriter, r *http.Request
 	_ = writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
+func (s *Server) handleRunnerTaskChatRun(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
+	if !ok || !s.requireAssistantFlow(w, scope) {
+		return
+	}
+	runID, err := uuid.Parse(mux.Vars(r)["run_id"])
+	if err != nil {
+		http.Error(w, "Run not found", http.StatusNotFound)
+		return
+	}
+	db := database.DB(r.Context())
+	_, order, ok := s.taskChatOrder(w, db, scope)
+	if !ok {
+		return
+	}
+	view, err := factoryactions.DescribeTaskChatRun(db, order, runID)
+	if err != nil {
+		writeTaskChatActionError(w, err)
+		return
+	}
+	_ = writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleRunnerTaskChatStop(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
+	if !ok || !s.requireAssistantFlow(w, scope) {
+		return
+	}
+	var body struct {
+		RunID           string `json:"run_id"`
+		Intent          string `json:"intent"`
+		OriginMessageID string `json:"origin_message_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	runID, err := uuid.Parse(strings.TrimSpace(body.RunID))
+	if err != nil {
+		http.Error(w, "run_id is required", http.StatusBadRequest)
+		return
+	}
+	if body.Intent != models.TaskChatActionIntentExplicit && body.Intent != models.TaskChatActionIntentInferred {
+		http.Error(w, "intent must be explicit or inferred", http.StatusBadRequest)
+		return
+	}
+	db := database.DB(r.Context())
+	factoryModel, order, originID, actor, ok := s.taskChatActingUser(w, r, db, scope, body.OriginMessageID, "canvases", "update")
+	if !ok {
+		return
+	}
+	var effects *factoryactions.TaskChatEffects
+	var result map[string]any
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var stopErr error
+		result, effects, stopErr = factoryactions.StopTaskChatRunFromRunner(tx, factoryModel, order, runID, originID, actor, body.Intent)
+		return stopErr
+	})
+	if err != nil {
+		writeTaskChatActionError(w, err)
+		return
+	}
+	factoryactions.PublishTaskChatEffects(factoryModel, order, effects)
+	_ = writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleRunnerTaskChatMove(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
+	if !ok || !s.requireAssistantFlow(w, scope) {
+		return
+	}
+	var body struct {
+		Stage           string `json:"stage"`
+		Intent          string `json:"intent"`
+		OriginMessageID string `json:"origin_message_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(body.Stage) == "" {
+		http.Error(w, "stage is required", http.StatusBadRequest)
+		return
+	}
+	if body.Intent != models.TaskChatActionIntentExplicit && body.Intent != models.TaskChatActionIntentInferred {
+		http.Error(w, "intent must be explicit or inferred", http.StatusBadRequest)
+		return
+	}
+	db := database.DB(r.Context())
+	factoryModel, order, originID, actor, ok := s.taskChatActingUser(w, r, db, scope, body.OriginMessageID, "work_orders", "update")
+	if !ok {
+		return
+	}
+	var effects *factoryactions.TaskChatEffects
+	var result map[string]any
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var moveErr error
+		result, effects, moveErr = factoryactions.MoveTaskChatFromRunner(tx, factoryModel, order, body.Stage, originID, actor, body.Intent)
+		return moveErr
+	})
+	if err != nil {
+		writeTaskChatActionError(w, err)
+		return
+	}
+	factoryactions.PublishTaskChatEffects(factoryModel, order, effects)
+	_ = writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) taskChatActingUser(w http.ResponseWriter, r *http.Request, db *gorm.DB, scope *runneraction.RunnerScope, origin, resource, action string) (*models.Factory, *models.FactoryWorkOrder, uuid.UUID, uuid.UUID, bool) {
+	originID, err := uuid.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		http.Error(w, "origin_message_id is required", http.StatusBadRequest)
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
+	if !ok {
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	chat, err := models.EnsureTaskChat(db, order)
+	if err != nil {
+		http.Error(w, "Could not load the task chat", http.StatusInternalServerError)
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	message, err := chat.FindMessage(db, originID)
+	if err != nil || message.AuthorUserID == nil {
+		http.Error(w, "The origin message has no user", http.StatusBadRequest)
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), message.AuthorUserID.String(), scope.OrganizationID.String(), resource, action)
+	if err != nil || !allowed {
+		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	return factoryModel, order, originID, *message.AuthorUserID, true
+}
+
 func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
 	if !ok || !s.requireAssistantFlow(w, scope) {
@@ -315,16 +450,12 @@ func (s *Server) taskChatOrder(w http.ResponseWriter, db *gorm.DB, scope *runner
 	return factoryModel, order, true
 }
 
-func (s *Server) publishTaskChatEvents(factoryModel *models.Factory, order *models.FactoryWorkOrder, events []models.CanvasEvent) {
-	if factoryModel == nil || order == nil {
-		return
-	}
-	workersctx.PublishWorkOrderCreatedEvents(factoryModel.OrganizationID, events)
-	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), "task_chat")
-}
-
 func writeTaskChatActionError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, models.ErrTaskChatNotFound):
+		http.Error(w, "Run not found", http.StatusNotFound)
+	case errors.Is(err, models.ErrFactoryTaskMoveInvalid):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrTaskChatRequestConflict):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatAutomationActive):
