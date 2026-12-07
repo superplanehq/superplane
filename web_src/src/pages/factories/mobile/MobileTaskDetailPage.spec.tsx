@@ -124,10 +124,22 @@ beforeAll(() => {
 
 const originalFetch = globalThis.fetch.bind(globalThis);
 
+function requestUrl(input: RequestInfo | URL, init?: RequestInit) {
+  const request = input instanceof Request ? input : new Request(input, init);
+  return new URL(request.url, "http://localhost");
+}
+
+function emptyTaskChatResponse() {
+  return Response.json({
+    chat: { state: "idle", messages: [], actionsEnabled: true, readOnly: false },
+  });
+}
+
 beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (new URL(request.url).pathname.endsWith("/line-runner-models")) {
+    const url = requestUrl(input, init);
+    if (url.pathname.includes("/task-chat")) return emptyTaskChatResponse();
+    if (url.pathname.endsWith("/line-runner-models")) {
       return Response.json({
         models: [
           { id: "claude-opus-4-6", name: "claude-opus-4-6" },
@@ -384,8 +396,8 @@ describe("MobileTaskDetailPage model select", () => {
     const order = { ...DRAFT_WORK_ORDER, assignees: assigned ? [{ id: "owner", name: "Task Owner" }] : [] };
     useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      const url = new URL(request.url);
+      const url = requestUrl(input, init);
+      if (url.pathname.includes("/task-chat")) return emptyTaskChatResponse();
       if (url.pathname.endsWith("/line-runner-models")) {
         const model = url.searchParams.get("orderId") === order.id ? "owner-model" : "caller-model";
         return Response.json({ models: [{ id: model, name: model }] });

@@ -30,6 +30,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     queryKey,
     enabled: ready,
     staleTime: 0,
+    retry: false,
     refetchInterval: TASK_CHAT_POLL_MS,
     queryFn: async (): Promise<FactoriesTaskChat | null> => {
       const response = await factoriesGetTaskChat(
