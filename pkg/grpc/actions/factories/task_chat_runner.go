@@ -56,6 +56,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 			continue
 		}
 		onTask, triggers := canvasTaskRunContext(tx, canvas)
+		inLine := canvasIsLineStep(tx, factoryModel, canvas.ID)
 		stageKey := stageByCanvas[canvas.ID]
 		if stageKey == "" && canvas.ColumnKey != nil {
 			stageKey = *canvas.ColumnKey
@@ -69,16 +70,18 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 			StageName:    stageNames[stageKey],
 			RunContext:   "task",
 			TriggerModes: triggers,
-			CanRun:       onTask,
+			CanRun:       chatStartBlock(tx, canvas, inLine) == "",
 			WritesPR:     canvasWritesPullRequest(tx, canvas.ID),
 		}
 		if view.ManifestID == "" {
 			view.ManifestID = canvas.ID.String()
 		}
-		if !onTask {
+		if reason := chatStartBlock(tx, canvas, inLine); reason != "" {
 			view.CanRun = false
-			view.RunContext = "workspace"
-			view.Reason = "This automation runs in the workspace, not on a task."
+			if !onTask {
+				view.RunContext = "workspace"
+			}
+			view.Reason = reason
 		}
 		if closed {
 			view.CanRun = false

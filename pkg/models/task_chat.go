@@ -105,23 +105,38 @@ type TaskChatMessage struct {
 
 func (TaskChatMessage) TableName() string { return "task_chat_messages" }
 
-// ReleaseStaleRunningTaskChats returns chats whose assistant stopped reporting
-// a heartbeat, so a later message can start a new run.
+// ReleaseStaleRunningTaskChats returns a chat to idle when its assistant run
+// is finished or gone. A run that is still active stays, even when the
+// heartbeat is old, so a long turn is not interrupted.
 func ReleaseStaleRunningTaskChats(tx *gorm.DB, now time.Time, limit int) error {
 	if limit <= 0 {
 		limit = 50
 	}
-	cutoff := now.Add(-TaskChatHeartbeatStale)
 	return tx.Exec(
 		`UPDATE task_chats
 		 SET state = ?, canvas_run_id = NULL, updated_at = ?
 		 WHERE id IN (
-		   SELECT id FROM task_chats
-		   WHERE state = ? AND (heartbeat_at IS NULL OR heartbeat_at < ?)
+		   SELECT task_chats.id
+		   FROM task_chats
+		   LEFT JOIN workflow_runs ON workflow_runs.id = task_chats.canvas_run_id
+		   WHERE task_chats.state = ?
+		     AND (
+		       task_chats.canvas_run_id IS NULL
+		       OR workflow_runs.id IS NULL
+		       OR workflow_runs.state = ?
+		     )
 		   LIMIT ?
 		 )`,
-		TaskChatStateIdle, now, TaskChatStateRunning, cutoff, limit,
+		TaskChatStateIdle, now, TaskChatStateRunning, CanvasRunStateFinished, limit,
 	).Error
+}
+
+// TouchTaskChatHeartbeat records that the assistant run is still calling.
+func TouchTaskChatHeartbeat(tx *gorm.DB, chatID uuid.UUID) error {
+	if chatID == uuid.Nil {
+		return nil
+	}
+	return tx.Model(&TaskChat{}).Where("id = ? AND state = ?", chatID, TaskChatStateRunning).Update("heartbeat_at", time.Now()).Error
 }
 
 // FinishRunningTaskChatAction sets the action card for a finished run.
@@ -293,6 +308,11 @@ func (o *FactoryWorkOrder) TaskChatActionsAllowed() error {
 
 func (c *TaskChat) lock(tx *gorm.DB) error {
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", c.ID).First(c).Error
+}
+
+// LockForUpdate holds the chat row until the caller's transaction ends.
+func (c *TaskChat) LockForUpdate(tx *gorm.DB) error {
+	return c.lock(tx)
 }
 
 type TaskChatMessageInput struct {
@@ -481,18 +501,30 @@ func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 		if err := c.lock(inner); err != nil {
 			return err
 		}
+		if c.WaitMessageID != nil {
+			var current TaskChatMessage
+			err := inner.Where("id = ? AND chat_id = ?", *c.WaitMessageID, c.ID).First(&current).Error
+			if err == nil && !current.Delivered {
+				message = &current
+				return nil
+			}
+		}
 		var pending TaskChatMessage
 		err := inner.Where(
 			"chat_id = ? AND delivered = ? AND kind IN ?",
 			c.ID,
 			false,
-			[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
-		).Order("sequence ASC").First(&pending).Error
+			[]string{TaskChatMessageUser, TaskChatMessageAnswer},
+		).Order("sequence DESC").First(&pending).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = inner.Where(
+				"chat_id = ? AND delivered = ? AND kind = ?",
+				c.ID,
+				false,
+				TaskChatMessageNotice,
+			).Order("sequence ASC").First(&pending).Error
+		}
 		if err == nil {
-			if err := inner.Model(&pending).Update("delivered", true).Error; err != nil {
-				return err
-			}
-			pending.Delivered = true
 			message = &pending
 			return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &pending.ID)
 		}
@@ -502,6 +534,14 @@ func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 		return c.saveWait(inner, TaskChatWaitPending, "", nil)
 	})
 	return message, err
+}
+
+// AcknowledgeWait marks a message delivered after the runner received it.
+func (c *TaskChat) AcknowledgeWait(tx *gorm.DB, messageID uuid.UUID) error {
+	if c == nil || messageID == uuid.Nil {
+		return nil
+	}
+	return tx.Model(&TaskChatMessage{}).Where("id = ? AND chat_id = ?", messageID, c.ID).Update("delivered", true).Error
 }
 
 func (c *TaskChat) saveWait(tx *gorm.DB, state, kind string, messageID *uuid.UUID) error {

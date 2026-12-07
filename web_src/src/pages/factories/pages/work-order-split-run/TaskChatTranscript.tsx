@@ -239,11 +239,14 @@ function ActionCard({
 }) {
   if (action.state === "expired")
     return <p className="mt-2 text-xs text-muted-foreground">This action expired. Ask again.</p>;
+  if (action.state === "queued") {
+    return <p className="mt-2 text-xs text-muted-foreground">This action is queued.</p>;
+  }
   if (action.state === "running") {
     return (
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <p className="text-xs text-muted-foreground">This action is running.</p>
-        {onStop ? (
+        {onStop && action.type !== "move_task" ? (
           <Button
             type="button"
             size="sm"

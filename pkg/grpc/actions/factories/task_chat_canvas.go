@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -225,12 +226,32 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 	}); err != nil {
 		return nil, err
 	}
-	return wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+	if err != nil && taskChatBillingBlocked(err) {
+		return nil, nil
+	}
+	return events, err
+}
+
+func taskChatBillingBlocked(err error) bool {
+	return errors.Is(err, billing.ErrPaymentMethodRequired) || errors.Is(err, billing.ErrHostedSubscriptionRequired)
 }
 
 // WakeTaskChatForFinishedRun wakes the assistant when a run the chat started
 // finishes. The assistant's own run does not start another turn.
 func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
+	var events []models.CanvasEvent
+	var factoryModel *models.Factory
+	var order *models.FactoryWorkOrder
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		var callErr error
+		events, factoryModel, order, callErr = finishTaskChatRunWake(ctx, deps, inner, runID)
+		return callErr
+	})
+	return events, factoryModel, order, err
+}
+
+func finishTaskChatRunWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
 	request, err := models.FindTaskChatRunRequestByRun(tx, runID)
 	if errors.Is(err, models.ErrTaskChatNotFound) || request == nil {
 		return wakeIdleAssistantAfterItsRun(ctx, deps, tx, runID)
@@ -242,9 +263,6 @@ func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if chat.CanvasRunID != nil && *chat.CanvasRunID == runID {
-		return nil, nil, nil, nil
-	}
 	order := &models.FactoryWorkOrder{}
 	if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
 		return nil, nil, nil, err
@@ -252,6 +270,36 @@ func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx
 	factoryModel := &models.Factory{}
 	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
 		return nil, nil, nil, err
+	}
+	if chat.CanvasRunID != nil && *chat.CanvasRunID == runID {
+		if err := chat.LockForUpdate(tx); err != nil {
+			return nil, nil, nil, err
+		}
+		if err := tx.Model(chat).Updates(map[string]any{
+			"state":         models.TaskChatStateIdle,
+			"canvas_run_id": nil,
+		}).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		chat.State = models.TaskChatStateIdle
+		chat.CanvasRunID = nil
+		var pending int64
+		if err := tx.Model(&models.TaskChatMessage{}).
+			Where("chat_id = ? AND delivered = ? AND kind IN ?", chat.ID, false, []string{models.TaskChatMessageUser, models.TaskChatMessageAnswer}).
+			Count(&pending).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		if pending == 0 {
+			return nil, factoryModel, order, nil
+		}
+		events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+		if err != nil && taskChatBillingBlocked(err) {
+			return nil, factoryModel, order, nil
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return events, factoryModel, order, nil
 	}
 	events, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "A run the chat started has finished.")
 	if err != nil {
@@ -261,6 +309,9 @@ func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx
 }
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
+	if err := chat.LockForUpdate(tx); err != nil {
+		return nil, err
+	}
 	if err := assertTaskChatBilling(tx, factoryModel.OrganizationID); err != nil {
 		return nil, err
 	}

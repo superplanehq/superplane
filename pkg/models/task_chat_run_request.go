@@ -137,7 +137,43 @@ func BindQueuedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID uuid.UU
 	if err != nil {
 		return err
 	}
-	return request.BindRun(tx, runID, "accepted", nil)
+	if err := request.BindRun(tx, runID, "accepted", nil); err != nil {
+		return err
+	}
+	return markAdmittedTaskChatCard(tx, chat.ID, request.ActionMessageID, canvasID, runID)
+}
+
+func markAdmittedTaskChatCard(tx *gorm.DB, chatID uuid.UUID, messageID *uuid.UUID, canvasID, runID uuid.UUID) error {
+	var message TaskChatMessage
+	query := tx.Where("chat_id = ? AND kind = ? AND data->>'state' = ?", chatID, TaskChatMessageAction, TaskChatActionQueued)
+	if messageID != nil {
+		query = tx.Where("id = ? AND chat_id = ?", *messageID, chatID)
+	} else {
+		query = query.Where("data->>'canvas_id' = ?", canvasID.String()).Order("sequence ASC")
+	}
+	err := query.First(&message).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return err
+		}
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["state"] = TaskChatActionRunning
+	payload["run_id"] = runID.String()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&message).Updates(map[string]any{"data": datatypes.JSON(encoded), "text": TaskChatActionRunning}).Error
 }
 
 // MarkTaskChatRunStartedByChat records that a run the chat started was

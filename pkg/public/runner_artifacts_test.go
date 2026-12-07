@@ -880,3 +880,33 @@ func TestServePublicArtifactAnswersHeadWithoutReadingObject(t *testing.T) {
 	assert.Equal(t, "42", response.Header().Get("Content-Length"))
 	assert.Empty(t, response.Body.String())
 }
+
+func TestGuardArtifactBaseVersionAllowsADerivedPoster(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Poster", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "rev", PayloadHash: "hash", Revision: []byte(`{"pull_request":"https://github.com/acme/app/pull/4","branch":"fix"}`),
+	})
+	require.NoError(t, err)
+	runID := uuid.New()
+	require.NoError(t, db.Model(request).Update("run_id", runID).Error)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: "clip", Data: map[string]any{"body": "video"},
+	})
+	require.NoError(t, err)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: "clip:poster", Data: map[string]any{"body": "poster"},
+	})
+	require.NoError(t, err)
+
+	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID)
+	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
+	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID)
+	require.NoError(t, err)
+}

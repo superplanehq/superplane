@@ -52,6 +52,43 @@ describe("TaskChatTranscript", () => {
     expect(handlers.onStop).toHaveBeenCalledWith("action-1");
   });
 
+  it("shows a queued action without confirm buttons", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "queued-1",
+            kind: "action",
+            text: "Queued",
+            dataJson: JSON.stringify({ state: "queued", type: "start_automation", choices: ["queue"] }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByText("This action is queued.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+  });
+
+  it("hides Stop on a running move", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "move-1",
+            kind: "action",
+            text: "Move",
+            dataJson: JSON.stringify({ state: "running", type: "move_task" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
   it("shows every question and names the action it starts", async () => {
     const user = userEvent.setup();
     render(

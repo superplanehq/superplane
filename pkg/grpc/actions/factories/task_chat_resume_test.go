@@ -50,7 +50,7 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 		CanvasID:     canvas.ID.String(),
 		RunID:        writerRun.String(),
 		ActingUserID: r.User.String(),
-		Fingerprint:  "queued",
+		Fingerprint:  "",
 	}
 	encoded, err := json.Marshal(card)
 	require.NoError(t, err)

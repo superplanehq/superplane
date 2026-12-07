@@ -79,7 +79,11 @@ var runnerTools = []RunnerTool{
 	{Name: "ask_user", Scope: ScopeChatAsk},
 	{Name: "post_message", Scope: ScopeChatPost},
 	// Task runs, including Planning, need the catalog to name a real automation.
-	{Name: "list_automations", Scope: ScopeTasksRead},
+	// A schedule run has no task, so it does not receive this tool.
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowTask},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowPlanning},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowMergeConfidence},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowAssistant},
 	{Name: "list_runs", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "get_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "start_automation", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},

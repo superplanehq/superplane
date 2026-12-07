@@ -58,7 +58,7 @@ func TestAnswerTaskChatQuestionOnAClosedTaskWakesTheAssistant(t *testing.T) {
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND kind = ?", response.GetChat().GetId(), models.TaskChatMessageAnswer).Count(&answers).Error)
 	assert.Equal(t, int64(1), answers)
 	var decisions int64
-	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ? AND text = ?", models.TaskChatMessageDecision, "Answered: Short").Count(&decisions).Error)
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ? AND text LIKE ?", models.TaskChatMessageDecision, "%Answer: Short").Count(&decisions).Error)
 	assert.Equal(t, int64(1), decisions)
 	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
@@ -170,6 +170,9 @@ func TestConfirmTaskChatActionRecordsTheConfirmer(t *testing.T) {
 	var decision models.TaskChatMessage
 	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageDecision).First(&decision).Error)
 	assert.Contains(t, decision.Text, "Build")
+	storedOrder, err := factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryWorkOrderStateOpen, storedOrder.State)
 }
 
 func TestQueueChoiceWaitsForThePullRequestWriter(t *testing.T) {
@@ -207,6 +210,49 @@ func TestQueueChoiceWaitsForThePullRequestWriter(t *testing.T) {
 	assert.Equal(t, models.TaskChatActionQueued, stored.State)
 	assert.Equal(t, r.User.String(), stored.ActingUserID)
 	assert.Equal(t, writer.ID.String(), stored.RunID)
+
+	require.NoError(t, db.Model(pullRequest).Update("active_mutation_run_id", nil).Error)
+	again := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(),
+		Choices: []string{"queue"}, Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: again.ID.String(), Choice: "queue",
+	})
+	require.NoError(t, err)
+	second := reloadCard(t, db, again.ID)
+	assert.Equal(t, models.TaskChatActionQueued, second.State)
+	assert.Equal(t, writer.ID.String(), second.RunID)
+}
+
+func TestQueueAfterTheWriterFinishedStartsTheBuild(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Writer finished")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(),
+		Choices: []string{"queue"}, Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+		Instructions: "Keep the helper",
+	})
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Choice: "queue",
+	})
+	require.NoError(t, err)
+	stored := reloadCard(t, db, message.ID)
+	assert.Equal(t, models.TaskChatActionRunning, stored.State)
+	assert.NotEmpty(t, stored.RunID)
 }
 
 func taskChatFactoryOrder(t *testing.T, r *support.ResourceRegistry, title string) (*models.Factory, *models.FactoryWorkOrder) {

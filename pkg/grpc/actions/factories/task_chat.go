@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -126,20 +127,26 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if optionErr != nil {
 			return optionErr
 		}
-		if err := models.AnswerTaskChatQuestion(tx, message, questionIndex, option.Label, userID); err != nil {
+		prompt := models.QuestionPrompt(message, questionIndex)
+		answerText := "Question: " + prompt + "\nAnswer: " + option.Label
+		closed, err := models.AnswerTaskChatQuestion(tx, message, questionIndex, option.Label, userID)
+		if err != nil {
 			return err
 		}
 		if option.Action == nil {
 			if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 				Kind:         models.TaskChatMessageAnswer,
-				Text:         option.Label,
+				Text:         answerText,
 				AuthorUserID: &userID,
 				Delivered:    false,
 			}); err != nil {
 				return err
 			}
-			if err := pinTaskChatAnswer(tx, chat, option.Label, userID); err != nil {
+			if err := pinTaskChatAnswer(tx, chat, answerText, userID); err != nil {
 				return err
+			}
+			if !closed {
+				return nil
 			}
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if wakeErr != nil {
@@ -151,11 +158,14 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
 			return err
 		}
-		instructions := "Question: " + message.Text + "\nAnswer: " + option.Label
+		if err := assertTaskChatBilling(tx, orgID); err != nil {
+			return err
+		}
+		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, questionIndex, option.Label)
 		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 			Automation:   option.Action.Automation,
-			Instructions: instructions,
-			RequestID:    "question:" + message.ID.String() + ":" + option.Label,
+			Instructions: answerText,
+			RequestID:    requestID,
 			Intent:       models.TaskChatActionIntentExplicit,
 			OriginID:     message.ID,
 			Actor:        userID,
@@ -164,7 +174,6 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if startErr != nil {
 			return startErr
 		}
-		requestID := "question:" + message.ID.String() + ":" + option.Label
 		if _, replay, linkErr := taskChatLinkedActionMessage(tx, chat, requestID); linkErr != nil {
 			return linkErr
 		} else if replay {
@@ -173,13 +182,13 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		}
 		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind:         models.TaskChatMessageAnswer,
-			Text:         option.Label,
+			Text:         answerText,
 			AuthorUserID: &userID,
 			Delivered:    true,
 		}); err != nil {
 			return err
 		}
-		if err := pinTaskChatAnswer(tx, chat, option.Label, userID); err != nil {
+		if err := pinTaskChatAnswer(tx, chat, answerText, userID); err != nil {
 			return err
 		}
 		if _, _, err := storeTaskChatStartCard(tx, chat, card, userID, requestID); err != nil {
@@ -278,20 +287,33 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return nil
 		}
 		if choice == "queue" {
-			if writerRun, writer := activePullRequestWriter(tx, order.ID); writer {
+			if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer {
+				if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, false); err != nil {
+					return err
+				}
 				card.State = models.TaskChatActionQueued
 				card.ActingUserID = userID.String()
 				card.RunID = writerRun.String()
 				return saveTaskChatCard(tx, &message, &card)
 			}
+			choice = "start"
 		}
 		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
 		if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
 			return err
 		}
-		effects, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
+		effects, queued, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
 		if err != nil {
 			return err
+		}
+		if queued {
+			card.State = models.TaskChatActionQueued
+			card.ActingUserID = userID.String()
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
+				return err
+			}
+			started = effects
+			return nil
 		}
 		if card.Type == models.TaskChatActionMoveTask && strings.TrimSpace(card.AutomationName) == "" {
 			if preview, previewErr := order.PreviewTaskChatMove(tx, card.Stage); previewErr == nil && preview != nil {
@@ -393,6 +415,7 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 	}
 	db := database.DB(ctx)
 	var chat *models.TaskChat
+	var stopped *TaskChatEffects
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
 			return err
@@ -407,9 +430,11 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 		}
 		run, findErr := models.FindUnscopedCanvasRun(tx, *chat.CanvasRunID)
 		if findErr == nil {
-			if _, err := run.RequestCancellation(tx, &userID); err != nil {
+			cancelled, err := run.RequestCancellation(tx, &userID)
+			if err != nil {
 				return err
 			}
+			stopped = &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}
 		}
 		if err := tx.Model(chat).Updates(map[string]any{
 			"state":         models.TaskChatStateIdle,
@@ -424,6 +449,7 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
 	}
+	PublishTaskChatEffects(factoryModel, order, stopped)
 	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
@@ -518,7 +544,7 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 func pinTaskChatAnswer(tx *gorm.DB, chat *models.TaskChat, label string, userID uuid.UUID) error {
 	_, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 		Kind:         models.TaskChatMessageDecision,
-		Text:         "Answered: " + label,
+		Text:         label,
 		Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"question"}`)),
 		AuthorUserID: &userID,
 		Delivered:    true,
@@ -585,16 +611,16 @@ func executeConfirmedCard(
 	card *taskChatCard,
 	actor uuid.UUID,
 	choice string,
-) (*TaskChatEffects, error) {
+) (*TaskChatEffects, bool, error) {
 	switch card.Type {
 	case models.TaskChatActionStartAutomation:
 		canvasID, err := uuid.Parse(card.CanvasID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		canvas, err := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, canvasID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		originID, _ := uuid.Parse(card.OriginMessageID)
 		writerRun, _ := uuid.Parse(card.RunID)
@@ -609,16 +635,20 @@ func executeConfirmedCard(
 			Choice:       choice,
 		}, writerRun, choice)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if started.queued {
+			card.RunID = ""
+			return &started.effects, true, nil
 		}
 		if started.runID != uuid.Nil {
 			card.RunID = started.runID.String()
 		}
-		return &started.effects, nil
+		return &started.effects, false, nil
 	case models.TaskChatActionMoveTask:
 		moved, err := order.MoveToStage(tx, card.Stage, &actor)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		effects := &TaskChatEffects{Cancellations: moved.Cancellations}
 		for _, step := range moved.Started {
@@ -626,23 +656,23 @@ func executeConfirmedCard(
 				effects.Runs = append(effects.Runs, step.Run)
 			}
 		}
-		return effects, nil
+		return effects, false, nil
 	case models.TaskChatActionStopRun:
 		runID, err := uuid.Parse(card.RunID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		run, err := models.FindUnscopedCanvasRun(tx, runID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		cancelled, err := run.RequestCancellation(tx, &actor)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, nil
+		return &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, false, nil
 	default:
-		return nil, models.ErrTaskChatActionClosed
+		return nil, false, models.ErrTaskChatActionClosed
 	}
 }
 

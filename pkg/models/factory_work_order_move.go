@@ -263,7 +263,11 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 			}
 			break
 		}
-		if index, ok := dispatch.FirstStepIndexForStage(stage.Key); ok {
+		if stageHasSteps([]FactoryLineStep(dispatch.Steps), stage.Key) {
+			index, ok := dispatch.FirstStepIndexForStage(stage.Key)
+			if !ok {
+				break
+			}
 			for _, step := range dispatch.Steps {
 				if step.StageKey != stage.Key {
 					continue

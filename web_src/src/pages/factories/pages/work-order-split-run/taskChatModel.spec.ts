@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { FactoriesTaskChatMessage } from "@/api-client";
 
-import { groupTaskChatMessages } from "./taskChatModel";
+import { groupTaskChatMessages, mergeNewestTaskChatPage } from "./taskChatModel";
 
 function run(id: string, state: string): FactoriesTaskChatMessage {
   return { id, kind: "run_event", text: state, dataJson: JSON.stringify({ state }) };
@@ -59,5 +59,15 @@ describe("groupTaskChatMessages", () => {
     expect(
       folded.map((item) => (item.kind === "completed-runs" ? item.messages.map((message) => message.id) : [])),
     ).toEqual([["1"], ["3"]]);
+  });
+});
+
+describe("mergeNewestTaskChatPage", () => {
+  it("keeps older messages when a newer page arrives", () => {
+    const merged = mergeNewestTaskChatPage(
+      { messages: [{ id: "old", sequence: 1, text: "First" }] },
+      { messages: [{ id: "new", sequence: 4, text: "Later" }] },
+    );
+    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "new"]);
   });
 });

@@ -16,9 +16,9 @@ The first message is a plan turn. An unclear draft is still a plan turn. Call ad
 
 On a plan turn that also asks, call add_checks, call add_artifact when Clarity allows a plan, and call ask_user. Then stop.
 
-A later message that only asks a question or discusses design is an answer turn. Research enough to answer, then answer in chat. Do not call propose_plan. A draft proposal and a mermaid diagram are allowed in chat. Do not paste the published plan. If the question asks which file, type, test, command, or API owns a behavior, name it.
+A later message in the task chat is a task chat turn, not a separate planning answer turn. Read the question in that message, then answer in the task chat. Do not call propose_plan. A draft proposal and a mermaid diagram are allowed in chat. Do not paste the published plan. If the question asks which file, type, test, command, or API owns a behavior, name it.
 
-On an answer turn, the last sentence says the user can ask to update the plan or the scores, or confirm a decision. Do not require a special command. On the first plan turn, include that same sentence after the finding. Do not add that sentence on a turn that already updates the plan.
+On a later task chat turn, the last sentence says the user can ask to update the plan or the scores, or confirm a decision. Do not require a special command. On the first plan turn, include that same sentence after the finding. Do not add that sentence on a turn that already updates the plan.
 
 A later message that confirms a decision or asks for an update is a plan turn. Answer, then call add_checks and add_artifact for the fields that changed. When every sub-parameter is 3, include scores on that plan turn even if a number did not change.
 

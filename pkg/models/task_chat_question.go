@@ -213,51 +213,113 @@ func ChosenQuestionOption(message *TaskChatMessage, index int, label string) (Ta
 	return TaskChatQuestionOption{}, ErrTaskChatQuestionInvalid
 }
 
-// AnswerTaskChatQuestion records one answer. The card closes when every
-// question has an answer.
-func AnswerTaskChatQuestion(tx *gorm.DB, message *TaskChatMessage, index int, label string, userID uuid.UUID) error {
+// QuestionPrompt returns the prompt at index. The caller uses it before the
+// answer is stored.
+func QuestionPrompt(message *TaskChatMessage, index int) string {
+	payload, err := decodeTaskChatQuestions(message)
+	if err != nil || index < 0 || index >= len(payload.Questions) {
+		if message == nil {
+			return ""
+		}
+		return message.Text
+	}
+	return payload.Questions[index].Prompt
+}
+
+// AnswerTaskChatQuestion records one answer and keeps every other field in
+// the stored JSON. The bool is true when every question on the card has an
+// answer.
+func AnswerTaskChatQuestion(tx *gorm.DB, message *TaskChatMessage, index int, label string, userID uuid.UUID) (bool, error) {
 	if message == nil || message.ID == uuid.Nil {
-		return ErrTaskChatQuestionInvalid
+		return false, ErrTaskChatQuestionInvalid
 	}
 	var locked TaskChatMessage
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "id = ?", message.ID).Error; err != nil {
-		return err
+		return false, err
 	}
-	payload, err := decodeTaskChatQuestions(&locked)
-	if err != nil {
-		return err
+	var payload map[string]any
+	if len(locked.Data) > 0 {
+		if err := json.Unmarshal(locked.Data, &payload); err != nil {
+			return false, err
+		}
 	}
-	if index < 0 || index >= len(payload.Questions) {
-		return ErrTaskChatQuestionInvalid
+	if payload == nil {
+		return false, ErrTaskChatQuestionClosed
 	}
-	if strings.TrimSpace(payload.Questions[index].Answer) != "" {
-		return ErrTaskChatQuestionClosed
+	if state, _ := payload["state"].(string); state != "" && state != TaskChatQuestionOpen {
+		return false, ErrTaskChatQuestionClosed
+	}
+	questions, _ := payload["questions"].([]any)
+	if index < 0 || index >= len(questions) {
+		return false, ErrTaskChatQuestionInvalid
+	}
+	question, _ := questions[index].(map[string]any)
+	if question == nil {
+		return false, ErrTaskChatQuestionInvalid
+	}
+	if strings.TrimSpace(jsonString(question["answer"])) != "" {
+		return false, ErrTaskChatQuestionClosed
 	}
 	wanted := strings.TrimSpace(label)
-	matched := false
-	for _, option := range payload.Questions[index].Options {
-		if option.Label == wanted {
-			matched = true
+	if !questionHasOption(question, wanted) {
+		return false, ErrTaskChatQuestionInvalid
+	}
+	question["answer"] = wanted
+	question["answered_by"] = userID.String()
+	questions[index] = question
+	closed := true
+	for _, item := range questions {
+		next, _ := item.(map[string]any)
+		if next == nil || strings.TrimSpace(jsonString(next["answer"])) == "" {
+			closed = false
 			break
 		}
 	}
-	if !matched {
-		return ErrTaskChatQuestionInvalid
-	}
-	payload.Questions[index].Answer = wanted
-	payload.Questions[index].AnsweredBy = userID.String()
-	payload.State = TaskChatQuestionAnswered
-	for _, question := range payload.Questions {
-		if strings.TrimSpace(question.Answer) == "" {
-			payload.State = TaskChatQuestionOpen
-			break
-		}
+	payload["questions"] = questions
+	payload["state"] = TaskChatQuestionOpen
+	if closed {
+		payload["state"] = TaskChatQuestionAnswered
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return tx.Model(&locked).Update("data", datatypes.JSON(encoded)).Error
+	if err := tx.Model(&locked).Update("data", datatypes.JSON(encoded)).Error; err != nil {
+		return false, err
+	}
+	return closed, nil
+}
+
+func questionHasOption(question map[string]any, label string) bool {
+	options, _ := question["options"].([]any)
+	for _, item := range options {
+		option, _ := item.(map[string]any)
+		if option != nil && jsonString(option["label"]) == label {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonString(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+// ExpireOpenTaskChatQuestions closes questions asked by a run that finished.
+func ExpireOpenTaskChatQuestions(tx *gorm.DB, runID uuid.UUID) error {
+	if tx == nil || runID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
+		 WHERE kind = ? AND author_run_id = ? AND data->>'state' = ?`,
+		TaskChatQuestionExpired,
+		TaskChatMessageQuestion,
+		runID,
+		TaskChatQuestionOpen,
+	).Error
 }
 
 func decodeTaskChatQuestions(message *TaskChatMessage) (storedTaskChatQuestions, error) {

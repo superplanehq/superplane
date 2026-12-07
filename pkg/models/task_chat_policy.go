@@ -76,13 +76,14 @@ func ClassifyTaskChatAction(proposal TaskChatActionProposal) string {
 	if proposal.Intent == TaskChatActionIntentInferred {
 		class = TaskChatActionClassInferred
 	}
-	if class == TaskChatActionClassExplicit && taskChatImmediateExtraEffects(proposal.SideEffects) {
+	confirm := normalizeTaskChatConfirm(proposal.Confirm)
+	if class == TaskChatActionClassExplicit && confirm != TaskChatConfirmExplicitOnly && taskChatImmediateExtraEffects(proposal.SideEffects) {
 		class = TaskChatActionClassInferred
 	}
 	if taskChatAlwaysConfirm(proposal) {
 		class = TaskChatActionClassAlwaysConfirm
 	}
-	if normalizeTaskChatConfirm(proposal.Confirm) == TaskChatConfirmAlways && class == TaskChatActionClassExplicit {
+	if confirm == TaskChatConfirmAlways && class == TaskChatActionClassExplicit {
 		class = TaskChatActionClassInferred
 	}
 	return class
@@ -98,7 +99,9 @@ func normalizeTaskChatConfirm(value string) string {
 	switch strings.TrimSpace(value) {
 	case TaskChatConfirmAlways:
 		return TaskChatConfirmAlways
-	case TaskChatConfirmExplicitOnly, TaskChatConfirmInferred, "":
+	case TaskChatConfirmExplicitOnly:
+		return TaskChatConfirmExplicitOnly
+	case TaskChatConfirmInferred, "":
 		return TaskChatConfirmInferred
 	default:
 		return TaskChatConfirmInferred

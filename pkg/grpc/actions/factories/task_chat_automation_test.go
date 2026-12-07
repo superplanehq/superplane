@@ -43,6 +43,31 @@ func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
 	assert.Contains(t, found.Reason, "workspace")
 }
 
+func TestListTaskChatAutomationsRefusesAScheduleAutomation(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Schedule", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Nightly", "nightly")
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ?", canvas.ID).Update("metadata", datatypes.NewJSONType(map[string]any{
+		models.FactoryAppTemplateMetadataKey: map[string]any{"runsOnTask": true, "startMode": "scheduled"},
+	})).Error)
+
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	var found *TaskChatAutomationView
+	for i := range views {
+		if views[i].CanvasID == canvas.ID.String() {
+			found = &views[i]
+		}
+	}
+	require.NotNil(t, found)
+	assert.False(t, found.CanRun)
+	assert.Contains(t, found.Reason, "does not start")
+}
+
 func TestResolveTaskChatCanvasRefusesAnotherWorkspace(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

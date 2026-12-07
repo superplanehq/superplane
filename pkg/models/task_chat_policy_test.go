@@ -121,7 +121,15 @@ func TestClassifyTaskChatAction(t *testing.T) {
 			want: TaskChatActionClassInferred,
 		},
 		{
-			name: "explicit_only matches inferred",
+			name: "explicit_only keeps an explicit action",
+			proposal: TaskChatActionProposal{
+				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentExplicit, NamedByUser: true,
+				Confirm: TaskChatConfirmExplicitOnly, SideEffects: move,
+			},
+			want: TaskChatActionClassExplicit,
+		},
+		{
+			name: "explicit_only still confirms an inferred action",
 			proposal: TaskChatActionProposal{
 				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentInferred,
 				Confirm: TaskChatConfirmExplicitOnly, SideEffects: move,

@@ -418,11 +418,22 @@ func walkAutoAdvance(stages []FactoryLineStage, steps []FactoryLineStep, stage F
 				ids = append(ids, step.AppID.String())
 			}
 		}
-		if len(ids) > 0 || next.Kind == FactoryLineStageDone || !next.AutoAdvanceEnabled() {
+		if stageHasSteps(steps, next.Key) || next.Kind == FactoryLineStageDone || !next.AutoAdvanceEnabled() {
 			return next, ids, next.Kind == FactoryLineStageDone
 		}
 		cursor = next
 	}
+}
+
+// stageHasSteps reports a stage that execution will enter and then stop on.
+// Manual steps count. An empty stage does not.
+func stageHasSteps(steps []FactoryLineStep, key string) bool {
+	for _, step := range steps {
+		if step.StageKey == key {
+			return true
+		}
+	}
+	return false
 }
 
 func stageNameByKey(stages []FactoryLineStage, key string) string {
@@ -489,7 +500,7 @@ func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUI
 	}
 	if len(ids) > 0 {
 		var lockedRuns []CanvasRun
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -505,7 +516,7 @@ func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUI
 		}
 		dispatch = locked
 	}
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id = ?", order.ID).First(order).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", order.ID).First(order).Error; err != nil {
 		return nil, err
 	}
 	return dispatch, nil
@@ -563,7 +574,7 @@ func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWor
 	}
 	if len(ids) > 0 {
 		var lockedRuns []CanvasRun
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
 			return err
 		}
 	}
@@ -594,7 +605,7 @@ func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWor
 }
 
 func (o *FactoryWorkOrder) applyPlacementState(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, actor *uuid.UUID) error {
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id = ?", o.ID).First(o).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", o.ID).First(o).Error; err != nil {
 		return err
 	}
 	switch stage.Kind {

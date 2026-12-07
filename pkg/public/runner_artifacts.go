@@ -496,7 +496,7 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 		if err != nil {
 			return nil, 0, err
 		}
-		if required {
+		if required && !strings.HasSuffix(storedKey, ":poster") {
 			found, version, err := order.CheckArtifactBaseVersion(tx, storedKey, nil)
 			if err != nil || found == nil {
 				return found, version, err

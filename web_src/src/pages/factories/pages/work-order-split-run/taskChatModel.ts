@@ -1,4 +1,4 @@
-import type { FactoriesTaskChatMessage } from "@/api-client";
+import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
 
 export type TaskChatActionCard = {
   state: string;
@@ -34,6 +34,25 @@ export type TaskChatTranscriptItem =
   | { kind: "completed-runs"; messages: FactoriesTaskChatMessage[] };
 
 const finishedRunStates = new Set(["finished", "failed", "cancelled"]);
+
+export function mergeNewestTaskChatPage(
+  current: FactoriesTaskChat | null | undefined,
+  newest: FactoriesTaskChat | null | undefined,
+) {
+  if (!newest) return current ?? null;
+  const fresh = newest.messages ?? [];
+  if (!current?.messages?.length || fresh.length === 0) return newest;
+  const freshIds = new Set(fresh.map((message) => message.id).filter(Boolean));
+  const oldestFresh = fresh.reduce((oldest, message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return sequence > 0 && sequence < oldest ? sequence : oldest;
+  }, Number.POSITIVE_INFINITY);
+  const kept = current.messages.filter((message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return Boolean(message.id) && !freshIds.has(message.id) && sequence > 0 && sequence < oldestFresh;
+  });
+  return { ...newest, messages: [...kept, ...fresh] };
+}
 
 export function parseTaskChatData(dataJson?: string): Record<string, unknown> {
   if (!dataJson) return {};

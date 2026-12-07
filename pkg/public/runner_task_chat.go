@@ -427,6 +427,7 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 	defer ticker.Stop()
 	db := database.DB(r.Context())
 	for {
+		_ = models.TouchTaskChatHeartbeat(db, scope.ChatID)
 		chat, err := models.FindTaskChat(db, scope.ChatID)
 		if err != nil || chat.CanvasRunID == nil || *chat.CanvasRunID != scope.CanvasRunID {
 			http.Error(w, "Task chat not found", http.StatusNotFound)
@@ -447,11 +448,14 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 			if err != nil {
 				continuation = message.Text
 			}
-			_ = writeJSON(w, http.StatusOK, map[string]any{
+			if err := writeJSON(w, http.StatusOK, map[string]any{
 				"status":       "message",
 				"text":         message.Text,
 				"continuation": continuation,
-			})
+			}); err != nil {
+				return
+			}
+			_ = chat.AcknowledgeWait(db, message.ID)
 			return
 		}
 		if !time.Now().Before(deadline) || r.Context().Err() != nil {

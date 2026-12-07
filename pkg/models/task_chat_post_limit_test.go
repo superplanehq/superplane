@@ -3,6 +3,7 @@ package models_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -90,27 +91,34 @@ func TestAnswerTaskChatQuestionLeavesTheOtherQuestionOpen(t *testing.T) {
 	require.NoError(t, err)
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
-	message, err := chat.AskQuestions(db, uuid.New(), "", "Planning", []models.TaskChatQuestionInput{
-		{Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
+	message, err := chat.AskQuestions(db, uuid.New(), "plan-1", "Planning", []models.TaskChatQuestionInput{
+		{Prompt: "Which copy?", RecommendedOption: "Short", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
 		{Prompt: "Start implementation?", Options: []models.TaskChatQuestionOption{{Label: "Wait"}, {Label: "Implement"}}},
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, models.AnswerTaskChatQuestion(db, message, 0, "Short", r.User))
-	require.ErrorIs(t, models.AnswerTaskChatQuestion(db, message, 0, "Long", r.User), models.ErrTaskChatQuestionClosed)
+	closed, err := models.AnswerTaskChatQuestion(db, message, 0, "Short", r.User)
+	require.NoError(t, err)
+	assert.False(t, closed)
+	_, err = models.AnswerTaskChatQuestion(db, message, 0, "Long", r.User)
+	require.ErrorIs(t, err, models.ErrTaskChatQuestionClosed)
 
 	reloaded, err := chat.FindMessage(db, message.ID)
 	require.NoError(t, err)
 	open := map[string]any{}
 	require.NoError(t, json.Unmarshal(reloaded.Data, &open))
 	assert.Equal(t, "open", open["state"])
+	assert.Equal(t, "Planning", open["automation_name"])
+	assert.Equal(t, "plan-1", open["automation_id"])
 
-	require.NoError(t, models.AnswerTaskChatQuestion(db, reloaded, 1, "Implement", r.User))
+	closed, err = models.AnswerTaskChatQuestion(db, reloaded, 1, "Implement", r.User)
+	require.NoError(t, err)
+	assert.True(t, closed)
 	reloaded, err = chat.FindMessage(db, message.ID)
 	require.NoError(t, err)
-	closed := map[string]any{}
-	require.NoError(t, json.Unmarshal(reloaded.Data, &closed))
-	assert.Equal(t, "answered", closed["state"])
+	answered := map[string]any{}
+	require.NoError(t, json.Unmarshal(reloaded.Data, &answered))
+	assert.Equal(t, "answered", answered["state"])
 }
 
 func TestOpenTaskChatQuestionFeedsTheBoard(t *testing.T) {
@@ -132,4 +140,81 @@ func TestOpenTaskChatQuestionFeedsTheBoard(t *testing.T) {
 	open, err := models.WorkOrderIDsWithOpenTaskChatQuestions(db, []uuid.UUID{order.ID})
 	require.NoError(t, err)
 	assert.True(t, open[order.ID])
+}
+
+func TestReleaseStaleRunningTaskChatsKeepsALiveRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Long turn", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "assistant", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "assistant", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"state": models.TaskChatStateRunning, "canvas_run_id": run.ID, "heartbeat_at": time.Now().Add(-time.Hour),
+	}).Error)
+
+	require.NoError(t, models.ReleaseStaleRunningTaskChats(db, time.Now(), 10))
+	reloaded, err := models.FindTaskChat(db, chat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatStateRunning, reloaded.State)
+
+	require.NoError(t, db.Model(run).Update("state", models.CanvasRunStateFinished).Error)
+	require.NoError(t, models.ReleaseStaleRunningTaskChats(db, time.Now(), 10))
+	reloaded, err = models.FindTaskChat(db, chat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatStateIdle, reloaded.State)
+	assert.Nil(t, reloaded.CanvasRunID)
+}
+
+func TestBeginWaitUsesTheUserMessageAsTheOrigin(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Origin", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageNotice, Text: "Older notice"})
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageUser, Text: "Why did it fail?", AuthorUserID: &r.User})
+	require.NoError(t, err)
+
+	message, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	assert.Equal(t, "Why did it fail?", message.Text)
+	assert.False(t, message.Delivered)
+
+	require.NoError(t, chat.AcknowledgeWait(db, message.ID))
+	next, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	assert.Equal(t, "Older notice", next.Text)
+}
+
+func TestFinishRunningTaskChatActionMarksTheCard(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Finish the card", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	runID := uuid.New()
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageAction, Text: "running",
+		Data: []byte(`{"state":"running","run_id":"` + runID.String() + `"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, models.FinishRunningTaskChatAction(db, runID, "finished"))
+	var message models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&message).Error)
+	assert.Contains(t, string(message.Data), "done")
 }
