@@ -11,10 +11,13 @@ import (
 )
 
 type loggingSetup struct {
-	fleetID    string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	configured bool
+	fleetID     string
+	cancel      context.CancelFunc
+	done        chan struct{}
+	configured  bool
+	associated  bool
+	retryDelay  time.Duration
+	nextAttempt time.Time
 }
 
 func (p *Provider) reconcileLogging(ctx context.Context, fleetID string, vmNames map[string]struct{}) {
@@ -43,10 +46,11 @@ func (p *Provider) ensureLogging(ctx context.Context, name, fleetID string) {
 	}
 	p.loggingMu.Lock()
 	defer p.loggingMu.Unlock()
-	if setup := p.loggingSetups[name]; setup != nil {
+	previous := p.loggingSetups[name]
+	if setup := previous; setup != nil {
 		select {
 		case <-setup.done:
-			if setup.configured {
+			if setup.configured || time.Now().Before(setup.nextAttempt) {
 				return
 			}
 		default:
@@ -56,23 +60,38 @@ func (p *Provider) ensureLogging(ctx context.Context, name, fleetID string) {
 	// Only ARM requests have a deadline; Azure owns the long-running installation.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	setup := &loggingSetup{fleetID: fleetID, cancel: cancel, done: make(chan struct{})}
+	if previous != nil {
+		setup.associated = previous.associated
+		setup.retryDelay = previous.retryDelay
+	}
 	p.loggingSetups[name] = setup
 	go func() {
 		defer close(setup.done)
 		defer cancel()
-		configured, err := p.configureLogging(ctx, name)
+		configured, err := p.configureLogging(ctx, name, setup)
 		setup.configured = configured
-		if err != nil && ctx.Err() != context.Canceled {
-			p.log.Warn("Azure runner log setup failed", slog.String("vm_name", name), slog.Any("error", err))
+		if err == nil {
+			setup.retryDelay = 0
+			setup.nextAttempt = time.Now().Add(time.Minute)
+			return
+		}
+		setup.retryDelay = min(max(2*setup.retryDelay, time.Minute), 15*time.Minute)
+		setup.nextAttempt = time.Now().Add(setup.retryDelay)
+		if ctx.Err() != context.Canceled {
+			p.log.Warn("Azure runner log setup failed", slog.String("vm_name", name),
+				slog.Any("error", err), slog.Duration("retry_after", setup.retryDelay))
 		}
 	}()
 }
 
-func (p *Provider) configureLogging(ctx context.Context, name string) (bool, error) {
+func (p *Provider) configureLogging(ctx context.Context, name string, setup *loggingSetup) (bool, error) {
 	resourceID := fmt.Sprintf("/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Compute/virtualMachines/%s",
 		p.config.SubscriptionID, p.config.ResourceGroup, name)
-	if err := p.client.AssociateDataCollectionRule(ctx, resourceID, p.config.DataCollectionRuleID); err != nil {
-		return false, fmt.Errorf("associate Azure Monitor data collection rule: %w", err)
+	if !setup.associated {
+		if err := p.client.AssociateDataCollectionRule(ctx, resourceID, p.config.DataCollectionRuleID); err != nil {
+			return false, fmt.Errorf("associate Azure Monitor data collection rule: %w", err)
+		}
+		setup.associated = true
 	}
 	extension := armcompute.VirtualMachineExtension{
 		Location: to.Ptr(p.config.Location),

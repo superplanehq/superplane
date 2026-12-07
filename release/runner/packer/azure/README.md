@@ -41,6 +41,8 @@ Virtual machines created from that image can still use Trusted Launch.
 
 Set `azure.dataCollectionRuleId` to install Azure Monitor Agent with the
 existing `azure.identityId`. Without this setting, collection remains off.
+Identity changes apply to new VMs. Drain existing runners before changing
+`azure.identityId`, then restart Fleet Manager.
 Prepare a retained Log Analytics workspace and a Linux DCR in the same region.
 Create `RunnerLogs_CL` with `TimeGenerated` (datetime) and `RawData`,
 `FilePath`, and `Computer` (string). Adapt [runner-logs.dcr.json](runner-logs.dcr.json)
@@ -68,6 +70,8 @@ If export fails, check Fleet Manager logs, extension status, and
 `/var/opt/microsoft/azuremonitoragent/log/mdsd.err`.
 Setup runs in the background. Fleet checks inspect pending extensions and
 retry terminal failures without resubmitting an active installation.
+Failures back off from one to 15 minutes. Pending installs are polled once
+per minute; successful DCR associations are not rewritten.
 VM deletion cancels setup and clears its cached state. Restart Fleet Manager
 after removing a fleet from its startup configuration.
 Verify reboot and retained logs after deletion on a disposable VM.

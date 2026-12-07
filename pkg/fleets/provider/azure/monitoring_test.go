@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -80,57 +81,65 @@ func TestLoggingDoesNotBlockFleetOperations(t *testing.T) {
 func TestLoggingRecoversDuringFleetChecks(t *testing.T) {
 	for _, stage := range []string{"association", "extension"} {
 		t.Run(stage, func(t *testing.T) {
-			client := &fakeCompute{}
-			config := newTestProvider(t, client).config
-			config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
-			p, err := New(client, config, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stage == "association" {
-				client.monitoringError = errors.New("Azure unavailable")
-			} else {
-				client.extensionError = errors.New("Azure unavailable")
-			}
-			resource, err := p.Create(context.Background(), provider.CreateRequest{
-				RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap"),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			waitForLogging(t, p, resource.ID)
-			listRunner := func() {
-				t.Helper()
-				resources, err := p.List(context.Background(), "fleet-a")
-				waitForLogging(t, p, resource.ID)
-				if err != nil || len(resources) != 1 || resources[0].ID != resource.ID {
-					t.Fatalf("monitoring must not hide the runner: %v, %v", resources, err)
+			synctest.Test(t, func(t *testing.T) {
+				client := &fakeCompute{}
+				config := newTestProvider(t, client).config
+				config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+				p, err := New(client, config, nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			attempts := len(client.monitoringCalls)
-			listRunner()
-			if len(client.monitoringCalls) <= attempts {
-				t.Fatal("fleet checks must retry logging while Azure is unavailable")
-			}
-			attempts = len(client.monitoringCalls)
-			client.monitoringError, client.extensionError = nil, nil
-			listRunner()
-			if len(client.monitoringCalls) != attempts+3 {
-				t.Fatal("logging must recover after Azure becomes available")
-			}
-			attempts = len(client.monitoringCalls)
-			listRunner()
-			if len(client.monitoringCalls) != attempts {
-				t.Fatal("successful logging setup must not repeat on every fleet check")
-			}
-			p, err = New(client, config, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			listRunner()
-			if len(client.monitoringCalls) != attempts+3 {
-				t.Fatal("a restarted Fleet Manager must reconcile logging for existing VMs")
-			}
+				if stage == "association" {
+					client.monitoringError = errors.New("Azure unavailable")
+				} else {
+					client.extensionError = errors.New("Azure unavailable")
+				}
+				resource, err := p.Create(context.Background(), provider.CreateRequest{
+					RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap"),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitForLogging(t, p, resource.ID)
+				listRunner := func() {
+					t.Helper()
+					resources, err := p.List(context.Background(), "fleet-a")
+					waitForLogging(t, p, resource.ID)
+					if err != nil || len(resources) != 1 || resources[0].ID != resource.ID {
+						t.Fatalf("monitoring must not hide the runner: %v, %v", resources, err)
+					}
+				}
+				attempts := len(client.monitoringCalls)
+				time.Sleep(time.Minute)
+				listRunner()
+				if len(client.monitoringCalls) <= attempts {
+					t.Fatal("fleet checks must retry logging while Azure is unavailable")
+				}
+				attempts = len(client.monitoringCalls)
+				client.monitoringError, client.extensionError = nil, nil
+				time.Sleep(2 * time.Minute)
+				listRunner()
+				recoveryCalls := 1
+				if stage == "association" {
+					recoveryCalls = 3
+				}
+				if len(client.monitoringCalls) != attempts+recoveryCalls {
+					t.Fatal("logging must recover after Azure becomes available")
+				}
+				attempts = len(client.monitoringCalls)
+				listRunner()
+				if len(client.monitoringCalls) != attempts {
+					t.Fatal("successful logging setup must not repeat on every fleet check")
+				}
+				p, err = New(client, config, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				listRunner()
+				if len(client.monitoringCalls) != attempts+3 {
+					t.Fatal("a restarted Fleet Manager must reconcile logging for existing VMs")
+				}
+			})
 		})
 	}
 }
@@ -187,7 +196,7 @@ func TestAzureMonitorRequestsIncludeAssociationAndManagedIdentity(t *testing.T) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := p.configureLogging(ctx, "sprunner-test"); err != nil {
+	if _, err := p.configureLogging(ctx, "sprunner-test", &loggingSetup{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/virtualMachines/sprunner-test/providers/Microsoft.Insights/dataCollectionRuleAssociations/superplane-runner-logs") ||
@@ -251,4 +260,69 @@ func TestAzureMonitorExtensionPreservesActiveInstall(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoggingBacksOffPersistentFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeCompute{monitoringError: errors.New("permission denied")}
+		config := newTestProvider(t, client).config
+		config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+		p, err := New(client, config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resource, err := p.Create(context.Background(), provider.CreateRequest{RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		for _, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
+			attempts := len(client.monitoringCalls)
+			time.Sleep(delay - time.Second)
+			if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+				t.Fatal(err)
+			}
+			waitForLogging(t, p, resource.ID)
+			if len(client.monitoringCalls) != attempts {
+				t.Fatalf("retried before backoff of %s", delay)
+			}
+			time.Sleep(time.Second)
+			if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+				t.Fatal(err)
+			}
+			waitForLogging(t, p, resource.ID)
+			if len(client.monitoringCalls) != attempts+2 {
+				t.Fatalf("did not retry after backoff of %s", delay)
+			}
+		}
+	})
+}
+
+func TestLoggingPollsWithoutRepeatingAssociation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeCompute{extensionPending: true}
+		config := newTestProvider(t, client).config
+		config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+		p, err := New(client, config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resource, err := p.Create(context.Background(), provider.CreateRequest{RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		for _, pending := range []bool{true, false} {
+			client.extensionPending = pending
+			attempts := len(client.monitoringCalls)
+			time.Sleep(time.Minute)
+			if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+				t.Fatal(err)
+			}
+			waitForLogging(t, p, resource.ID)
+			if len(client.monitoringCalls) != attempts+1 {
+				t.Fatal("polling must not rewrite a successful DCR association")
+			}
+		}
+	})
 }

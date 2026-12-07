@@ -22,26 +22,27 @@ import (
 )
 
 type fakeCompute struct {
-	nics            map[string]armnetwork.Interface
-	vms             map[string]armcompute.VirtualMachine
-	createNICInput  *armnetwork.Interface
-	createVMInputs  []armcompute.VirtualMachine
-	createVMErrors  []error
-	deleteVMName    string
-	deleteVMError   error
-	deleteNICName   string
-	deleteNICError  error
-	extension       *armcompute.VirtualMachineExtension
-	monitoringCalls []string
-	monitoringError error
-	extensionError  error
-	associationHook func(context.Context) error
+	nics             map[string]armnetwork.Interface
+	vms              map[string]armcompute.VirtualMachine
+	createNICInput   *armnetwork.Interface
+	createVMInputs   []armcompute.VirtualMachine
+	createVMErrors   []error
+	deleteVMName     string
+	deleteVMError    error
+	deleteNICName    string
+	deleteNICError   error
+	extension        *armcompute.VirtualMachineExtension
+	monitoringCalls  []string
+	monitoringError  error
+	extensionError   error
+	extensionPending bool
+	associationHook  func(context.Context) error
 }
 
 func (f *fakeCompute) EnsureVMExtension(_ context.Context, _, _ string, extension armcompute.VirtualMachineExtension) (bool, error) {
 	f.monitoringCalls = append(f.monitoringCalls, "extension")
 	f.extension = &extension
-	return f.extensionError == nil, f.extensionError
+	return f.extensionError == nil && !f.extensionPending, f.extensionError
 }
 
 func (f *fakeCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {
