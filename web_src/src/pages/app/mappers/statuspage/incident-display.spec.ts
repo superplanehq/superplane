@@ -1,7 +1,7 @@
 import { describe, expect, it, setSystemTime } from "bun:test";
 import type { ExecutionInfo } from "../types";
 import type { StatuspageIncident } from "./types";
-import { getDetailsForIncident, type GetDetailsForIncidentOptions } from "./utils";
+import { getDetailsForIncident, type GetDetailsForIncidentOptions } from "./incident-display";
 
 describe("statuspage getDetailsForIncident", () => {
   const now = Date.now();
