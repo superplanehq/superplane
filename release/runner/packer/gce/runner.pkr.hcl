@@ -193,6 +193,10 @@ build {
       "sudo bash /tmp/add-ops-agent-repo.sh --also-install",
       "sudo systemctl disable --now google-cloud-ops-agent.service",
       "sudo tee /etc/google-cloud-ops-agent/config.yaml >/dev/null <<'OPS_AGENT_CONFIG'\n${local.ops_agent_config}\nOPS_AGENT_CONFIG",
+      "sudo /opt/google-cloud-ops-agent/libexec/google_cloud_ops_agent_engine -in /etc/google-cloud-ops-agent/config.yaml -out /tmp/ops-agent-check/fluentbit -service fluentbit",
+      "sudo /opt/google-cloud-ops-agent/libexec/google_cloud_ops_agent_engine -in /etc/google-cloud-ops-agent/config.yaml -out /tmp/ops-agent-check/otel -service otel",
+      "sudo /opt/google-cloud-ops-agent/subagents/opentelemetry-collector/otelopscol validate --config /tmp/ops-agent-check/otel/otel.yaml",
+      "sudo rm -rf /tmp/ops-agent-check",
       "rm /tmp/add-ops-agent-repo.sh",
       "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
     ]

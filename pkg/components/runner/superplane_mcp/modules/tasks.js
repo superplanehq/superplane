@@ -338,12 +338,13 @@ const IMPORT_PULL_REQUEST = {
       properties: {
         pull_request_url: { type: "string", minLength: 1, description: "GitHub or Bitbucket pull request URL." },
         line_id: { type: "string", minLength: 1, description: "ID of the workspace line." },
+        owner_from_pr: { type: "boolean", description: "Try the GitHub author, then the PR assignees, as the new task owner." },
       },
       required: ["pull_request_url", "line_id"],
     },
   },
-  handler: ({ pull_request_url, line_id }, client) =>
-    client.request("POST", "/api/v1/runner/tasks/import-pull-request", { pull_request_url, line_id }),
+  handler: ({ pull_request_url, line_id, owner_from_pr }, client) =>
+    client.request("POST", "/api/v1/runner/tasks/import-pull-request", { pull_request_url, line_id, owner_from_pr }),
 };
 
 module.exports = {
