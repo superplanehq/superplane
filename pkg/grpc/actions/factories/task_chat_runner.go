@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -385,12 +386,22 @@ func PostTaskChatRunMessage(tx *gorm.DB, order *models.FactoryWorkOrder, runID u
 }
 
 // SearchTaskChatMessages returns older messages that match the query.
-func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query string, limit int) ([]models.TaskChatMessage, error) {
+func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query string, before, after time.Time, limit int) ([]models.TaskChatMessage, error) {
 	chat, err := models.FindTaskChatByWorkOrder(tx, order.ID)
 	if err != nil {
 		return nil, err
 	}
-	return chat.ListMessagesBefore(tx, chat.CreatedAt.AddDate(100, 0, 0), query, limit)
+	messages, err := chat.ListMessagesBefore(tx, before, query, limit)
+	if err != nil || after.IsZero() {
+		return messages, err
+	}
+	kept := make([]models.TaskChatMessage, 0, len(messages))
+	for _, message := range messages {
+		if !message.CreatedAt.Before(after) {
+			kept = append(kept, message)
+		}
+	}
+	return kept, nil
 }
 
 // RecordTaskChatDecision pins a decision the user can see and remove.

@@ -78,6 +78,10 @@ async function searchHistory(input, client) {
   const query = new URLSearchParams();
   const q = text(input, "query");
   if (q) query.set("q", q);
+  const before = text(input, "before");
+  if (before) query.set("before", before);
+  const after = text(input, "after");
+  if (after) query.set("after", after);
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return client.request("GET", `/api/v1/runner/task-chat/search${suffix}`);
 }
@@ -214,8 +218,15 @@ module.exports = {
     {
       definition: {
         name: "search_chat_history",
-        description: "Read older task chat messages that are not in the recent window.",
-        inputSchema: { type: "object", properties: { query: { type: "string" } } },
+        description: "Read older task chat messages that are not in the recent window. before and after are RFC3339 times.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string" },
+            before: { type: "string" },
+            after: { type: "string" },
+          },
+        },
       },
       handler: searchHistory,
     },

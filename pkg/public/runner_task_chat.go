@@ -385,12 +385,22 @@ func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	query := r.URL.Query().Get("q")
+	before, err := parseTaskChatTime(r.URL.Query().Get("before"))
+	if err != nil {
+		http.Error(w, "before is not a time", http.StatusBadRequest)
+		return
+	}
+	after, err := parseTaskChatTime(r.URL.Query().Get("after"))
+	if err != nil {
+		http.Error(w, "after is not a time", http.StatusBadRequest)
+		return
+	}
 	db := database.DB(r.Context())
 	_, order, ok := s.taskChatOrder(w, db, scope)
 	if !ok {
 		return
 	}
-	messages, err := factoryactions.SearchTaskChatMessages(db, order, query, 50)
+	messages, err := factoryactions.SearchTaskChatMessages(db, order, query, before, after, 50)
 	if err != nil {
 		http.Error(w, "Could not search the chat", http.StatusInternalServerError)
 		return
@@ -472,14 +482,26 @@ func (s *Server) taskChatOrder(w http.ResponseWriter, db *gorm.DB, scope *runner
 	return factoryModel, order, true
 }
 
+func parseTaskChatTime(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed, nil
+}
+
 func writeTaskChatActionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, models.ErrTaskChatNotFound):
 		http.Error(w, "Run not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryTaskMoveInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	case errors.Is(err, models.ErrTaskChatRequestConflict):
-		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, models.ErrTaskChatRequestConflict), errors.Is(err, models.ErrTaskChatRevision):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrTaskChatAutomationActive):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatActionsDisabled), errors.Is(err, models.ErrTaskChatReadOnly):
