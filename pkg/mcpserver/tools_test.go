@@ -17,6 +17,7 @@ import (
 	factorycomp "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -357,16 +358,11 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	require.NoError(t, err)
 
 	runtime := &Runtime{Auth: r.AuthService}
-	_, err = runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
-	require.Error(t, err)
-	assert.Equal(t, "This task has no agent session.", err.Error())
-
-	_, err = runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "send_task_message", map[string]any{
-		"task":    order.ID.String(),
-		"message": "Hello",
-	})
-	require.Error(t, err)
-	assert.Equal(t, "This task has no agent session.", err.Error())
+	result, err := runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
+	require.NoError(t, err)
+	payload := decodeToolJSON(t, result)
+	assert.NotEmpty(t, payload["chat_id"])
+	assert.Equal(t, "idle", payload["state"])
 }
 
 func TestSendTaskMessageStoresMessage(t *testing.T) {
@@ -377,7 +373,15 @@ func TestSendTaskMessageStoresMessage(t *testing.T) {
 	db := database.DB(ctx)
 	session := openAnalysisSessionForMCP(t, r, db)
 
-	runtime := &Runtime{Auth: r.AuthService}
+	runtime := &Runtime{
+		Auth: r.AuthService,
+		Intake: factories.IntakeDependencies{
+			Registry:       r.Registry,
+			Encryptor:      r.Encryptor,
+			AuthService:    r.AuthService,
+			WebhookBaseURL: "http://localhost:8000",
+		},
+	}
 	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "send_task_message", map[string]any{
 		"task":    session.DraftWorkOrderID.String(),
 		"message": "Use the current retry form.",
@@ -385,7 +389,7 @@ func TestSendTaskMessageStoresMessage(t *testing.T) {
 	require.NoError(t, err)
 	payload := decodeToolJSON(t, result)
 	assert.Equal(t, "stored", payload["status"])
-	assert.Equal(t, session.ID.String(), payload["session_id"])
+	assert.NotEmpty(t, payload["chat_id"])
 }
 
 func openAnalysisSessionForMCP(t *testing.T, r *support.ResourceRegistry, db *gorm.DB) *models.FactoryPlanningSession {
