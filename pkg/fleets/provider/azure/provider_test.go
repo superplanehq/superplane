@@ -1,9 +1,12 @@
 package azureprovider
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -19,15 +22,92 @@ import (
 )
 
 type fakeCompute struct {
-	nics           map[string]armnetwork.Interface
-	vms            map[string]armcompute.VirtualMachine
-	createNICInput *armnetwork.Interface
-	createVMInputs []armcompute.VirtualMachine
-	createVMErrors []error
-	deleteVMName   string
-	deleteVMError  error
-	deleteNICName  string
-	deleteNICError error
+	nics             map[string]armnetwork.Interface
+	vms              map[string]armcompute.VirtualMachine
+	createNICInput   *armnetwork.Interface
+	createVMInputs   []armcompute.VirtualMachine
+	createVMErrors   []error
+	deleteVMName     string
+	deleteVMError    error
+	deleteNICName    string
+	deleteNICError   error
+	extension        *armcompute.VirtualMachineExtension
+	monitoringCalls  []string
+	monitoringError  error
+	extensionError   error
+	extensionPending bool
+	associationHook  func(context.Context) error
+}
+
+func (f *fakeCompute) EnsureVMExtension(_ context.Context, _, _ string, extension armcompute.VirtualMachineExtension) (bool, error) {
+	f.monitoringCalls = append(f.monitoringCalls, "extension")
+	f.extension = &extension
+	return f.extensionError == nil && !f.extensionPending, f.extensionError
+}
+
+func (f *fakeCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {
+	if f.associationHook != nil {
+		if err := f.associationHook(ctx); err != nil {
+			return err
+		}
+	}
+	f.monitoringCalls = append(f.monitoringCalls, resourceID, ruleID)
+	return f.monitoringError
+}
+
+func TestCreateConfiguresOptionalAzureMonitor(t *testing.T) {
+	const rule = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+	for _, scenario := range []string{"disabled", "enabled", "export unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			client := &fakeCompute{}
+			base := newTestProvider(t, client)
+			config := base.config
+			if scenario != "disabled" {
+				config.DataCollectionRuleID = rule
+			}
+			if scenario == "export unavailable" {
+				client.monitoringError = errors.New("permission denied")
+			}
+			var logs bytes.Buffer
+			p, err := New(client, config, slog.New(slog.NewTextHandler(&logs, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resource, err := p.Create(context.Background(), provider.CreateRequest{
+				RunnerID: "runner-1", FleetID: "fleet-a", RunnerVersion: "v1.0.0", Bootstrap: []byte("bootstrap"),
+			})
+			if err != nil || resource.ID != "sprunner-runner1" {
+				t.Fatalf("create runner: %+v, %v", resource, err)
+			}
+			if scenario != "disabled" {
+				waitForLogging(t, p, resource.ID)
+			}
+			if scenario == "disabled" {
+				if len(client.monitoringCalls) != 0 {
+					t.Fatal("monitoring must remain disabled")
+				}
+				return
+			}
+			vmID := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/superplane-runners/providers/Microsoft.Compute/virtualMachines/sprunner-runner1"
+			if len(client.monitoringCalls) < 2 || client.monitoringCalls[0] != vmID || client.monitoringCalls[1] != rule {
+				t.Fatalf("missing VM association: %v", client.monitoringCalls)
+			}
+			if scenario == "export unavailable" {
+				if !strings.Contains(logs.String(), "permission denied") {
+					t.Fatal("monitoring failure must be visible")
+				}
+				return
+			}
+			extension := client.extension
+			if extension == nil || deref(extension.Properties.Publisher) != "Microsoft.Azure.Monitor" || deref(extension.Properties.Type) != "AzureMonitorLinuxAgent" {
+				t.Fatalf("missing native agent extension: %+v", extension)
+			}
+			identity := extension.Properties.Settings.(map[string]any)["authentication"].(map[string]any)["managedIdentity"].(map[string]any)
+			if identity["identifier-value"] != config.IdentityID || identity["identifier-name"] != "mi_res_id" {
+				t.Fatalf("managed identity: %v", identity)
+			}
+		})
+	}
 }
 
 func (f *fakeCompute) CreateNIC(
@@ -290,44 +370,59 @@ func TestCreateRetriesNextZoneWhenAzureCapacityIsUnavailable(t *testing.T) {
 }
 
 func TestBuildBootstrapDownloadsPublicArtifact(t *testing.T) {
-	azureProvider := newTestProvider(t, &fakeCompute{})
-	script, err := azureProvider.BuildBootstrap(provider.RunnerBootstrap{
-		RunnerID:          "runner-1",
-		FleetID:           "fleet-a",
-		RunnerAPIURL:      "https://superplane.example",
-		RegistrationToken: "short-lived-registration-token",
-		Tags:              map[string]string{"fleet_manager_id": "manager-a"},
-		Artifact: artifact.Artifact{
-			URL:    "https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
-			SHA256: strings.Repeat("a", 64),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(script)
-	for _, expected := range []string{
-		"https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
-		"sha256sum --check --strict",
-		"--extract",
-		"--gzip",
-		"set +x",
-		`RUNNER_API_URL='https://superplane.example' \`,
-		`RUNNER_REGISTRATION_TOKEN='short-lived-registration-token' \`,
-		`RUNNER_TAGS='fleet_manager_id=manager-a' \`,
-		`"$bundle_dir/install.sh"`,
-	} {
-		if !strings.Contains(body, expected) {
-			t.Fatalf("bootstrap does not contain %q:\n%s", expected, body)
-		}
-	}
-	if strings.Contains(body, "amazon-cloudwatch-agent") {
-		t.Fatalf("Azure bootstrap must not configure CloudWatch:\n%s", body)
-	}
-	command := exec.Command("bash", "-n")
-	command.Stdin = strings.NewReader(body)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			base := newTestProvider(t, &fakeCompute{})
+			config := base.config
+			if enabled {
+				config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+			}
+			azureProvider, err := New(&fakeCompute{}, config, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, err := azureProvider.BuildBootstrap(provider.RunnerBootstrap{
+				RunnerID:          "runner-1",
+				FleetID:           "fleet-a",
+				RunnerAPIURL:      "https://superplane.example",
+				RegistrationToken: "short-lived-registration-token",
+				Tags:              map[string]string{"fleet_manager_id": "manager-a"},
+				Artifact: artifact.Artifact{
+					URL:    "https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
+					SHA256: strings.Repeat("a", 64),
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(script)
+			for _, expected := range []string{
+				"https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
+				"sha256sum --check --strict",
+				"--extract",
+				"--gzip",
+				"set +x",
+				`RUNNER_API_URL='https://superplane.example' \`,
+				`RUNNER_REGISTRATION_TOKEN='short-lived-registration-token' \`,
+				`RUNNER_TAGS='fleet_manager_id=manager-a' \`,
+				`"$bundle_dir/install.sh"`,
+			} {
+				if !strings.Contains(body, expected) {
+					t.Fatalf("bootstrap does not contain %q:\n%s", expected, body)
+				}
+			}
+			if strings.Contains(body, "amazon-cloudwatch-agent") {
+				t.Fatalf("Azure bootstrap must not configure CloudWatch:\n%s", body)
+			}
+			command := exec.Command("bash", "-n")
+			command.Stdin = strings.NewReader(body)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
+			}
+			if strings.Contains(body, "StandardOutput=journal") != enabled {
+				t.Fatal("Azure log file configuration must follow the DCR setting")
+			}
+		})
 	}
 }
 
@@ -576,5 +671,15 @@ func TestCreateDoesNotIgnoreUnexpectedAzureErrors(t *testing.T) {
 	if client.deleteNICName != "sprunner-runner1-nic" &&
 		!strings.HasSuffix(client.deleteNICName, "-nic") {
 		t.Fatalf("NIC cleanup name = %q", client.deleteNICName)
+	}
+}
+
+func TestNewRejectsInvalidDataCollectionRule(t *testing.T) {
+	config := newTestProvider(t, &fakeCompute{}).config
+	for _, rule := range []string{"https://example.invalid", "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Compute/virtualMachines/not-a-rule"} {
+		config.DataCollectionRuleID = rule
+		if _, err := New(&fakeCompute{}, config, nil); err == nil {
+			t.Fatalf("invalid rule accepted: %s", rule)
+		}
 	}
 }

@@ -239,6 +239,11 @@ function PlanDetails({ plan, onChange }: PlanFieldsProps) {
   );
 }
 function PlanPolicies({ plan, assigned, onChange }: PlanPricingProps) {
+  const [originalPlan] = useState(plan);
+  const savedPolarPrice =
+    originalPlan.id && usesPolarSeatPrice(originalPlan) && originalPlan.polar_product_id === plan.polar_product_id
+      ? originalPlan.price_cents
+      : undefined;
   const update = (patch: Partial<BillingPlan>) => onChange({ ...plan, ...patch });
   const locked = isPolarLocked(plan, assigned);
   const legacy = plan.key === "business_legacy";
@@ -249,7 +254,13 @@ function PlanPolicies({ plan, assigned, onChange }: PlanPricingProps) {
         <section key={section} className="space-y-4 border-t pt-5" aria-label={section}>
           <h3 className="text-sm font-semibold">{section}</h3>
           <div className="grid gap-4 sm:grid-cols-2">
-            <PlanNumbers plan={plan} assigned={assigned} section={section} onChange={onChange} />
+            <PlanNumbers
+              plan={plan}
+              assigned={assigned}
+              savedPolarPrice={savedPolarPrice}
+              section={section}
+              onChange={onChange}
+            />
             {section === "Pricing" && (
               <div className="flex items-center gap-3">
                 <Switch
@@ -284,13 +295,21 @@ function PlanPolicies({ plan, assigned, onChange }: PlanPricingProps) {
     </>
   );
 }
-function PlanNumbers({ plan, assigned, section, onChange }: PlanPricingProps & { section: string }) {
+function PlanNumbers({
+  plan,
+  assigned,
+  savedPolarPrice,
+  section,
+  onChange,
+}: PlanPricingProps & { section: string; savedPolarPrice?: number }) {
   const update = (patch: Partial<BillingPlan>) => onChange({ ...plan, ...patch });
   const numberFields = planNumberFields(plan, assigned);
+  const polarManagedPrice = usesPolarSeatPrice(plan);
   return (
     <>
+      {section === "Pricing" && polarManagedPrice && <PolarSeatPrice price={savedPolarPrice} />}
       {numberFields
-        .filter((field) => field.section === section)
+        .filter((field) => field.section === section && !(field.key === "price_cents" && polarManagedPrice))
         .map(({ key, label, help, nullable, locked, placeholder, unit }) => (
           <div key={key} className="space-y-2">
             <div className="flex items-center gap-1.5">
@@ -336,16 +355,40 @@ function PlanNumbers({ plan, assigned, section, onChange }: PlanPricingProps & {
     </>
   );
 }
+function PolarSeatPrice({ price }: { price?: number }) {
+  if (price === undefined) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm font-medium">Price (USD)</p>
+        <p className="text-sm text-muted-foreground">SuperPlane gets the price from Polar when you save.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <Label htmlFor="plan-polar-price">Price (USD)</Label>
+        <BillingHelp
+          label="Price (USD)"
+          text="Change the price in Polar. Existing subscriptions use the new price at their next renewal."
+        />
+      </div>
+      <Input id="plan-polar-price" type="number" value={centsToDollarInput(price)} disabled />
+    </div>
+  );
+}
 // A Polar link is locked only while an organization uses the plan. The server
 // checks assignments again on save.
 function isPolarLocked(plan: BillingPlan, assigned: boolean) {
   return !!plan.id && !!plan.polar_product_id && assigned;
 }
+function usesPolarSeatPrice(plan: BillingPlan) {
+  return plan.category === "paid" && plan.per_seat && Boolean(plan.polar_product_id?.trim());
+}
 function planNumberFields(plan: BillingPlan, assigned: boolean) {
   const locked = isPolarLocked(plan, assigned);
   const legacy = plan.key === "business_legacy";
   const perSeat = plan.per_seat;
-  const syncedPrice = plan.category === "paid" && perSeat && Boolean(plan.polar_product_id);
   const fields: {
     key: keyof BillingPlan;
     label: string;
@@ -360,12 +403,10 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
       key: "price_cents",
       label: "Price (USD)",
       unit: "USD",
-      help: syncedPrice
-        ? "Change the price in Polar. Existing subscriptions use the new price at their next renewal."
-        : locked
-          ? "Pricing is locked because this plan is linked to a Polar product."
-          : "The plan price in US dollars.",
-      locked: syncedPrice || locked || legacy,
+      help: locked
+        ? "Pricing is locked because this plan is linked to a Polar product."
+        : "The plan price in US dollars.",
+      locked: locked || legacy,
       section: "Pricing",
     },
     {

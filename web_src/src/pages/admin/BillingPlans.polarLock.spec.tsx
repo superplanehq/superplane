@@ -6,7 +6,7 @@ import { BillingPlans } from "./BillingPlans";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("allows unlinking an unused plan and keeps its linked price read-only", async () => {
+it("keeps Polar prices read-only and allows unlinking an unused plan", async () => {
   const plan = {
     id: "unused-plan",
     key: "unused",
@@ -33,7 +33,12 @@ it("allows unlinking an unused plan and keeps its linked price read-only", async
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/admin/api/polar/products?kind=subscription") {
-        return new Response(JSON.stringify([{ id: "polar-wrong", name: "Wrong subscription" }]));
+        return new Response(
+          JSON.stringify([
+            { id: "polar-wrong", name: "Wrong subscription" },
+            { id: "polar-replacement", name: "Replacement subscription" },
+          ]),
+        );
       }
       if (init?.method === "PUT") {
         updates.push({ path: String(input), body: JSON.parse(String(init.body)) });
@@ -54,6 +59,10 @@ it("allows unlinking an unused plan and keeps its linked price read-only", async
   expect(screen.getByRole("switch", { name: "Per seat" })).toBeEnabled();
   const product = screen.getByRole("combobox", { name: "Polar product" });
   await waitFor(() => expect(product).toBeEnabled());
+  await user.click(product);
+  await user.click(await screen.findByRole("option", { name: /Replacement subscription/ }));
+  expect(screen.queryByRole("spinbutton", { name: "Price (USD)" })).not.toBeInTheDocument();
+  expect(screen.getByText("SuperPlane gets the price from Polar when you save.")).toBeVisible();
   await user.click(product);
   await user.click(await screen.findByRole("option", { name: "No product" }));
   expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeEnabled();
