@@ -27,23 +27,22 @@ type AutomationModelRoute struct {
 
 // PortableAutomationModelID removes legacy routing information. Only known
 // catalog namespaces and explicit spelling aliases identify the same model.
-func PortableAutomationModelID(value, providerHint string) (string, error) {
+func PortableAutomationModelID(value, _ string) (string, error) {
 	model := strings.TrimSpace(value)
-	provider := strings.ToLower(strings.TrimSpace(providerHint))
-	if strings.Contains(model, hostedLLMModelKeySeparator) {
-		parts := strings.Split(model, hostedLLMModelKeySeparator)
-		switch len(parts) {
-		case 2:
-			provider, model = strings.ToLower(strings.TrimSpace(parts[0])), strings.TrimSpace(parts[1])
-		case 3:
-			if _, err := normalizeLLMFundingSource(parts[0]); err != nil {
+	if prefix, rest, found := strings.Cut(model, hostedLLMModelKeySeparator); found {
+		_, fundingErr := normalizeLLMFundingSource(prefix)
+		fundingQualified := fundingErr == nil
+		if fundingQualified {
+			prefix, rest, _ = strings.Cut(rest, hostedLLMModelKeySeparator)
+		}
+		provider := strings.ToLower(strings.TrimSpace(prefix))
+		if provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider) {
+			// A native model ID can itself contain the routing separator.
+			model = strings.TrimSpace(rest)
+			if model == "" {
 				return "", ErrSelectableLLMModelIncomplete
 			}
-			provider, model = strings.ToLower(strings.TrimSpace(parts[1])), strings.TrimSpace(parts[2])
-		default:
-			return "", ErrSelectableLLMModelIncomplete
-		}
-		if !slices.Contains(append(KnownHostedLLMProviders(), UsageProviderCustom), provider) || model == "" {
+		} else if fundingQualified {
 			return "", ErrSelectableLLMModelIncomplete
 		}
 	}
