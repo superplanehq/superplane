@@ -30,6 +30,11 @@ func validateFactoryAssistant(block *factoryAssistantBlock) *pb.FactoryConfigura
 	}
 	block.Agent = agent
 	block.Model = strings.TrimSpace(block.Model)
+	if block.Model != "" && !knownAssistantModel(block.Model) {
+		diagnostic := configurationDiagnostic("assistant.model", "Use a model key for a known provider.")
+		diagnostic.Path = "assistant.model"
+		return diagnostic
+	}
 	block.Instructions = strings.TrimSpace(block.Instructions)
 	confirm := strings.TrimSpace(block.Confirm)
 	if confirm != "" && !models.ValidTaskChatConfirm(confirm) {
@@ -40,6 +45,14 @@ func validateFactoryAssistant(block *factoryAssistantBlock) *pb.FactoryConfigura
 		return nil
 	}
 	return nil
+}
+
+func knownAssistantModel(model string) bool {
+	if _, err := models.ParseHostedLLMModelKey(model); err == nil {
+		return true
+	}
+	_, err := models.ParseSelectableLLMModelKey(model)
+	return err == nil
 }
 
 func validAssistantAgent(agent string) bool {
