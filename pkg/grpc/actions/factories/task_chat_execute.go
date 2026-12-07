@@ -284,6 +284,9 @@ func runTaskChatStart(
 			}
 			started.runID = run.ID
 			started.effects.Runs = append(started.effects.Runs, run)
+			if err := models.RecordTaskChatRunEvent(tx, order, run, "started", canvas.Name, ""); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if started.runID != uuid.Nil {

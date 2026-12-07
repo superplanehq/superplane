@@ -1,7 +1,9 @@
 package models
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,15 +21,23 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 	if err != nil {
 		return err
 	}
+	if stageName == "" && run.FactoryContext != nil {
+		stageName = run.FactoryContext.Data().StageName
+	}
+	if automationName == "" && run.FactoryContext != nil {
+		automationName = run.FactoryContext.Data().AutomationName
+	}
 	startedBy := "trigger"
 	if request, findErr := FindTaskChatRunRequestByRun(tx, run.ID); findErr == nil && request != nil {
 		startedBy = "chat"
+	} else if run.FactoryContext != nil && run.FactoryContext.Data().InitiatorID != "" {
+		startedBy = "user"
 	}
 	text := fmt.Sprintf("%s %s", automationName, state)
 	if stageName != "" {
 		text = fmt.Sprintf("%s in %s %s", automationName, stageName, state)
 	}
-	data, err := jsonData(map[string]any{
+	payload := map[string]any{
 		"state":           state,
 		"automation_name": automationName,
 		"stage":           stageName,
@@ -35,7 +45,14 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 		"run_id":          run.ID.String(),
 		"run_state":       run.State,
 		"result":          run.Result,
-	})
+	}
+	if run.CreatedAt != nil && run.FinishedAt != nil {
+		payload["duration_seconds"] = int(run.FinishedAt.Sub(*run.CreatedAt).Seconds())
+	}
+	if len(run.Errors) > 0 && strings.TrimSpace(run.Errors[0].Message) != "" {
+		payload["failure_reason"] = run.Errors[0].Message
+	}
+	data, err := jsonData(payload)
 	if err != nil {
 		return err
 	}
@@ -67,25 +84,10 @@ func RecordFinishedTaskChatRun(tx *gorm.DB, runID uuid.UUID) (uuid.UUID, uuid.UU
 	}
 	execution, err := FindWorkOrderExecutionByRunID(tx, runID)
 	if err != nil {
-		chat, chatErr := FindTaskChatByRun(tx, runID)
-		if chatErr != nil {
-			return uuid.Nil, uuid.Nil, nil
-		}
-		order := &FactoryWorkOrder{}
-		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+		if !errors.Is(err, ErrFactoryWorkOrderExecutionNotFound) {
 			return uuid.Nil, uuid.Nil, err
 		}
-		state := "finished"
-		if run.Result == CanvasRunResultFailed {
-			state = "failed"
-		}
-		if run.Result == CanvasRunResultCancelled {
-			state = "cancelled"
-		}
-		if err := RecordTaskChatRunEvent(tx, order, run, state, "Assistant", ""); err != nil {
-			return uuid.Nil, uuid.Nil, err
-		}
-		return order.FactoryID, order.ID, nil
+		return recordFinishedTaskChatRunWithoutExecution(tx, run)
 	}
 	order := &FactoryWorkOrder{}
 	if err := tx.First(order, "id = ?", execution.WorkOrderID).Error; err != nil {
@@ -98,8 +100,68 @@ func RecordFinishedTaskChatRun(tx *gorm.DB, runID uuid.UUID) (uuid.UUID, uuid.UU
 	if run.Result == CanvasRunResultCancelled {
 		state = "cancelled"
 	}
-	if err := RecordTaskChatRunEvent(tx, order, run, state, execution.StepName, ""); err != nil {
+	stageName := ""
+	if run.FactoryContext != nil {
+		stageName = run.FactoryContext.Data().StageName
+	}
+	if err := RecordTaskChatRunEvent(tx, order, run, state, execution.StepName, stageName); err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
 	return order.FactoryID, order.ID, nil
+}
+
+func recordFinishedTaskChatRunWithoutExecution(tx *gorm.DB, run *CanvasRun) (uuid.UUID, uuid.UUID, error) {
+	state := "finished"
+	if run.Result == CanvasRunResultFailed {
+		state = "failed"
+	}
+	if run.Result == CanvasRunResultCancelled {
+		state = "cancelled"
+	}
+	if chat, chatErr := FindTaskChatByRun(tx, run.ID); chatErr == nil {
+		order := &FactoryWorkOrder{}
+		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+			return uuid.Nil, uuid.Nil, err
+		}
+		if err := RecordTaskChatRunEvent(tx, order, run, state, "Assistant", ""); err != nil {
+			return uuid.Nil, uuid.Nil, err
+		}
+		return order.FactoryID, order.ID, nil
+	}
+	order, err := taskChatOrderForRun(tx, run)
+	if err != nil || order == nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	name := "Run"
+	if run.FactoryContext != nil && run.FactoryContext.Data().AutomationName != "" {
+		name = run.FactoryContext.Data().AutomationName
+	}
+	if err := RecordTaskChatRunEvent(tx, order, run, state, name, ""); err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	return order.FactoryID, order.ID, nil
+}
+
+func taskChatOrderForRun(tx *gorm.DB, run *CanvasRun) (*FactoryWorkOrder, error) {
+	if run != nil && run.FactoryContext != nil {
+		if id, err := uuid.Parse(run.FactoryContext.Data().WorkOrderID); err == nil && id != uuid.Nil {
+			order := &FactoryWorkOrder{}
+			if err := tx.First(order, "id = ?", id).Error; err == nil {
+				return order, nil
+			}
+		}
+	}
+	linked, err := FindWorkOrderIDsByLinkedRunIDs(tx, []uuid.UUID{run.ID})
+	if err != nil {
+		return nil, err
+	}
+	orderID := linked[run.ID]
+	if orderID == uuid.Nil {
+		return nil, nil
+	}
+	order := &FactoryWorkOrder{}
+	if err := tx.First(order, "id = ?", orderID).Error; err != nil {
+		return nil, err
+	}
+	return order, nil
 }

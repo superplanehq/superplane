@@ -366,6 +366,45 @@ func TestSettleTaskChatAutomationRecordsTheActor(t *testing.T) {
 	}))
 }
 
+func TestFinishedTaskChatRunRecordsTheStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Finish the run", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	step, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: step.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	var runID uuid.UUID
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		placement, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		if placeErr != nil {
+			return placeErr
+		}
+		runID = placement.Started.Run.ID
+		return nil
+	}))
+	finished := time.Now()
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", runID).Updates(map[string]any{
+		"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed, "finished_at": finished,
+	}).Error)
+
+	factoryID, orderID, err := models.RecordFinishedTaskChatRun(db, runID)
+	require.NoError(t, err)
+	assert.Equal(t, factory.ID, factoryID)
+	assert.Equal(t, order.ID, orderID)
+
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var events []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageRunEvent).Order("sequence ASC").Find(&events).Error)
+	require.NotEmpty(t, events)
+	assert.Contains(t, events[len(events)-1].Text, "finished")
+}
+
 func TestBindQueuedTaskChatRequestKeepsTheInstructions(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
