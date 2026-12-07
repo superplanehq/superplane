@@ -121,15 +121,16 @@ func (p BillingPlan) UsesPolarSeatPrice() bool {
 
 // UpdatePolarPrice requires the plan row lock and retains the assigned-plan guard.
 func (p *BillingPlan) UpdatePolarPrice(tx *gorm.DB, cents int64) error {
-	if p.PriceCents == cents {
-		return nil
-	}
 	next := *p
 	next.PriceCents = cents
 	if err := checkLinkedPlanChange(tx, p, &next); err != nil {
 		return err
 	}
-	return tx.Model(p).Update("price_cents", cents).Error
+	// Advance the marker even when the price is unchanged so older reads must retry.
+	return tx.Model(p).Updates(map[string]any{
+		"price_cents": cents,
+		"updated_at":  gorm.Expr("GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')"),
+	}).Error
 }
 
 // LockBillingPlanByProduct finds the plan for a Polar product and locks the

@@ -35,18 +35,21 @@ func TestProductUpdatedSyncsSeatPlanOffer(t *testing.T) {
 	cleanupFeatureReferences(t, resources.Organization.ID, []uuid.UUID{plan.ID}, nil)
 	var responseStatus atomic.Int64
 	responseStatus.Store(http.StatusOK)
+	productAtPrice := func(cents int) string {
+		return strings.ReplaceAll(strings.ReplaceAll(monthlySeatProduct, "2900", fmt.Sprint(cents)), "prod_team", productID)
+	}
 	var productBody atomic.Value
-	productBody.Store(strings.ReplaceAll(strings.ReplaceAll(monthlySeatProduct, "2900", "2000"), "prod_team", productID))
+	productBody.Store(productAtPrice(2000))
 	var reads atomic.Int64
 	var delayNext atomic.Bool
-	blocked, release := make(chan struct{}), make(chan struct{}, 1)
+	blocked, release := make(chan struct{}, 1), make(chan struct{}, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "/products/"+productID, r.URL.Path)
 		payload := productBody.Load().(string)
 		if delayNext.Swap(false) {
-			close(blocked)
+			blocked <- struct{}{}
 			<-release
 		}
 		w.Header().Set("Polar-Version", r.Header.Get("Polar-Version"))
@@ -54,7 +57,7 @@ func TestProductUpdatedSyncsSeatPlanOffer(t *testing.T) {
 		_, _ = w.Write([]byte(payload))
 	}))
 	t.Cleanup(provider.Close)
-	t.Cleanup(func() { release <- struct{}{} })
+	t.Cleanup(func() { close(release) })
 	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
 	t.Setenv("POLAR_API_BASE_URL", provider.URL)
 	deliver := func(id string, signed bool) int {
@@ -91,25 +94,28 @@ func TestProductUpdatedSyncsSeatPlanOffer(t *testing.T) {
 		require.Equal(t, http.StatusAccepted, deliver(productID, true))
 		assertOffer(2000)
 	}
-	// An older product read must not undo a newer delivery.
-	stale := signedPolarWebhook(t, "whsec_product", []byte(fmt.Sprintf(`{"type":"product.updated","data":{"id":%q}}`, productID)))
-	delayNext.Store(true)
-	finished := make(chan int, 1)
-	go func() {
-		server.billing.handlePolarWebhook(stale.recorder, stale.request)
-		finished <- stale.recorder.Code
-	}()
-	select {
-	case <-blocked:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Polar did not receive the delayed product read")
+	// An older product read must not undo a newer delivery, even when the newer price matches the stored price.
+	for _, newerPrice := range []int{2000, 1500} {
+		productBody.Store(productAtPrice(3000))
+		stale := signedPolarWebhook(t, "whsec_product", []byte(fmt.Sprintf(`{"type":"product.updated","data":{"id":%q}}`, productID)))
+		delayNext.Store(true)
+		finished := make(chan int, 1)
+		go func() {
+			server.billing.handlePolarWebhook(stale.recorder, stale.request)
+			finished <- stale.recorder.Code
+		}()
+		select {
+		case <-blocked:
+		case <-time.After(3 * time.Second):
+			t.Fatal("Polar did not receive the delayed product read")
+		}
+		productBody.Store(productAtPrice(newerPrice))
+		status := deliver(productID, true)
+		release <- struct{}{}
+		require.Equal(t, http.StatusAccepted, status)
+		require.Equal(t, http.StatusServiceUnavailable, <-finished, "newer Polar price: %d cents", newerPrice)
+		assertOffer(int64(newerPrice))
 	}
-	productBody.Store(strings.ReplaceAll(strings.ReplaceAll(monthlySeatProduct, "2900", "1500"), "prod_team", productID))
-	status := deliver(productID, true)
-	release <- struct{}{}
-	require.Equal(t, http.StatusAccepted, status)
-	require.Equal(t, http.StatusServiceUnavailable, <-finished)
-	assertOffer(1500)
 	request := newAdminCatalogRequest(server, token)
 	plan.Name = "Team renamed"
 	body, err := json.Marshal(plan) // The admin form still contains the old price.
@@ -134,7 +140,7 @@ func TestProductUpdatedSyncsSeatPlanOffer(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&billingmodels.OrganizationBillingPlan{}).
 		Where("organization_id = ?", resources.Organization.ID).Update("plan_id", plan.ID).Error)
-	productBody.Store(strings.ReplaceAll(strings.ReplaceAll(monthlySeatProduct, "2900", "1000"), "prod_team", productID))
+	productBody.Store(productAtPrice(1000))
 	require.Equal(t, http.StatusAccepted, deliver(productID, true))
 	stored, err := billingmodels.FindBillingPlan(db, plan.Key)
 	require.NoError(t, err)
