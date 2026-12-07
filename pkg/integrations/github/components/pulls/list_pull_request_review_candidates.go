@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -78,26 +79,9 @@ func (c *ListPullRequestReviewCandidates) Execute(ctx core.ExecutionContext) err
 	if err != nil {
 		return err
 	}
-	pr, _, err := client.GetPullRequest(context.Background(), config.Repository, number)
-	if err != nil {
-		return fmt.Errorf("read pull request: %w", err)
-	}
-	if pr.GetUser().GetLogin() == "" {
-		return fmt.Errorf("pull request author is missing")
-	}
-	users, err := client.ListHumanReviewers(context.Background(), config.Repository)
+	pr, candidates, err := FindReviewCandidates(context.Background(), client, config.Repository, number)
 	if err != nil {
 		return err
-	}
-	candidates := []ReviewerIdentity{}
-	for _, user := range users {
-		if user.GetID() <= 0 {
-			return fmt.Errorf("review candidate ID is missing")
-		}
-		if strings.EqualFold(user.GetLogin(), pr.GetUser().GetLogin()) {
-			continue
-		}
-		candidates = append(candidates, ReviewerIdentity{ID: user.GetID(), Login: user.GetLogin()})
 	}
 	previous, err := previousManagedReviewers(ctx, client, config.Repository, number)
 	if err != nil {
@@ -112,6 +96,30 @@ func (c *ListPullRequestReviewCandidates) Execute(ctx core.ExecutionContext) err
 		"requestedReviewers": requested, "requestedTeams": pr.RequestedTeams, "previousSelection": previous,
 		"author": ReviewerIdentity{ID: pr.GetUser().GetID(), Login: pr.GetUser().GetLogin()},
 	}})
+}
+
+func FindReviewCandidates(ctx context.Context, client *common.Client, repository string, number int) (*github.PullRequest, []ReviewerIdentity, error) {
+	pr, _, err := client.GetPullRequest(ctx, repository, number)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read pull request: %w", err)
+	}
+	if pr.GetUser().GetLogin() == "" {
+		return nil, nil, fmt.Errorf("pull request author is missing")
+	}
+	users, err := client.ListHumanReviewers(ctx, repository)
+	if err != nil {
+		return nil, nil, err
+	}
+	candidates := []ReviewerIdentity{}
+	for _, user := range users {
+		if user.GetID() <= 0 {
+			return nil, nil, fmt.Errorf("review candidate ID is missing")
+		}
+		if !strings.EqualFold(user.GetLogin(), pr.GetUser().GetLogin()) {
+			candidates = append(candidates, ReviewerIdentity{ID: user.GetID(), Login: user.GetLogin()})
+		}
+	}
+	return pr, candidates, nil
 }
 func (c *ListPullRequestReviewCandidates) Hooks() []core.Hook                      { return nil }
 func (c *ListPullRequestReviewCandidates) HandleHook(core.ActionHookContext) error { return nil }

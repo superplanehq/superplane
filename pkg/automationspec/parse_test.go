@@ -137,6 +137,26 @@ func TestParseKeepsWebhookTriggers(t *testing.T) {
 	}
 }
 
+func TestGitHubPullRequestActivityRequiresWorkspaceContext(t *testing.T) {
+	trigger := "triggers:\n  - uses: github_pull_request\n    config:\n      repository: acme/app\n"
+	document, err := automationspec.Parse(definitionHeader + "github_pull_request_tools: [close_pull_request]\n" + trigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := document.Triggers[0].ResolvedRunContext(); !reflect.DeepEqual(got, []string{"workspace"}) {
+		t.Fatalf("expected workspace context, got %v", got)
+	}
+	for _, source := range []string{
+		strings.Replace(trigger, "    config:", "    run_context: [task]\n    config:", 1),
+		trigger + "      actions: [assigned]\n",
+		trigger + "github_pull_request_tools: [open_pull_request]\n",
+	} {
+		if _, err := automationspec.Parse(definitionHeader + source + bashStep); err == nil {
+			t.Fatalf("accepted invalid definition:\n%s", source)
+		}
+	}
+}
+
 func TestParseAcceptsDurationTimeout(t *testing.T) {
 	document, err := automationspec.Parse(definitionHeader + "timeout: 15m\n" + manualTrigger + bashStep)
 	if err != nil {

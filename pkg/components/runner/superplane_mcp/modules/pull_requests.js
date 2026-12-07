@@ -226,14 +226,55 @@ const OPEN_PULL_REQUEST = {
 const LIST_PULL_REQUESTS = {
   definition: {
     name: "list_pull_requests",
-    description: "List the pull requests on this run's task. Each pull request has repository, number, url, title, and state.",
+    description: "List the pull requests on this run's task. Use the returned id as pull_request_id when a tool needs a linked pull request.",
     inputSchema: { type: "object", properties: {} },
   },
   handler: listPullRequests,
 };
 
+function linkedPullRequestTool(name, route, description, properties = {}, required = []) {
+  return {
+    definition: {
+      name,
+      description,
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          pull_request_id: { type: "string", description: "Linked pull request ID. Omit if the run already has a pull request or the task has only one GitHub pull request." },
+          ...properties,
+        },
+        required,
+      },
+    },
+    handler: (input, client) => client.request("POST", `/api/v1/runner/task/pull-requests/${route}`, input),
+  };
+}
+
+const expectedHead = { type: "string", description: "The expected current head commit SHA." };
+const githubTools = [
+  linkedPullRequestTool("list_pull_request_review_candidates", "review-candidates", "List eligible human reviewers and the current head SHA."),
+  linkedPullRequestTool("ensure_pull_request_reviewers", "reviewers", "Request reviews from eligible users who have no pending request or current-head approval.", {
+    reviewers: {
+      type: "array", minItems: 1, items: {
+        type: "object", additionalProperties: false,
+        properties: { id: { type: "integer" }, login: { type: "string" } }, required: ["id", "login"],
+      },
+    },
+    expected_head_sha: expectedHead,
+  }, ["reviewers"]),
+  linkedPullRequestTool("add_pull_request_comment", "comments", "Add one conversation comment. If the result is unclear, check GitHub before you retry.", {
+    body: { type: "string", description: "The comment in Markdown." },
+  }, ["body"]),
+  linkedPullRequestTool("close_pull_request", "close", "Close the linked pull request without merging it."),
+  linkedPullRequestTool("merge_pull_request", "merge", "Merge the linked pull request if Factory checks and GitHub rules permit it.", {
+    method: { enum: ["merge", "squash", "rebase"] },
+    expected_head_sha: expectedHead,
+  }, ["method", "expected_head_sha"]),
+];
+
 module.exports = {
-  tools: [OPEN_PULL_REQUEST, LIST_PULL_REQUESTS],
+  tools: [OPEN_PULL_REQUEST, LIST_PULL_REQUESTS, ...githubTools],
   openPullRequest,
   stop: stopGitCommands,
 };

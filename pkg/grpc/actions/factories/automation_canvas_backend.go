@@ -177,6 +177,18 @@ func (b CanvasAutomationBackend) compile(
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err
 	}
+	for i, trigger := range source.Triggers {
+		if trigger.Uses != automationspec.GitHubPullRequest {
+			continue
+		}
+		eligible, err := factory.IsWorkspaceRepository(tx, trigger.Config.Repository)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !eligible || factory.OnboardingConfigValue().EffectiveVCSProvider() != models.ProviderGitHub {
+			return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.repository", i), "Select a GitHub repository from this workspace.")
+		}
+	}
 	if err := validateCustomStageAutomation(tx, factory, placement.Stage); err != nil {
 		return nil, nil, err
 	}
@@ -358,7 +370,9 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 
 func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent, inputs map[string]string) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
-	for _, trigger := range source.Triggers {
+	var activity *customAutomationTrigger
+	var indexes []int
+	for index, trigger := range source.Triggers {
 		start := &pb.FactoryCustomAutomation_StartTrigger{RunContext: trigger.ResolvedRunContext()}
 		switch trigger.Uses {
 		case automationspec.Manual:
@@ -381,12 +395,28 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		case automationspec.Webhook:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_WEBHOOK
 			start.WebhookId = trigger.Config.WebhookID
+		case automationspec.GitHubPullRequest:
+			activity = &customAutomationTrigger{Index: index, Mode: pb.FactoryCustomAutomation_START_MODE_WEBHOOK, RunContext: start.RunContext, GitHubPullRequest: trigger.Config}
+			continue
 		}
+		indexes = append(indexes, index)
 		input.Triggers = append(input.Triggers, start)
 	}
-	triggers, startMode, schedule, err := parseCustomAutomationTriggers(input)
-	if err != nil {
-		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
+	var triggers []customAutomationTrigger
+	var schedule *pb.FactoryCustomAutomation_Schedule
+	var err error
+	startMode := pb.FactoryCustomAutomation_START_MODE_WEBHOOK
+	if len(indexes) > 0 {
+		triggers, startMode, schedule, err = parseCustomAutomationTriggers(input)
+		if err != nil {
+			return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
+		}
+		for i := range triggers {
+			triggers[i].Index = indexes[i]
+		}
+	}
+	if activity != nil {
+		triggers = append(triggers, *activity)
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
 	for _, step := range source.Steps {
