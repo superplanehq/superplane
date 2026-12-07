@@ -508,6 +508,50 @@ func activePullRequestWriter(tx *gorm.DB, orderID uuid.UUID) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
+// storeTaskChatStartCard keeps one action message for a request id.
+// A repeat call returns that message and reports replay.
+func storeTaskChatStartCard(tx *gorm.DB, chat *models.TaskChat, card *taskChatCard, actor uuid.UUID, requestID string) (*models.TaskChatMessage, bool, error) {
+	if messageID, ok, err := taskChatLinkedActionMessage(tx, chat, requestID); err != nil {
+		return nil, false, err
+	} else if ok {
+		message, err := chat.FindMessage(tx, messageID)
+		return message, true, err
+	}
+	message, err := storeTaskChatCard(tx, chat, card, actor)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := linkTaskChatActionMessage(tx, chat, requestID, message.ID); err != nil {
+		return nil, false, err
+	}
+	return message, false, nil
+}
+
+func taskChatLinkedActionMessage(tx *gorm.DB, chat *models.TaskChat, requestID string) (uuid.UUID, bool, error) {
+	if chat == nil || strings.TrimSpace(requestID) == "" {
+		return uuid.Nil, false, nil
+	}
+	request, err := findTaskChatRequest(tx, chat.ID, requestID)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	if request.ActionMessageID == nil {
+		return uuid.Nil, false, nil
+	}
+	return *request.ActionMessageID, true, nil
+}
+
+func linkTaskChatActionMessage(tx *gorm.DB, chat *models.TaskChat, requestID string, messageID uuid.UUID) error {
+	if chat == nil || strings.TrimSpace(requestID) == "" {
+		return nil
+	}
+	request, err := findTaskChatRequest(tx, chat.ID, requestID)
+	if err != nil {
+		return err
+	}
+	return tx.Model(request).Update("action_message_id", messageID).Error
+}
+
 func storeTaskChatCard(tx *gorm.DB, chat *models.TaskChat, card *taskChatCard, actor uuid.UUID) (*models.TaskChatMessage, error) {
 	data, err := json.Marshal(card)
 	if err != nil {

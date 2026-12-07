@@ -126,9 +126,12 @@ func StartTaskChatAutomationFromRunner(
 	if err != nil {
 		return nil, nil, err
 	}
-	message, err := storeTaskChatCard(tx, chat, card, input.Actor)
+	message, replay, err := storeTaskChatStartCard(tx, chat, card, input.Actor, input.RequestID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if replay {
+		effects = nil
 	}
 	return taskChatActionBody(card, message.ID.String()), effects, nil
 }

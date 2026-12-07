@@ -159,6 +159,13 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if startErr != nil {
 			return startErr
 		}
+		requestID := "question:" + message.ID.String() + ":" + option.Label
+		if _, replay, linkErr := taskChatLinkedActionMessage(tx, chat, requestID); linkErr != nil {
+			return linkErr
+		} else if replay {
+			effects = startEffects
+			return nil
+		}
 		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind:         models.TaskChatMessageAnswer,
 			Text:         option.Label,
@@ -167,7 +174,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		}); err != nil {
 			return err
 		}
-		if _, err := storeTaskChatCard(tx, chat, card, userID); err != nil {
+		if _, _, err := storeTaskChatStartCard(tx, chat, card, userID, requestID); err != nil {
 			return err
 		}
 		effects = startEffects

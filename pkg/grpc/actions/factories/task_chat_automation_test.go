@@ -8,6 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 
+	eebilling "github.com/superplanehq/superplane/ee/billing"
+	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -63,6 +66,40 @@ func TestAutomationRunBlockRefusesAWorkspaceAutomation(t *testing.T) {
 		models.FactoryAppTemplateMetadataKey: map[string]any{"runsOnTask": false},
 	})).Error)
 	assert.Contains(t, automationRunBlock(db, canvas), "workspace")
+}
+
+func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Start once", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	input := RunnerTaskChatStart{
+		Automation:   canvas.ID.String(),
+		Instructions: "Keep the helper",
+		RequestID:    "req-start",
+		Intent:       models.TaskChatActionIntentExplicit,
+		OriginID:     uuid.New(),
+		Actor:        r.User,
+	}
+
+	first, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
+	require.NoError(t, err)
+	second, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
+	require.NoError(t, err)
+	assert.Equal(t, first["card_id"], second["card_id"])
+
+	input.Instructions = "Change the helper"
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
+	assert.ErrorIs(t, err, models.ErrTaskChatRequestConflict)
+
+	var count int64
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("request_id = ?", "req-start").Count(&count).Error)
+	assert.Equal(t, int64(1), count)
 }
 
 func TestPostTaskChatRunMessageRefusesAnEndedChat(t *testing.T) {
