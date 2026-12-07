@@ -21,19 +21,15 @@
 
 ## About
 
-**Open source factory for one-shot engineering.**
+SuperPlane is an open-source workflow engine for building and running software
+factories with coding agents. Your team defines the workflow in YAML: what work
+to pick up, what agents do at each stage, and what checks or approvals a change
+needs before it can ship.
 
-SuperPlane turns high-confidence backlog issues into verified, review-ready
-pull requests so engineers can focus on work that needs judgment.
-
-SuperPlane lets AI agents fully automate routine development work. It
-coordinates coding agents, source control, CI, review, approvals and feedback
-in one visible system so engineers do not have to project-manage every step.
-
-The factory continuously evaluates which backlog issues agents can handle with
-high confidence. It applies the same workflow-level guardrails to every run,
-checks the result and sends failures back to the agent with actionable context.
-Ambiguous work and decisions that need human judgment stay with your team.
+Start with the default GitHub workflow. It picks up issues, sends failed checks
+and review comments back to the agent, and tracks each task on a shared board.
+You can change any stage or add your own.
+[See the factory we use to build SuperPlane.](./.superplane/super.yml)
 
 SuperPlane is built on an Apache 2.0 open source engine. Choose your models,
 run in the cloud or on-prem and build the factory around your stack and cost
