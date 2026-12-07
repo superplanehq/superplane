@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"gorm.io/gorm/clause"
 )
 
 const cursorFixtureCredential = "cursor-fixture-private-credential"
@@ -66,6 +67,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	db := database.DB(ctx)
 	service := cursorFixture(t)
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
+	require.NoError(t, os.WriteFile(filepath.Join(service.sdkDirectory, "mode"), []byte("repeated-url"), 0600))
 	encryptor := cursorTestEncryptor(t)
 	var logs bytes.Buffer
 	previousOutput := log.StandardLogger().Out
@@ -83,7 +85,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	for i := range responses {
 		require.NoError(t, errs[i])
 		require.Equal(t, "pending", responses[i].Status)
-		require.NotEmpty(t, responses[i].LoginUrl)
+		require.Equal(t, "https://cursor.com/login?fixture=1", responses[i].LoginUrl)
 		require.NotNil(t, responses[i].AttemptExpiresAt)
 	}
 	calls, err := os.ReadFile(filepath.Join(service.sdkDirectory, "calls"))
@@ -137,6 +139,21 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 func drainCursorLoginsAfterCompletion(t *testing.T) {
 	t.Helper()
 	require.Eventually(t, func() bool { return len(cursorLoginSlots) == 0 }, 6*time.Second, 20*time.Millisecond)
+}
+
+func TestDescribeCursorConnectionDoesNotWaitForMemberLock(t *testing.T) {
+	r := support.Setup(t)
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	var member models.User
+	require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", r.User).First(&member).Error)
+
+	ctx, cancel := context.WithTimeout(meContext(r), time.Second)
+	defer cancel()
+	status, err := cursorFixture(t).Describe(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", status.Status)
 }
 
 func TestCursorCancellationOnAnotherReplicaStopsTheProvider(t *testing.T) {

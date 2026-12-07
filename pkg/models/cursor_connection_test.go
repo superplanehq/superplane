@@ -34,7 +34,7 @@ func TestCursorStartsShareOneDurableAttempt(t *testing.T) {
 	}
 	require.NotEqual(t, started[0], started[1])
 	require.Equal(t, connections[0].AttemptID, connections[1].AttemptID)
-	require.WithinDuration(t, now.Add(5*time.Minute), *connections[0].AttemptExpiresAt, time.Millisecond)
+	require.WithinDuration(t, now.Add(2*time.Minute), *connections[0].AttemptExpiresAt, time.Millisecond)
 	require.NoError(t, connections[0].RecordLoginURL(db, "https://cursor.com/login?fixture=1", now))
 	// A fresh DB lookup represents another replica with no process-local state.
 	status, err := models.FindCursorConnection(db, r.Organization.ID, r.User)
@@ -49,6 +49,34 @@ func TestCursorStartsShareOneDurableAttempt(t *testing.T) {
 	require.ErrorIs(t, connections[0].EndLogin(db, now), models.ErrCursorAttemptStale)
 	require.ErrorIs(t, connections[0].CompleteLogin(db, []byte("late"), now.Add(time.Hour), now), models.ErrCursorAttemptStale)
 	require.Equal(t, "reconnect_required", again.Status(now.Add(2*time.Hour)))
+}
+
+func TestCursorStartReplacesAnAttemptOnlyAfterItsHeartbeatExpires(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	now := time.Now()
+	old, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, now)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, old.RecordLoginURL(db, "https://cursor.com/login", now))
+	require.NoError(t, old.RenewLogin(db, now.Add(9*time.Second)))
+
+	watched, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, now.Add(11*time.Second))
+	require.NoError(t, err)
+	require.False(t, started)
+	require.Equal(t, old.AttemptID, watched.AttemptID)
+
+	afterCrash := now.Add(20 * time.Second)
+	require.False(t, watched.Pending(afterCrash))
+	require.ErrorIs(t, old.RenewLogin(db, afterCrash), models.ErrCursorAttemptStale)
+	require.ErrorIs(t, old.CompleteLogin(db, []byte("late credential"), now.Add(time.Hour), afterCrash), models.ErrCursorAttemptStale)
+	next, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, afterCrash)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NotEqual(t, old.AttemptID, next.AttemptID)
+	require.Empty(t, next.LoginURL)
+	require.ErrorIs(t, old.EndLogin(db, afterCrash), models.ErrCursorAttemptStale)
 }
 
 func TestCursorInvalidationRejectsLateResults(t *testing.T) {

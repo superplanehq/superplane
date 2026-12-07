@@ -99,7 +99,7 @@ func watchCursorLogin(ctx context.Context, cancel context.CancelFunc, c *models.
 			urlReady = nil
 		case <-ticker.C:
 			checkCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-			err := c.CheckLogin(database.DB(checkCtx), time.Now())
+			err := c.RenewLogin(database.DB(checkCtx), time.Now())
 			stop()
 			if err != nil {
 				cancel()

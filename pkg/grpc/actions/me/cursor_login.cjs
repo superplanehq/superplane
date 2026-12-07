@@ -7,11 +7,16 @@ function send(value) {
 }
 
 async function login() {
+  let sentLoginURL = false;
   const { apiKey, apiKeyExpiresAtMs } = await Cursor.auth.login({
     apiKeyName: "SuperPlane",
     openBrowser: false,
     store: null,
-    onLoginUrl: (loginUrl) => send({ loginUrl }),
+    onLoginUrl: (loginUrl) => {
+      if (sentLoginURL) return;
+      sentLoginURL = true;
+      send({ loginUrl });
+    },
   });
   send({ apiKey, apiKeyExpiresAtMs });
 }

@@ -15,6 +15,7 @@ exports.Cursor = { auth: { login: async (options) => {
   if (mode === "malformed") { fs.writeSync(3, secret); process.exit(1); }
   if (mode === "oversized") { fs.writeSync(3, "x".repeat(70 << 10)); process.exit(1); }
   if (mode !== "no-url") options.onLoginUrl(mode === "bad-url" ? "http://cursor.com/login" : "https://cursor.com/login?fixture=1");
+  if (mode === "repeated-url") options.onLoginUrl("https://cursor.com/login?fixture=2");
   if (mode === "failure") throw Error(secret);
   if (mode === "expired") return { apiKey: secret, apiKeyExpiresAtMs: Date.now() - 1000 };
   return new Promise((resolve, reject) => {

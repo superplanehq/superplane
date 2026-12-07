@@ -2,6 +2,7 @@ package me
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -41,18 +42,39 @@ func (l *CursorLogins) available() bool {
 }
 
 func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, error) {
-	return l.readOrClean(ctx, nil)
+	organizationID, userID, err := cursorIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var connection *models.CursorConnection
+	var enabled bool
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := models.CheckCursorMemberForRead(tx, organizationID, userID); err != nil {
+			return err
+		}
+		var err error
+		enabled, err = models.OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureCursor)
+		if err != nil {
+			return err
+		}
+		connection, err = models.FindCursorConnection(tx, organizationID, userID)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, cursorConnectionError(err)
+	}
+	return l.status(connection, enabled), nil
 }
 
 func (l *CursorLogins) Cancel(ctx context.Context) (*pb.CursorConnection, error) {
-	return l.readOrClean(ctx, (*models.CursorConnection).CancelLogin)
+	return l.cleanConnection(ctx, (*models.CursorConnection).CancelLogin)
 }
 
 func (l *CursorLogins) Disconnect(ctx context.Context) (*pb.CursorConnection, error) {
-	return l.readOrClean(ctx, (*models.CursorConnection).Disconnect)
+	return l.cleanConnection(ctx, (*models.CursorConnection).Disconnect)
 }
 
-func (l *CursorLogins) readOrClean(ctx context.Context, clean func(*models.CursorConnection, *gorm.DB, time.Time) error) (*pb.CursorConnection, error) {
+func (l *CursorLogins) cleanConnection(ctx context.Context, clean func(*models.CursorConnection, *gorm.DB, time.Time) error) (*pb.CursorConnection, error) {
 	organizationID, userID, err := cursorIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -69,7 +91,7 @@ func (l *CursorLogins) readOrClean(ctx context.Context, clean func(*models.Curso
 			return err
 		}
 		connection, err = models.FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, userID)
-		if err != nil || clean == nil || connection == nil {
+		if err != nil || connection == nil {
 			return err
 		}
 		if err := clean(connection, tx, time.Now()); err != nil {
@@ -152,11 +174,12 @@ func (l *CursorLogins) endLogin(connection *models.CursorConnection) {
 }
 
 func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.CursorConnection {
-	result := &pb.CursorConnection{Status: c.Status(time.Now()), Available: enabled && l.available()}
+	now := time.Now()
+	result := &pb.CursorConnection{Status: c.Status(now), Available: enabled && l.available()}
 	if c == nil {
 		return result
 	}
-	if c.Pending(time.Now()) {
+	if c.Pending(now) {
 		result.LoginUrl = c.LoginURL
 		result.AttemptExpiresAt = timestamppb.New(*c.AttemptExpiresAt)
 	}
