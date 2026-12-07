@@ -160,14 +160,15 @@ func EnsureTaskChat(tx *gorm.DB, order *FactoryWorkOrder) (*TaskChat, error) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := tx.Create(chat).Error; err != nil {
-		existing, findErr := FindTaskChatByWorkOrder(tx, order.ID)
-		if findErr == nil {
-			return existing, nil
-		}
+	// A failed insert aborts the Postgres transaction, so a later select in
+	// the same transaction cannot recover the first row.
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "work_order_id"}},
+		DoNothing: true,
+	}).Create(chat).Error; err != nil {
 		return nil, err
 	}
-	return chat, nil
+	return FindTaskChatByWorkOrder(tx, order.ID)
 }
 
 func FindTaskChatByWorkOrder(tx *gorm.DB, workOrderID uuid.UUID) (*TaskChat, error) {

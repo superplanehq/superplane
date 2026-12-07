@@ -157,6 +157,31 @@ func TestPreviewTaskChatMoveOrdersOpenRuns(t *testing.T) {
 	assert.Equal(t, want, preview.SideEffects.CancelsRunIDs)
 }
 
+func TestEnsureTaskChatReturnsTheSameChat(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "One chat", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		first, err := models.EnsureTaskChat(tx, order)
+		if err != nil {
+			return err
+		}
+		second, err := models.EnsureTaskChat(tx, order)
+		if err != nil {
+			return err
+		}
+		if first.ID != second.ID || first.ID == uuid.Nil {
+			t.Errorf("expected one chat, got %s and %s", first.ID, second.ID)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 func TestTaskChatRunRequestIsIdempotent(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
