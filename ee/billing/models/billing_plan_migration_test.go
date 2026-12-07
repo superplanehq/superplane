@@ -92,3 +92,36 @@ func TestCatalogMigrationPreservesLegacyBilling(t *testing.T) {
 	require.NoError(t, tx.Raw(`SELECT sum(amount_micros) FROM organization_llm_credit_grants`).Scan(&amount).Error)
 	require.Equal(t, int64(620000), amount)
 }
+
+func TestUpgradeCatalogPreservesLinkedTeamProductAndPrice(t *testing.T) {
+	tx := database.Conn().Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`
+		CREATE TEMP TABLE billing_plans (LIKE public.billing_plans INCLUDING DEFAULTS);
+		CREATE TEMP TABLE plan_feature_definitions (LIKE public.plan_feature_definitions INCLUDING ALL);
+		INSERT INTO plan_feature_definitions (key,label,gated) VALUES ('byo_key','API keys',false);
+		INSERT INTO billing_plans (key,name,category,visibility,price_cents,per_seat,polar_product_id,features)
+		VALUES ('team','Team','paid','public',5000,true,'original-product','["existing"]'),
+		       ('pay_as_you_go','Pay-as-you-go','paid','private',0,false,NULL,'["byo_key"]'),
+		       ('starter','Starter','paid','public',2000,false,'starter-product','[]');`).Error)
+	var teamID string
+	require.NoError(t, tx.Raw("SELECT id::text FROM billing_plans WHERE key = 'team'").Scan(&teamID).Error)
+	data, err := os.ReadFile("../../../db/data_migrations/20261207161628_team-upgrade-features.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, tx.Exec(strings.NewReplacer("BEGIN;", "", "COMMIT;", "").Replace(string(data))).Error)
+	var ok bool
+	require.NoError(t, tx.Raw(`SELECT id = ? AND price_cents = 5000 AND per_seat AND polar_product_id = 'original-product'
+		AND features @> '["existing","groups","custom_roles","budgets","own_machines","byo_key"]'
+		FROM billing_plans WHERE key = 'team'`, teamID).Scan(&ok).Error)
+	require.True(t, ok)
+	require.NoError(t, tx.Raw(`SELECT visibility = 'public' AND seat_limit = 10 AND NOT features ? 'byo_key'
+		FROM billing_plans WHERE key = 'pay_as_you_go'`).Scan(&ok).Error)
+	require.True(t, ok)
+	require.NoError(t, tx.Raw(`SELECT visibility = 'private' AND polar_product_id = 'starter-product'
+		FROM billing_plans WHERE key = 'starter'`).Scan(&ok).Error)
+	require.True(t, ok)
+	var count int64
+	require.NoError(t, tx.Table("billing_plans").Count(&count).Error)
+	require.EqualValues(t, 3, count)
+}

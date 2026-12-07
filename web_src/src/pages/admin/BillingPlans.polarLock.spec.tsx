@@ -6,11 +6,12 @@ import { BillingPlans } from "./BillingPlans";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("keeps the synced price read-only while allowing an unused plan to change its Polar link", async () => {
+async function editLinkedPlan(key: string, assigned: boolean) {
   const plan = {
-    id: "unused-plan",
-    key: "unused",
-    name: "Unused",
+    id: key + "-plan",
+    updated_at: new Date().toISOString(),
+    key,
+    name: key,
     category: "paid",
     visibility: "private",
     require_payment_method: false,
@@ -44,7 +45,7 @@ it("keeps the synced price read-only while allowing an unused plan to change its
         updates.push({ path: String(input), body: JSON.parse(String(init.body)) });
         return new Response("{}");
       }
-      const listed = [{ ...plan, delete_disabled_reason: null, assigned: false }];
+      const listed = [{ ...plan, delete_disabled_reason: null, assigned }];
       return new Response(JSON.stringify(String(input).endsWith("feature-definitions") ? [] : listed));
     }),
   );
@@ -54,7 +55,12 @@ it("keeps the synced price read-only while allowing an unused plan to change its
       <BillingPlans />
     </MemoryRouter>,
   );
-  await user.click(await screen.findByRole("button", { name: "Edit Unused" }));
+  await user.click(await screen.findByRole("button", { name: "Edit " + key }));
+  return { user, plan, updates };
+}
+
+it("keeps the synced price read-only while allowing an unused plan to change its Polar link", async () => {
+  const { user, plan, updates } = await editLinkedPlan("unused", false);
   expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Per seat" })).toBeEnabled();
   const product = screen.getByRole("combobox", { name: "Polar product" });
@@ -74,3 +80,26 @@ it("keeps the synced price read-only while allowing an unused plan to change its
     ]),
   );
 });
+
+it.each([false, true])(
+  "requests a Team price sync only when the assigned seat price changes: %s",
+  async (changePrice) => {
+    const { plan, updates } = await editLinkedPlan("team", true);
+    expect(screen.getByRole("combobox", { name: "Polar product" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Per seat" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Renamed Team" } });
+    if (changePrice) {
+      fireEvent.change(screen.getByLabelText("Price (USD)", { exact: true }), { target: { value: "20" } });
+    }
+    fireEvent.submit(screen.getByRole("button", { name: "Save plan" }).closest("form")!);
+    const expected = { ...plan, name: "Renamed Team" };
+    await waitFor(() =>
+      expect(updates).toEqual([
+        {
+          path: "/admin/api/billing-plans/team-plan",
+          body: changePrice ? { ...expected, price_cents: 2000, sync_team_price_cents: 2000 } : expected,
+        },
+      ]),
+    );
+  },
+);

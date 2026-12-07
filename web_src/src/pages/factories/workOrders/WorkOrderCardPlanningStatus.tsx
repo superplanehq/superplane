@@ -1,10 +1,13 @@
+import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { cn } from "@/lib/utils";
 import { WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE } from "../lib/workOrderAttention";
 
 export function WorkOrderCardPlanningStatus({
+  organizationId,
   state,
   blockedByParallelismLimit,
 }: {
+  organizationId: string;
   state?: string;
   blockedByParallelismLimit?: boolean;
 }) {
@@ -29,6 +32,9 @@ export function WorkOrderCardPlanningStatus({
                 ? "Waiting for scheduling."
                 : "Starts automatically when a runner is available."}
           </p>
+          {atParallelismLimit && (
+            <TeamUpgradeAction organizationId={organizationId} feature="parallelism" label="Increase task capacity" />
+          )}
         </div>
       ) : null}
     </div>

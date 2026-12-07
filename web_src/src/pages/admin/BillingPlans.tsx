@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { showErrorToast } from "@/lib/toast";
 import {
   billingCatalogRequest,
+  billingPlanSaveBody,
   toEditableBillingPlan,
   type BillingPlan,
   type BillingPlanListItem,
@@ -85,10 +86,11 @@ export function BillingPlans() {
     }
     setSaving(true);
     try {
+      const original = plans.find((plan) => plan.id === editing.id);
       await billingCatalogRequest(
         `billing-plans${editing.id ? `/${editing.id}` : ""}`,
         editing.id ? "PUT" : "POST",
-        editing,
+        billingPlanSaveBody(editing, original),
       );
       setEditing(null);
       await load();

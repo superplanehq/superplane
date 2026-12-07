@@ -5,7 +5,9 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -23,6 +25,15 @@ func UpdateFactory(ctx context.Context, organizationID string, req *pb.UpdateFac
 		return nil, factoryErrorToStatus(err, "failed to update factory")
 	}
 
+	if req.HostedSpendBudgetCents != nil && !req.GetClearHostedSpendBudget() {
+		restricted, err := billing.PlanRestrictsFeature(db, orgID, billing.FeatureWorkspaceBudgets)
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "Could not check workspace budget access.")
+		}
+		if restricted {
+			return nil, grpcerrors.FailedPrecondition(nil, "Your plan does not include workspace budgets.")
+		}
+	}
 	if err := factory.Update(db, req.Name, req.Description, req.Key); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory")
 	}

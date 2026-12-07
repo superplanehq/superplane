@@ -27,63 +27,21 @@ psql \
   "$DB_NAME" <<'SQL'
 BEGIN;
 
--- These product IDs and prices belong to the Polar sandbox.
-INSERT INTO billing_plans (
-  key, name, category, visibility, price_cents, per_seat,
-  polar_product_id, seat_limit
-)
-VALUES
-  (
-    'team', 'Team', 'paid', 'public', 5000, true,
-    '633e8026-988b-44de-8d65-31829948c975', 50
-  ),
-  (
-    'starter', 'Starter', 'paid', 'public', 2000, false,
-    'abc9ef98-20c0-48b5-8204-1448df733737', 10
-  )
+-- Seed a new local catalog with the existing sandbox product. On an existing
+-- installation the administrator controls the price and product association.
+INSERT INTO billing_plans
+  (key, name, category, visibility, price_cents, per_seat, polar_product_id, seat_limit,
+   require_payment_method, features)
+VALUES ('team', 'Team', 'paid', 'public', 2000, true, '633e8026-988b-44de-8d65-31829948c975', 50,
+        true, '["byo_subscription","byo_key","budgets","own_machines","custom_roles","groups"]'::jsonb)
 ON CONFLICT (key) DO NOTHING;
 
--- Pay-as-you-go has no price and no Polar product. New organizations start on
--- it after the onboarding card step. Signup credit is independent of the plan.
-INSERT INTO billing_plans (
-  key, name, category, visibility, price_cents, per_seat,
-  trial_credit_cents, trial_length_days
-)
-VALUES ('pay_as_you_go', 'Pay-as-you-go', 'paid', 'public', 0, false, 0, 365)
-ON CONFLICT (key) DO NOTHING;
-
--- Starter plans share signup credit and differ only in task concurrency.
 UPDATE billing_plans
-SET seat_limit = 10,
-    parallel_task_limit = CASE WHEN key = 'pay_as_you_go' THEN 5 ELSE NULL END,
-    trial_credit_cents = 0,
-    updated_at = NOW()
-WHERE key IN ('pay_as_you_go', 'starter');
-
--- Enforce plan access locally. BYOS remains available through its plan feature.
-UPDATE plan_feature_definitions
-SET gated = true
-WHERE key <> 'byo_subscription' AND NOT gated;
-
-WITH policies AS (
-  SELECT key,
-    CASE WHEN key = 'team'
-      THEN (SELECT COALESCE(jsonb_agg(key ORDER BY key), '[]'::jsonb) FROM plan_feature_definitions)
-      ELSE '["byo_subscription"]'::jsonb
-    END AS features
-  FROM billing_plans
-  WHERE key IN ('team', 'starter', 'pay_as_you_go')
-)
-UPDATE billing_plans AS plan
-SET visibility = 'public',
-    require_payment_method = true,
-    features = policies.features,
-    updated_at = NOW()
-FROM policies
-WHERE plan.key = policies.key
-  AND (plan.visibility <> 'public'
-    OR NOT plan.require_payment_method
-    OR plan.features IS DISTINCT FROM policies.features);
+SET visibility = 'public', require_payment_method = true, seat_limit = 10,
+    parallel_task_limit = 5, trial_credit_cents = 0,
+    features = '["byo_subscription"]'::jsonb, updated_at = NOW()
+WHERE key = 'pay_as_you_go' AND NOT per_seat AND price_cents = 0
+  AND polar_product_id IS NULL;
 
 COMMIT;
 SQL

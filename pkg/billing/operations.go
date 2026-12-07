@@ -163,6 +163,25 @@ func ResolveProductFeatures(tx *gorm.DB, organizationID uuid.UUID) (map[string]b
 	return implementation.ResolveProductFeatures(tx, organizationID)
 }
 
+const (
+	FeatureWorkspaceBudgets = "budgets"
+	FeatureOwnMachines      = "own_machines"
+)
+
+// PlanRestrictsFeature gates an existing action only when its catalog
+// definition is present. Installations without hosted billing retain access.
+func PlanRestrictsFeature(tx *gorm.DB, organizationID uuid.UUID, key string) (bool, error) {
+	if !Enabled() {
+		return false, nil
+	}
+	features, err := ResolveProductFeatures(tx, organizationID)
+	if err != nil {
+		return false, err
+	}
+	allowed, defined := features[key]
+	return defined && !allowed, nil
+}
+
 func ResolveMarkupBPS(tx *gorm.DB, organizationID uuid.UUID) (int, error) {
 	implementation, err := Current()
 	if err != nil {

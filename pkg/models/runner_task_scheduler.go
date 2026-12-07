@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,7 +41,8 @@ func ScheduleOrganizationRunnerTasks(tx *gorm.DB, organizationID uuid.UUID, batc
 			}
 			return err
 		}
-		if err := lockOrganizationTaskFleets(tx, organizationID); err != nil {
+		fleetAvailable, err := lockOrganizationTaskFleets(tx, organizationID)
+		if err != nil {
 			return err
 		}
 		slots, err := availableOrganizationRunnerSlots(tx, organizationID)
@@ -56,7 +58,9 @@ func ScheduleOrganizationRunnerTasks(tx *gorm.DB, organizationID uuid.UUID, batc
 		}
 		// Do not skip a locked task: newer tasks must not overtake the oldest
 		// pending task in the same organization.
-		if err := pendingRunnerTasks(tx).
+		if err := unassignedIntegratedRunnerTasks(tx).
+			Where("runner_tasks.state = ? AND runner_tasks.cancel_requested_at IS NULL", RunnerTaskStatePending).
+			Where(fleetAvailable).
 			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "runner_tasks"}}).
 			Where("runner_tasks.organization_id = ?", organizationID).
 			Select("runner_tasks.*").Order("runner_tasks.queued_at ASC, runner_tasks.id ASC").
@@ -94,12 +98,13 @@ func RequeueUnavailableFleetRunnerTasks(tx *gorm.DB, organizationID uuid.UUID, b
 			}
 			return err
 		}
-		if err := lockOrganizationTaskFleets(tx, organizationID); err != nil {
+		fleetAvailable, err := lockOrganizationTaskFleets(tx, organizationID)
+		if err != nil {
 			return err
 		}
 		if err := unassignedIntegratedRunnerTasks(tx).
 			Where("runner_tasks.organization_id = ? AND runner_tasks.state = ?", organizationID, RunnerTaskStateQueued).
-			Where("NOT (" + runnerTaskFleetAvailable + ")").
+			Where("NOT (" + fleetAvailable + ")").
 			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "runner_tasks"}, Options: "SKIP LOCKED"}).
 			Select("runner_tasks.*").Order("runner_tasks.queued_at ASC, runner_tasks.id ASC").
 			Limit(batchSize).Find(&tasks).Error; err != nil {
@@ -138,14 +143,15 @@ func FailRunnerTasksWithoutComputeCredit(tx *gorm.DB, organizationID uuid.UUID, 
 			}
 			return err
 		}
-		if err := lockOrganizationTaskFleets(tx, organizationID); err != nil {
+		fleetAvailable, err := lockOrganizationTaskFleets(tx, organizationID)
+		if err != nil {
 			return err
 		}
 		var tasks []RunnerTask
 		if err := unassignedIntegratedRunnerTasks(tx).
 			Where("runner_tasks.organization_id = ? AND runner_tasks.state IN ? AND runner_tasks.cancel_requested_at IS NULL",
 				organizationID, []string{RunnerTaskStatePending, RunnerTaskStateQueued}).
-			Where(runnerTaskFleetAvailable).
+			Where(fleetAvailable).
 			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "runner_tasks"}, Options: "SKIP LOCKED"}).
 			Select("runner_tasks.*").Order("runner_tasks.queued_at ASC, runner_tasks.id ASC").
 			Limit(batchSize).Find(&tasks).Error; err != nil {
@@ -184,23 +190,27 @@ func FailRunnerTasksWithoutComputeCredit(tx *gorm.DB, organizationID uuid.UUID, 
 	return result, nil
 }
 
-func pendingRunnerTasks(tx *gorm.DB) *gorm.DB {
-	return unassignedIntegratedRunnerTasks(tx).
-		Where("runner_tasks.state = ? AND runner_tasks.cancel_requested_at IS NULL", RunnerTaskStatePending).
-		Where(runnerTaskFleetAvailable)
-}
-
 const runnerTaskFleetAvailable = `runner_fleets.enabled AND runner_fleets.deleted_at IS NULL
  AND (runner_fleets.scope_type = 'installation' OR runner_fleets.scope_id = runner_tasks.organization_id)
  AND ` + organizationFleetFeatureAvailable
 
-func lockOrganizationTaskFleets(tx *gorm.DB, organizationID uuid.UUID) error {
+// Return the availability predicate for unassigned tasks under the fleet locks.
+// A downgrade releases slots on organization machines just like disabling a fleet.
+func lockOrganizationTaskFleets(tx *gorm.DB, organizationID uuid.UUID) (string, error) {
 	var fleets []RunnerFleet
-	return tx.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).
+	err := tx.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).
 		Where("id IN (?)", tx.Model(&RunnerTask{}).Select("fleet_id").
 			Where("organization_id = ? AND runner_id IS NULL AND state IN ?", organizationID,
 				[]string{RunnerTaskStatePending, RunnerTaskStateQueued})).
 		Order("id ASC").Find(&fleets).Error
+	if err != nil || !slices.ContainsFunc(fleets, func(f RunnerFleet) bool { return f.ScopeType == RunnerFleetScopeOrganization }) {
+		return runnerTaskFleetAvailable, err
+	}
+	restricted, err := billing.PlanRestrictsFeature(tx, organizationID, billing.FeatureOwnMachines)
+	if restricted {
+		return runnerTaskFleetAvailable + " AND runner_fleets.scope_type = 'installation'", nil
+	}
+	return runnerTaskFleetAvailable, err
 }
 
 func unassignedIntegratedRunnerTasks(tx *gorm.DB) *gorm.DB {

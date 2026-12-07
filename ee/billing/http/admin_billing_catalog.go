@@ -26,11 +26,15 @@ type billingPlanErrorResponse struct {
 }
 
 func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
-	var plan billingmodels.BillingPlan
-	if err := json.NewDecoder(r.Body).Decode(&plan); err != nil {
+	var request struct {
+		billingmodels.BillingPlan
+		SyncTeamPriceCents *int64 `json:"sync_team_price_cents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeBillingPlanJSONError(w, http.StatusBadRequest, "Invalid billing plan.")
 		return
 	}
+	plan := &request.BillingPlan
 	id := mux.Vars(r)["planId"]
 	plan.ID = uuid.Nil
 	if id != "" {
@@ -41,11 +45,12 @@ func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		plan.ID = parsed
 	}
-	if status, err := validateSeatPlanProduct(r.Context(), &plan); err != nil {
+	verified, status, err := validateSeatPlanProduct(r.Context(), plan, request.SyncTeamPriceCents)
+	if err != nil {
 		writeBillingPlanJSONError(w, status, err.Error())
 		return
 	}
-	if err := billingmodels.SaveBillingPlan(database.DB(r.Context()), &plan); err != nil {
+	if err := billingmodels.SaveBillingPlanWithVerifiedPrice(database.DB(r.Context()), plan, verified); err != nil {
 		writeBillingPlanError(w, r, err)
 		return
 	}

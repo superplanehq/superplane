@@ -209,6 +209,7 @@ export function WorkOrderCard({
         />
 
         <WorkOrderCardPlanningStatus
+          organizationId={organizationId}
           state={showAgentQuestion ? undefined : runnerState}
           blockedByParallelismLimit={planningSession?.blockedByParallelismLimit}
         />

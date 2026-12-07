@@ -147,3 +147,56 @@ func TestAdminUnlinkedSeatPlansDoNotRequirePolar(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, stored.PolarProductID)
 }
+
+func TestAdminReconcileAssignedTeamSeatPrice(t *testing.T) {
+	server, r, token := setupAdminTestServer(t)
+	request := newAdminCatalogRequest(server, token)
+	db := database.DB(t.Context())
+	productID := "prod_" + uuid.NewString()
+	plan := billingmodels.BillingPlan{Key: "team", Name: "Team", Category: "paid", Visibility: "public", PerSeat: true, SeatLimit: new(50), PriceCents: 5000, PolarProductID: &productID, CreditFrequency: "none", CreditExpiration: "never"}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	cleanupFeatureReferences(t, r.Organization.ID, []uuid.UUID{plan.ID}, nil)
+	_, err := billingmodels.ApplyPolarSubscription(db, r.Organization.ID, billingmodels.PolarSubscriptionApply{
+		ID: "sub_" + uuid.NewString(), ProductID: productID, Status: billingmodels.PolarSubscriptionStatusActive, PurchasedSeats: new(3),
+	}, nil)
+	require.NoError(t, err)
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, http.MethodGet, req.Method)
+		w.Header().Set("Polar-Version", req.Header.Get("Polar-Version"))
+		id := strings.TrimPrefix(req.URL.Path, "/products/")
+		_, _ = w.Write([]byte(strings.NewReplacer("prod_team", id, "2900", "2000").Replace(monthlySeatProduct)))
+	}))
+	t.Cleanup(provider.Close)
+	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
+	t.Setenv("POLAR_API_BASE_URL", provider.URL)
+	reload := func() billingmodels.BillingPlan {
+		stored, err := billingmodels.FindBillingPlanByProduct(db, productID)
+		require.NoError(t, err)
+		return *stored
+	}
+	save := func(candidate billingmodels.BillingPlan, expected *int64, status int) {
+		body, err := json.Marshal(struct {
+			billingmodels.BillingPlan
+			Expected *int64 `json:"sync_team_price_cents,omitempty"`
+		}{candidate, expected})
+		require.NoError(t, err)
+		response := request("PUT", "billing-plans/"+candidate.ID.String(), string(body))
+		require.Equal(t, status, response.Code, response.Body.String())
+	}
+	plan = reload()
+	plan.PriceCents = 2000
+	save(plan, nil, http.StatusOK)
+	require.Equal(t, int64(5000), reload().PriceCents, "ordinary saves must not update linked prices")
+	save(plan, new(int64(2000)), http.StatusBadRequest) // The form predates the last save.
+	plan = reload()
+	save(plan, new(int64(1900)), http.StatusBadRequest)
+	relinked := plan
+	relinked.PolarProductID = new("other_" + uuid.NewString())
+	save(relinked, new(int64(2000)), http.StatusBadRequest)
+	require.Equal(t, int64(5000), reload().PriceCents)
+	save(plan, new(int64(2000)), http.StatusOK)
+	synced := reload()
+	require.Equal(t, plan.ID, synced.ID)
+	require.Equal(t, int64(2000), synced.PriceCents)
+}

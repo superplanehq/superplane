@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -235,7 +236,18 @@ func ListEnabledRunnerFleetsForOrganization(tx *gorm.DB, organizationID uuid.UUI
 		Order("slug ASC").
 		Find(&fleets).
 		Error
-	return fleets, err
+	isOrganizationFleet := func(f RunnerFleet) bool { return f.ScopeType == RunnerFleetScopeOrganization }
+	if err != nil || !slices.ContainsFunc(fleets, isOrganizationFleet) {
+		return fleets, err
+	}
+	restricted, err := billing.PlanRestrictsFeature(tx, organizationID, billing.FeatureOwnMachines)
+	if err != nil {
+		return nil, err
+	}
+	if restricted {
+		fleets = slices.DeleteFunc(fleets, isOrganizationFleet)
+	}
+	return fleets, nil
 }
 
 func FindInstallationRunnerFleet(tx *gorm.DB, slug string) (*RunnerFleet, error) {
@@ -282,6 +294,9 @@ func FindEnabledRunnerFleetForOrganization(
 		}
 		if !enabled {
 			return nil, ErrOrganizationRunnersDisabled
+		}
+		if err := requireOrganizationMachinePlan(tx, organizationID); err != nil {
+			return nil, err
 		}
 	}
 	return &fleet, nil
@@ -333,6 +348,13 @@ func (f *RunnerFleet) LockAdmission(tx *gorm.DB) error {
 }
 
 func RequireOrganizationRunnerFeature(tx *gorm.DB, organizationID uuid.UUID) error {
+	if err := RequireOrganizationRunnerRollout(tx, organizationID); err != nil {
+		return err
+	}
+	return requireOrganizationMachinePlan(tx, organizationID)
+}
+
+func RequireOrganizationRunnerRollout(tx *gorm.DB, organizationID uuid.UUID) error {
 	var organization Organization
 	// Feature checks can proceed together while feature updates wait for commit.
 	// Callers that also write the organization must acquire a write lock first.
@@ -341,6 +363,17 @@ func RequireOrganizationRunnerFeature(tx *gorm.DB, organizationID uuid.UUID) err
 		return err
 	}
 	if !organization.HasExperimentalFeature(features.FeatureOrganizationRunners) {
+		return ErrOrganizationRunnersDisabled
+	}
+	return nil
+}
+
+func requireOrganizationMachinePlan(tx *gorm.DB, organizationID uuid.UUID) error {
+	restricted, err := billing.PlanRestrictsFeature(tx, organizationID, billing.FeatureOwnMachines)
+	if err != nil {
+		return err
+	}
+	if restricted {
 		return ErrOrganizationRunnersDisabled
 	}
 	return nil

@@ -114,7 +114,12 @@ func (m *RunnerManager) UpdateFleet(ctx context.Context, fleet *models.RunnerFle
 			if fleet.ScopeID == nil {
 				return models.ErrRunnerFleetNotFound
 			}
-			if err := models.RequireOrganizationRunnerFeature(tx, *fleet.ScopeID); err != nil {
+			requireAccess := models.RequireOrganizationRunnerFeature
+			// Owners can still shut down their fleet after a downgrade.
+			if options.Enabled != nil && !*options.Enabled && options.RunnerVersion == nil && options.Spec == nil {
+				requireAccess = models.RequireOrganizationRunnerRollout
+			}
+			if err := requireAccess(tx, *fleet.ScopeID); err != nil {
 				return err
 			}
 		}

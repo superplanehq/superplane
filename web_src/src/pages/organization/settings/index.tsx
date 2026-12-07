@@ -6,6 +6,7 @@ import { Roles } from "./Roles";
 import { GroupMembersPage } from "./GroupMembersPage";
 import { CreateGroupPage } from "./CreateGroupPage";
 import { CreateRolePage } from "./CreateRolePage";
+import { AccessControlPlanGate } from "./AccessControlPlanGate";
 import { Profile } from "./Profile";
 import { Notifications } from "./Notifications";
 import { useOrganization } from "../../../hooks/useOrganizationData";
@@ -565,7 +566,9 @@ export function OrganizationSettings() {
               path="create-group"
               element={
                 <RequirePermission resource="groups" action="create">
-                  <CreateGroupPage />
+                  <AccessControlPlanGate organizationId={organizationId} feature="groups">
+                    <CreateGroupPage />
+                  </AccessControlPlanGate>
                 </RequirePermission>
               }
             />
