@@ -40,6 +40,14 @@ environment variables as Bash, including available repository and PR values.
 Use `process.cwd()` and the existing repository checkout location for files.
 Custom automation steps do not support `working_directory`.
 
+Place automation input references inside JavaScript strings. SuperPlane escapes
+quotes, backslashes, newlines, and template expressions to preserve the input value.
+Single quotes, double quotes, and backticks are supported:
+
+```javascript
+const title = "{{ inputs.title }}";
+```
+
 ```yaml
 apiVersion: v2
 kind: Automation
