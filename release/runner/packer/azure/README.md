@@ -37,6 +37,35 @@ turns off secure boot and vTPM. Plugin azure-arm 2.3.3 then omits
 `securityProfile`. The Gen2 source image builds a Standard Gen2 VM.
 Virtual machines created from that image can still use Trusted Launch.
 
+## System logs
+
+Set `azure.dataCollectionRuleId` to install Azure Monitor Agent with the
+existing `azure.identityId`. Without this setting, collection remains off.
+Prepare a retained Log Analytics workspace and a Linux DCR in the same region.
+Create `RunnerLogs_CL` with `TimeGenerated` (datetime) and `RawData`,
+`FilePath`, and `Computer` (string). Adapt [runner-logs.dcr.json](runner-logs.dcr.json)
+with your region and workspace ID. It collects syslog, runner output, and
+cloud-init logs.
+
+Grant Fleet Manager VM extension read/write, DCR association read/write,
+and DCR read permissions. Allow VM access to IMDS, Azure Monitor endpoints,
+and extension downloads. Build new images, upgrade Fleet Manager and its
+chart, then enable the setting. No runner binary release is required.
+
+Query the workspace with the VM resource ID:
+
+```kusto
+union Syslog, RunnerLogs_CL
+| where TimeGenerated > ago(24h) and _ResourceId =~ "VM_RESOURCE_ID"
+| order by TimeGenerated asc
+```
+
+If export fails, check Fleet Manager logs, extension status, and
+`/var/opt/microsoft/azuremonitoragent/log/mdsd.err`.
+Verify reboot and retained logs after deletion on a disposable VM.
+Agent startup can miss early events; final events and SIGTERM attribution
+are not guaranteed. Automatic alerts are not configured.
+
 ## Build
 
 Install Packer 1.16.1 or later. Authenticate with Azure CLI. Initialize the

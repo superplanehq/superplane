@@ -465,6 +465,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"subnetId":"/subnets/runners",
 				"networkSecurityGroupId":"/nsgs/runners",
 				"identityId":"/identities/runner",
+				"dataCollectionRuleId":"/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners",
 				"zones":["1","2"]
 			}
 		}]
@@ -474,7 +475,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if config.Fleets[0].Azure.VMSize != defaultAzureVMSize ||
-		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB {
+		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB || config.Fleets[0].Azure.DataCollectionRuleID == "" {
 		t.Fatalf("defaults were not applied: %#v", config.Fleets[0].Azure)
 	}
 	if config.Fleets[0].Provider != ProviderAzure {
