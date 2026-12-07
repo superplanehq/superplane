@@ -795,6 +795,15 @@ func TestRunnerPlanningSessionIgnoresStaleActivitySnapshot(t *testing.T) {
 	assert.Equal(t, "claude", activities[0].Provider)
 }
 
+func TestPlanningSessionRoutesAreNotOnTheServer(t *testing.T) {
+	r := support.Setup(t)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait", nil)
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 func TestRunnerPlanningSessionRejectsOtherToken(t *testing.T) {
 	r := support.Setup(t)
 	server, signer := mustRunnerLiveLogServer(t, r)
