@@ -43,6 +43,51 @@ describe("Organization billing seats", () => {
     canManageBilling = true;
   });
 
+  it("keeps seat counts visible and pauses purchases when the subscription price is unavailable", async () => {
+    renderBilling({
+      ...TEAM_ORGANIZATION_BILLING,
+      planPriceCents: undefined,
+      subscriptionPriceUnavailable: true,
+      currentMonthlyTotalCents: undefined,
+      expectedRenewalCents: undefined,
+    });
+    const card = await screen.findByTestId("billing-seats");
+    expect(card).toHaveTextContent("9 of 10 seats used");
+    expect(detail(card, "Current monthly total")).toHaveTextContent("Not available");
+    expect(within(card).queryByRole("button", { name: "Buy seats" })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("billing-plans")).getByRole("status")).toHaveTextContent(
+      "Subscription price unavailable",
+    );
+  });
+
+  it.each([false, true])(
+    "keeps the current rate and shows a scheduled rate only before renewal (cancel at period end: %s)",
+    async (cancelAtPeriodEnd) => {
+      renderBilling({
+        ...TEAM_ORGANIZATION_BILLING,
+        planPriceCents: "5000",
+        expectedRenewalSeatPriceCents: "2000",
+        currentMonthlyTotalCents: "50000",
+        expectedRenewalCents: "18000",
+        cancelAtPeriodEnd,
+        availablePlans: [{ key: "team", name: "Team", priceCents: "2000", perSeat: true }],
+      });
+
+      const plans = await screen.findByTestId("billing-plans");
+      expect(within(plans).getByText("$50.00", { exact: true })).toBeInTheDocument();
+      const date = new Date(ACTIVE_BILLING_PERIOD_ENDS_AT).toLocaleDateString();
+      const nextRate = within(plans).queryByText(`$20.00 per seat per month from ${date}.`);
+      if (cancelAtPeriodEnd) {
+        expect(nextRate).not.toBeInTheDocument();
+        return;
+      }
+      expect(nextRate).toBeInTheDocument();
+      const seats = screen.getByTestId("billing-seats");
+      expect(detail(seats, "Current monthly total")).toHaveTextContent("$500.00");
+      expect(detail(seats, "Expected renewal")).toHaveTextContent("9 seats, $180.00 on " + date);
+    },
+  );
+
   it("shows purchased capacity and API totals independently of the catalog price to members", async () => {
     canManageBilling = false;
     // Different catalog price catches accidental recalculation in the browser.

@@ -38,8 +38,9 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
   );
 
   const continueSetup = useCallback(
-    async (resume: boolean) => {
+    async (resume: boolean, seats?: number) => {
       if (inFlight.current || !cardStep.ready || !cardStep.available) return;
+      if (!resume && (cardStep.checkoutPending || plan?.checkoutUnavailable)) return;
       inFlight.current = true;
       setWorking(true);
       setError("");
@@ -53,12 +54,14 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
             setSession(await createOnboardingCardSession(organizationId));
             return;
           }
-          if (await activateOnboardingPlan(organizationId, plan.key, { returnPath })) return;
+          const seatSelection = seats === undefined ? {} : { seats, expectedPriceCents: plan.priceCents };
+          if (await activateOnboardingPlan(organizationId, plan.key, { returnPath, ...seatSelection })) return;
         }
         await cardStep.refetch();
         await flow.finishSetup();
       } catch (cause) {
         setError(getApiErrorMessage(cause, "SuperPlane could not finish setup. Try again."));
+        await cardStep.refetch().catch(() => undefined);
       } finally {
         inFlight.current = false;
         setWorking(false);

@@ -68,6 +68,8 @@ type OrganizationBillingPlan struct {
 	Plan                    string
 	PlanSource              string
 	PolarSubscriptionID     *string
+	PolarPriceID            *string
+	PolarSeatPriceCents     *int64
 	PolarSubscriptionStatus string
 	CancelAtPeriodEnd       bool
 	PolarModifiedAt         *time.Time
@@ -122,6 +124,9 @@ type PolarSubscriptionApply struct {
 	CancelAtPeriodEnd bool
 	ModifiedAt        *time.Time
 	PurchasedSeats    *int
+	SeatPriceObserved bool
+	PriceID           *string
+	SeatPriceCents    *int64
 	PastDueAt         *time.Time
 	// Verified marks a snapshot that a direct Polar API call returned. Webhook
 	// payloads are unverified: they can arrive delayed and claim access that
@@ -399,6 +404,15 @@ func ListSeatRenewalSyncPlans(tx *gorm.DB) ([]OrganizationBillingPlan, error) {
 		return nil, err
 	}
 	return plans, nil
+}
+
+// ListSeatRenewalSyncPlansByProduct limits reconciliation to subscriptions
+// whose linked catalog has a valid synchronized offer for this product.
+func ListSeatRenewalSyncPlansByProduct(tx *gorm.DB, productID string) ([]OrganizationBillingPlan, error) {
+	return ListSeatRenewalSyncPlans(tx.
+		Where("billing_plans.polar_product_id = ?", strings.TrimSpace(productID)).
+		Where("billing_plans.category = ? AND billing_plans.per_seat = ?", "paid", true).
+		Where("billing_plans.polar_checkout_unavailable = ? AND billing_plans.polar_price_id IS NOT NULL", false))
 }
 
 // UpdateSeatCapacityState records when a per-seat plan starts or stops having
@@ -861,8 +875,16 @@ func applyPolarSubscriptionSnapshot(tx *gorm.DB, existing *OrganizationBillingPl
 	next.UpdatedAt = now
 	if !samePolarSubscription(existing, sub.ID) {
 		next.PolarModifiedAt = nil
+		next.PolarPriceID, next.PolarSeatPriceCents = nil, nil
 		next.CurrentPeriodStart = nil
 		next.CurrentPeriodEnd = nil
+	}
+	if catalogErr == nil && !catalog.PerSeat {
+		next.PolarPriceID, next.PolarSeatPriceCents = nil, nil
+	}
+	if catalogErr == nil && catalog.PerSeat && sub.SeatPriceObserved &&
+		(sub.Verified || sub.ModifiedAt != nil || next.PolarModifiedAt == nil || next.PolarSeatPriceCents == nil) {
+		next.PolarPriceID, next.PolarSeatPriceCents = sub.PriceID, sub.SeatPriceCents
 	}
 	next.PolarModifiedAt = polarSnapshotModifiedAt(next.PolarModifiedAt, sub.ModifiedAt)
 	next.PurchasedSeats = sub.PurchasedSeats
@@ -917,6 +939,8 @@ func applyPolarSubscriptionSnapshot(tx *gorm.DB, existing *OrganizationBillingPl
 			"plan_id",
 			"plan_source",
 			"polar_subscription_id",
+			"polar_price_id",
+			"polar_seat_price_cents",
 			"polar_subscription_status",
 			"cancel_at_period_end",
 			"polar_modified_at",
@@ -1346,6 +1370,8 @@ func setOrganizationBillingPlan(tx *gorm.DB, orgID uuid.UUID, catalog *BillingPl
 		}
 		if existing != nil && (source == BillingPlanSourceAdmin || existing.PlanSource == source) {
 			next.PolarSubscriptionID = existing.PolarSubscriptionID
+			next.PolarPriceID = existing.PolarPriceID
+			next.PolarSeatPriceCents = existing.PolarSeatPriceCents
 			next.PolarSubscriptionStatus = existing.PolarSubscriptionStatus
 			next.PastDueSince = existing.PastDueSince
 			next.CancelAtPeriodEnd = existing.CancelAtPeriodEnd
@@ -1366,6 +1392,8 @@ func setOrganizationBillingPlan(tx *gorm.DB, orgID uuid.UUID, catalog *BillingPl
 				"plan_id",
 				"plan_source",
 				"polar_subscription_id",
+				"polar_price_id",
+				"polar_seat_price_cents",
 				"polar_subscription_status",
 				"cancel_at_period_end",
 				"polar_modified_at",

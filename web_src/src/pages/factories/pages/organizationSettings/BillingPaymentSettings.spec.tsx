@@ -41,6 +41,8 @@ beforeEach(() => {
   billing.occupiedSeats = 2;
   billing.pendingInvitationSeats = 0;
   billing.availablePlans![1].seatMaximum = 5;
+  billing.availablePlans![1].priceCents = "2000";
+  delete billing.subscriptionCheckoutPending;
   selectPlan.mockReset().mockResolvedValue({ data: {} });
   createSession.mockReset().mockResolvedValue({ data: { portalUrl: "https://polar.example/portal?token=test" } });
   createPortalSession.mockReset().mockResolvedValue({ data: { portalUrl: "https://polar.example/portal" } });
@@ -156,7 +158,9 @@ it("reviews Team seats and estimates before submitting the fixed count", async (
   const subscribe = screen.getByRole("button", { name: "Subscribe to Team" });
   await user.dblClick(subscribe);
   await waitFor(() => expect(selectPlan).toHaveBeenCalledTimes(1));
-  expect(selectPlan).toHaveBeenCalledWith(expect.objectContaining({ body: { planKey: "team", seats: 3 } }));
+  expect(selectPlan).toHaveBeenCalledWith(
+    expect.objectContaining({ body: { planKey: "team", seats: 3, expectedPriceCents: "2000" } }),
+  );
   expect(subscribe).toBeDisabled();
   expect(seats).toBeDisabled();
   await act(async () => finishCheckout({ data: {} }));
@@ -194,6 +198,31 @@ it("refreshes bounds after an error and requires another explicit submission", a
   await waitFor(() => expect(selectPlan).toHaveBeenCalledTimes(2));
 });
 
+it("refreshes the price and requires a new confirmation before checkout", async () => {
+  refetch.mockImplementation(async () => {
+    billing.availablePlans![1].priceCents = "6000";
+    return { data: billing };
+  });
+  selectPlan.mockRejectedValueOnce(new Error("The plan price changed. Review the current price and confirm again."));
+  const user = await renderTeamCheckout();
+  await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
+  expect(await screen.findByText("$60.00 per seat per month")).toBeInTheDocument();
+  expect(selectPlan).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
+  await waitFor(() =>
+    expect(selectPlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: { planKey: "team", seats: 2, expectedPriceCents: "6000" } }),
+    ),
+  );
+});
+
+it("blocks another checkout while the previous checkout is pending", () => {
+  billing.subscriptionCheckoutPending = true;
+  renderSettings();
+  expect(screen.getByRole("status")).toHaveTextContent("checkout is pending");
+  expect(screen.getByRole("button", { name: "Change plan" })).toBeDisabled();
+});
+
 it("supports an unlimited maximum and a zero-member minimum of one", async () => {
   billing.occupiedSeats = 0;
   delete billing.availablePlans![1].seatMaximum;
@@ -218,7 +247,9 @@ it("defaults Team seats to members plus pending invitations", async () => {
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
   await waitFor(() =>
-    expect(selectPlan).toHaveBeenCalledWith(expect.objectContaining({ body: { planKey: "team", seats: 3 } })),
+    expect(selectPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ body: { planKey: "team", seats: 3, expectedPriceCents: "2000" } }),
+    ),
   );
 });
 
@@ -244,7 +275,9 @@ it("caps the pending default at the plan maximum and lets the admin pay for memb
   expect(subscribe).toBeEnabled();
   await user.click(subscribe);
   await waitFor(() =>
-    expect(selectPlan).toHaveBeenCalledWith(expect.objectContaining({ body: { planKey: "team", seats: 2 } })),
+    expect(selectPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ body: { planKey: "team", seats: 2, expectedPriceCents: "2000" } }),
+    ),
   );
 });
 

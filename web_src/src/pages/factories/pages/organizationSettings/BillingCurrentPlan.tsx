@@ -11,6 +11,7 @@ import {
   billingPaymentBlocked,
   billingPeriodEndLabel,
   billingSubscriptionEndsCopy,
+  BILLING_CHECKOUT_PENDING_COPY,
 } from "../../lib/billingPlans";
 import { formatUsdCents } from "../../lib/workOrderUsage";
 import { FactorySettingsCard } from "../settings/FactorySettingsCard";
@@ -33,6 +34,7 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
   const name = billing.planName || current?.name || "No plan selected";
   const price = billing.planPriceCents ?? current?.priceCents;
   const perSeat = billing.planPerSeat ?? current?.perSeat;
+  const renewalPriceChange = renewalPriceChangeCopy(billing);
   const canChange =
     canManageBilling &&
     !billingPaymentBlocked(billing.polarSubscriptionStatus) &&
@@ -44,7 +46,13 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
       className="overflow-hidden p-5 sm:p-6"
       action={
         canChange && (
-          <Button ref={props.changePlanButtonRef} size="sm" variant="outline" disabled={busy} onClick={onChangePlan}>
+          <Button
+            ref={props.changePlanButtonRef}
+            size="sm"
+            variant="outline"
+            disabled={busy || billing.subscriptionCheckoutPending}
+            onClick={onChangePlan}
+          >
             Change plan
           </Button>
         )
@@ -62,8 +70,18 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
             <p className="mt-2 text-sm text-muted-foreground">{billingPlanParallelism(current.parallelTaskLimit)}</p>
           )}
         </div>
-        <PlanPrice price={price} perSeat={perSeat} />
+        {perSeat && billing.subscriptionPriceUnavailable ? (
+          <p role="status">Subscription price unavailable</p>
+        ) : (
+          <PlanPrice price={price} perSeat={perSeat} />
+        )}
       </div>
+      {renewalPriceChange && <p className="pb-4 text-sm text-muted-foreground">{renewalPriceChange}</p>}
+      {billing.subscriptionCheckoutPending && (
+        <p role="status" className="pb-4 text-sm text-muted-foreground">
+          {BILLING_CHECKOUT_PENDING_COPY}
+        </p>
+      )}
       <SubscriptionStatus
         billing={billing}
         name={name}
@@ -80,6 +98,23 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
       />
     </FactorySettingsCard>
   );
+}
+
+function renewalPriceChangeCopy(billing: OrganizationsDescribeOrganizationBillingResponse) {
+  const nextPrice = billing.expectedRenewalSeatPriceCents;
+  const date = billingPeriodEndLabel(billing.currentPeriodEnd);
+  if (
+    billing.planSource !== "polar" ||
+    !billing.planPerSeat ||
+    billing.cancelAtPeriodEnd ||
+    billing.subscriptionPriceUnavailable ||
+    nextPrice === undefined ||
+    billing.planPriceCents === undefined ||
+    nextPrice === billing.planPriceCents ||
+    !date
+  )
+    return undefined;
+  return `${formatUsdCents(Number(nextPrice))} per seat per month from ${date}.`;
 }
 
 function SubscriptionStatus({
@@ -136,7 +171,8 @@ function subscriptionStatusCopy(billing: OrganizationsDescribeOrganizationBillin
   if (billingPaymentBlocked(billing.polarSubscriptionStatus)) return "Update your payment to restore access.";
   const periodEnd = billingPeriodEndLabel(billing.currentPeriodEnd);
   if (billing.planSource === "polar" && periodEnd) return `Renews on ${periodEnd}`;
-  if (Number(billing.planPriceCents) === 0) return "No subscription fee. Hosted usage is billed separately.";
+  if (!billing.subscriptionPriceUnavailable && Number(billing.planPriceCents) === 0)
+    return "No subscription fee. Hosted usage is billed separately.";
   return "Hosted usage is billed separately.";
 }
 
