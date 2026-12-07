@@ -210,12 +210,16 @@ describe("PlanningSettingsPopup", () => {
 
   it("does not offer Auto-start", async () => {
     const user = userEvent.setup();
-    const { onSave } = renderPopup(vi.fn(), { ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "line-hotfix" }, {
-      lines: [
-        { id: "line-implement", name: "implement" },
-        { id: "line-hotfix", name: "hotfix" },
-      ],
-    });
+    const { onSave } = renderPopup(
+      vi.fn(),
+      { ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "line-hotfix" },
+      {
+        lines: [
+          { id: "line-implement", name: "implement" },
+          { id: "line-hotfix", name: "hotfix" },
+        ],
+      },
+    );
 
     expect(screen.queryByTestId("planning-settings-auto-start")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("planning-settings-save"));

@@ -43,9 +43,7 @@ export function PlanningSettingsConfiguration({
               className="rounded-lg border border-border bg-muted/50 px-4 py-3"
             >
               <p className="text-sm font-medium">Planning paused</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                New tasks do not start Planning.
-              </p>
+              <p className="mt-1 text-xs text-muted-foreground">New tasks do not start Planning.</p>
             </div>
           ) : null}
           {agent?.isLoading ? (
