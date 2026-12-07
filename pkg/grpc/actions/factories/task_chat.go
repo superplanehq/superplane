@@ -48,6 +48,12 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	if text == "" && len(req.GetFileIds()) == 0 {
 		return nil, grpcerrors.InvalidArgument(nil, "Write a message or attach a file.")
 	}
+	if len(text) > models.TaskChatMessageLimit {
+		return nil, grpcerrors.InvalidArgument(nil, "The message is too long.")
+	}
+	if len(req.GetFileIds()) > models.TaskChatAttachmentLimit {
+		return nil, grpcerrors.InvalidArgument(nil, "Too many attachments.")
+	}
 	db := database.DB(ctx)
 	if err := assertTaskChatBilling(db, orgID); err != nil {
 		return nil, err
@@ -279,6 +285,9 @@ func UnpinTaskChatDecision(ctx context.Context, organizationID string, req *pb.U
 	if err != nil {
 		return nil, err
 	}
+	if err := order.TaskChatDiscussionAllowed(); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to unpin decision")
+	}
 	messageID, err := uuid.Parse(req.GetMessageId())
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "Invalid decision.")
@@ -298,7 +307,16 @@ func UnpinTaskChatDecision(ctx context.Context, organizationID string, req *pb.U
 		if message.Kind != models.TaskChatMessageDecision {
 			return models.ErrTaskChatActionClosed
 		}
-		return tx.Model(message).Update("data", datatypes.JSON([]byte(`{"state":"unpinned"}`))).Error
+		data := map[string]any{}
+		if len(message.Data) > 0 {
+			_ = json.Unmarshal(message.Data, &data)
+		}
+		data["state"] = "unpinned"
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		return tx.Model(message).Update("data", datatypes.JSON(encoded)).Error
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to unpin decision")

@@ -348,13 +348,21 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
+	factoryModel := &models.Factory{}
+	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+		return nil, err
+	}
 	for _, question := range questions {
 		for _, option := range question.Options {
-			if option.Action == nil {
+			if option.Action == nil || strings.TrimSpace(option.Action.Automation) == "" {
 				continue
 			}
-			if _, _, err := resolveTaskChatCanvas(tx, &models.Factory{ID: order.FactoryID, OrganizationID: order.OrganizationID}, option.Action.Automation); err != nil {
+			canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, option.Action.Automation)
+			if err != nil {
 				return nil, err
+			}
+			if reason := automationRunBlock(tx, canvas); reason != "" {
+				return nil, errors.New(reason)
 			}
 		}
 	}
@@ -381,6 +389,12 @@ func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query s
 
 // RecordTaskChatDecision pins a decision the user can see and remove.
 func RecordTaskChatDecision(tx *gorm.DB, order *models.FactoryWorkOrder, actor uuid.UUID, text string, sourceID uuid.UUID) (*models.TaskChatMessage, error) {
+	if err := order.TaskChatActionsAllowed(); err != nil {
+		return nil, err
+	}
+	if actor == uuid.Nil {
+		return nil, models.ErrTaskChatOrigin
+	}
 	chat, err := models.EnsureTaskChat(tx, order)
 	if err != nil {
 		return nil, err

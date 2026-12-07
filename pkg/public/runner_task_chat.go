@@ -179,7 +179,17 @@ func (s *Server) handleRunnerTaskChatDecision(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	message, err := factoryactions.RecordTaskChatDecision(db, order, uuid.Nil, body.Text, sourceID)
+	chat, err := models.EnsureTaskChat(db, order)
+	if err != nil || chat.WaitState != models.TaskChatWaitResolved || chat.WaitMessageID == nil {
+		http.Error(w, "The origin message is not from this turn", http.StatusBadRequest)
+		return
+	}
+	origin, err := chat.FindMessage(db, *chat.WaitMessageID)
+	if err != nil || origin.AuthorUserID == nil {
+		http.Error(w, "The origin message is not from this turn", http.StatusBadRequest)
+		return
+	}
+	message, err := factoryactions.RecordTaskChatDecision(db, order, *origin.AuthorUserID, body.Text, sourceID)
 	if err != nil {
 		writeTaskChatActionError(w, err)
 		return

@@ -49,6 +49,8 @@ const (
 	TaskChatHeartbeatStale     = 5 * time.Minute
 	TaskChatPostsPerRunLimit   = 20
 	TaskChatInstructionLimit   = 16_000
+	TaskChatMessageLimit       = 16_000
+	TaskChatAttachmentLimit    = 10
 	TaskChatDefaultWindowRunes = 24_000
 )
 
