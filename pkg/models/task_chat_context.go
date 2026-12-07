@@ -13,6 +13,9 @@ import (
 
 const taskChatInstructionPrecedence = "Later explicit user instructions and user-approved revisions override earlier wording on the same point."
 
+// TaskChatArtifactBodyLimit is the maximum artifact body in one turn.
+const TaskChatArtifactBodyLimit = 2000
+
 const taskChatRevisionLimit = 64 * 1024
 
 type taskChatRevision struct {
@@ -291,9 +294,69 @@ func writeTaskChatArtifacts(body *strings.Builder, tx *gorm.DB, order *FactoryWo
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(body, "- %s version %d\n", key, version)
+		text, truncated, runID, err := taskChatArtifactBody(tx, &artifact, version)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(body, "- %s version %d", key, version)
+		if runID != "" {
+			fmt.Fprintf(body, " run %s", runID)
+		}
+		body.WriteString("\n")
+		if text != "" {
+			body.WriteString(text)
+			body.WriteString("\n")
+		}
+		if truncated {
+			body.WriteString("truncated\n")
+		}
 	}
 	return nil
+}
+
+func taskChatArtifactBody(tx *gorm.DB, artifact *FactoryWorkOrderArtifact, version int64) (string, bool, string, error) {
+	data := artifact.Data
+	var runID string
+	if version > 0 {
+		var stored FactoryWorkOrderArtifactVersion
+		err := tx.Where("artifact_id = ? AND version = ?", artifact.ID, version).First(&stored).Error
+		if err != nil {
+			return "", false, "", err
+		}
+		data = stored.Data
+		if stored.RunID != nil {
+			runID = stored.RunID.String()
+		}
+	}
+	text, truncated := taskChatBoundedText(artifactDataBody(data))
+	return text, truncated, runID, nil
+}
+
+func artifactDataBody(data datatypes.JSON) string {
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return strings.TrimSpace(string(data))
+	}
+	for _, key := range []string{"body", "markdown", "text", "content", "name"} {
+		value, ok := payload[key].(string)
+		if ok && strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func taskChatBoundedText(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	runes := []rune(text)
+	if len(runes) <= TaskChatArtifactBodyLimit {
+		return text, false
+	}
+	return string(runes[:TaskChatArtifactBodyLimit]), true
 }
 
 func writeTaskChatChecks(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {
@@ -327,8 +390,25 @@ func writeTaskChatPullRequests(body *strings.Builder, tx *gorm.DB, order *Factor
 		body.WriteString("none\n")
 		return nil
 	}
+	branch := ""
+	if order.DefaultBranch != nil {
+		branch = strings.TrimSpace(*order.DefaultBranch)
+	}
 	for _, request := range requests {
-		fmt.Fprintf(body, "- #%d %s %s\n", request.Number, request.State, request.URL)
+		fmt.Fprintf(body, "- #%d %s %s", request.Number, request.State, request.URL)
+		if branch != "" {
+			fmt.Fprintf(body, " branch %s", branch)
+		}
+		if request.CurrentRevisionID != nil {
+			var revision FactoryPullRequestRevision
+			if err := tx.Select("sha").First(&revision, "id = ?", *request.CurrentRevisionID).Error; err != nil {
+				return err
+			}
+			if strings.TrimSpace(revision.SHA) != "" {
+				fmt.Fprintf(body, " head %s", strings.TrimSpace(revision.SHA))
+			}
+		}
+		body.WriteString("\n")
 	}
 	return nil
 }
@@ -351,17 +431,20 @@ func writeTaskChatRuns(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrd
 	if len(finished) > 5 {
 		finished = finished[len(finished)-5:]
 	}
-	body.WriteString("Runs:")
-	if len(active) == 0 && len(finished) == 0 {
+	body.WriteString("Runs:\nOpen runs:")
+	if len(active) == 0 {
 		body.WriteString(" none\n")
-		return nil
+	} else {
+		body.WriteString("\n")
+		for _, run := range active {
+			fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
+		}
 	}
-	body.WriteString("\n")
-	for _, run := range active {
-		fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
-	}
-	for _, run := range finished {
-		fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
+	if len(finished) > 0 {
+		body.WriteString("Recent runs:\n")
+		for _, run := range finished {
+			fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
+		}
 	}
 	return nil
 }

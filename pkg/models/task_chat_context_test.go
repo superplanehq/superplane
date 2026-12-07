@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -45,6 +46,53 @@ func TestBuildTaskChatTurnContextNamesTheCurrentMessage(t *testing.T) {
 	assert.Contains(t, text, "Pull requests:")
 	assert.Contains(t, text, "Runs:")
 	assert.Contains(t, text, "The build failed.")
+}
+
+func TestBuildTaskChatTurnContextIncludesTheTaskSnapshot(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Refund retries", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	branch := "fix-refunds"
+	require.NoError(t, db.Model(order).Update("default_branch", branch).Error)
+	order.DefaultBranch = &branch
+	body := "Plan start " + strings.Repeat("a", models.TaskChatArtifactBodyLimit)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown,
+		Key:  "spec:refunds",
+		Data: map[string]any{"body": body},
+	})
+	require.NoError(t, err)
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
+		URL: "https://github.com/acme/app/pull/9",
+	})
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageQuestion, Text: "Which owner?",
+		Data: datatypes.JSON([]byte(`{"state":"open"}`)), Delivered: true,
+	})
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageDecision, Text: "Keep the helper.",
+		Data: datatypes.JSON([]byte(`{"state":"pinned"}`)), Delivered: true,
+	})
+	require.NoError(t, err)
+
+	text, err := models.BuildTaskChatTurnContext(db, order, chat)
+	require.NoError(t, err)
+	assert.Contains(t, text, "spec:refunds version 1")
+	assert.Contains(t, text, "Plan start")
+	assert.Contains(t, text, "truncated")
+	assert.NotContains(t, text, body)
+	assert.Contains(t, text, pullRequest.URL)
+	assert.Contains(t, text, "branch fix-refunds")
+	assert.Contains(t, text, "Open runs: none")
+	assert.Contains(t, text, "Open questions:\n- Which owner?")
+	assert.Contains(t, text, "Pinned decisions:\n- Keep the helper.")
 }
 
 func TestTaskChatDispatchInstructionsIncludeARevisionWithoutInstructions(t *testing.T) {
