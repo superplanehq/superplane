@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	ghcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
@@ -21,6 +23,111 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestCustomAutomationGitHubPullRequestActivityKeepsSharedSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+	integration, err := models.FindIntegrationInTransaction(db, r.Organization.ID, uuid.MustParse(integrationID))
+	require.NoError(t, err)
+	_, nodes := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
+		{NodeID: "activity", Type: models.NodeTypeTrigger, AppInstallationID: &integration.ID},
+		{NodeID: "verify", Type: models.NodeTypeTrigger, AppInstallationID: &integration.ID},
+	}, nil)
+	for i := range nodes {
+		node := &nodes[i]
+		connection := contexts.NewIntegrationContext(db, node, integration, r.Encryptor, r.Registry, nil)
+		require.NoError(t, connection.RequestWebhook(ghcommon.WebhookConfiguration{Repository: "acme/app", EventType: "pull_request"}))
+		require.NoError(t, db.Save(node).Error)
+	}
+	require.NotNil(t, nodes[0].WebhookID)
+	assert.Equal(t, nodes[0].WebhookID, nodes[1].WebhookID)
+	shared := *nodes[0].WebhookID
+	connection := contexts.NewIntegrationContext(db, &nodes[0], integration, r.Encryptor, r.Registry, nil)
+	require.NoError(t, connection.RequestWebhook(ghcommon.WebhookConfiguration{Repository: "acme/other", EventType: "pull_request"}))
+	require.NoError(t, db.Save(&nodes[0]).Error)
+	changed := *nodes[0].WebhookID
+	assert.NotEqual(t, shared, changed)
+	_, err = models.DeleteCanvasNodeWithResult(db, nodes[0])
+	require.NoError(t, err)
+	_, err = models.FindWebhookInTransaction(db, shared)
+	require.NoError(t, err)
+	_, err = models.FindWebhookInTransaction(db, changed)
+	require.Error(t, err)
+	remaining, err := models.FindActiveWebhookNodesInTransaction(db, shared)
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, "verify", remaining[0].NodeID)
+}
+
+func TestCustomAutomationGitHubPullRequestActivityCompilesWorkspaceTrigger(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	upsertHostedOnboardingProvider(t, db)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
+	const source = `apiVersion: v2
+kind: Automation
+name: Inspect GitHub activity
+triggers:
+  - uses: github_pull_request
+    config:
+      repository: acme/app
+  - uses: pull_request_updated
+  - uses: pull_request_opened
+    config:
+      include_drafts: false
+steps:
+  - name: Inspect
+    prompt: Summarize the event.
+`
+	doc, err := automationspec.Parse(source)
+	require.NoError(t, err)
+	nodes, edges, err := backend.compile(db, placement, doc, nil, r.User)
+	require.NoError(t, err)
+	byID := map[string]models.Node{}
+	for _, node := range nodes {
+		byID[node.ID] = node
+	}
+	activity := byID["github-pr-activity"]
+	require.NotNil(t, activity.IntegrationID)
+	assert.Equal(t, integrationID, *activity.IntegrationID)
+	actions, err := json.Marshal(activity.Configuration["actions"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `["opened"]`, string(actions))
+	assert.Equal(t, true, byID[customAutomationTriggerID].Configuration["onlyFactoryPullRequests"])
+	opened := byID[customAutomationPROpenedTriggerID]
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, opened.Configuration["repository"])
+	assert.Equal(t, true, opened.Configuration["ignoreDrafts"])
+	assert.Contains(t, edges, models.Edge{SourceID: activity.ID, TargetID: customAutomationScheduleRunnerID, Channel: "default"})
+	assert.Contains(t, edges, models.Edge{SourceID: customAutomationTriggerID, TargetID: customAutomationRunnerID, Channel: "default"})
+	assert.Contains(t, edges, models.Edge{SourceID: opened.ID, TargetID: customAutomationPROpenedRunnerID, Channel: "default"})
+	runnerNode := byID[customAutomationScheduleRunnerID]
+	configuration, err := contexts.NewNodeConfigurationBuilder(db, uuid.New()).WithRootPayload(map[string]any{
+		"type": "github.pullRequestActivity", "data": map[string]any{"body": map[string]any{"action": "opened"}},
+	}).Build(runnerNode.Configuration)
+	require.NoError(t, err)
+	var eventJSON string
+	for _, item := range configuration["environment"].([]any) {
+		entry := item.(map[string]any)
+		if entry["name"] == "GITHUB_PULL_REQUEST_EVENT" {
+			eventJSON = entry["value"].(string)
+		}
+	}
+	assert.JSONEq(t, `{"action":"opened"}`, eventJSON)
+
+	doc, err = automationspec.Parse(strings.Replace(source, "acme/app", "acme/elsewhere", 1))
+	require.NoError(t, err)
+	err = backend.Check(t.Context(), db, placement, doc)
+	var invalid *automationspec.Diagnostic
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "triggers[0].config.repository", invalid.Path)
+}
 
 func TestFactoryWebhookLifecycle(t *testing.T) {
 	r := support.Setup(t)

@@ -61,6 +61,10 @@ func (d *Document) validateSemantics() error {
 			webhooks[id.String()] = true
 			continue
 		}
+		if trigger.Uses == GitHubPullRequest {
+			trigger.Config.Repository = strings.TrimSpace(trigger.Config.Repository)
+			continue
+		}
 		if trigger.Uses == Scheduled && trigger.Config != nil {
 			cron := strings.TrimSpace(trigger.Config.Cron)
 			offset := trigger.Config.Timezone

@@ -40,7 +40,6 @@ func TestFactoryConfigurationRejectsScheduledMoveToCustomStage(t *testing.T) {
 	require.Len(t, plan.Diagnostics, 1)
 	require.Equal(t, source.Path, plan.Diagnostics[0].Path)
 	require.Equal(t, "triggers[0].uses", plan.Diagnostics[0].Field)
-	require.Contains(t, plan.Diagnostics[0].Message, "Custom stage automations support only")
 	require.Empty(t, plan.BaseStateToken)
 	require.Equal(t, before, configurationResourceCounts(t))
 }

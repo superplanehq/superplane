@@ -428,7 +428,7 @@ func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
 		return c, fmt.Errorf("invalid review check phase")
 	}
 	if c.Phase == "required_reviewers" {
-		if err := validateDesiredReviewers(c.Reviewers); err != nil {
+		if err := ValidateDesiredReviewers(c.Reviewers); err != nil {
 			return c, err
 		}
 		if _, err := uuid.Parse(c.ReviewerRequestExecutionID); err != nil {
