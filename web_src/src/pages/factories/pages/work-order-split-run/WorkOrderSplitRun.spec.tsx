@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as FactoryData from "@/hooks/useFactoryData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
-import { canvasKeys } from "@/hooks/useCanvasData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
@@ -123,10 +122,25 @@ import { idleLiveLogStream } from "./PhaseLogCard.testHelpers";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
 import { WorkOrderSplitRunPopup } from "./WorkOrderSplitRunPopup";
-import { workOrderPlanningSessionQueryKey } from "./useAnalysisPlanningSession";
 import { buildSplitRunFooter } from "./splitRunFooter";
 import { SPLIT_RUN_RUNNING, splitRunFixtureForWorkOrder, type SplitRunFixture } from "./splitRunMocks";
 import { WORK_ORDER_FULL_PAGE_STORAGE_KEY } from "./workOrderFullPagePreference";
+
+function planningRunForSpend(
+  executionId: string,
+  state: "STATE_STARTED" | "STATE_FINISHED" = "STATE_STARTED",
+): BacklogAnalysisRun {
+  return {
+    canvasId: "canvas-plan",
+    workOrderId: DRAFT_WORK_ORDER.id ?? "",
+    run: {
+      id: `run-${executionId}`,
+      state,
+      result: state === "STATE_FINISHED" ? "RESULT_PASSED" : undefined,
+      executions: [{ id: executionId }],
+    },
+  };
+}
 
 function withPublishedSpec(fixture: SplitRunFixture): SplitRunFixture {
   const spec = {
@@ -405,7 +419,7 @@ describe("WorkOrderSplitRunPopup", () => {
     });
 
     expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-thinking")).toBeInTheDocument();
+    expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
   });
 
   it.each([true, false])("offers the execution owner's Start models when assigned=%s", async (assigned) => {
@@ -515,65 +529,49 @@ describe("WorkOrderSplitRunPopup", () => {
     );
   });
 
-  it("shows the current planning session run failure", async () => {
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
+  it("shows a Planning failure from the latest run", async () => {
+    const failed: BacklogAnalysisRun = {
       canvasId: "planning-canvas",
-      canvasRunId: "planning-run",
-      executionId: "planning-execution",
-    });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-    client.setQueryData(
-      factoryQueryKeys.workOrderDetail(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
-      DRAFT_WORK_ORDER,
-    );
-    client.setQueryData(canvasKeys.run("planning-canvas", "planning-run"), {
-      run: { result: "RESULT_FAILED", errors: ["The selected model is unavailable."] },
-    });
-
-    renderPopup(
-      {
-        organizationId: FACTORIES_ORGANIZATION_ID,
-        factoryId: PRIMARY_FACTORY_ID,
-        orderId: DRAFT_WORK_ORDER.id,
-        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+      workOrderId: DRAFT_WORK_ORDER.id!,
+      run: {
+        id: "planning-run",
+        createdAt: "2026-11-02T10:00:00Z",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        errors: ["The selected model is unavailable."],
       },
-      client,
-    );
+    };
+    const props = {
+      organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
+      orderId: DRAFT_WORK_ORDER.id,
+      fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+      analysisRuns: [failed],
+    };
+    const popup = renderPopup(props);
 
     const alert = await screen.findByRole("alert", { name: "Planning failed" });
     expect(alert).toHaveTextContent("The selected model is unavailable.");
-    expect(alert).toHaveTextContent("Select a model below, then send a new message to continue.");
-    expect(within(alert).getByRole("button", { name: /Model:/ })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /Model:/ })).toHaveLength(1);
-    expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
+    expect(alert).toHaveTextContent(
+      "Change the model in Planning settings, or select another model for this task below.",
+    );
+    expect(alert).not.toHaveTextContent("send a new message");
 
-    act(() => {
-      client.setQueryData(
-        workOrderPlanningSessionQueryKey(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
+    popup.rerenderPopup({
+      ...props,
+      analysisRuns: [
+        failed,
         {
-          id: "session-plan",
-          state: "active",
-          canvasId: "planning-canvas",
-          canvasRunId: "planning-retry",
-          executionId: "planning-retry-execution",
+          ...failed,
+          run: { id: "planning-retry", createdAt: "2026-11-02T10:01:00Z", state: "STATE_STARTED" },
         },
-      );
-      client.setQueryData(canvasKeys.run("planning-canvas", "planning-retry"), {
-        run: { result: "RESULT_UNKNOWN", state: "STATE_STARTED" },
-      });
+      ],
     });
 
-    await waitFor(() => expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument());
+    expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
   });
 
-  it("shows a newer failed Backlog run when an older session has no run", async () => {
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "backlog-canvas",
-    });
+  it("shows a newer failed Backlog run when an older run has no failure", async () => {
     const failed: BacklogAnalysisRun = {
       canvasId: "backlog-canvas",
       workOrderId: DRAFT_WORK_ORDER.id!,
@@ -612,113 +610,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
   });
 
-  it("hides an older session failure when a newer Backlog run starts", async () => {
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "backlog-canvas",
-      canvasRunId: "session-failed",
-      executionId: "session-execution",
-    });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-    client.setQueryData(canvasKeys.run("backlog-canvas", "session-failed"), {
-      run: {
-        id: "session-failed",
-        createdAt: "2026-11-02T10:00:00Z",
-        state: "STATE_FINISHED",
-        result: "RESULT_FAILED",
-        errors: ["The earlier planning run failed."],
-      },
-    });
-    renderPopup(
-      {
-        organizationId: FACTORIES_ORGANIZATION_ID,
-        factoryId: PRIMARY_FACTORY_ID,
-        orderId: DRAFT_WORK_ORDER.id,
-        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
-        analysisRuns: [
-          {
-            canvasId: "backlog-canvas",
-            workOrderId: DRAFT_WORK_ORDER.id!,
-            run: { id: "backlog-retry", createdAt: "2026-11-02T10:01:00Z", state: "STATE_STARTED" },
-          },
-        ],
-      },
-      client,
-    );
-
-    await waitFor(() =>
-      expect(
-        client.getQueryData(
-          workOrderPlanningSessionQueryKey(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
-        ),
-      ).toMatchObject({ id: "session-plan" }),
-    );
-    expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
-  });
-
-  it("does not poll a missing session when Planning is off", async () => {
-    factoryPlanning.current = { enabled: false, clarity: false, confidence: false };
-    const { queryClient } = renderPopup({
+  it("does not request a planning session", async () => {
+    renderPopup({
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
       fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
     });
 
-    await waitFor(() => {
-      expect(findPlanningSessionMock).toHaveBeenCalledTimes(1);
-    });
-    const query = queryClient.getQueryCache().find({
-      queryKey: workOrderPlanningSessionQueryKey(
-        FACTORIES_ORGANIZATION_ID,
-        PRIMARY_FACTORY_ID,
-        DRAFT_WORK_ORDER.id ?? "",
-      ),
-    });
-    expect((query?.options as { refetchInterval?: unknown } | undefined)?.refetchInterval).toBeUndefined();
-  });
-
-  it("does not poll a missing session on a started task", async () => {
-    const { queryClient } = renderPopup({
-      organizationId: FACTORIES_ORGANIZATION_ID,
-      factoryId: PRIMARY_FACTORY_ID,
-      orderId: RUNNING_WORK_ORDER.id,
-      fixture: splitRunFixtureForWorkOrder(RUNNING_WORK_ORDER),
-    });
-
-    await waitFor(() => {
-      expect(findPlanningSessionMock).toHaveBeenCalledTimes(1);
-    });
-    const query = queryClient.getQueryCache().find({
-      queryKey: workOrderPlanningSessionQueryKey(
-        FACTORIES_ORGANIZATION_ID,
-        PRIMARY_FACTORY_ID,
-        RUNNING_WORK_ORDER.id ?? "",
-      ),
-    });
-    expect((query?.options as { refetchInterval?: unknown } | undefined)?.refetchInterval).toBeUndefined();
-  });
-
-  it("polls a missing session while a draft can start refinement", async () => {
-    const { queryClient } = renderPopup({
-      organizationId: FACTORIES_ORGANIZATION_ID,
-      factoryId: PRIMARY_FACTORY_ID,
-      orderId: DRAFT_WORK_ORDER.id,
-      fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
-    });
-
-    await waitFor(() => {
-      expect(findPlanningSessionMock).toHaveBeenCalledTimes(1);
-    });
-    const query = queryClient.getQueryCache().find({
-      queryKey: workOrderPlanningSessionQueryKey(
-        FACTORIES_ORGANIZATION_ID,
-        PRIMARY_FACTORY_ID,
-        DRAFT_WORK_ORDER.id ?? "",
-      ),
-    });
-    expect((query?.options as { refetchInterval?: unknown } | undefined)?.refetchInterval).toBe(15_000);
+    expect(await screen.findByTestId("work-order-split-run")).toBeInTheDocument();
+    expect(findPlanningSessionMock).not.toHaveBeenCalled();
   });
 
   it("does not put an expand control on the Log heading", () => {
@@ -1047,14 +948,8 @@ describe("WorkOrderSplitRunPopup", () => {
         { name: "Second prompt", telemetry: current },
       ],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1078,15 +973,8 @@ describe("WorkOrderSplitRunPopup", () => {
       telemetry: live,
       usageSeries: [{ name: "Prompt", telemetry: live }],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-      waitState: "pending",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1109,15 +997,8 @@ describe("WorkOrderSplitRunPopup", () => {
       telemetry: live,
       usageSeries: [{ name: "Prompt", telemetry: live }],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-      waitState: "pending",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1136,14 +1017,8 @@ describe("WorkOrderSplitRunPopup", () => {
       telemetry: live,
       usageSeries: [{ name: "Prompt", telemetry: live }],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "ended",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan", "STATE_FINISHED")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1165,15 +1040,8 @@ describe("WorkOrderSplitRunPopup", () => {
       telemetry: live,
       usageSeries: [{ name: "Prompt", telemetry: live }],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-      waitState: "pending",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1198,15 +1066,8 @@ describe("WorkOrderSplitRunPopup", () => {
       telemetry: live,
       usageSeries: [{ name: "Prompt", telemetry: live }],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-follow-up",
-      waitState: "pending",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-follow-up")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1233,14 +1094,8 @@ describe("WorkOrderSplitRunPopup", () => {
         { name: "Second prompt", telemetry: second },
       ],
     });
-    findPlanningSessionMock.mockResolvedValue({
-      id: "session-plan",
-      state: "active",
-      canvasId: "canvas-plan",
-      executionId: "exec-plan",
-    });
-
     renderPopup({
+      analysisRuns: [planningRunForSpend("exec-plan")],
       organizationId: FACTORIES_ORGANIZATION_ID,
       factoryId: PRIMARY_FACTORY_ID,
       orderId: DRAFT_WORK_ORDER.id,
@@ -1806,7 +1661,21 @@ describe("WorkOrderSplitRunPopup", () => {
   it("explains a hosted credit failure when backlog analysis does not start", () => {
     renderPopup({
       organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
       factoryKey: PRIMARY_FACTORY_KEY,
+      orderId: "wo-draft-credit",
+      analysisRuns: [
+        {
+          canvasId: "canvas-1",
+          workOrderId: "wo-draft-credit",
+          run: {
+            id: "run-1",
+            state: "STATE_FINISHED",
+            result: "RESULT_FAILED",
+            createdAt: "2026-09-30T14:37:29Z",
+          },
+        },
+      ],
       fixture: splitRunFixtureForWorkOrder(
         {
           id: "wo-draft-credit",
@@ -1838,7 +1707,7 @@ describe("WorkOrderSplitRunPopup", () => {
       ),
     });
 
-    const verdict = screen.getByTestId("split-run-intent-verdict");
+    const verdict = within(screen.getByTestId("task-chat-panel")).getByTestId("split-run-intent-verdict");
     expect(verdict).toHaveAttribute("data-tone", "blocked");
     expect(within(verdict).getByText("No credit")).toBeInTheDocument();
     expect(verdict).not.toHaveTextContent("This task is ready to start");
@@ -1856,7 +1725,21 @@ describe("WorkOrderSplitRunPopup", () => {
   it("keeps the billing link when a scored draft fails analysis for credit", () => {
     renderPopup({
       organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
       factoryKey: PRIMARY_FACTORY_KEY,
+      orderId: "wo-draft-credit-scored",
+      analysisRuns: [
+        {
+          canvasId: "canvas-1",
+          workOrderId: "wo-draft-credit-scored",
+          run: {
+            id: "run-1",
+            state: "STATE_FINISHED",
+            result: "RESULT_FAILED",
+            createdAt: "2026-09-30T14:37:29Z",
+          },
+        },
+      ],
       fixture: splitRunFixtureForWorkOrder(
         {
           id: "wo-draft-credit-scored",
@@ -1893,7 +1776,7 @@ describe("WorkOrderSplitRunPopup", () => {
       ),
     });
 
-    const verdict = screen.getByTestId("split-run-intent-verdict");
+    const verdict = within(screen.getByTestId("task-chat-panel")).getByTestId("split-run-intent-verdict");
     expect(verdict).toHaveAttribute("data-tone", "blocked");
     expect(verdict).not.toHaveTextContent("This task is ready to start");
     expect(within(verdict).getByRole("link", { name: "Add credits" })).toHaveAttribute(
@@ -2060,7 +1943,8 @@ describe("WorkOrderSplitRunPopup", () => {
     const dialog = screen.getByRole("dialog");
     expect(screen.queryByRole("tab", { name: "Task" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Automations" })).not.toBeInTheDocument();
-    expect(within(dialog).getByTestId("split-run-intent-chat")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("split-run-plan-panel")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("split-run-intent-chat")).not.toBeInTheDocument();
     expect(within(dialog).getByTestId("split-run-source")).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Open plan" })).not.toBeInTheDocument();
@@ -2420,7 +2304,21 @@ describe("WorkOrderSplitRunPopup", () => {
   });
 
   it("keeps the verdict and both score slots on the matrix while a review draft is analyzed", () => {
-    renderPopup({ fixture: splitRunFixtureForWorkOrder(REVIEW_CANDIDATE_WORK_ORDERS[0]) });
+    const order = REVIEW_CANDIDATE_WORK_ORDERS[0];
+    renderPopup({
+      analysisRuns: [
+        {
+          canvasId: "canvas-plan",
+          workOrderId: order.id ?? "",
+          run: {
+            id: "run-review",
+            state: "STATE_STARTED",
+            createdAt: "2026-09-30T14:37:29Z",
+          },
+        },
+      ],
+      fixture: splitRunFixtureForWorkOrder(order, { isAnalyzing: true }),
+    });
 
     const tab = screen.getByTestId("split-run-work-order-tab");
     expect(within(tab).queryByTestId("split-run-intent-confidence")).not.toBeInTheDocument();

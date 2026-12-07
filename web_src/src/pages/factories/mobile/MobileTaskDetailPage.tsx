@@ -26,7 +26,7 @@ import {
 import { getWorkOrderDisplayStatus, getWorkOrderDisplayStatusMeta } from "../lib/workOrderProgress";
 import { formatWorkOrderIdentifier } from "../lib/workspaceKey";
 import { OwnerTimeCostRow } from "../pages/work-order-popup-redesign/popupShared";
-import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysisPlanningSession";
+import { composerCreditVerdict, creditBillingHref } from "../pages/work-order-split-run/splitRunFooter";
 import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
 import { useDraftStartDefaults, useDraftStartSelection } from "@/hooks/useDraftStartDefaults";
 import { factoryPlanningEnabled } from "../pages/planningSettingsModel";
@@ -241,20 +241,15 @@ function LoadedMobileTask({
   const model = useMobileTaskModel(order, orderId, lineId, lineName, onBack);
   const { fixture, artifacts, pullRequests } = model;
   const draftStart = useMobileDraftStart(model, lineId || lineName || "");
-  const refine = useMobileRefineChat({
+  useMobileRefineChat({
     organizationId,
     factoryId,
-    factoryKey: routeSegment,
     factory,
     orderId,
     fixture,
-    artifacts,
     analysisRuns: model.analysisRuns,
-    canUpdate: model.canUpdate,
-    modelSelect: draftStart.modelSelect,
   });
-  const analysisFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
-  const planningFailure = refine.chat?.planningFailure ?? (refine.sessionMissing ? analysisFailure : undefined);
+  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
   const review = (withModelSelect: boolean) => (
     <PhoneTaskReview
       model={model}
@@ -274,7 +269,13 @@ function LoadedMobileTask({
   return (
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
-      {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate)}
+      {mobileTaskChat(
+        organizationId,
+        factoryId,
+        orderId,
+        model.canUpdate,
+        composerCreditVerdict(fixture.footer.note, creditBillingHref(organizationId, routeSegment)),
+      )}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
         <MobileTaskHeader order={order} model={model} />
         {planningFailure ? (
@@ -283,14 +284,6 @@ function LoadedMobileTask({
             organizationId={organizationId}
             canEditModel={model.canUpdate}
           />
-        ) : refine.loadFailed ? (
-          <p className="text-[13px] text-destructive" role="alert">
-            {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
-          </p>
-        ) : refine.sessionMissing ? (
-          <p className="text-[13px] text-muted-foreground" role="status">
-            {MOBILE_TASK_COPY.noRefinementSession}
-          </p>
         ) : null}
         {review(true)}
         <Section title={MOBILE_TASK_COPY.description}>

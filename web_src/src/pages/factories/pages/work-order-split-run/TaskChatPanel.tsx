@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
+import { PlanningCreditNotice } from "./PlanningReview";
+import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskChatTranscript } from "./TaskChatTranscript";
 import { useTaskChat } from "./useTaskChat";
 
@@ -11,9 +13,16 @@ type TaskChatPanelProps = {
   factoryId: string;
   workOrderId: string;
   canUpdate: boolean;
+  creditVerdict?: ComposerCreditVerdict;
 };
 
-export function TaskChatPanel({ organizationId, factoryId, workOrderId, canUpdate }: TaskChatPanelProps) {
+export function TaskChatPanel({
+  organizationId,
+  factoryId,
+  workOrderId,
+  canUpdate,
+  creditVerdict,
+}: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const [text, setText] = useState("");
   const readOnly = Boolean(chat.chat?.readOnly) || !canUpdate;
@@ -45,6 +54,11 @@ export function TaskChatPanel({ organizationId, factoryId, workOrderId, canUpdat
         <p className="px-3 text-xs text-destructive" role="alert">
           {chat.errorMessage}
         </p>
+      ) : null}
+      {creditVerdict ? (
+        <div className="px-3 pt-2">
+          <PlanningCreditNotice verdict={creditVerdict} />
+        </div>
       ) : null}
       {readOnly ? null : (
         <form

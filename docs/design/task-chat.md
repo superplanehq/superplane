@@ -153,6 +153,24 @@ A message that starts with "Refine KEY:" does not replace the draft.
 The old planning tables stay. A data migration copies planning messages
 into the task chat. The copy is idempotent.
 
+## Plan panel
+
+The desktop task popup keeps a plan panel. The panel is not a
+conversation.
+
+The panel shows the latest plan artifact. Score chips come from the
+task checks. Start uses the dispatch controls. A failure comes from
+the latest Planning run in run history. That run also supplies the
+header spend while it is active. The artifact has no writer run id,
+so the panel does not name a writer run.
+
+Questions, live work, and messages are in task chat.
+
+The task chat composer shows the hosted credit notice. A task chat
+send uses the same billing checks as a planning send.
+
+The popup does not read a planning session.
+
 ## Assistant block
 
 The workspace manifest can set the assistant. Export writes the block

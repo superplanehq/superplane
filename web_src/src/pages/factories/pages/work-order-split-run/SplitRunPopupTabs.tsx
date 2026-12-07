@@ -9,7 +9,6 @@ import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
 import { phasesWithRunArtifacts } from "./attachStreamArtifacts";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
 import { BacklogCustomRunCards } from "./BacklogCustomRunCards";
-import { ANALYSIS_PLANNING_COPY } from "./useAnalysisPlanningSession";
 import { useSplitRunStreamArtifacts } from "./useSplitRunStreamArtifacts";
 import { SPLIT_RUN_ANALYZING_NOTE } from "./splitRunFooter";
 import type { SplitRunFixture } from "./splitRunMocks";
@@ -21,6 +20,7 @@ import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
 import { consoleColumnList } from "./redesign/consoleColumns";
 import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
 import { TaskChatPanel } from "./TaskChatPanel";
+import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
@@ -42,7 +42,7 @@ type SplitRunPopupTabsProps = {
   sidebarNote?: ReactNode;
   analysis?: IntentAnalysisChat;
   sourceOnly?: boolean;
-  sessionLookupError?: string;
+  creditVerdict?: ComposerCreditVerdict;
   /** Decision note and actions for the console summary panel. */
   panelReview?: ReactNode;
   header: (views: ReactNode) => ReactNode;
@@ -170,7 +170,7 @@ function SplitRunPopupTabsContent({
   sidebarNote,
   analysis,
   sourceOnly = false,
-  sessionLookupError,
+  creditVerdict,
   panelReview,
   header,
   taskRuns,
@@ -179,16 +179,20 @@ function SplitRunPopupTabsContent({
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
   const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
-  const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
   const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);
   if (!showAutomations) {
     return (
       <>
         {header(null)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {lookupErrorNote}
           {historyErrorNote}
-          <TaskChatSlot organizationId={organizationId} factoryId={factoryId} orderId={orderId} canUpdate={canUpdate} />
+          <TaskChatSlot
+            organizationId={organizationId}
+            factoryId={factoryId}
+            orderId={orderId}
+            canUpdate={canUpdate}
+            creditVerdict={creditVerdict}
+          />
           <TaskRunsLoadError />
           <SplitRunPopupOverview
             fixture={fixture}
@@ -227,9 +231,14 @@ function SplitRunPopupTabsContent({
     <>
       {header(null)}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
-        {lookupErrorNote}
         {historyErrorNote}
-        <TaskChatSlot organizationId={organizationId} factoryId={factoryId} orderId={orderId} canUpdate={canUpdate} />
+        <TaskChatSlot
+          organizationId={organizationId}
+          factoryId={factoryId}
+          orderId={orderId}
+          canUpdate={canUpdate}
+          creditVerdict={creditVerdict}
+        />
         <TaskRunsLoadError />
         <AutomationsConsoleVariant
           fixture={consoleFixture}
@@ -275,26 +284,23 @@ function TaskChatSlot({
   factoryId,
   orderId,
   canUpdate,
+  creditVerdict,
 }: {
   organizationId?: string;
   factoryId?: string;
   orderId?: string;
   canUpdate: boolean;
+  creditVerdict?: ComposerCreditVerdict;
 }) {
   if (!organizationId || !factoryId || !orderId) return null;
   return (
-    <TaskChatPanel organizationId={organizationId} factoryId={factoryId} workOrderId={orderId} canUpdate={canUpdate} />
-  );
-}
-
-function sessionLookupErrorNote(error?: string) {
-  if (!error) {
-    return null;
-  }
-  return (
-    <p className="shrink-0 px-8 pt-4 text-[13px] text-destructive" role="alert">
-      {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
-    </p>
+    <TaskChatPanel
+      organizationId={organizationId}
+      factoryId={factoryId}
+      workOrderId={orderId}
+      canUpdate={canUpdate}
+      creditVerdict={creditVerdict}
+    />
   );
 }
 

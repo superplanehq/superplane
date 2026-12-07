@@ -251,9 +251,20 @@ describe("MobileTaskDetailPage refine chat", () => {
     expect(screen.getByTestId("mobile-task-detail")).toBeInTheDocument();
   });
 
-  it("shows the planning session run failure", async () => {
-    findPlanningSession.mockResolvedValue(WAITING_SESSION);
-    planningLiveRun.current = { result: "RESULT_FAILED", errors: ["The selected model is unavailable."] };
+  it("shows the latest planning run failure", async () => {
+    backlogRuns.current = [
+      {
+        canvasId: "backlog-canvas",
+        workOrderId: DRAFT_WORK_ORDER.id,
+        run: {
+          id: "run-1",
+          state: "STATE_FINISHED",
+          result: "RESULT_FAILED",
+          errors: ["The selected model is unavailable."],
+          createdAt: "2026-11-02T10:00:00Z",
+        },
+      },
+    ];
     renderDraft();
 
     const alert = await screen.findByRole("alert", { name: "Planning failed" });
@@ -298,13 +309,15 @@ describe("MobileTaskDetailPage refine chat", () => {
     expect(answerPlanningSurvey).not.toHaveBeenCalled();
   });
 
-  it("shows the recovery sentence when the session does not load", async () => {
+  it("does not show a session recovery sentence", async () => {
     findPlanningSession.mockRejectedValue(new Error("boom"));
     renderDraft();
 
+    expect(await screen.findByTestId("task-chat-panel")).toBeInTheDocument();
     expect(
-      await screen.findByText("The refinement session did not load. Refresh the page to try again."),
-    ).toBeInTheDocument();
+      screen.queryByText("The refinement session did not load. Refresh the page to try again."),
+    ).not.toBeInTheDocument();
+    expect(findPlanningSession).not.toHaveBeenCalled();
   });
 
   it("lets a viewer read task chat but not send or start", async () => {
