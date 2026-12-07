@@ -55,6 +55,15 @@ func (s *Server) handlePolarWebhook(w http.ResponseWriter, r *http.Request) {
 		}).Warn("polar webhook uses a different api version than the pinned one")
 	}
 
+	if event.ProductID != "" {
+		if err := polar.ApplyProductUpdate(r.Context(), database.DB(r.Context()), event.ProductID); err != nil {
+			log.WithError(err).WithField("polar_product_id", event.ProductID).Error("failed to sync polar product price")
+			http.Error(w, "unable to sync product price", http.StatusServiceUnavailable)
+			return
+		}
+		acceptPolarWebhook(w)
+		return
+	}
 	if event.Subscription != nil {
 		if err := polar.ApplySubscriptionEvent(r.Context(), database.DB(r.Context()), event.Subscription); err != nil {
 			if polar.IsPermanentApplyError(err) {

@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +51,7 @@ func Test__WebhookSettlesALostPurchaseResponseWithoutAQuantityWrite(t *testing.T
 		ConfirmedSubscriptionId: preview.SubscriptionId,
 		ConfirmedPeriodStart:    preview.BillingPeriodStart,
 		ConfirmedPeriodEnd:      preview.PeriodEnd,
+		ConfirmedSeatPriceCents: &preview.SeatPriceCents,
 	}, r.User.String())
 	require.NoError(t, err)
 	require.Equal(t, "awaiting_confirmation", response.Purchase.Status)
@@ -86,6 +89,91 @@ func Test__WebhookSettlesALostPurchaseResponseWithoutAQuantityWrite(t *testing.T
 	require.Len(t, provider.Patches(), 1, "only the purchase changed the seat count")
 	assert.Equal(t, "invoice", provider.Patches()[0].Body["proration_behavior"])
 	assert.Nil(t, provider.Subscription(sub.ID).PendingSeats, "nothing schedules a renewal reduction again")
+}
+
+func TestProductWebhookOrdersProviderRevisionsAndPreservesLastValidPrice(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	t.Setenv(billingmodels.BillingEnabledEnv, "yes")
+	secret := "whsec_test-secret"
+	t.Setenv("POLAR_WEBHOOK_SECRET", secret)
+	db := database.DB(t.Context())
+	product := "prod_" + uuid.NewString()
+	plan := billingmodels.BillingPlan{Key: "team_" + uuid.NewString()[:8], Name: "Team", Category: "paid", Visibility: "public", PriceCents: 5000, PerSeat: true, SeatLimit: new(50), PolarProductID: &product, CreditFrequency: "none", CreditExpiration: "never"}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	base := time.Now().UTC().Truncate(time.Second)
+	var calls atomic.Int32
+	blocked, release := make(chan struct{}), make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, "/products/"+product, req.URL.Path)
+		call := calls.Add(1)
+		revision, cents := base, 6000
+		switch call {
+		case 2:
+			close(blocked)
+			<-release
+			revision, cents = base.Add(time.Second), 5500
+		case 3:
+			revision = base.Add(2 * time.Second)
+		case 4, 5:
+			revision, cents = base.Add(3*time.Second), 6500
+		case 6:
+			// Conflicting evidence at an equal revision cannot replace the verified price.
+			revision, cents = base.Add(3*time.Second), 7000
+		case 7:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		payload := strings.NewReplacer("prod_team", product, "2026-01-01T00:00:00Z", revision.Format(time.RFC3339), "2900", strconv.Itoa(cents)).Replace(monthlySeatProduct)
+		if call == 3 {
+			payload = strings.Replace(payload, `"is_archived":false`, `"is_archived":true`, 1)
+		}
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(provider.Close)
+	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
+	t.Setenv("POLAR_API_BASE_URL", provider.URL)
+	body := []byte(fmt.Sprintf(`{"type":"product.updated","data":{"id":%q}}`, product))
+	server := &Server{}
+	deliver := func(event signedPolarWebhookCall) int {
+		server.handlePolarWebhook(event.recorder, event.request)
+		return event.recorder.Code
+	}
+	unsigned := httptest.NewRecorder()
+	server.handlePolarWebhook(unsigned, httptest.NewRequest(http.MethodPost, "/api/v1/polar/webhooks", bytes.NewReader(body)))
+	require.Equal(t, http.StatusForbidden, unsigned.Code)
+	require.Zero(t, calls.Load())
+	assertPlan := func(cents int64, unavailable bool) {
+		t.Helper()
+		stored, err := billingmodels.FindBillingPlan(db, plan.Key)
+		require.NoError(t, err)
+		require.Equal(t, plan.ID, stored.ID)
+		require.Equal(t, &product, stored.PolarProductID)
+		require.Equal(t, cents, stored.PriceCents)
+		require.Equal(t, unavailable, stored.PolarCheckoutUnavailable)
+	}
+	require.Equal(t, http.StatusAccepted, deliver(signedPolarWebhook(t, secret, body)))
+	assertPlan(6000, false)
+	stale := signedPolarWebhook(t, secret, body)
+	finished := make(chan int, 1)
+	go func() { finished <- deliver(stale) }()
+	select {
+	case <-blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Polar did not receive the delayed product read")
+	}
+	status := deliver(signedPolarWebhook(t, secret, body))
+	close(release)
+	require.Equal(t, http.StatusAccepted, status)
+	require.Equal(t, http.StatusAccepted, <-finished)
+	assertPlan(6000, true)
+	for range 3 {
+		require.Equal(t, http.StatusAccepted, deliver(signedPolarWebhook(t, secret, body)))
+		assertPlan(6500, false)
+	}
+	require.Equal(t, http.StatusServiceUnavailable, deliver(signedPolarWebhook(t, secret, body)))
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan)) // Stale admin form.
+	assertPlan(6500, false)
 }
 
 func Test__HandlePolarWebhook(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
 	polartest "github.com/superplanehq/superplane/ee/billing/testsupport/polar"
+	"github.com/superplanehq/superplane/ee/billing/testsupport/polarfake"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -47,6 +48,7 @@ type seatPurchaseFixture struct {
 	onPatch func(w http.ResponseWriter, f *seatPurchaseFixture, seats int)
 	// polarSeats is the seat count that GET reports.
 	polarSeats int
+	polarPrice int64
 	// schedules are the next_period updates. SuperPlane must send none.
 	schedules []map[string]any
 	// pendingSeats is a next-period seat count that the retired automatic
@@ -84,12 +86,14 @@ func newSeatPurchaseFixture(t *testing.T, purchased int, seatLimit *int) *seatPu
 		periodStart:    now.Add(-7 * 24 * time.Hour),
 		periodEnd:      now.Add(23 * 24 * time.Hour),
 		polarSeats:     purchased,
+		polarPrice:     seatPriceCents,
 	}
 	require.NoError(t, db.Model(&billingmodels.OrganizationBillingPlan{}).Where("organization_id = ?", r.Organization.ID).Updates(map[string]any{
 		"plan_id": catalog.ID, "plan": catalog.Key, "plan_source": billingmodels.BillingPlanSourcePolar,
 		"polar_subscription_id": f.subscriptionID, "polar_subscription_status": billingmodels.PolarSubscriptionStatusActive,
 		"purchased_seats": purchased, "current_period_start": f.periodStart, "current_period_end": f.periodEnd,
 		"cancel_at_period_end": false,
+		"polar_price_id":       "price_" + product, "polar_seat_price_cents": seatPriceCents,
 	}).Error)
 	f.onPatch = func(w http.ResponseWriter, f *seatPurchaseFixture, seats int) {
 		// An applied seat update replaces the scheduled one.
@@ -158,7 +162,9 @@ func (f *seatPurchaseFixture) snapshot(seats int) map[string]any {
 		"cancel_at_period_end": f.cancelAtPeriodEnd, "modified_at": modifiedAt.UTC().Format(time.RFC3339Nano),
 		"current_period_start": f.periodStart.Format(time.RFC3339), "current_period_end": f.periodEnd.Format(time.RFC3339),
 		"customer_id": "cust_1", "external_customer_id": f.r.Organization.ID.String(),
-		"pending_update": nil,
+		"pending_update":     nil,
+		"recurring_interval": "month", "recurring_interval_count": 1,
+		"prices": []any{polarfake.SeatPrice("price_"+f.product, f.polarPrice, true)},
 	}
 	if f.pendingSeats != nil {
 		snapshot["pending_update"] = map[string]any{"seats": *f.pendingSeats, "applies_at": f.periodEnd.Format(time.RFC3339)}
@@ -244,11 +250,40 @@ func (f *seatPurchaseFixture) request(key string, confirmed seatPurchaseConfirma
 		ConfirmedSubscriptionId: confirmed.subscriptionID,
 		ConfirmedPeriodStart:    timestamppb.New(confirmed.periodStart),
 		ConfirmedPeriodEnd:      timestamppb.New(confirmed.periodEnd),
+		ConfirmedSeatPriceCents: new(int64(seatPriceCents)),
 	}
 }
 
 func (f *seatPurchaseFixture) preview(additional int32) (*pb.PreviewSeatPurchaseResponse, error) {
 	return PreviewSeatPurchase(context.Background(), f.r.Organization.ID.String(), &pb.PreviewSeatPurchaseRequest{AdditionalSeats: additional})
+}
+
+func TestSeatPurchaseUsesSubscriptionRateAndRejectsChangedRateBeforeCharging(t *testing.T) {
+	f := newSeatPurchaseFixture(t, 3, new(50))
+	require.NoError(t, database.Conn().Model(&f.catalog).Update("price_cents", 6000).Error)
+	preview, err := f.preview(1)
+	require.NoError(t, err)
+	require.EqualValues(t, seatPriceCents, preview.SeatPriceCents)
+	confirmed := f.request(uuid.NewString(), f.confirmation(), 1, 3)
+	f.mu.Lock()
+	f.polarPrice = 3500
+	f.mu.Unlock()
+	_, err = PurchaseSeats(t.Context(), f.r.Organization.ID.String(), confirmed, f.r.User.String())
+	require.Equal(t, codes.Aborted, grpcerrors.Code(err))
+	require.Zero(t, f.patchCount())
+	newPreview, err := f.preview(1)
+	require.NoError(t, err)
+	require.EqualValues(t, 3500, newPreview.SeatPriceCents)
+	confirmed.ConfirmedSeatPriceCents = &newPreview.SeatPriceCents
+	charged, err := PurchaseSeats(t.Context(), f.r.Organization.ID.String(), confirmed, f.r.User.String())
+	require.NoError(t, err)
+	f.mu.Lock()
+	f.polarPrice = 4500
+	f.mu.Unlock()
+	replayed, err := PurchaseSeats(t.Context(), f.r.Organization.ID.String(), confirmed, f.r.User.String())
+	require.NoError(t, err)
+	require.Equal(t, charged.Purchase.Id, replayed.Purchase.Id)
+	require.Equal(t, 1, f.patchCount())
 }
 
 // purchaseAt runs a purchase with a controlled clock.
@@ -741,7 +776,8 @@ func Test__PurchaseSeatsStoresTheOperationAndThePeriod(t *testing.T) {
 	require.NotNil(t, stored.OperationKey)
 	assert.Equal(t, key, *stored.OperationKey)
 	require.NotNil(t, stored.RequestFingerprint)
-	assert.Equal(t, billingmodels.SeatPurchaseBoundFingerprint(1, 3, f.subscriptionID, f.periodStart, f.periodEnd), *stored.RequestFingerprint)
+	bound := billingmodels.SeatPurchaseBoundFingerprint(1, 3, f.subscriptionID, f.periodStart, f.periodEnd)
+	assert.Equal(t, billingmodels.SeatPurchasePricedFingerprint(bound, seatPriceCents), *stored.RequestFingerprint)
 	assert.Equal(t, f.subscriptionID, stored.PolarSubscriptionID)
 	require.NotNil(t, stored.PeriodStart)
 	require.NotNil(t, stored.PeriodEnd)
@@ -1064,7 +1100,7 @@ func Test__UnknownPurchaseAcrossARenewalKeepsAwaitingConfirmation(t *testing.T) 
 			require.NoError(t, polar.ReconcileSeatPurchase(t.Context(), database.Conn(), polar.NewClientFromEnv(), f.r.Organization.ID))
 			requireAwaitingConfirmation("reconciliation")
 
-			require.NoError(t, polar.RefreshSeatPurchaseState(t.Context(), database.Conn(), polar.NewClientFromEnv(), f.r.Organization.ID, f.subscriptionID))
+			require.NoError(t, polar.RefreshSeatPurchaseState(t.Context(), database.Conn(), polar.NewClientFromEnv(), f.r.Organization.ID, f.subscriptionID, seatPriceCents))
 			requireAwaitingConfirmation("the refresh")
 
 			billing, err := SyncOrganizationBilling(t.Context(), f.r.Organization.ID.String(), &pb.SyncOrganizationBillingRequest{})

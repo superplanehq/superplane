@@ -69,6 +69,7 @@ describe("Organization billing seat purchases", () => {
           seatPurchasePreview: {
             purchasedSeats: 10,
             targetSeats: 11,
+            seatPriceCents: TEAM_ORGANIZATION_BILLING.planPriceCents,
             proratedChargeCents: "1234",
             newMonthlyTotalCents: "35123",
             periodEnd: ACTIVE_BILLING_PERIOD_ENDS_AT,

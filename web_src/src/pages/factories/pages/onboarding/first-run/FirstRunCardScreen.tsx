@@ -10,6 +10,8 @@ import { FIRST_RUN_COPY } from "./firstRunCopy";
 import { FirstRunHeading, FirstRunShell } from "./FirstRunShell";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 import type { FirstRunChrome } from "./firstRunTypes";
+import { BillingSeatCheckout } from "../../organizationSettings/BillingSeatCheckout";
+import { BILLING_CHECKOUT_PENDING_COPY } from "../../../lib/billingPlans";
 
 const copy = FIRST_RUN_COPY.card;
 
@@ -81,7 +83,7 @@ function PlanChoice({
       </span>
       <span className="mt-3 flex items-baseline gap-1.5">
         <span className="text-[34px] font-medium leading-none tracking-[-0.04em]">{price}</span>
-        <span className="text-[13px] text-muted-foreground">{copy.monthly}</span>
+        <span className="text-[13px] text-muted-foreground">{plan.perSeat ? "per seat per month" : copy.monthly}</span>
       </span>
       <span className="mt-3 border-t border-border pt-3 text-[13px] font-medium">
         {copy.capacity(plan.parallelTaskLimit)}
@@ -97,6 +99,9 @@ export function FirstRunCardScreen({
   phase,
   error,
   busy = false,
+  checkoutPending,
+  occupiedSeats,
+  pendingInvitationSeats,
   chrome,
   sphere,
   onSelectPlan,
@@ -109,10 +114,13 @@ export function FirstRunCardScreen({
   phase: FirstRunCardPhase;
   error?: string;
   busy?: boolean;
+  checkoutPending?: boolean;
+  occupiedSeats?: number;
+  pendingInvitationSeats?: number;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onSelectPlan: (key: string) => void;
-  onContinue: () => void;
+  onContinue: (seats?: number) => void;
   onRetryPlans?: () => void;
 }) {
   const plan = plans.find((candidate) => candidate.key === selectedPlanKey);
@@ -134,7 +142,7 @@ export function FirstRunCardScreen({
                 key={option.key}
                 plan={option}
                 selected={option.key === selectedPlanKey}
-                disabled={plansDisabled}
+                disabled={plansDisabled || Boolean(option.checkoutUnavailable)}
                 onSelect={onSelectPlan}
               />
             ))}
@@ -142,20 +150,33 @@ export function FirstRunCardScreen({
         </fieldset>
 
         <div className="space-y-2 pt-1">
-          <LoadingButton
-            type="button"
-            className="w-full"
-            disabled={busy || (!plan && phase !== "plan-active")}
-            loading={inProgress}
-            loadingText={actionLabel(phase, plan?.name)}
-            onClick={onContinue}
-            data-testid={cardSaved ? "first-run-card-continue" : "first-run-add-card"}
-          >
-            {actionLabel(phase, plan?.name)}
-            <ArrowRight className="size-4" aria-hidden />
-          </LoadingButton>
+          {plan?.perSeat && phase !== "plan-active" ? (
+            <BillingSeatCheckout
+              key={plan.key}
+              plan={plan}
+              occupied={occupiedSeats}
+              pending={pendingInvitationSeats}
+              disabled={disabled || Boolean(checkoutPending || plan.checkoutUnavailable)}
+              onSubscribe={onContinue}
+            />
+          ) : (
+            <LoadingButton
+              type="button"
+              className="w-full"
+              disabled={
+                busy || Boolean(checkoutPending || plan?.checkoutUnavailable) || (!plan && phase !== "plan-active")
+              }
+              loading={inProgress}
+              loadingText={actionLabel(phase, plan?.name)}
+              onClick={() => onContinue()}
+              data-testid={cardSaved ? "first-run-card-continue" : "first-run-add-card"}
+            >
+              {actionLabel(phase, plan?.name)}
+              <ArrowRight className="size-4" aria-hidden />
+            </LoadingButton>
+          )}
           <p role="status" className="text-center text-[12px] leading-5 text-muted-foreground">
-            {nextStep(phase, Boolean(plan?.subscriptionRequired))}
+            {checkoutPending ? BILLING_CHECKOUT_PENDING_COPY : nextStep(phase, Boolean(plan?.subscriptionRequired))}
           </p>
           <PlanAvailabilityMessage
             error={error}

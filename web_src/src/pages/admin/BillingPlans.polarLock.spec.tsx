@@ -6,7 +6,7 @@ import { BillingPlans } from "./BillingPlans";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("unlocks the Polar product, price, and Per seat on a linked plan that no organization uses", async () => {
+it("allows unlinking an unused plan and keeps its linked price read-only", async () => {
   const plan = {
     id: "unused-plan",
     key: "unused",
@@ -50,13 +50,13 @@ it("unlocks the Polar product, price, and Per seat on a linked plan that no orga
     </MemoryRouter>,
   );
   await user.click(await screen.findByRole("button", { name: "Edit Unused" }));
-  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeEnabled();
+  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Per seat" })).toBeEnabled();
   const product = screen.getByRole("combobox", { name: "Polar product" });
   await waitFor(() => expect(product).toBeEnabled());
-  expect(screen.queryByText(/Create a new plan to change the product or price/)).not.toBeInTheDocument();
   await user.click(product);
   await user.click(await screen.findByRole("option", { name: "No product" }));
+  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeEnabled();
   // Happy DOM incorrectly rejects decimal steps, so submit the form directly.
   fireEvent.submit(screen.getByRole("button", { name: "Save plan" }).closest("form")!);
   await waitFor(() =>

@@ -11,6 +11,7 @@ import {
   billingPaymentBlocked,
   billingPeriodEndLabel,
   billingSubscriptionEndsCopy,
+  BILLING_CHECKOUT_PENDING_COPY,
 } from "../../lib/billingPlans";
 import { formatUsdCents } from "../../lib/workOrderUsage";
 import { FactorySettingsCard } from "../settings/FactorySettingsCard";
@@ -44,7 +45,13 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
       className="overflow-hidden p-5 sm:p-6"
       action={
         canChange && (
-          <Button ref={props.changePlanButtonRef} size="sm" variant="outline" disabled={busy} onClick={onChangePlan}>
+          <Button
+            ref={props.changePlanButtonRef}
+            size="sm"
+            variant="outline"
+            disabled={busy || billing.subscriptionCheckoutPending}
+            onClick={onChangePlan}
+          >
             Change plan
           </Button>
         )
@@ -62,8 +69,17 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
             <p className="mt-2 text-sm text-muted-foreground">{billingPlanParallelism(current.parallelTaskLimit)}</p>
           )}
         </div>
-        <PlanPrice price={price} perSeat={perSeat} />
+        {perSeat && billing.subscriptionPriceUnavailable ? (
+          <p role="status">Subscription price unavailable</p>
+        ) : (
+          <PlanPrice price={price} perSeat={perSeat} />
+        )}
       </div>
+      {billing.subscriptionCheckoutPending && (
+        <p role="status" className="pb-4 text-sm text-muted-foreground">
+          {BILLING_CHECKOUT_PENDING_COPY}
+        </p>
+      )}
       <SubscriptionStatus
         billing={billing}
         name={name}
@@ -136,7 +152,8 @@ function subscriptionStatusCopy(billing: OrganizationsDescribeOrganizationBillin
   if (billingPaymentBlocked(billing.polarSubscriptionStatus)) return "Update your payment to restore access.";
   const periodEnd = billingPeriodEndLabel(billing.currentPeriodEnd);
   if (billing.planSource === "polar" && periodEnd) return `Renews on ${periodEnd}`;
-  if (Number(billing.planPriceCents) === 0) return "No subscription fee. Hosted usage is billed separately.";
+  if (!billing.subscriptionPriceUnavailable && Number(billing.planPriceCents) === 0)
+    return "No subscription fee. Hosted usage is billed separately.";
   return "Hosted usage is billed separately.";
 }
 

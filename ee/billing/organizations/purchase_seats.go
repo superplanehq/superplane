@@ -32,6 +32,8 @@ const (
 	messageSeatPurchaseKeyInvalid        = "The operation key must have 1 to 128 printable ASCII characters and no spaces."
 	messageSeatPurchaseKeyReused         = "This operation key was used for another seat purchase. Refresh and try again."
 	messageSeatPurchaseNeedsPreview      = "Preview the purchase again and confirm it."
+	messageSeatPriceUnavailable          = "The subscription price is unavailable. Try again later."
+	messageSeatPriceChanged              = "The seat price changed. Preview the purchase and confirm it again."
 )
 
 // maxSeatPurchaseOperationKeyLength limits the caller operation key.
@@ -53,6 +55,7 @@ type seatPurchaseBinding struct {
 	subscriptionID string
 	periodStart    time.Time
 	periodEnd      time.Time
+	priceCents     *int64
 }
 
 // seatPurchaseState is the verified subscription state that a seat purchase
@@ -68,7 +71,7 @@ type seatPurchaseState struct {
 }
 
 // PreviewSeatPurchase estimates the prorated charge for additional seats.
-// It calls Polar only to settle an earlier unconfirmed purchase.
+// It calls Polar to settle an earlier purchase or resolve a missing rate.
 func PreviewSeatPurchase(ctx context.Context, orgID string, req *pb.PreviewSeatPurchaseRequest) (*pb.PreviewSeatPurchaseResponse, error) {
 	return previewSeatPurchase(ctx, orgID, req, time.Now)
 }
@@ -87,7 +90,18 @@ func previewSeatPurchase(ctx context.Context, orgID string, req *pb.PreviewSeatP
 		return nil, err
 	}
 
-	priceCents := state.plan.Catalog.PriceCents
+	if state.plan.PolarSeatPriceCents == nil {
+		resolveSubscriptionSeatPrice(ctx, db, state.plan)
+		now = clock()
+		state, err = checkSeatPurchase(db, organizationID, req.GetAdditionalSeats(), now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if state.plan.PolarSeatPriceCents == nil {
+		return nil, grpcerrors.FailedPrecondition(nil, messageSeatPriceUnavailable)
+	}
+	priceCents := *state.plan.PolarSeatPriceCents
 	response := &pb.PreviewSeatPurchaseResponse{
 		PurchasedSeats:       int32(state.purchased),
 		TargetSeats:          int32(state.target),
@@ -143,7 +157,7 @@ func purchaseSeats(ctx context.Context, orgID string, req *pb.PurchaseSeatsReque
 	// A new purchase charges only for the subscription and the period that
 	// the user confirmed. A request without that context, such as one from
 	// a client before the binding, cannot start a charge.
-	if operation.binding == nil {
+	if operation.binding == nil || operation.binding.priceCents == nil || *operation.binding.priceCents <= 0 {
 		return nil, grpcerrors.InvalidArgument(nil, messageSeatPurchaseNeedsPreview)
 	}
 
@@ -162,7 +176,10 @@ func purchaseSeats(ctx context.Context, orgID string, req *pb.PurchaseSeatsReque
 	if err != nil {
 		return replaySeatPurchaseBeforeError(ctx, organizationID, operation, err)
 	}
-	if err := polar.RefreshSeatPurchaseState(ctx, db, polar.NewClientFromEnv(), organizationID, state.subscriptionID); err != nil {
+	if err := polar.RefreshSeatPurchaseState(ctx, db, polar.NewClientFromEnv(), organizationID, state.subscriptionID, *operation.binding.priceCents); err != nil {
+		if errors.Is(err, polar.ErrSubscriptionSeatPriceChanged) {
+			return replaySeatPurchaseBeforeError(ctx, organizationID, operation, grpcerrors.Conflict(err, messageSeatPriceChanged))
+		}
 		return replaySeatPurchaseBeforeError(ctx, organizationID, operation, polarBillingError(err, "Could not confirm the seat count with Polar. Try again."))
 	}
 
@@ -237,6 +254,9 @@ func newSeatPurchaseOperation(req *pb.PurchaseSeatsRequest) (seatPurchaseOperati
 	}
 	if binding := operation.binding; binding != nil {
 		operation.fingerprints.Bound = billingmodels.SeatPurchaseBoundFingerprint(additionalSeats, expectedPurchasedSeats, binding.subscriptionID, binding.periodStart, binding.periodEnd)
+		if binding.priceCents != nil {
+			operation.fingerprints.Priced = billingmodels.SeatPurchasePricedFingerprint(operation.fingerprints.Bound, *binding.priceCents)
+		}
 	}
 	return operation, nil
 }
@@ -249,7 +269,7 @@ func seatPurchaseBindingFromRequest(req *pb.PurchaseSeatsRequest) *seatPurchaseB
 	if subscriptionID == "" || start.CheckValid() != nil || end.CheckValid() != nil {
 		return nil
 	}
-	return &seatPurchaseBinding{subscriptionID: subscriptionID, periodStart: start.AsTime(), periodEnd: end.AsTime()}
+	return &seatPurchaseBinding{subscriptionID: subscriptionID, periodStart: start.AsTime(), periodEnd: end.AsTime(), priceCents: req.ConfirmedSeatPriceCents}
 }
 
 func validSeatPurchaseOperationKey(key string) bool {
@@ -418,6 +438,12 @@ func beginSeatPurchase(ctx context.Context, orgID uuid.UUID, req *pb.PurchaseSea
 		if err := checkSeatPurchaseBinding(operation.binding, state); err != nil {
 			return err
 		}
+		if state.plan.PolarSeatPriceCents == nil {
+			return grpcerrors.FailedPrecondition(nil, messageSeatPriceUnavailable)
+		}
+		if *state.plan.PolarSeatPriceCents != *operation.binding.priceCents {
+			return grpcerrors.Conflict(nil, messageSeatPriceChanged)
+		}
 		if int(req.GetExpectedPurchasedSeats()) != state.purchased {
 			return grpcerrors.Conflict(nil, messageSeatCountChanged)
 		}
@@ -431,7 +457,7 @@ func beginSeatPurchase(ctx context.Context, orgID uuid.UUID, req *pb.PurchaseSea
 
 		purchase := billingmodels.NewSeatPurchase(orgID, parseUserID(userID), state.subscriptionID, state.purchased, state.target, &billingmodels.SeatPurchaseOperation{
 			Key:         operation.key,
-			Fingerprint: operation.fingerprints.Bound,
+			Fingerprint: operation.fingerprints.Priced,
 			PeriodStart: state.periodStart,
 			PeriodEnd:   state.periodEnd,
 		})
