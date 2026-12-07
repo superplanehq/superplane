@@ -1,4 +1,5 @@
-import { HOSTED_LLM_PROVIDERS, hostedLLMModelKey, parseHostedLLMModelKey } from "@/lib/hostedLLMModels";
+import type { CanvasesCanvas } from "@/api-client";
+import { HOSTED_LLM_PROVIDERS, parseHostedLLMModelKey } from "@/lib/hostedLLMModels";
 import {
   SELECTABLE_LLM_SOURCE_BYOK,
   SELECTABLE_LLM_SOURCE_HOSTED,
@@ -18,37 +19,64 @@ const namespaces = new Set<string>([
   SELECTABLE_LLM_SOURCE_SUBSCRIPTION,
 ]);
 
-function hasModelNamespace(value: string): boolean {
-  return namespaces.has(parseHostedLLMModelKey(value).provider.trim().toLowerCase());
+function qualifiedModel(value: string): string {
+  const compact = value.trim().replace(/^(hosted|byok|subscription)\s*::/i, "");
+  const { provider, model } = parseHostedLLMModelKey(compact);
+  if (!namespaces.has(provider.trim().toLowerCase()) || !model) return value.trim();
+  return `${provider.trim().toLowerCase()}::${model.trim()}`;
 }
 
-function qualifiedModel(value: string): string {
-  const compact = value.trim().replace(/^hosted\s*::/i, "");
-  const { provider, model } = parseHostedLLMModelKey(compact);
-  return hostedLLMModelKey(provider.toLowerCase(), model) || value;
+function selectedModel(value: string, models: SelectableLLMModel[]): SelectableLLMModel | undefined {
+  const qualified = qualifiedModel(value);
+  const exact = models.find(({ key }) => qualifiedModel(key) === qualified);
+  if (exact) return exact;
+  const matches = models.filter(({ portableId, model }) => portableId === value || model.id === value);
+  const identities = new Set(matches.map(({ portableId, model }) => portableId ?? model.id));
+  return identities.size === 1 ? matches[0] : undefined;
 }
 
 export function hostedModelForPicker(value: string | undefined, hosted?: AutomationHostedModels): string | undefined {
   if (!value || !hosted) return value;
-  const id = value.trim();
-  if (hasModelNamespace(id)) return qualifiedModel(id);
-
-  // A saved bare ID keeps its original provider even if the workspace catalog changes.
-  const saved = qualifiedModel(hosted.savedKey ?? "");
-  if (saved && parseHostedLLMModelKey(saved).model === id) return saved;
-  const matches = hosted.models.filter(({ model }) => model.id === id);
-  return matches.length === 1 ? qualifiedModel(matches[0]!.key) : id;
+  const selected = selectedModel(value.trim(), hosted.models);
+  if (!selected) return value;
+  const saved = selectedModel(hosted.savedKey ?? "", hosted.models);
+  const route =
+    saved && (saved.portableId ?? saved.model.id) === (selected.portableId ?? selected.model.id) ? saved : selected;
+  return route.source.id === SELECTABLE_LLM_SOURCE_HOSTED ? route.key : route.model.id;
 }
 
 export function hostedModelForYaml(value: unknown, hosted?: AutomationHostedModels): string | undefined {
-  if (typeof value !== "string" || !value) return undefined;
-  if (!hosted) return value;
-  const qualified = qualifiedModel(value);
-  const selected = hosted.models.find(({ key }) => key === value);
-  if (!selected) return qualified;
-  const id = selected.model.id;
-  const shared = hosted.models.some((other) => other.model.id === id && other.key !== value);
-  const saved = parseHostedLLMModelKey(qualifiedModel(hosted.savedKey ?? ""));
-  const switchesProvider = saved.model === id && saved.provider !== selected.provider.id;
-  return shared || switchesProvider || hasModelNamespace(id) ? qualified : id;
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const id = value.trim();
+  const selected = hosted && selectedModel(id, hosted.models);
+  if (selected?.portableId) return selected.portableId;
+  // The server normalizes unavailable legacy IDs with the same catalog resolver.
+  const qualified = qualifiedModel(id);
+  const parsed = parseHostedLLMModelKey(qualified);
+  return namespaces.has(parsed.provider.trim().toLowerCase()) && parsed.model ? parsed.model : qualified;
+}
+
+export function updateRequestedAutomationModel(
+  previous: Record<string, unknown> | undefined,
+  next: Record<string, unknown>,
+  canvas?: CanvasesCanvas,
+): Record<string, unknown> {
+  if (next.model === previous?.model) return next;
+  // Raw Canvas agents keep their provider-native configuration contract.
+  if (!Object.prototype.hasOwnProperty.call(previous ?? {}, "requestedModel") && !hasFactoryAutomationTemplate(canvas))
+    return next;
+  return { ...next, requestedModel: hostedModelForYaml(next.model) ?? "" };
+}
+
+function hasFactoryAutomationTemplate(canvas: CanvasesCanvas | undefined): boolean {
+  return (canvas?.spec?.nodes ?? []).some(({ metadata }) => {
+    const template = metadata?.factoryTemplate;
+    return (
+      typeof template === "object" &&
+      template !== null &&
+      "id" in template &&
+      typeof template.id === "string" &&
+      template.id !== ""
+    );
+  });
 }

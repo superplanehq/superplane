@@ -78,6 +78,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			agent := findYAMLNode(t, doc, implementationAgentNodeID)
 			agent.Concurrency = &yaml.ConcurrencySpec{Max: &tc.max, Key: "team"}
 			agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
+			agent.Configuration[models.AutomationRequestedModelKey] = "claude-sonnet-4-6"
 			agent.Configuration["thinkingLevel"] = "low"
 			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["additionalInstructions"] = tc.instructions
@@ -97,6 +98,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			require.NotNil(t, agent)
 			assert.Equal(t, "runnerSuperPlane", agent.ComponentName())
 			assert.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
+			assert.Equal(t, "claude-sonnet-4-6", agent.Configuration[models.AutomationRequestedModelKey])
 			assert.Equal(t, "low", agent.Configuration["thinkingLevel"])
 			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			assert.Equal(t, tc.instructions, agent.Configuration["additionalInstructions"])

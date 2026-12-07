@@ -791,6 +791,7 @@ message SelectableLLMModel {
   SelectableLLMNamedID model = 3;
   string key = 4;
   string label = 5;
+  string portable_id = 6;
 }
 
 message ListSelectableLLMModelsResponse {
