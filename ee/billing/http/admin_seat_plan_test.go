@@ -16,7 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 )
 
-const monthlySeatProduct = `{"id":"prod_team","is_archived":false,"is_recurring":true,"recurring_interval":"month","recurring_interval_count":1,"prices":[{"amount_type":"seat_based","is_archived":false,"price_currency":"usd","seat_tiers":{"seat_tier_type":"volume","minimum_seats":1,"maximum_seats":1000,"tiers":[{"min_seats":1,"max_seats":1000,"price_per_seat":2900}]}}]}`
+const monthlySeatProduct = `{"id":"prod_team","created_at":"2026-01-01T00:00:00Z","is_archived":false,"is_recurring":true,"recurring_interval":"month","recurring_interval_count":1,"prices":[{"id":"price_team","amount_type":"seat_based","is_archived":false,"price_currency":"usd","seat_tiers":{"seat_tier_type":"volume","minimum_seats":1,"maximum_seats":1000,"tiers":[{"min_seats":1,"max_seats":1000,"price_per_seat":2900}]}}]}`
 
 func TestAdminSeatPlanProductValidation(t *testing.T) {
 	server, _, token := setupAdminTestServer(t)
@@ -47,8 +47,8 @@ func TestAdminSeatPlanProductValidation(t *testing.T) {
 		{"variable tiers", strings.Replace(monthlySeatProduct, `"tiers":[`, `"tiers":[{"min_seats":1,"max_seats":10,"price_per_seat":2900},`, 1), 200, 400, "one fixed-rate seat tier"},
 		{"minimum above one", strings.Replace(monthlySeatProduct, `"min_seats":1`, `"min_seats":2`, 1), 200, 400, "cover seats 1 through"},
 		{"maximum too low", strings.ReplaceAll(monthlySeatProduct, `1000`, `49`), 200, 400, "cover seats 1 through"},
-		{"different seat price", strings.Replace(monthlySeatProduct, `2900`, `3000`, 1), 200, 400, "catalog price"},
-		{"flat amount is not a seat price", strings.Replace(monthlySeatProduct, `"price_per_seat":2900`, `"price_amount":2900`, 1), 200, 400, "catalog price"},
+		{"different seat price", strings.Replace(monthlySeatProduct, `2900`, `3000`, 1), 200, 200, ""},
+		{"flat amount is not a seat price", strings.Replace(monthlySeatProduct, `"price_per_seat":2900`, `"price_amount":2900`, 1), 200, 400, "valid amount per seat"},
 		{"missing product", `private provider detail`, 404, 400, "not found"},
 		{"provider failure", `private provider detail`, 503, 502, "try again"},
 		{"unauthorized", `private provider detail`, 401, 502, "try again"},
@@ -102,6 +102,9 @@ func TestAdminSeatPlanProductValidation(t *testing.T) {
 						require.NoError(t, err)
 						require.Equal(t, 50, *stored.SeatLimit)
 						require.Equal(t, plan.Name, stored.Name)
+						if tc.name == "different seat price" {
+							require.EqualValues(t, 3000, stored.PriceCents)
+						}
 						return
 					}
 					require.Contains(t, requireBillingPlanJSONError(t, response, tc.wantStatus), tc.message)

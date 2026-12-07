@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { SUPERPLANE_PRICING_URL } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { formatUsdCents } from "../../lib/workOrderUsage";
-import { billingPlanParallelism } from "../../lib/billingPlans";
+import { billingPlanParallelism, BILLING_CHECKOUT_PENDING_COPY } from "../../lib/billingPlans";
 import { BillingSeatCheckout } from "./BillingSeatCheckout";
 
 export function BillingChangePlanDialog({
@@ -29,7 +29,7 @@ export function BillingChangePlanDialog({
   busy: boolean;
   subscriptionActive: boolean;
   onSelect: (plan: OrganizationsBillingPlanOption) => void;
-  onSubscribeWithSeats: (planKey?: string, seats?: number) => void;
+  onSubscribeWithSeats: (plan: OrganizationsBillingPlanOption, seats: number) => void;
   onManageSubscription: () => void;
   feedback: ReactNode;
 }) {
@@ -63,7 +63,9 @@ export function BillingChangePlanDialog({
               : "Choose the capacity your organization needs. Hosted usage is billed separately."}
           </DialogDescription>
         </DialogHeader>
-        {seatPlan ? (
+        {billing.subscriptionCheckoutPending ? (
+          <p role="status">{BILLING_CHECKOUT_PENDING_COPY}</p>
+        ) : seatPlan ? (
           <>
             <Button
               variant="ghost"
@@ -82,9 +84,10 @@ export function BillingChangePlanDialog({
               plan={seatPlan}
               occupied={billing.occupiedSeats}
               pending={billing.pendingInvitationSeats}
-              disabled={busy}
-              onSubscribe={(seats) => onSubscribeWithSeats(seatPlan.key, seats)}
+              disabled={busy || Boolean(seatPlan.checkoutUnavailable)}
+              onSubscribe={(seats) => onSubscribeWithSeats(seatPlan, seats)}
             />
+            {seatPlan.checkoutUnavailable && <p role="status">Checkout is unavailable for this plan.</p>}
           </>
         ) : (
           <>
@@ -185,10 +188,10 @@ function PlanOption({
         <Button
           size="sm"
           variant={current ? "outline" : "default"}
-          disabled={busy || (current && !needsCard)}
+          disabled={busy || plan.checkoutUnavailable || (current && !needsCard)}
           onClick={onSelect}
         >
-          {planActionLabel(plan, current && !needsCard)}
+          {plan.checkoutUnavailable ? "Checkout unavailable" : planActionLabel(plan, current && !needsCard)}
         </Button>
       )}
       {needsCard && <p className="mt-2 text-xs text-muted-foreground">Add a card to activate this plan.</p>}

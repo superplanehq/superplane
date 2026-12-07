@@ -453,6 +453,18 @@ describe("PolarWebhooks", () => {
     expect(screen.getByText("evt_2")).toBeInTheDocument();
   });
 
+  it("filters Polar deliveries by product updates", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ configured: true, items: [], total: 0, page: 1, limit: 50 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByTestId("polar-webhooks-event-type"));
+    await user.click(screen.getByRole("option", { name: "product.updated" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("event_type=product.updated"), expect.anything()),
+    );
+  });
+
   it("shows an empty filter state", async () => {
     vi.stubGlobal(
       "fetch",

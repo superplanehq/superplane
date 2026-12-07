@@ -7,6 +7,7 @@ type PurchaseBody = {
   confirmedSubscriptionId?: string;
   confirmedPeriodStart?: string;
   confirmedPeriodEnd?: string;
+  confirmedSeatPriceCents?: string;
 };
 type StoredOperation = { counts: string; binding: string | undefined; purchase: OrganizationsSeatPurchase };
 // A number is an HTTP status that the server returns before it processes the request.
@@ -14,9 +15,14 @@ type Fault = "lost request" | "lost response" | number;
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
-function bindingOf({ confirmedSubscriptionId, confirmedPeriodStart, confirmedPeriodEnd }: PurchaseBody) {
+function bindingOf({
+  confirmedSubscriptionId,
+  confirmedPeriodStart,
+  confirmedPeriodEnd,
+  confirmedSeatPriceCents,
+}: PurchaseBody) {
   if (!confirmedSubscriptionId || !confirmedPeriodStart || !confirmedPeriodEnd) return undefined;
-  return `${confirmedSubscriptionId}|${confirmedPeriodStart}|${confirmedPeriodEnd}`;
+  return `${confirmedSubscriptionId}|${confirmedPeriodStart}|${confirmedPeriodEnd}|${confirmedSeatPriceCents}`;
 }
 
 // FakeBillingServer follows the purchase contract of the server: the
@@ -54,6 +60,7 @@ export class FakeBillingServer {
       confirmedSubscriptionId: this.subscriptionId,
       confirmedPeriodStart: this.periodStart,
       confirmedPeriodEnd: this.periodEnd,
+      confirmedSeatPriceCents: "2900",
     };
   }
 
@@ -85,6 +92,7 @@ export class FakeBillingServer {
         purchasedSeats: this.purchasedSeats,
         targetSeats: this.purchasedSeats + additionalSeats,
         proratedChargeCents: "500",
+        seatPriceCents: "2900",
         // The coverage start. It is not the billing-period start.
         periodStart: new Date().toISOString(),
         periodEnd: this.periodEnd,

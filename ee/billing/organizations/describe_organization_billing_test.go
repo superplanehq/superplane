@@ -84,6 +84,7 @@ func Test__DescribeOrganizationBillingCatalogPlan(t *testing.T) {
 	_, err := billingmodels.ApplyPolarSubscription(database.DB(t.Context()), r.Organization.ID, billingmodels.PolarSubscriptionApply{
 		ID: "sub_billing_response_custom", ProductID: *catalog.PolarProductID, Status: billingmodels.PolarSubscriptionStatusActive,
 		PurchasedSeats: new(10), PeriodStart: &periodStart, PeriodEnd: &periodEnd,
+		SeatPriceObserved: true, PriceID: new("price_original"), SeatPriceCents: new(int64(2900)),
 	}, nil)
 	require.NoError(t, err)
 

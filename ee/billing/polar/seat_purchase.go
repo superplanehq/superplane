@@ -2,6 +2,7 @@ package polar
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,18 +67,33 @@ func ReconcileSeatPurchase(ctx context.Context, db *gorm.DB, client Subscription
 	return nil
 }
 
+var ErrSubscriptionSeatPriceChanged = errors.New("Polar subscription seat price changed or is unavailable")
+
 // RefreshSeatPurchaseState reads the current Polar subscription before a new
 // purchase and applies the snapshot. A purchase sends an absolute seat count,
 // so it must start from the seats Polar reports. A stale local count would
 // send a count below the seats Polar has and remove seats that were added
 // elsewhere. The snapshot repairs the capacity also when it proves nothing
 // about an in-flight purchase. That purchase keeps its status.
-func RefreshSeatPurchaseState(ctx context.Context, db *gorm.DB, client *Client, orgID uuid.UUID, subscriptionID string) error {
+func RefreshSeatPurchaseState(ctx context.Context, db *gorm.DB, client *Client, orgID uuid.UUID, subscriptionID string, expectedCents int64) error {
 	snapshot, err := client.GetSubscription(ctx, subscriptionID)
 	if err != nil {
 		return err
 	}
-	return ApplyOrganizationSubscription(ctx, db, orgID, *snapshot)
+	if snapshot.ID != subscriptionID {
+		return errors.New("Polar returned a different subscription")
+	}
+	if externalID := snapshot.organizationExternalID(); externalID != "" && externalID != orgID.String() {
+		return errors.New("Polar subscription customer does not match organization")
+	}
+	if err := ApplyOrganizationSubscription(ctx, db, orgID, *snapshot); err != nil {
+		return err
+	}
+	price, err := snapshot.SeatPrice()
+	if err != nil || price.Cents != expectedCents {
+		return ErrSubscriptionSeatPriceChanged
+	}
+	return nil
 }
 
 // SeatPurchaseResponseEvidence is the evidence in the snapshot that Polar

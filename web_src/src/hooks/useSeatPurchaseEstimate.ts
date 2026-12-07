@@ -51,8 +51,7 @@ export function useSeatPurchaseEstimate({
           withOrganizationHeader({ organizationId, path: { id: organizationId }, body: { additionalSeats: count } }),
         );
         if (!isCurrent()) return;
-        // A preview without its subscription and billing period cannot be confirmed.
-        if (response.data?.purchasedSeats === undefined || !previewSeatPurchaseBinding(response.data))
+        if (response.data?.purchasedSeats === undefined || !previewSeatPurchaseBinding(response.data)?.seatPriceCents)
           throw new Error("SuperPlane could not estimate this purchase. Try again.");
         setCompleted({
           estimate: response.data,

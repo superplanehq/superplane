@@ -123,6 +123,7 @@ describe("seat purchase HTTP recovery", () => {
         confirmedSubscriptionId: "sub_team",
         confirmedPeriodStart: server.periodStart,
         confirmedPeriodEnd: server.periodEnd,
+        confirmedSeatPriceCents: "2900",
       },
     ]);
     expect(server.charges).toBe(1);
@@ -376,6 +377,7 @@ describe("seat purchase HTTP recovery", () => {
         subscriptionId: server.subscriptionId,
         periodStart: server.periodStart,
         periodEnd: server.periodEnd,
+        seatPriceCents: "2900",
       };
       const other = { ...otherRequest, ...server.confirmedContext() };
       localStorage.setItem(

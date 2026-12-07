@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,8 @@ const (
 	billingPlanUpdateErrorMessage = "Could not update billing plans. Try again."
 	billingPlanLoadErrorMessage   = "Could not load billing plans. Try again."
 )
+
+var errSeatPlanPricingChanged = errors.New("Polar pricing changed")
 
 // billingPlanErrorResponse is the JSON body for billing-plan route failures.
 type billingPlanErrorResponse struct {
@@ -41,15 +44,42 @@ func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		plan.ID = parsed
 	}
-	if status, err := validateSeatPlanProduct(r.Context(), &plan); err != nil {
+	db := database.DB(r.Context())
+	if plan.ID != uuid.Nil {
+		current, err := billingmodels.FindBillingPlanByID(db, plan.ID)
+		if err != nil {
+			writeBillingPlanError(w, r, err)
+			return
+		}
+		if !sameSeatPricingConfig(current, &plan) {
+			if status, err := validateSeatPlanProduct(r.Context(), &plan); err != nil {
+				writeBillingPlanJSONError(w, status, err.Error())
+				return
+			}
+		}
+	} else if status, err := validateSeatPlanProduct(r.Context(), &plan); err != nil {
 		writeBillingPlanJSONError(w, status, err.Error())
 		return
 	}
-	if err := billingmodels.SaveBillingPlan(database.DB(r.Context()), &plan); err != nil {
+	if err := billingmodels.SaveBillingPlan(db, &plan, func(current *billingmodels.BillingPlan) error {
+		if !plan.UsesPolarSeatPrice() || sameSeatPricingConfig(current, &plan) {
+			return nil
+		}
+		if plan.PolarProductRevision == nil || (reflect.DeepEqual(current.PolarProductID, plan.PolarProductID) &&
+			current.PolarProductRevision != nil && plan.PolarProductRevision.Before(*current.PolarProductRevision)) {
+			return errSeatPlanPricingChanged
+		}
+		return nil
+	}); err != nil {
 		writeBillingPlanError(w, r, err)
 		return
 	}
 	respondJSON(w, plan)
+}
+
+func sameSeatPricingConfig(current, next *billingmodels.BillingPlan) bool {
+	return current.UsesPolarSeatPrice() && next.UsesPolarSeatPrice() &&
+		reflect.DeepEqual(current.PolarProductID, next.PolarProductID) && reflect.DeepEqual(current.SeatLimit, next.SeatLimit)
 }
 
 func (s *Server) adminDeleteBillingPlan(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +99,8 @@ func (s *Server) adminDeleteBillingPlan(w http.ResponseWriter, r *http.Request) 
 // response. Unexpected errors keep their cause for error reports only.
 func writeBillingPlanError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, errSeatPlanPricingChanged):
+		writeBillingPlanJSONError(w, http.StatusConflict, "Polar pricing changed. Reload billing plans and try again.")
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		writeBillingPlanJSONError(w, http.StatusNotFound, "Billing plan not found.")
 	case errors.Is(err, billingmodels.ErrCatalogPlan):

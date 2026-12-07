@@ -48,6 +48,8 @@ function billingMatchesPreview(preview: CompletedSeatPurchasePreview, billing: B
   return (
     billing.purchasedSeats === preview.billingBaseline &&
     billing.currentPeriodEnd === preview.billingPeriodEnd &&
+    !billing.subscriptionPriceUnavailable &&
+    (billing.planPriceCents === undefined || billing.planPriceCents === preview.estimate.seatPriceCents) &&
     !billing.cancelAtPeriodEnd &&
     validAdditionalSeats(String(preview.additionalSeats), billing.purchasableSeats) !== undefined
   );
@@ -87,7 +89,7 @@ function purchaseChanged(
 function confirmOperation(organizationId: string, preview: CompletedSeatPurchasePreview) {
   const { estimate, additionalSeats } = preview;
   const binding = previewSeatPurchaseBinding(estimate);
-  if (estimate.purchasedSeats === undefined || !binding) return undefined;
+  if (estimate.purchasedSeats === undefined || !binding?.seatPriceCents) return undefined;
   return confirmSeatPurchaseOperation(
     organizationId,
     { additionalSeats, expectedPurchasedSeats: estimate.purchasedSeats },
@@ -102,6 +104,7 @@ function confirmedContext(binding: SeatPurchaseBinding | undefined) {
     confirmedSubscriptionId: binding.subscriptionId,
     confirmedPeriodStart: binding.periodStart,
     confirmedPeriodEnd: binding.periodEnd,
+    ...(binding.seatPriceCents === undefined ? {} : { confirmedSeatPriceCents: binding.seatPriceCents }),
   };
 }
 

@@ -112,6 +112,11 @@ func NewSeatPurchase(orgID uuid.UUID, userID *uuid.UUID, subscriptionID string, 
 type SeatPurchaseFingerprints struct {
 	Counts string
 	Bound  string
+	Priced string
+}
+
+func SeatPurchasePricedFingerprint(bound string, cents int64) string {
+	return seatPurchaseHash(fmt.Sprintf("seat_purchase/v3;bound=%s;seat_price_cents=%d", bound, cents))
 }
 
 // SeatPurchaseFingerprint is the v1 fingerprint: it identifies the charge
@@ -158,7 +163,7 @@ func (p *SeatPurchase) MatchesRequest(request SeatPurchaseFingerprints) bool {
 		return false
 	}
 	stored := *p.RequestFingerprint
-	return stored == request.Counts || (request.Bound != "" && stored == request.Bound)
+	return stored == request.Counts || (request.Bound != "" && stored == request.Bound) || (request.Priced != "" && stored == request.Priced)
 }
 
 // StartedInPeriod reports that a Polar snapshot with this period start
