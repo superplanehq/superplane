@@ -106,8 +106,6 @@ test("report_visual_evidence_unavailable needs a preview and a Playwright attemp
 test("flow tools reject invalid input before they call the backend", async () => {
   const value = taskFixture();
 
-  await assert.rejects(call("propose_plan", {}, value.client), /scores, spec, or survey is required/);
-  await assert.rejects(call("propose_plan", { scores: { clarity: { score: 3 } } }, value.client), /clarity summary is required/);
   await assert.rejects(call("report_merge_check", { check: "risk", score: 2 }, value.client), /summary is required/);
   assert.deepEqual(value.requests, []);
 });

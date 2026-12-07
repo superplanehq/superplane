@@ -137,7 +137,7 @@ function interpretWaitResponse(status, parsed, text) {
 }
 
 async function waitOnce() {
-  const waitPath = String(process.env.SUPERPLANE_CONVERSATION_WAIT_PATH || "").trim() || "/api/v1/runner/planning-sessions/wait";
+  const waitPath = String(process.env.SUPERPLANE_CONVERSATION_WAIT_PATH || "").trim() || "/api/v1/runner/task-chats/wait";
   return requestJSON("GET", `${waitPath}?hold_seconds=${HOLD_SECONDS}`);
 }
 

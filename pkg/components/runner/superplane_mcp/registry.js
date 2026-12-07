@@ -12,7 +12,6 @@ const MODULES = [
   require("./modules/tasks"),
   require("./modules/checks"),
   require("./modules/artifacts"),
-  require("./modules/plan"),
   require("./modules/evidence"),
   require("./modules/merge"),
   require("./modules/pull_requests"),

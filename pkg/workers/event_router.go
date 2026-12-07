@@ -317,12 +317,6 @@ func (w *EventRouter) processRootEvent(tx *gorm.DB, canvas *models.Canvas, edges
 		return nil, run.ID, nil
 	}
 
-	if err := models.MaybeAttachAnalysisSession(tx, canvas, event, run); err != nil {
-		if models.IsPermanentSubscriptionAdmissionError(err) {
-			return rejectRootEvent(tx, event, run, err)
-		}
-		return nil, uuid.Nil, fmt.Errorf("attach analysis session for run %s: %w", run.ID, err)
-	}
 	if err := columnapps.LinkRun(tx, canvas, event, run); err != nil {
 		if !models.IsPermanentSubscriptionAdmissionError(err) && !errors.Is(err, models.ErrFactoryWorkOrderInvalidState) {
 			return nil, uuid.Nil, err
