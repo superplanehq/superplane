@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import {
+  canvasesCancelRun,
   factoriesAnswerTaskChatQuestion,
   factoriesConfirmTaskChatAction,
   factoriesGetTaskChat,
@@ -12,8 +13,11 @@ import {
   type FactoriesTaskChat,
 } from "@/api-client";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { invalidateFactoryWorkOrderQueries } from "@/hooks/useFactoryWebsocket";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
+
+import { parseTaskChatData } from "./taskChatModel";
 
 const TASK_CHAT_POLL_MS = 15_000;
 
@@ -130,6 +134,24 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     },
     onSuccess: store,
   });
+  const stopRun = useMutation({
+    mutationFn: async (input: { messageId: string; canvasId: string; runId: string }) => {
+      await canvasesCancelRun(
+        withOrganizationHeader({
+          organizationId,
+          path: { canvasId: input.canvasId, runId: input.runId },
+        }),
+      );
+      return input;
+    },
+    onSuccess: async (input) => {
+      queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) =>
+        stopTaskChatAction(current, input.messageId),
+      );
+      await queryClient.invalidateQueries({ queryKey: ["canvases"] });
+      invalidateFactoryWorkOrderQueries(queryClient, organizationId, factoryId, workOrderId);
+    },
+  });
   const unpin = useMutation({
     mutationFn: async (messageId: string) => {
       const response = await factoriesUnpinTaskChatDecision(
@@ -140,7 +162,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     onSuccess: store,
   });
 
-  const mutations = [send, answer, confirm, reject, stop, unpin];
+  const mutations = [send, answer, confirm, reject, stop, stopRun, unpin];
   const error = mutations.map((item) => item.error).find(Boolean) || query.error;
   return {
     chat: query.data ?? null,
@@ -151,10 +173,23 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     confirm: confirm.mutate,
     reject: reject.mutate,
     stop: stop.mutate,
+    stopRun: stopRun.mutate,
     unpin: unpin.mutate,
     loadOlder,
     canLoadOlder: oldestSequence > 1,
     loadingOlder,
     busy: mutations.some((item) => item.isPending) || loadingOlder,
+  };
+}
+
+function stopTaskChatAction(chat: FactoriesTaskChat | null | undefined, messageId: string) {
+  if (!chat) return chat;
+  return {
+    ...chat,
+    messages: (chat.messages ?? []).map((message) => {
+      if (message.id !== messageId) return message;
+      const data = parseTaskChatData(message.dataJson);
+      return { ...message, dataJson: JSON.stringify({ ...data, state: "cancelled" }) };
+    }),
   };
 }

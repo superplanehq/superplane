@@ -236,6 +236,9 @@ function ActionCard({
       </div>
     );
   }
+  if (action.state === "cancelled") {
+    return <p className="mt-2 text-xs text-muted-foreground">This action stopped.</p>;
+  }
   if (action.state === "done" || action.state === "confirmed") {
     return <p className="mt-2 text-xs text-muted-foreground">This action is done.</p>;
   }

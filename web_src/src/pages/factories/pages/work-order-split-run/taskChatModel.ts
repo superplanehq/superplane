@@ -7,6 +7,7 @@ export type TaskChatActionCard = {
   stageName: string;
   automationName: string;
   runId: string;
+  canvasId: string;
   choices: string[];
   sideEffects: string[];
 };
@@ -54,6 +55,7 @@ export function taskChatActionCard(message: FactoriesTaskChatMessage): TaskChatA
     stageName: stageName(data),
     automationName: stringField(data.automation_name),
     runId: stringField(data.run_id),
+    canvasId: stringField(data.canvas_id),
     choices: stringList(data.choices),
     sideEffects: sideEffectLines(effects),
   };

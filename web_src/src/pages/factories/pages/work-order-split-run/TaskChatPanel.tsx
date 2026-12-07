@@ -6,6 +6,7 @@ import { getWorkOrderRunHref } from "../../lib/workOrderExecutions";
 import { PlanningCreditNotice } from "./PlanningReview";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskChatComposer } from "./TaskChatComposer";
+import { taskChatActionCard } from "./taskChatModel";
 import { TaskChatTranscript } from "./TaskChatTranscript";
 import { useTaskChat } from "./useTaskChat";
 
@@ -70,7 +71,7 @@ export function TaskChatPanel({
             onConfirm={(messageId, choice) => chat.confirm({ messageId, choice })}
             onReject={(messageId) => chat.reject(messageId)}
             onUnpin={(messageId) => chat.unpin(messageId)}
-            onStop={() => chat.stop()}
+            onStop={(messageId) => stopRunningAction(chat, messageId)}
             onStopAssistant={() => chat.stop()}
             runHref={
               factoryKey
@@ -101,4 +102,11 @@ export function TaskChatPanel({
       )}
     </section>
   );
+}
+
+function stopRunningAction(chat: ReturnType<typeof useTaskChat>, messageId: string) {
+  const message = chat.chat?.messages?.find((item) => item.id === messageId);
+  const action = message ? taskChatActionCard(message) : null;
+  if (!action?.runId || !action.canvasId) return;
+  chat.stopRun({ messageId, canvasId: action.canvasId, runId: action.runId });
 }

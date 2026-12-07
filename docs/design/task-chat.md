@@ -150,6 +150,9 @@ with `ask_user`, and stops. It does not wait for a reply.
 A new planning run does not open a planning session. It does not start
 a line. The chat starts implementation.
 
+The old planning-session message routes stay. They answer that task
+chat replaced planning sessions.
+
 The plan artifact key is `spec:` plus the task id. The check keys stay
 `clarity`, `complexity`, and `verifiability`, so the existing task view
 can show them.

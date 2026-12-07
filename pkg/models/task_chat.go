@@ -105,6 +105,21 @@ type TaskChatMessage struct {
 
 func (TaskChatMessage) TableName() string { return "task_chat_messages" }
 
+// StopRunningTaskChatAction records that the run for a running action card stopped.
+func StopRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID) error {
+	if tx == nil || runID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = jsonb_set(data, '{state}', '"cancelled"'::jsonb)
+		 WHERE kind = ? AND data->>'run_id' = ? AND data->>'state' = ?`,
+		TaskChatMessageAction,
+		runID.String(),
+		TaskChatActionRunning,
+	).Error
+}
+
 type TaskChatAttachment struct {
 	ID          uuid.UUID
 	MessageID   uuid.UUID
