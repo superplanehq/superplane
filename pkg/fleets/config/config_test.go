@@ -573,6 +573,8 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"provider":"gcp",
 				"gcp":{
 					"projectId":"my-project",
+					"cloudLogging":true,
+					"serviceAccountEmail":"runner@my-project.iam.gserviceaccount.com",
 					"zones":[" us-central1-a ",""],
 					"image":"projects/my-project/global/images/family/superplane-runner-amd64",
 					"architecture":"AMD64",
@@ -601,7 +603,7 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 	if amd64.MachineType != "e2-standard-4" ||
 		amd64.DiskSizeGB != defaultVolumeSizeGB ||
 		amd64.DiskType != "pd-balanced" ||
-		amd64.Architecture != "amd64" {
+		amd64.Architecture != "amd64" || !amd64.CloudLogging {
 		t.Fatalf("amd64 defaults were not applied: %#v", amd64)
 	}
 	if len(amd64.Zones) != 1 || amd64.Zones[0] != "us-central1-a" {
@@ -629,6 +631,11 @@ func TestLoadRejectsInvalidGCPFleets(t *testing.T) {
 		gcp            string
 		expected       string
 	}{
+		"logging without identity": {
+			fleetManagerID: "gke", fleetID: "e1-large-amd64",
+			gcp:      `"projectId":"p","zones":["us-central1-a"],"image":"img","architecture":"amd64","subnetwork":"subnet","cloudLogging":true`,
+			expected: "gcp.serviceAccountEmail is required",
+		},
 		"missing project": {
 			fleetManagerID: "gke",
 			fleetID:        "e1-large-amd64",

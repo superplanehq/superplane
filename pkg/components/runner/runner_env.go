@@ -124,6 +124,7 @@ func resolveRunnerScope(
 	if scope.Flow == RunnerFlowTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)
+		scope.Scopes = append(scope.Scopes, publishedGitHubPullRequestScopes(db, scope)...)
 	}
 	if err := validateRunnerTokenScope(db, scope); err != nil {
 		return nil, nil, err

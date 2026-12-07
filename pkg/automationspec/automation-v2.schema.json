@@ -23,7 +23,16 @@
     "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
     "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
+    "inputs": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/input" }
+    },
     "agent": { "$ref": "#/$defs/agent" },
+    "github_pull_request_tools": {
+      "type": "array", "uniqueItems": true,
+      "items": { "enum": ["list_pull_request_review_candidates", "ensure_pull_request_reviewers", "add_pull_request_comment", "close_pull_request", "merge_pull_request"] }
+    },
     "triggers": {
       "type": "array",
       "minItems": 1,
@@ -33,12 +42,26 @@
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_enters_stage" } } }, "minContains": 0, "maxContains": 1 },
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_leaves_stage" } } }, "minContains": 0, "maxContains": 1 },
         { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_updated" } } }, "minContains": 0, "maxContains": 1 },
-        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_opened" } } }, "minContains": 0, "maxContains": 1 }
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_opened" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "$ref": "#/$defs/isGitHubPullRequest" }, "minContains": 0, "maxContains": 1 }
       ]
     },
     "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
   },
   "$defs": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "boolean", "number"] },
+        "description": { "type": "string" },
+        "format": { "const": "uuid" },
+        "default": { "$ref": "#/$defs/inputScalar" },
+        "enum": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inputScalar" } }
+      }
+    },
+    "inputScalar": { "type": ["string", "boolean", "number"] },
     "nonblank": { "type": "string", "pattern": "[^\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]" },
     "trigger": {
       "type": "object",
@@ -49,7 +72,7 @@
           "$ref": "#/$defs/nonblank",
           "description": "Use a unique ID within the automation."
         },
-        "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook"] },
+        "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook", "github_pull_request"] },
         "run_context": {
           "type": "array",
           "minItems": 1,
@@ -64,14 +87,29 @@
         "if": { "$ref": "#/$defs/isWebhook" },
         "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/webhook" } } },
         "else": {
-          "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
-          "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
-          "else": { "properties": { "config": false } }
+          "if": { "$ref": "#/$defs/isGitHubPullRequest" },
+          "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
+          "else": {
+            "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
+            "else": { "properties": { "config": false } }
+          }
         }
       }
     },
     "isSchedule": { "type": "object", "properties": { "uses": { "const": "schedule" } }, "required": ["uses"] },
     "isWebhook": { "type": "object", "properties": { "uses": { "const": "webhook" } }, "required": ["uses"] },
+    "isGitHubPullRequest": { "type": "object", "properties": { "uses": { "const": "github_pull_request" } }, "required": ["uses"] },
+    "githubPullRequest": {
+      "type": "object", "additionalProperties": false, "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "actions": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "default": ["opened"],
+          "items": { "enum": ["opened", "synchronize", "reopened", "ready_for_review", "closed"] }
+        }
+      }
+    },
     "webhook": {
       "type": "object",
       "additionalProperties": false,

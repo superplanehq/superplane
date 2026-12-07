@@ -4,6 +4,24 @@ This process reconciles SuperPlane runner demand with configured infrastructure
 providers. A fleet can use AWS, Azure, GCP, or Docker. Fleet Manager only uses the
 installation admin HTTP API.
 
+## Download Fleet Manager
+
+Select a `fleet-manager/vX.Y.Z` release and download the archive for your
+operating system and processor. [GitHub Releases](https://github.com/superplanehq/superplane/releases)
+
+| Host | Archive |
+| --- | --- |
+| macOS with Apple Silicon | `fleet-manager-darwin-arm64.tar.gz` |
+| macOS with an Intel processor | `fleet-manager-darwin-amd64.tar.gz` |
+| Linux on ARM64 | `fleet-manager-linux-arm64.tar.gz` |
+| Linux on x86-64 | `fleet-manager-linux-amd64.tar.gz` |
+
+Use `checksums.txt` from the same release to verify the archive. Extract it to
+get the `fleet-manager` executable. If you use the Docker provider directly on
+macOS, Fleet Manager needs a working local Docker CLI and daemon.
+
+## Configure Fleet Manager
+
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set
 `FLEET_MANAGER_CONFIG_FILE` to a configuration path. `FLEET_MANAGER_CONFIG`
 takes precedence when both variables are set. File configuration accepts JSON
@@ -76,10 +94,14 @@ Set `aws.region` on every AWS fleet. Fleet Manager currently uses one AWS
 SDK credential configuration and creates a regional EC2 client for each fleet.
 
 Set `aws.cloudWatch.logGroupName` on a fleet to send
-`superplane-runner.service` output to CloudWatch Logs. The runner AMI must
-contain the Amazon CloudWatch Agent. Fleet Manager writes the runtime agent
-configuration, uses the fleet's `aws.region`, names the stream after the EC2
-instance ID, and starts the agent before it installs and starts the runner.
+runner output, system journal entries, and cloud-init logs to CloudWatch Logs.
+The runner AMI must contain an Amazon CloudWatch Agent with native `journald`
+support. Fleet Manager writes the runtime agent configuration and uses the
+fleet's `aws.region`. The runner stream uses the EC2 instance ID. System and
+cloud-init streams use that ID with `/system`, `/cloud-init`, or
+`/cloud-init-output` appended. The agent starts before the runner. See the
+[AWS runner AMI guide](../../release/runner/packer/aws/README.md#system-logs)
+for queries and rollout requirements.
 Logging setup is best effort and does not prevent the runner from starting.
 The log group must already exist, and `aws.iamInstanceProfile` must name an
 instance profile that permits `logs:CreateLogStream`, `logs:DescribeLogGroups`,
@@ -136,6 +158,10 @@ for arm64. `gcp.diskType` defaults to `pd-balanced`. Leave
 `gcp.serviceAccountEmail` empty to start instances without a service
 account. Runner tasks then cannot get Google Cloud credentials from the
 metadata server. Use `gcp.networkTags` to apply firewall rules.
+
+Set `gcp.cloudLogging: true` for optional system, runner, and cloud-init logs.
+See the [GCP logging guide](../../release/runner/packer/gce/README.md#system-logs)
+for service account permissions, setup, and queries.
 
 GCP labels allow only lowercase letters, digits, underscores, and dashes. The
 top-level `id` and each GCP fleet `id` must follow that rule. Fleet Manager

@@ -50,7 +50,7 @@ blocks:
                 --sha "$SEMAPHORE_GIT_SHA" \
                 --workflow-id "$SEMAPHORE_WORKFLOW_ID" \
                 --directory "$release_dir" \
-                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt,fleet-manager.oci.tar,fleet-manager-docker.oci.tar \
+                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager-darwin-amd64.tar.gz,fleet-manager-darwin-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt,fleet-manager.oci.tar,fleet-manager-docker.oci.tar \
                 --manifest "$release_dir/release-manifest.json"
               (cd "$release_dir" && sha256sum --check checksums.txt)
               test -n "${GITHUB_TOKEN:-}"
@@ -116,7 +116,7 @@ blocks:
                 --version "$RELEASE_VERSION" \
                 --sha "$SEMAPHORE_GIT_SHA" \
                 --directory "$release_dir" \
-                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt \
+                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager-darwin-amd64.tar.gz,fleet-manager-darwin-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt \
                 --release-id-file /tmp/github-release-id
             - |
               set -euo pipefail
@@ -140,6 +140,8 @@ blocks:
                 "build/fleet-manager/$RELEASE_VERSION" \
                 fleet-manager-linux-amd64.tar.gz \
                 fleet-manager-linux-arm64.tar.gz \
+                fleet-manager-darwin-amd64.tar.gz \
+                fleet-manager-darwin-arm64.tar.gz \
                 fleet-manager.spdx.json \
                 "fleet-manager-chart-${RELEASE_VERSION#v}.tgz" \
                 checksums.txt

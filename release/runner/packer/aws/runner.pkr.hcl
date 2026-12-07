@@ -151,6 +151,13 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
   }
 
+  provisioner "shell" {
+    inline = [
+      "command -v journalctl",
+      "jq -e '.definitions.logsDefinition.properties.logs_collected.properties.journald' /opt/aws/amazon-cloudwatch-agent/doc/amazon-cloudwatch-agent-schema.json >/dev/null",
+    ]
+  }
+
   post-processor "manifest" {
     output     = "${path.root}/manifest.json"
     strip_path = true

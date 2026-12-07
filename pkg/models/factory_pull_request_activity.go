@@ -58,7 +58,7 @@ func (p *FactoryPullRequest) CreateActivity(tx *gorm.DB, params FactoryPullReque
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return nil, err
 	}
-	if err := p.lock(tx); err != nil {
+	if err := p.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 
@@ -132,7 +132,7 @@ func (p *FactoryPullRequest) RequestExclusiveAccess(tx *gorm.DB, activity *Facto
 	if _, err := p.lockActivityWorkOrder(tx); err != nil {
 		return nil, err
 	}
-	if err := p.lock(tx); err != nil {
+	if err := p.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 	return p.grantOrQueueExclusiveAccess(tx, activity)

@@ -201,7 +201,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err != nil || agent == nil {
 		return "", unrepresentableAutomationCanvas()
 	}
-	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent)
+	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent, nil)
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
@@ -263,6 +263,10 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 				Config: &automationspec.TriggerConfig{Cron: trigger.schedule.GetCronExpression(), Timezone: strconv.FormatFloat(trigger.schedule.GetUtcOffset(), 'f', -1, 64)},
 			})
 		case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
+			if trigger.githubPullRequest != nil {
+				result = append(result, automationspec.Trigger{Uses: automationspec.GitHubPullRequest, Config: trigger.githubPullRequest})
+				continue
+			}
 			result = append(result, automationspec.Trigger{
 				Uses:   automationspec.Webhook,
 				Config: &automationspec.TriggerConfig{WebhookID: trigger.webhookID},

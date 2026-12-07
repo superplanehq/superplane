@@ -29,10 +29,11 @@ blocks:
             - make test PKG_TEST_PACKAGES='./cmd/fleetmanager ./pkg/fleets/...'
             - make test.release
             - sudo apt-get update
-            - sudo apt-get install -y qemu-user-static
+            - sudo apt-get install -y binutils file qemu-user-static
             - docker buildx create --driver docker-container --use --name "component-release-$SEMAPHORE_JOB_ID"
             - docker buildx inspect --bootstrap
             - bash release/fleet-manager/build-release.sh "$RELEASE_VERSION" "$SEMAPHORE_GIT_SHA"
+            - bash release/fleet-manager/verify-binary-archives.sh "build/fleet-manager/$RELEASE_VERSION" "$RELEASE_VERSION"
             - bash release/fetch-component-release-history.sh
             - |
               set -euo pipefail
@@ -49,7 +50,7 @@ blocks:
                 --workflow-id "$SEMAPHORE_WORKFLOW_ID" \
                 --pipeline-id "$SEMAPHORE_PIPELINE_ID" \
                 --directory "$release_dir" \
-                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt,fleet-manager.oci.tar,fleet-manager-docker.oci.tar \
+                --assets fleet-manager-linux-amd64.tar.gz,fleet-manager-linux-arm64.tar.gz,fleet-manager-darwin-amd64.tar.gz,fleet-manager-darwin-arm64.tar.gz,fleet-manager.spdx.json,fleet-manager-chart-${RELEASE_VERSION#v}.tgz,checksums.txt,fleet-manager.oci.tar,fleet-manager-docker.oci.tar \
                 --output "$release_dir/release-manifest.json"
               (cd "$release_dir" && sha256sum release-manifest.json >release-manifest.sha256)
               bash release/component-release-artifact.sh \
