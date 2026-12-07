@@ -60,7 +60,7 @@ func TestCustomAutomationGitHubPullRequestActivityKeepsSharedSubscription(t *tes
 	assert.Equal(t, "verify", remaining[0].NodeID)
 }
 
-func TestCustomAutomationGitHubPullRequestActivityCompilesWorkspaceTrigger(t *testing.T) {
+func TestCustomAutomationGitHubPullRequestActivityCompilesWithFactoryInputs(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	seedAutomationTestFleets(t, "e1-large-amd64")
@@ -74,6 +74,10 @@ func TestCustomAutomationGitHubPullRequestActivityCompilesWorkspaceTrigger(t *te
 	const source = `apiVersion: v2
 kind: Automation
 name: Inspect GitHub activity
+inputs:
+  audience: {type: string, default: maintainers}
+agent:
+  additional_instructions: Write for {{ inputs.audience }}.
 triggers:
   - uses: github_pull_request
     config:
@@ -88,7 +92,7 @@ steps:
 `
 	doc, err := automationspec.Parse(source)
 	require.NoError(t, err)
-	nodes, edges, err := backend.compile(db, placement, doc, nil, r.User)
+	nodes, edges, err := backend.compile(db, placement, doc, nil, r.User, nil)
 	require.NoError(t, err)
 	byID := map[string]models.Node{}
 	for _, node := range nodes {
@@ -108,6 +112,7 @@ steps:
 	assert.Contains(t, edges, models.Edge{SourceID: customAutomationTriggerID, TargetID: customAutomationRunnerID, Channel: "default"})
 	assert.Contains(t, edges, models.Edge{SourceID: opened.ID, TargetID: customAutomationPROpenedRunnerID, Channel: "default"})
 	runnerNode := byID[customAutomationScheduleRunnerID]
+	assert.Equal(t, "Write for maintainers.", runnerNode.Configuration["additionalInstructions"])
 	configuration, err := contexts.NewNodeConfigurationBuilder(db, uuid.New()).WithRootPayload(map[string]any{
 		"type": "github.pullRequestActivity", "data": map[string]any{"body": map[string]any{"action": "opened"}},
 	}).Build(runnerNode.Configuration)

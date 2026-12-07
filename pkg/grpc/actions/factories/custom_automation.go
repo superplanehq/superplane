@@ -253,10 +253,11 @@ func UpdateFactoryCustomAutomation(
 			return err
 		}
 		if authored != nil {
-			document, err := automationspec.Parse(authored.Source)
-			if err == nil && (len(document.GitHubPullRequestTools) > 0 || slices.ContainsFunc(document.Triggers, func(trigger automationspec.Trigger) bool {
-				return trigger.Uses == automationspec.GitHubPullRequest
-			})) {
+			document, _, err := automationspec.ParseStored(authored.Source)
+			if err == nil && len(document.Inputs) > 0 {
+				return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep its input declarations and references.")
+			}
+			if err == nil && automationUsesGitHubPullRequestSettings(document) {
 				return grpcerrors.FailedPrecondition(nil, "Use the YAML editor to change this automation's GitHub trigger or tool grants.")
 			}
 		}
@@ -336,6 +337,12 @@ func UpdateFactoryCustomAutomation(
 	}
 	canvases.PublishCanvasUpdated(canvas)
 	return &pb.UpdateFactoryCustomAutomationResponse{CustomAutomation: automation}, nil
+}
+
+func automationUsesGitHubPullRequestSettings(document *automationspec.Document) bool {
+	return len(document.GitHubPullRequestTools) > 0 || slices.ContainsFunc(document.Triggers, func(trigger automationspec.Trigger) bool {
+		return trigger.Uses == automationspec.GitHubPullRequest
+	})
 }
 
 type customAutomationTrigger struct {

@@ -11,6 +11,9 @@ import (
 )
 
 func (d *Document) validateSemantics() error {
+	if err := d.validateInputs(); err != nil {
+		return err
+	}
 	d.Fleet = strings.TrimSpace(d.Fleet)
 	if d.Timeout != "" {
 		seconds, err := ParseDuration(d.Timeout)

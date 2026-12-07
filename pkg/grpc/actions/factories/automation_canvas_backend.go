@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -58,13 +59,20 @@ func (b CanvasAutomationBackend) ArtifactStages(tx *gorm.DB, placement automatio
 }
 
 func (b CanvasAutomationBackend) Check(ctx context.Context, tx *gorm.DB, placement automations.Placement, source *automationspec.Document) error {
-	_, _, err := b.compile(tx, placement, source, nil, versionOwnerID(ctx))
+	_, _, err := b.compile(tx, placement, source, nil, versionOwnerID(ctx), nil)
 	return err
 }
 
 func (b CanvasAutomationBackend) Apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document,
+) (automations.Artifact, func(), error) {
+	return b.apply(ctx, tx, placement, actor, id, previous, source, nil)
+}
+
+func (b CanvasAutomationBackend) apply(
+	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
+	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
 ) (automations.Artifact, func(), error) {
 	var canvas *models.Canvas
 	var live *models.CanvasVersion
@@ -76,7 +84,7 @@ func (b CanvasAutomationBackend) Apply(
 		}
 	}
 
-	nodes, edges, err := b.compile(tx, placement, source, live, actor)
+	nodes, edges, err := b.compile(tx, placement, source, live, actor, resolvedInputs)
 	if err != nil {
 		return automations.Artifact{}, nil, err
 	}
@@ -138,10 +146,17 @@ func (b CanvasAutomationBackend) Remove(_ context.Context, tx *gorm.DB, placemen
 }
 
 func (b CanvasAutomationBackend) compile(
-	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID,
+	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID, resolvedInputs map[string]string,
 ) ([]models.Node, []models.Edge, error) {
 	if err := validateAutomationCanvasPlacement(source, placement.Stage); err != nil {
 		return nil, nil, err
+	}
+	if resolvedInputs == nil {
+		var err error
+		resolvedInputs, err = resolveInstalledAutomationInputs(tx, live, source)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	var factory *models.Factory
 	var err error
@@ -181,7 +196,7 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
-	settings, err := automationCanvasSettings(placement.Stage, source, agent)
+	settings, err := automationCanvasSettings(placement.Stage, source, agent, resolvedInputs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -353,7 +368,7 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 	return err
 }
 
-func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent) (*customAutomationSettings, error) {
+func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent, inputs map[string]string) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
 	var activity *customAutomationTrigger
 	var indexes []int
@@ -408,10 +423,12 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets}
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
-			translated.Command = &step.Bash
+			command := automationspec.BindInputText(step.Bash, inputs, automationInputLiteral)
+			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
-			translated.Prompt = &step.Prompt
+			prompt := automationspec.BindInputText(step.Prompt, inputs, automationInputLiteral)
+			translated.Prompt = &prompt
 		}
 		steps = append(steps, translated)
 	}
@@ -422,6 +439,11 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		skipSetup = source.Agent.SkipSetupCommands
 		skipCheckout = source.Agent.SkipRepositoryCheckout
 		instructions = source.Agent.AdditionalInstructions
+		if instructions != nil {
+			// Additional instructions do not run through the expression resolver.
+			text := automationspec.BindInputText(*instructions, inputs, func(value string) string { return value })
+			instructions = &text
+		}
 		thinking = source.Agent.ThinkingLevel
 	}
 	if thinking != "" {
@@ -442,4 +464,46 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
 		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
+}
+
+func resolveInstalledAutomationInputs(tx *gorm.DB, live *models.CanvasVersion, source *automationspec.Document) (map[string]string, error) {
+	var supplied map[string]any
+	if live != nil {
+		owner, err := models.FindFactoryConfigurationAutomationByCanvas(tx, live.WorkflowID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			supplied = storedAutomationInputs(*owner)
+		}
+	}
+	resolved, err := source.ResolveInputs(supplied)
+	if err != nil {
+		return nil, source.Diagnostic("inputs."+err.Name, err.Message)
+	}
+	return resolved, nil
+}
+
+func storedAutomationInputs(owner models.FactoryConfigurationAutomation) map[string]any {
+	inputs := make(map[string]any, len(owner.SuppliedInputs))
+	for name, value := range owner.SuppliedInputs {
+		if number, ok := value.(json.Number); ok {
+			// YAML must emit a number, not a quoted json.Number.
+			if integer, err := number.Int64(); err == nil {
+				value = integer
+			} else if unsigned, err := strconv.ParseUint(number.String(), 10, 64); err == nil {
+				value = unsigned
+			} else if decimal, err := number.Float64(); err == nil {
+				value = decimal
+			}
+		}
+		inputs[name] = value
+	}
+	return inputs
+}
+
+func automationInputLiteral(value string) string {
+	// Hide closing braces from the template scanner. The expression evaluates
+	// to a string, which the resolver does not scan a second time.
+	return "{{ " + strings.ReplaceAll(strconv.Quote(value), "}", `\x7d`) + " }}"
 }
