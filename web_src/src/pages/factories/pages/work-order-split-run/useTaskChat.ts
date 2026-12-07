@@ -17,6 +17,17 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 
 const TASK_CHAT_POLL_MS = 15_000;
 
+function prependOlderMessages(
+  current: FactoriesTaskChat | null | undefined,
+  older: FactoriesTaskChat | null | undefined,
+) {
+  const olderMessages = older?.messages ?? [];
+  if (!current) return older ?? null;
+  const seen = new Set((current.messages ?? []).map((message) => message.id));
+  const prefix = olderMessages.filter((message) => message.id && !seen.has(message.id));
+  return { ...current, messages: [...prefix, ...(current.messages ?? [])] };
+}
+
 type TaskChatArgs = {
   organizationId: string;
   factoryId: string;
@@ -60,13 +71,9 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
           query: { beforeSequence: String(oldestSequence) },
         }),
       );
-      const older = response.data?.chat?.messages ?? [];
-      queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) => {
-        if (!current) return response.data?.chat ?? null;
-        const seen = new Set((current.messages ?? []).map((message) => message.id));
-        const prefix = older.filter((message) => message.id && !seen.has(message.id));
-        return { ...current, messages: [...prefix, ...(current.messages ?? [])] };
-      });
+      queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) =>
+        prependOlderMessages(current, response.data?.chat),
+      );
     } finally {
       setLoadingOlder(false);
     }
