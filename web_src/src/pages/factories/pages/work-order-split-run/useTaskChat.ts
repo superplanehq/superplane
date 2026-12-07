@@ -58,7 +58,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
   };
   const path = { factoryId, workOrderId };
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const oldestSequence = query.data?.messages?.[0]?.sequence ?? 0;
+  const oldestSequence = Number(query.data?.messages?.[0]?.sequence ?? 0);
 
   const loadOlder = async () => {
     if (!ready || oldestSequence <= 1 || loadingOlder) return;
