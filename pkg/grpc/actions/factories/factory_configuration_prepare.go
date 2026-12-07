@@ -840,6 +840,9 @@ type configurationHostedProviderState struct {
 // never copy a workspace model onto an incompatible runner.
 func configurationBuiltInAgent(tx *gorm.DB, factory *models.Factory, current *factoryConfigurationAutomationTarget) *intakeAgent {
 	workspace := resolveIntakeAgent(tx, factory)
+	if workspace == nil && factory.OnboardingConfigValue().AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
+		workspace = &intakeAgent{Component: models.SuperPlaneRunnerComponent}
+	}
 	if current == nil {
 		return workspace
 	}
