@@ -490,9 +490,6 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err := tx.Create(run).Error; err != nil {
 		return nil, err
 	}
-	if err := BindQueuedTaskChatRequest(tx, order.ID, step.AppID, run.ID); err != nil {
-		return nil, err
-	}
 
 	execution := &FactoryWorkOrderExecution{
 		ID:             uuid.New(),

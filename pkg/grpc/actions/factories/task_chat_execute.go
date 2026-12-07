@@ -591,10 +591,19 @@ func ResumeQueuedTaskChatCards(ctx context.Context, deps IntakeDependencies, db 
 	}
 	for i := range messages {
 		if err := resumeQueuedTaskChatCard(ctx, deps, db, messages[i].ID, finishedRunID); err != nil {
-			return err
+			noticeQueuedResumeFailed(db, messages[i].ChatID, err)
 		}
 	}
 	return nil
+}
+
+func noticeQueuedResumeFailed(db *gorm.DB, chatID uuid.UUID, cause error) {
+	chat := &models.TaskChat{ID: chatID}
+	_, _ = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind:      models.TaskChatMessageNotice,
+		Text:      "The queued action did not start. " + cause.Error(),
+		Delivered: true,
+	})
 }
 
 func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *gorm.DB, messageID, finishedRunID uuid.UUID) error {

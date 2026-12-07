@@ -272,8 +272,11 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return nil
 		}
 		if choice == "queue" {
-			card.State = models.TaskChatActionQueued
-			return saveTaskChatCard(tx, &message, &card)
+			if _, writer := activePullRequestWriter(tx, order.ID); writer {
+				card.State = models.TaskChatActionQueued
+				card.ActingUserID = userID.String()
+				return saveTaskChatCard(tx, &message, &card)
+			}
 		}
 		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
 		if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
