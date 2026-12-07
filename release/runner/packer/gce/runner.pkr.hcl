@@ -101,6 +101,27 @@ variable "playwright_version" {
 
 locals {
   timestamp = formatdate("YYYYMMDD-hhmmss", timestamp())
+  ops_agent_config = jsonencode({
+    logging = {
+      receivers = {
+        system            = { type = "systemd_journald" }
+        runner            = { type = "files", include_paths = ["/var/log/superplane-runner.log"], record_log_file_path = true }
+        cloud_init        = { type = "files", include_paths = ["/var/log/cloud-init.log"], record_log_file_path = true }
+        cloud_init_output = { type = "files", include_paths = ["/var/log/cloud-init-output.log"], record_log_file_path = true }
+      }
+      processors = {
+        exclude_debug = { type = "exclude_logs", match_any = ["severity = \"DEBUG\""] }
+      }
+      service = {
+        pipelines = {
+          default_pipeline = { receivers = [] }
+          system           = { receivers = ["system"], processors = ["exclude_debug"] }
+          files            = { receivers = ["runner", "cloud_init", "cloud_init_output"] }
+        }
+      }
+    }
+    metrics = { service = { pipelines = { default_pipeline = { receivers = [] } } } }
+  })
 }
 
 source "googlecompute" "ubuntu" {
@@ -164,6 +185,17 @@ build {
   provisioner "shell" {
     script          = "${path.root}/../aws/scripts/install-yt-dlp.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
+    inline = [
+      "curl --fail --silent --show-error --location https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh --output /tmp/add-ops-agent-repo.sh",
+      "sudo bash /tmp/add-ops-agent-repo.sh --also-install",
+      "sudo systemctl disable --now google-cloud-ops-agent.service",
+      "sudo tee /etc/google-cloud-ops-agent/config.yaml >/dev/null <<'OPS_AGENT_CONFIG'\n${local.ops_agent_config}\nOPS_AGENT_CONFIG",
+      "rm /tmp/add-ops-agent-repo.sh",
+      "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
+    ]
   }
 
   provisioner "shell" {

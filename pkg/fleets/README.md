@@ -137,6 +137,10 @@ for arm64. `gcp.diskType` defaults to `pd-balanced`. Leave
 account. Runner tasks then cannot get Google Cloud credentials from the
 metadata server. Use `gcp.networkTags` to apply firewall rules.
 
+Set `gcp.cloudLogging: true` for optional system, runner, and cloud-init logs.
+See the [GCP logging guide](../../release/runner/packer/gce/README.md#system-logs)
+for service account permissions, setup, and queries.
+
 GCP labels allow only lowercase letters, digits, underscores, and dashes. The
 top-level `id` and each GCP fleet `id` must follow that rule. Fleet Manager
 reserves the `superplane_fleet_manager_id`, `superplane_fleet_id`, and
