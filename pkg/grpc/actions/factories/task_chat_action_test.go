@@ -46,11 +46,14 @@ func TestAskTaskChatUserStoresAnOpenQuestion(t *testing.T) {
 	order, err := factory.CreateWorkOrder(db, "Ask", "", &r.User, nil, nil)
 	require.NoError(t, err)
 
-	message, err := AskTaskChatUser(db, order, uuid.New(), "Planning", []models.TaskChatQuestionInput{{
-		Prompt:  "Which copy?",
-		Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
-	}})
-	require.NoError(t, err)
-	assert.Equal(t, models.TaskChatMessageQuestion, message.Kind)
-	assert.Contains(t, string(message.Data), `"state":"open"`)
+	for _, name := range []string{"Planning", "Merge confidence", "Implement"} {
+		message, err := AskTaskChatUser(db, order, uuid.New(), name, []models.TaskChatQuestionInput{{
+			Prompt:  "Which copy?",
+			Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, models.TaskChatMessageQuestion, message.Kind)
+		assert.Contains(t, string(message.Data), `"state":"open"`)
+		assert.Contains(t, string(message.Data), name)
+	}
 }
