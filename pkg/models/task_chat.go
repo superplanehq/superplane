@@ -368,7 +368,8 @@ func (c *TaskChat) RecentWindow(tx *gorm.DB, hardLimit int) (ConversationWindow,
 		if message.Kind != TaskChatMessageUser && message.Kind != TaskChatMessageAnswer {
 			role = "Agent"
 		}
-		turns = append(turns, ConversationTurn{Role: role, Text: message.Text})
+		current := c.WaitState == TaskChatWaitResolved && c.WaitMessageID != nil && *c.WaitMessageID == message.ID
+		turns = append(turns, ConversationTurn{Role: role, Text: message.Text, ID: message.ID.String(), Current: current})
 	}
 	if hardLimit <= 0 {
 		hardLimit = TaskChatDefaultWindowRunes

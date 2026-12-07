@@ -1,0 +1,46 @@
+package models_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
+)
+
+func TestBuildTaskChatTurnContextNamesTheCurrentMessage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Explain the failure", "The build failed.", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	older, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Earlier note", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	current, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Look at the latest run", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	chat.WaitState = models.TaskChatWaitResolved
+	chat.WaitMessageID = &current.ID
+
+	text, err := models.BuildTaskChatTurnContext(db, order, chat)
+	require.NoError(t, err)
+	assert.Contains(t, text, "User "+older.ID.String()+": Earlier note")
+	assert.NotContains(t, text, "User "+older.ID.String()+" current")
+	assert.Contains(t, text, "User "+current.ID.String()+" current: Look at the latest run")
+	assert.Contains(t, text, "Use origin_message_id "+current.ID.String())
+	assert.Contains(t, text, "Attachments:")
+	assert.Contains(t, text, "Artifacts:")
+	assert.Contains(t, text, "Checks:")
+	assert.Contains(t, text, "Pull requests:")
+	assert.Contains(t, text, "Runs:")
+	assert.Contains(t, text, "The build failed.")
+}

@@ -77,8 +77,21 @@ func BuildTaskChatTurnContext(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskCh
 	if window.Omitted > 0 {
 		fmt.Fprintf(&body, "%d older messages are omitted. Use search_chat_history to read them.\n", window.Omitted)
 	}
+	var origin string
 	for _, turn := range window.Messages {
-		fmt.Fprintf(&body, "%s: %s\n", turn.Role, turn.Text)
+		if turn.ID == "" {
+			fmt.Fprintf(&body, "%s: %s\n", turn.Role, turn.Text)
+			continue
+		}
+		marker := ""
+		if turn.Current {
+			marker = " current"
+			origin = turn.ID
+		}
+		fmt.Fprintf(&body, "%s %s%s: %s\n", turn.Role, turn.ID, marker, turn.Text)
+	}
+	if origin != "" {
+		fmt.Fprintf(&body, "Use origin_message_id %s for actions in this turn.\n", origin)
 	}
 	return body.String(), nil
 }
@@ -94,6 +107,21 @@ func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat)
 	fmt.Fprintf(&body, "Stage: %s\n", placementCurrentStage(order, dispatch))
 	if strings.TrimSpace(order.Description) != "" {
 		fmt.Fprintf(&body, "Description:\n%s\n", strings.TrimSpace(order.Description))
+	}
+	if err := writeTaskChatAttachments(&body, tx, chat); err != nil {
+		return "", err
+	}
+	if err := writeTaskChatArtifacts(&body, tx, order); err != nil {
+		return "", err
+	}
+	if err := writeTaskChatChecks(&body, tx, order); err != nil {
+		return "", err
+	}
+	if err := writeTaskChatPullRequests(&body, tx, order); err != nil {
+		return "", err
+	}
+	if err := writeTaskChatRuns(&body, tx, order); err != nil {
+		return "", err
 	}
 	if line != nil {
 		_, stages, err := placementPlan(tx, line, dispatch)
@@ -137,6 +165,120 @@ func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat)
 		}
 	}
 	return body.String(), nil
+}
+
+func writeTaskChatAttachments(body *strings.Builder, tx *gorm.DB, chat *TaskChat) error {
+	var attachments []TaskChatAttachment
+	err := tx.Where("message_id IN (SELECT id FROM task_chat_messages WHERE chat_id = ?)", chat.ID).
+		Order("created_at ASC").Find(&attachments).Error
+	if err != nil {
+		return err
+	}
+	body.WriteString("Attachments:")
+	if len(attachments) == 0 {
+		body.WriteString(" none\n")
+		return nil
+	}
+	body.WriteString("\n")
+	for _, attachment := range attachments {
+		fmt.Fprintf(body, "- %s (%s)\n", attachment.Filename, attachment.ContentType)
+	}
+	return nil
+}
+
+func writeTaskChatArtifacts(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {
+	artifacts, err := order.ListArtifacts(tx)
+	if err != nil {
+		return err
+	}
+	body.WriteString("Artifacts:")
+	if len(artifacts) == 0 {
+		body.WriteString(" none\n")
+		return nil
+	}
+	body.WriteString("\n")
+	for _, artifact := range artifacts {
+		key := ""
+		if artifact.Key != nil {
+			key = *artifact.Key
+		}
+		version, err := artifact.LatestVersion(tx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(body, "- %s version %d\n", key, version)
+	}
+	return nil
+}
+
+func writeTaskChatChecks(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {
+	checks, err := order.ListChecks(tx)
+	if err != nil {
+		return err
+	}
+	body.WriteString("Checks:")
+	if len(checks) == 0 {
+		body.WriteString(" none\n")
+		return nil
+	}
+	body.WriteString("\n")
+	for _, check := range checks {
+		fmt.Fprintf(body, "- %s %g/%g %s\n", check.Key, check.Score, check.MaxScore, strings.TrimSpace(check.Summary))
+	}
+	return nil
+}
+
+func writeTaskChatPullRequests(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {
+	requests, err := ListFactoryPullRequests(tx, order.FactoryID, FactoryPullRequestFilter{WorkOrderID: &order.ID})
+	if err != nil {
+		return err
+	}
+	body.WriteString("Pull requests:")
+	if order.DefaultBranch != nil && strings.TrimSpace(*order.DefaultBranch) != "" {
+		fmt.Fprintf(body, " default branch %s", strings.TrimSpace(*order.DefaultBranch))
+	}
+	body.WriteString("\n")
+	if len(requests) == 0 {
+		body.WriteString("none\n")
+		return nil
+	}
+	for _, request := range requests {
+		fmt.Fprintf(body, "- #%d %s %s\n", request.Number, request.State, request.URL)
+	}
+	return nil
+}
+
+func writeTaskChatRuns(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {
+	runs, err := order.ListRuns(tx)
+	if err != nil {
+		return err
+	}
+	var active []CanvasRun
+	var finished []CanvasRun
+	for _, run := range runs {
+		switch run.State {
+		case CanvasRunStateStarted, CanvasRunStatePending, CanvasRunStateCancelling:
+			active = append(active, run)
+		case CanvasRunStateFinished:
+			finished = append(finished, run)
+		}
+	}
+	if len(finished) > 5 {
+		finished = finished[len(finished)-5:]
+	}
+	body.WriteString("Runs:")
+	if len(active) == 0 && len(finished) == 0 {
+		body.WriteString(" none\n")
+		return nil
+	}
+	body.WriteString("\n")
+	for _, run := range active {
+		fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
+	}
+	for _, run := range finished {
+		fmt.Fprintf(body, "- %s %s %s\n", run.ID, run.State, run.Result)
+	}
+	return nil
 }
 
 func (c *TaskChat) messagesByKind(tx *gorm.DB, kind, state string) ([]TaskChatMessage, error) {

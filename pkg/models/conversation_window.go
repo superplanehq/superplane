@@ -15,6 +15,10 @@ const (
 type ConversationTurn struct {
 	Role string
 	Text string
+	// ID is the chat message id. The assistant cites it as origin_message_id.
+	ID string
+	// Current is true for the user message this assistant turn received.
+	Current bool
 }
 
 // ConversationWindow is the newest share of a conversation that fits the budget.
