@@ -65,8 +65,8 @@ describe("groupTaskChatMessages", () => {
 describe("mergeNewestTaskChatPage", () => {
   it("keeps older messages when a newer page arrives", () => {
     const merged = mergeNewestTaskChatPage(
-      { messages: [{ id: "old", sequence: 1, text: "First" }] },
-      { messages: [{ id: "new", sequence: 4, text: "Later" }] },
+      { messages: [{ id: "old", sequence: "1", text: "First" }] },
+      { messages: [{ id: "new", sequence: "4", text: "Later" }] },
     );
     expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "new"]);
   });
