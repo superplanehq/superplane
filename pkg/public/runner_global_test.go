@@ -114,7 +114,7 @@ var everyGlobalRunnerTool = []string{
 
 func globalRunnerToolsWith(tools ...string) []string {
 	base := append(append([]string{}, everyGlobalRunnerTool...), tools...)
-	return append(base, "ask_user", "post_message")
+	return append(base, "ask_user", "post_message", "list_automations")
 }
 
 func listRunnerTools(t *testing.T, server *Server, token string) []string {

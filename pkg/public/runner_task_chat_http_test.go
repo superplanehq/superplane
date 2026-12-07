@@ -8,8 +8,38 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
 )
+
+func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	require.NotEmpty(t, token)
+
+	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task-chat/automations", "")
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+	assert.Contains(t, listed.Body.String(), app.ID.String())
+
+	asked := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
+		`{"questions":[{"prompt":"Start implementation?","options":[{"label":"Start implementation","action":{"type":"start_automation","automation":"`+app.ID.String()+`"}}]}]}`)
+	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
+
+	db := database.DB(t.Context())
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	messages, err := chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, messages)
+	assert.Contains(t, string(messages[0].Data), app.ID.String())
+	assert.Contains(t, string(messages[0].Data), "start_automation")
+}
 
 func TestSearchTaskChatRejectsABadTime(t *testing.T) {
 	server := &Server{}

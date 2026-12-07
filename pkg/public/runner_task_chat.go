@@ -28,8 +28,8 @@ func (s *Server) taskChatDeps() factoryactions.IntakeDependencies {
 }
 
 func (s *Server) handleRunnerTaskChatAutomations(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
-	if !ok || !s.requireAssistantFlow(w, scope) {
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeTasksRead)
+	if !ok {
 		return
 	}
 	db := database.DB(r.Context())

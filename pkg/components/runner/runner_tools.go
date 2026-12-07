@@ -78,7 +78,8 @@ var runnerTools = []RunnerTool{
 	{Name: "attach_task", Scope: ScopeTasksAttach},
 	{Name: "ask_user", Scope: ScopeChatAsk},
 	{Name: "post_message", Scope: ScopeChatPost},
-	{Name: "list_automations", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	// Task runs, including Planning, need the catalog to name a real automation.
+	{Name: "list_automations", Scope: ScopeTasksRead},
 	{Name: "list_runs", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "get_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "start_automation", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
