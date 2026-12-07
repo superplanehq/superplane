@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TaskChatRunRequestHash identifies one start payload. A retry with the same
@@ -76,17 +77,23 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 		Result:          result,
 		CreatedAt:       time.Now(),
 	}
-	if err := tx.Create(request).Error; err != nil {
-		var raced TaskChatRunRequest
-		if findErr := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&raced).Error; findErr == nil {
-			if raced.PayloadHash != input.PayloadHash {
-				return nil, false, ErrTaskChatRequestConflict
-			}
-			return &raced, false, nil
-		}
+	// A failed insert aborts the Postgres transaction, so a later select in
+	// the same transaction cannot recover the first row. Do nothing on the
+	// unique key, then read the stored row.
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "chat_id"}, {Name: "request_id"}},
+		DoNothing: true,
+	}).Create(request).Error; err != nil {
 		return nil, false, err
 	}
-	return request, true, nil
+	var stored TaskChatRunRequest
+	if err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&stored).Error; err != nil {
+		return nil, false, err
+	}
+	if stored.PayloadHash != input.PayloadHash {
+		return nil, false, ErrTaskChatRequestConflict
+	}
+	return &stored, stored.ID == request.ID, nil
 }
 
 func errorsIsNotFound(err error) bool {
