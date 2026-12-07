@@ -116,7 +116,11 @@ func ResolveArtifactRunContext(tx *gorm.DB, runID uuid.UUID) (*ArtifactRunContex
 }
 
 func resolveFactoryColumnArtifactRun(tx *gorm.DB, run *models.CanvasRun) (*ArtifactRunContext, error) {
-	runContext, err := resolveVisualEvidenceArtifactRun(tx, run)
+	runContext, err := resolveRefinementArtifactRun(tx, run)
+	if err == nil || !errors.Is(err, ErrArtifactRunScopeNotFound) {
+		return runContext, err
+	}
+	runContext, err = resolveVisualEvidenceArtifactRun(tx, run)
 	if err == nil || !errors.Is(err, ErrArtifactRunScopeNotFound) {
 		return runContext, err
 	}
@@ -163,6 +167,22 @@ func resolveCustomAutomationArtifactRun(tx *gorm.DB, run *models.CanvasRun) (*Ar
 		WorkOrderID:    workOrderID,
 		CanvasID:       run.WorkflowID,
 		PublishLinks:   true,
+	}, nil
+}
+
+func resolveRefinementArtifactRun(tx *gorm.DB, run *models.CanvasRun) (*ArtifactRunContext, error) {
+	order, err := models.FindRefinementWorkOrder(tx, run.ID)
+	if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+		return nil, ErrArtifactRunScopeNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ArtifactRunContext{
+		OrganizationID: order.OrganizationID,
+		FactoryID:      order.FactoryID,
+		WorkOrderID:    order.ID,
+		CanvasID:       run.WorkflowID,
 	}, nil
 }
 

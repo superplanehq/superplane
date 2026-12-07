@@ -22,11 +22,9 @@ import (
 	"github.com/superplanehq/superplane/pkg/blob"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
-	"github.com/superplanehq/superplane/pkg/productanalytics"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -460,66 +458,7 @@ func beginPlanningWaitAndNotify(db *gorm.DB, session *models.FactoryPlanningSess
 }
 
 func maybeAutoStartPlannedWorkOrder(db *gorm.DB, session *models.FactoryPlanningSession) {
-	if session == nil || session.DraftWorkOrderID == nil {
-		return
-	}
-	factoryModel, err := models.FindFactory(db, session.OrganizationID, session.FactoryID)
-	if err != nil {
-		log.WithError(err).Warnf("auto-start skipped for session %s", session.ID)
-		return
-	}
-	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
-	if err != nil {
-		log.WithError(err).Warnf("auto-start skipped for work order %s", session.DraftWorkOrderID)
-		return
-	}
-	ready, err := models.WorkOrderReadyForAutoStart(db, factoryModel, order, session)
-	if err != nil {
-		log.WithError(err).Warnf("auto-start readiness check failed for order %s", order.ID)
-		return
-	}
-	if !ready || factoryModel.PlanningAutoStartLineID == nil {
-		return
-	}
-	lineID := *factoryModel.PlanningAutoStartLineID
-	claimed, err := order.ClaimAutoStart(db, lineID)
-	if err != nil {
-		log.WithError(err).Warnf("auto-start could not claim the line for order %s", order.ID)
-		return
-	}
-	if !claimed {
-		return
-	}
-	line, err := factoryModel.FindLine(db, lineID)
-	if err != nil {
-		log.WithError(err).Warnf("auto-start dispatch failed for order %s", order.ID)
-		return
-	}
-	// Auto-start is a system action and preserves the draft's owners.
-	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, "", "")
-	if err != nil {
-		log.WithError(err).Warnf("auto-start dispatch failed for order %s", order.ID)
-		return
-	}
-	captureAutoStartedWorkOrder(db, dispatchedOrder)
-}
-
-func captureAutoStartedWorkOrder(db *gorm.DB, order *models.FactoryWorkOrder) {
-	eventID := productanalytics.StableEventID(productanalytics.EventFactoryTaskStarted, order.ID.String(), order.UpdatedAt.UTC().String())
-	if dispatch, err := order.FindActiveLineDispatch(db); err == nil {
-		eventID = productanalytics.StableEventID(productanalytics.EventFactoryTaskStarted, dispatch.ID.String())
-	}
-	productanalytics.Capture(productanalytics.Event{
-		Name:           productanalytics.EventFactoryTaskStarted,
-		EventID:        eventID,
-		DistinctID:     productanalytics.SyntheticDistinctID(order.OrganizationID.String(), productanalytics.ActorSystem, "factory"),
-		OrganizationID: order.OrganizationID.String(),
-		FactoryID:      order.FactoryID.String(),
-		TaskID:         order.ID.String(),
-		ActorType:      productanalytics.ActorSystem,
-		Source:         productanalytics.SourceAutomation,
-		Properties:     productanalytics.Properties{"run_kind": "initial"},
-	})
+	// Planning does not start a line. The chat starts implementation.
 }
 
 func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string) error {

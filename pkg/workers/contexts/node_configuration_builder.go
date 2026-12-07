@@ -2394,7 +2394,7 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 	}
 	session, err := models.FindPlanningSessionByRun(b.tx, run.ID)
 	if errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
-		return resolved, nil
+		return b.applyRefinementModelFromRun(resolved, run.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -2403,6 +2403,20 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 		return resolved, nil
 	}
 	order, err := models.FindPlanningWorkOrder(b.tx, session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.RefinementModel == nil {
+		return resolved, nil
+	}
+	return b.applyModelOverride(resolved, *order.RefinementModel)
+}
+
+func (b *NodeConfigurationBuilder) applyRefinementModelFromRun(resolved map[string]any, runID uuid.UUID) (map[string]any, error) {
+	order, err := models.FindRefinementWorkOrder(b.tx, runID)
+	if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+		return resolved, nil
+	}
 	if err != nil {
 		return nil, err
 	}

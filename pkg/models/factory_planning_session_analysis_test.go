@@ -776,20 +776,12 @@ func TestFactory_MaybeAttachAnalysisSessionForSystemCreatedWorkOrder(t *testing.
 	require.NoError(t, MaybeAttachAnalysisSession(db, canvas, event, run))
 	require.NoError(t, MaybeAttachAnalysisSession(db, canvas, event, run))
 
-	session, err := FindPlanningSessionByRun(db, run.ID)
-	require.NoError(t, err)
-	assert.Equal(t, order.ID.String(), session.Draft().WorkOrderID)
-	assert.Equal(t, PlanningSessionKindWorkOrderAnalysis, session.Kind)
-	assert.Nil(t, session.CreatedByUserID)
-	var sessionCount int64
-	require.NoError(t, db.Model(&FactoryPlanningSession{}).
-		Where("draft_work_order_id = ? AND kind = ?", order.ID, PlanningSessionKindWorkOrderAnalysis).
-		Count(&sessionCount).Error)
-	assert.Equal(t, int64(1), sessionCount)
-
-	stale, err := ListStaleOpenPlanningSessions(db, time.Now().Add(10*time.Minute), 10)
-	require.NoError(t, err)
-	assert.Empty(t, stale)
+	_, err = FindPlanningSessionByRun(db, run.ID)
+	assert.ErrorIs(t, err, ErrFactoryPlanningSessionNotFound)
+	var links []FactoryWorkOrderRefinementRun
+	require.NoError(t, db.Where("run_id = ?", run.ID).Find(&links).Error)
+	require.Len(t, links, 1)
+	assert.Equal(t, order.ID, links[0].WorkOrderID)
 }
 
 func TestFactory_MaybeAttachAnalysisSessionLinksRejectedModelRun(t *testing.T) {

@@ -889,20 +889,19 @@ func MaybeAttachAnalysisSession(tx *gorm.DB, canvas *Canvas, event *CanvasEvent,
 	if order.State != FactoryWorkOrderStateDraft {
 		return nil
 	}
-	repository := created.Repository
-	if repository == "" && order.Repository != nil {
-		repository = strings.TrimSpace(*order.Repository)
+	// A planning run is finite. It writes the plan and asks in the task chat.
+	// It does not open a planning session or wait for the next message.
+	if err := order.RequireExecutionOwner(tx, true); err != nil {
+		return err
 	}
-	if repository == "" {
-		repository = strings.TrimSpace(factoryModel.OnboardingConfigValue().AppRepository)
+	if err := order.RecordRefinementRun(tx, run.ID); err != nil {
+		return err
 	}
-	_, err = factoryModel.AttachAnalysisSession(tx, AttachAnalysisSessionParams{
-		Repository:  repository,
-		CanvasID:    canvas.ID,
-		CanvasRunID: run.ID,
-		WorkOrderID: order.ID,
-	})
-	return err
+	override := ""
+	if order.RefinementModel != nil {
+		override = *order.RefinementModel
+	}
+	return order.ValidateSubscriptionCanvasModels(tx, canvas.ID, override)
 }
 
 type analysisWorkOrderCreatedPayload struct {

@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/jackc/pgx/v5/pgconn"
-	amqp "github.com/rabbitmq/amqp091-go"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -29,7 +28,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/blob/filesystem"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -1379,66 +1377,17 @@ func TestBeginPlanningWaitAndNotify_AutoStartsReadyOrder(t *testing.T) {
 				Spec: "# Retry refunds\n\nStop double charges.\n",
 			}))
 
-			amqpURL, err := config.RabbitMQURL()
-			require.NoError(t, err)
-			connection, err := amqp.Dial(amqpURL)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = connection.Close() })
-			channel, err := connection.Channel()
-			require.NoError(t, err)
-			require.NoError(t, channel.ExchangeDeclare(messages.CanvasExchange, "direct", true, false, false, false, nil))
-			queue, err := channel.QueueDeclare("", false, true, true, false, nil)
-			require.NoError(t, err)
-			require.NoError(t, channel.QueueBind(queue.Name, messages.FactoryWorkOrderNotificationRoutingKey, messages.CanvasExchange, false, nil))
 			require.NoError(t, beginPlanningWaitAndNotify(db, session))
 
 			reloaded, err := factoryModel.FindWorkOrder(db, order.ID)
 			require.NoError(t, err)
-			assert.Equal(t, models.FactoryWorkOrderStateOpen, reloaded.State)
-			assert.Nil(t, reloaded.AutoStartLineID)
+			assert.Equal(t, models.FactoryWorkOrderStateDraft, reloaded.State)
 			assert.ElementsMatch(t, owners, reloaded.AssigneeIDs())
-			assert.Equal(t, order.CreatedByID, reloaded.CreatedByID)
-			events, err := reloaded.ListEvents(db, 0, nil)
-			require.NoError(t, err)
-			var statusUpdates []factoryevents.WorkOrderStatusUpdated
-			for _, event := range events {
-				assert.NotEqual(t, factoryevents.EventTypeOrderAssigneesUpdated, event.Type)
-				if event.Type != factoryevents.EventTypeOrderStatusUpdated {
-					continue
-				}
-				var update factoryevents.WorkOrderStatusUpdated
-				require.NoError(t, json.Unmarshal(event.Data, &update))
-				if update.FromState == models.FactoryWorkOrderStateDraft && update.ToState == models.FactoryWorkOrderStateOpen {
-					statusUpdates = append(statusUpdates, update)
-				}
-			}
-			require.Len(t, statusUpdates, 1)
-			assert.Nil(t, statusUpdates[0].User)
-			delivery, ok, err := channel.Get(queue.Name, true)
-			require.NoError(t, err)
-			require.True(t, ok, "auto-start publishes a status notification")
-			var notification messages.FactoryWorkOrderNotificationMessage
-			require.NoError(t, json.Unmarshal(delivery.Body, &notification))
-			assert.Equal(t, order.ID.String(), notification.OrderID)
-			assert.Equal(t, factoryevents.EventTypeOrderStatusUpdated, notification.EventType)
-			assert.Equal(t, models.FactoryWorkOrderStateDraft, notification.FromState)
-			assert.Equal(t, models.FactoryWorkOrderStateOpen, notification.ToState)
-			assert.Empty(t, notification.ActorUserID)
-
-			active, err := reloaded.FindActiveLineDispatch(db)
-			require.NoError(t, err)
-			assert.Equal(t, line.ID, active.LineID)
-			assert.Empty(t, active.Model)
-			assert.Empty(t, active.ThinkingLevel)
+			_, err = reloaded.FindActiveLineDispatch(db)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 			updatedSession, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 			require.NoError(t, err)
-			assert.Equal(t, models.PlanningSessionStateEnded, updatedSession.State)
-
-			err = beginPlanningWaitAndNotify(db, session)
-			require.Error(t, err)
-			activeAgain, err := reloaded.FindActiveLineDispatch(db)
-			require.NoError(t, err)
-			assert.Equal(t, active.ID, activeAgain.ID)
+			assert.Equal(t, models.PlanningSessionStateRunning, updatedSession.State)
 		})
 	}
 }
@@ -1492,8 +1441,7 @@ func TestBeginPlanningWaitAndNotify_FailedAutoStartDoesNotRetry(t *testing.T) {
 	reloaded, err := models.FindUnscopedWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderStateDraft, reloaded.State)
-	require.NotNil(t, reloaded.AutoStartLineID)
-	assert.Equal(t, line.ID, *reloaded.AutoStartLineID)
+	assert.Nil(t, reloaded.AutoStartLineID)
 	_, err = reloaded.FindActiveLineDispatch(db)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
