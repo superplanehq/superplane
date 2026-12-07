@@ -273,7 +273,7 @@ function PlanPolicies({ plan, assigned, onChange }: PlanPricingProps) {
                   manual
                     ? "Business Manual does not use Polar products."
                     : locked
-                      ? "This plan is linked to Polar. Create a new plan to change the product or price."
+                      ? "An organization uses this plan. Create a new plan to change the linked product."
                       : undefined
                 }
               />
@@ -345,6 +345,7 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
   const locked = isPolarLocked(plan, assigned);
   const legacy = plan.key === "business_legacy";
   const perSeat = plan.per_seat;
+  const polarManagedPrice = plan.category === "paid" && perSeat && Boolean(plan.polar_product_id);
   const fields: {
     key: keyof BillingPlan;
     label: string;
@@ -361,8 +362,10 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
       unit: "USD",
       help: locked
         ? "Pricing is locked because this plan is linked to a Polar product."
-        : "The plan price in US dollars.",
-      locked: locked || legacy,
+        : polarManagedPrice
+          ? "Change the price in Polar. SuperPlane updates it automatically."
+          : "The plan price in US dollars.",
+      locked: polarManagedPrice || locked || legacy,
       section: "Pricing",
     },
     {
