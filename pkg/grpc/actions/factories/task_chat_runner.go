@@ -316,13 +316,13 @@ func DescribeTaskChatRun(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid
 		}
 	}
 	return map[string]any{
-		"id":                 run.ID.String(),
-		"canvas_id":          run.WorkflowID.String(),
-		"state":              run.State,
-		"result":             run.Result,
-		"artifact_versions":  versionRows,
-		"checks":             checkRows,
-		"questions":          questions,
+		"id":                run.ID.String(),
+		"canvas_id":         run.WorkflowID.String(),
+		"state":             run.State,
+		"result":            run.Result,
+		"artifact_versions": versionRows,
+		"checks":            checkRows,
+		"questions":         questions,
 	}, nil
 }
 
