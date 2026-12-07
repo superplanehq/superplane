@@ -6298,6 +6298,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: factories factories_assistant_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factories
+    ADD CONSTRAINT factories_assistant_canvas_id_fkey FOREIGN KEY (assistant_canvas_id) REFERENCES public.workflows(id) ON DELETE SET NULL;
+
+
+--
 -- Name: factories factories_planning_auto_start_line_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6663,6 +6671,22 @@ ALTER TABLE ONLY public.factory_velocity_repository_merges
 
 ALTER TABLE ONLY public.factory_velocity_syncs
     ADD CONSTRAINT factory_velocity_syncs_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_artifact_versions factory_work_order_artifact_versions_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_artifact_versions
+    ADD CONSTRAINT factory_work_order_artifact_versions_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES public.factory_work_order_artifacts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_artifact_versions factory_work_order_artifact_versions_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_artifact_versions
+    ADD CONSTRAINT factory_work_order_artifact_versions_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
 
 
 --
@@ -7351,6 +7375,86 @@ ALTER TABLE ONLY public.sso_identity_sessions
 
 ALTER TABLE ONLY public.sso_logout_replays
     ADD CONSTRAINT sso_logout_replays_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.sso_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_attachments task_chat_attachments_file_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_attachments
+    ADD CONSTRAINT task_chat_attachments_file_id_fkey FOREIGN KEY (file_id) REFERENCES public.files(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_attachments task_chat_attachments_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_attachments
+    ADD CONSTRAINT task_chat_attachments_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.task_chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_messages task_chat_messages_author_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_messages
+    ADD CONSTRAINT task_chat_messages_author_user_id_fkey FOREIGN KEY (author_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chat_messages task_chat_messages_chat_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_messages
+    ADD CONSTRAINT task_chat_messages_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.task_chats(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_run_requests task_chat_run_requests_chat_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_run_requests
+    ADD CONSTRAINT task_chat_run_requests_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.task_chats(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_canvas_id_fkey FOREIGN KEY (canvas_id) REFERENCES public.workflows(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chats task_chats_canvas_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_canvas_run_id_fkey FOREIGN KEY (canvas_run_id) REFERENCES public.workflow_runs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chats task_chats_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
 
 
 --

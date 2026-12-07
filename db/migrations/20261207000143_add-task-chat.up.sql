@@ -151,3 +151,186 @@ BEGIN
         ALTER TABLE task_chats ADD CONSTRAINT task_chats_pkey PRIMARY KEY (id);
     END IF;
 END $$;
+
+DELETE FROM task_chat_attachments
+WHERE NOT EXISTS (
+    SELECT 1 FROM task_chat_messages WHERE task_chat_messages.id = task_chat_attachments.message_id
+)
+   OR message_id IN (
+    SELECT task_chat_messages.id
+    FROM task_chat_messages
+    JOIN task_chats ON task_chats.id = task_chat_messages.chat_id
+    WHERE NOT EXISTS (SELECT 1 FROM organizations WHERE organizations.id = task_chats.organization_id)
+       OR NOT EXISTS (SELECT 1 FROM factories WHERE factories.id = task_chats.factory_id)
+       OR NOT EXISTS (SELECT 1 FROM factory_work_orders WHERE factory_work_orders.id = task_chats.work_order_id)
+);
+
+DELETE FROM task_chat_run_requests
+WHERE NOT EXISTS (
+    SELECT 1 FROM task_chats WHERE task_chats.id = task_chat_run_requests.chat_id
+)
+   OR chat_id IN (
+    SELECT id FROM task_chats
+    WHERE NOT EXISTS (SELECT 1 FROM organizations WHERE organizations.id = task_chats.organization_id)
+       OR NOT EXISTS (SELECT 1 FROM factories WHERE factories.id = task_chats.factory_id)
+       OR NOT EXISTS (SELECT 1 FROM factory_work_orders WHERE factory_work_orders.id = task_chats.work_order_id)
+);
+
+DELETE FROM task_chat_messages
+WHERE NOT EXISTS (
+    SELECT 1 FROM task_chats WHERE task_chats.id = task_chat_messages.chat_id
+)
+   OR chat_id IN (
+    SELECT id FROM task_chats
+    WHERE NOT EXISTS (SELECT 1 FROM organizations WHERE organizations.id = task_chats.organization_id)
+       OR NOT EXISTS (SELECT 1 FROM factories WHERE factories.id = task_chats.factory_id)
+       OR NOT EXISTS (SELECT 1 FROM factory_work_orders WHERE factory_work_orders.id = task_chats.work_order_id)
+);
+
+DELETE FROM task_chats
+WHERE NOT EXISTS (SELECT 1 FROM organizations WHERE organizations.id = task_chats.organization_id)
+   OR NOT EXISTS (SELECT 1 FROM factories WHERE factories.id = task_chats.factory_id)
+   OR NOT EXISTS (SELECT 1 FROM factory_work_orders WHERE factory_work_orders.id = task_chats.work_order_id);
+
+UPDATE task_chats
+SET canvas_id = NULL
+WHERE canvas_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM workflows WHERE workflows.id = task_chats.canvas_id);
+
+UPDATE task_chats
+SET canvas_run_id = NULL
+WHERE canvas_run_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM workflow_runs WHERE workflow_runs.id = task_chats.canvas_run_id);
+
+UPDATE task_chat_messages
+SET author_user_id = NULL
+WHERE author_user_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM users WHERE users.id = task_chat_messages.author_user_id);
+
+DELETE FROM task_chat_attachments
+WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.id = task_chat_attachments.file_id);
+
+DELETE FROM factory_work_order_artifact_versions
+WHERE NOT EXISTS (
+    SELECT 1 FROM factory_work_order_artifacts
+    WHERE factory_work_order_artifacts.id = factory_work_order_artifact_versions.artifact_id
+)
+   OR NOT EXISTS (
+    SELECT 1 FROM factory_work_orders
+    WHERE factory_work_orders.id = factory_work_order_artifact_versions.work_order_id
+);
+
+UPDATE factories
+SET assistant_canvas_id = NULL
+WHERE assistant_canvas_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM workflows WHERE workflows.id = factories.assistant_canvas_id);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chats_organization_id_fkey' AND conrelid = 'task_chats'::regclass
+    ) THEN
+        ALTER TABLE task_chats
+            ADD CONSTRAINT task_chats_organization_id_fkey
+            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chats_factory_id_fkey' AND conrelid = 'task_chats'::regclass
+    ) THEN
+        ALTER TABLE task_chats
+            ADD CONSTRAINT task_chats_factory_id_fkey
+            FOREIGN KEY (factory_id) REFERENCES factories (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chats_work_order_id_fkey' AND conrelid = 'task_chats'::regclass
+    ) THEN
+        ALTER TABLE task_chats
+            ADD CONSTRAINT task_chats_work_order_id_fkey
+            FOREIGN KEY (work_order_id) REFERENCES factory_work_orders (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chats_canvas_id_fkey' AND conrelid = 'task_chats'::regclass
+    ) THEN
+        ALTER TABLE task_chats
+            ADD CONSTRAINT task_chats_canvas_id_fkey
+            FOREIGN KEY (canvas_id) REFERENCES workflows (id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chats_canvas_run_id_fkey' AND conrelid = 'task_chats'::regclass
+    ) THEN
+        ALTER TABLE task_chats
+            ADD CONSTRAINT task_chats_canvas_run_id_fkey
+            FOREIGN KEY (canvas_run_id) REFERENCES workflow_runs (id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chat_messages_chat_id_fkey' AND conrelid = 'task_chat_messages'::regclass
+    ) THEN
+        ALTER TABLE task_chat_messages
+            ADD CONSTRAINT task_chat_messages_chat_id_fkey
+            FOREIGN KEY (chat_id) REFERENCES task_chats (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chat_messages_author_user_id_fkey' AND conrelid = 'task_chat_messages'::regclass
+    ) THEN
+        ALTER TABLE task_chat_messages
+            ADD CONSTRAINT task_chat_messages_author_user_id_fkey
+            FOREIGN KEY (author_user_id) REFERENCES users (id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chat_attachments_message_id_fkey' AND conrelid = 'task_chat_attachments'::regclass
+    ) THEN
+        ALTER TABLE task_chat_attachments
+            ADD CONSTRAINT task_chat_attachments_message_id_fkey
+            FOREIGN KEY (message_id) REFERENCES task_chat_messages (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chat_attachments_file_id_fkey' AND conrelid = 'task_chat_attachments'::regclass
+    ) THEN
+        ALTER TABLE task_chat_attachments
+            ADD CONSTRAINT task_chat_attachments_file_id_fkey
+            FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'task_chat_run_requests_chat_id_fkey' AND conrelid = 'task_chat_run_requests'::regclass
+    ) THEN
+        ALTER TABLE task_chat_run_requests
+            ADD CONSTRAINT task_chat_run_requests_chat_id_fkey
+            FOREIGN KEY (chat_id) REFERENCES task_chats (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'factory_work_order_artifact_versions_artifact_id_fkey'
+          AND conrelid = 'factory_work_order_artifact_versions'::regclass
+    ) THEN
+        ALTER TABLE factory_work_order_artifact_versions
+            ADD CONSTRAINT factory_work_order_artifact_versions_artifact_id_fkey
+            FOREIGN KEY (artifact_id) REFERENCES factory_work_order_artifacts (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'factory_work_order_artifact_versions_work_order_id_fkey'
+          AND conrelid = 'factory_work_order_artifact_versions'::regclass
+    ) THEN
+        ALTER TABLE factory_work_order_artifact_versions
+            ADD CONSTRAINT factory_work_order_artifact_versions_work_order_id_fkey
+            FOREIGN KEY (work_order_id) REFERENCES factory_work_orders (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'factories_assistant_canvas_id_fkey' AND conrelid = 'factories'::regclass
+    ) THEN
+        ALTER TABLE factories
+            ADD CONSTRAINT factories_assistant_canvas_id_fkey
+            FOREIGN KEY (assistant_canvas_id) REFERENCES workflows (id) ON DELETE SET NULL;
+    END IF;
+END $$;

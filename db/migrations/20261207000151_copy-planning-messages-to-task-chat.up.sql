@@ -29,7 +29,7 @@ INSERT INTO task_chat_messages (
 SELECT
     public.uuid_generate_v4(),
     chat.id,
-    base.maximum_sequence + numbered.position,
+    -numbered.position,
     CASE numbered.role WHEN 'user' THEN 'user' ELSE 'assistant' END,
     numbered.user_id,
     numbered.text,
@@ -57,10 +57,30 @@ FROM (
       AND message.role IN ('user', 'agent', 'plan')
 ) AS numbered
 JOIN task_chats AS chat ON chat.work_order_id = numbered.draft_work_order_id
-JOIN LATERAL (
-    SELECT COALESCE(MAX(existing.sequence), 0) AS maximum_sequence
-    FROM task_chat_messages AS existing
-    WHERE existing.chat_id = chat.id
-      AND existing.source_message_id IS NULL
-) AS base ON true
 ON CONFLICT (chat_id, source_message_id) WHERE source_message_id IS NOT NULL DO NOTHING;
+
+CREATE TEMP TABLE task_chat_sequence_plan ON COMMIT DROP AS
+SELECT
+    message.id,
+    ROW_NUMBER() OVER (
+        PARTITION BY message.chat_id
+        ORDER BY
+            CASE WHEN message.data->>'source' = 'planning_session' THEN 0 ELSE 1 END,
+            CASE WHEN message.data->>'source' = 'planning_session' THEN message.created_at END,
+            message.sequence,
+            message.id
+    ) AS next_sequence
+FROM task_chat_messages AS message
+WHERE message.chat_id IN (
+    SELECT chat_id FROM task_chat_messages WHERE data->>'source' = 'planning_session'
+);
+
+UPDATE task_chat_messages AS message
+SET sequence = -plan.next_sequence
+FROM task_chat_sequence_plan AS plan
+WHERE message.id = plan.id;
+
+UPDATE task_chat_messages AS message
+SET sequence = plan.next_sequence
+FROM task_chat_sequence_plan AS plan
+WHERE message.id = plan.id;
