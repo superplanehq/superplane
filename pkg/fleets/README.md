@@ -1,8 +1,57 @@
 # Fleet Manager
 
 This process reconciles SuperPlane runner demand with configured infrastructure
-providers. A fleet can use AWS, Azure, GCP, or Docker. Fleet Manager only uses the
-installation admin HTTP API.
+providers. A fleet can use AWS, Azure, GCP, or Docker. One Fleet Manager manages
+installation fleets or fleets in one organization. It cannot mix these scopes.
+
+Omit the top-level `organization` to manage installation fleets. Set it to an
+organization slug or UUID to manage only that organization's fleets. Each fleet
+inherits this scope. Fleet Manager resolves the reference at startup and uses
+the canonical UUID for API requests and resource ownership. Display names are
+not accepted. Fleet Manager uses the organization management API when this field
+is set. An unknown organization or an authorization error never selects
+installation fleets instead.
+
+```yaml
+id: customer-runners
+superplaneUrl: https://app.superplane.com
+organization: acme
+fleets:
+  - id: builds
+    provider: docker
+    warmCapacity: 1
+    maxCapacity: 10
+    docker:
+      image: ghcr.io/superplanehq/runner:v0.2.1
+      architecture: amd64
+```
+
+This example targets an existing fleet when the binary starts directly.
+The container entrypoint runs `sync-fleets` first. That command also requires
+`runnerVersion` and `spec` on each fleet. See
+[`config.organization.example.yaml`](config.organization.example.yaml) for a
+complete container configuration. The sync command creates or updates fleets
+only within the selected scope. Automatic synchronization failures are logged
+and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
+command still returns a failure status when synchronization fails.
+
+## Download Fleet Manager
+
+Select a `fleet-manager/vX.Y.Z` release and download the archive for your
+operating system and processor. [GitHub Releases](https://github.com/superplanehq/superplane/releases)
+
+| Host | Archive |
+| --- | --- |
+| macOS with Apple Silicon | `fleet-manager-darwin-arm64.tar.gz` |
+| macOS with an Intel processor | `fleet-manager-darwin-amd64.tar.gz` |
+| Linux on ARM64 | `fleet-manager-linux-arm64.tar.gz` |
+| Linux on x86-64 | `fleet-manager-linux-amd64.tar.gz` |
+
+Use `checksums.txt` from the same release to verify the archive. Extract it to
+get the `fleet-manager` executable. If you use the Docker provider directly on
+macOS, Fleet Manager needs a working local Docker CLI and daemon.
+
+## Configure Fleet Manager
 
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set
 `FLEET_MANAGER_CONFIG_FILE` to a configuration path. `FLEET_MANAGER_CONFIG`
@@ -14,7 +63,12 @@ extension. The default file path is `/etc/superplane/fleet-manager.yaml`.
 configuration source. `FLEET_MANAGER_API_TOKEN` overrides that value when
 it is set. Single-host installations write the same generated token to
 both variables so current Fleet Manager releases can read it. The token
-has access only to the installation fleet API.
+generated for single-host installations has access only to installation fleets.
+For organization fleets, set `FLEET_MANAGER_API_TOKEN` to a personal API token
+for an organization administrator. Enable the organization's `organization_runners`
+feature before Fleet Manager creates fleets or runners. The legacy YAML field
+`installationAdminToken` remains accepted, but environment injection avoids
+storing the token in the configuration file.
 
 Set the top-level `id` to a stable identifier for the Fleet Manager
 deployment. AWS and Azure providers apply it as the
@@ -22,11 +76,21 @@ deployment. AWS and Azure providers apply it as the
 find owned runners. GCP providers apply it as the
 `superplane_fleet_manager_id` instance label. Docker providers apply it as
 the `superplane.fleet-manager-id` container label. Give each Fleet Manager a
-stable unique `id`. List always returns containers with this Fleet Manager ID,
-including owned runners that remain on a previous network. When a Docker fleet
-sets `network`, List also returns unlabeled managed runners on that network.
-An upgrade can then clean up containers created before this label existed.
-List still ignores runners that carry a different Fleet Manager ID.
+stable unique `id`. Organization managers derive an ownership ID from the
+organization UUID and manager ID. The derived value is `org-` followed by a
+32-character hash. Provider resources and logical runners use that same value.
+This keeps discovery separate when organizations use identical manager and fleet
+IDs. Keep both identifiers stable across restarts. Changing scope does not adopt
+existing machines.
+
+If provider permissions restrict the `superplane_fleet_manager_id` tag, use the
+derived ownership ID in those restrictions for an organization manager. Existing
+installation policies keep their configured manager ID.
+
+Docker discovery requires this Fleet Manager's ownership label and the matching
+fleet label, including for containers on a previous network. Containers without
+an ownership label or with another manager's label are excluded. Older unlabeled
+containers require manual cleanup.
 
 Each AWS fleet can define additional `resourceTags`. Fleet Manager applies
 them to runner instances and root volumes. Additional tags cannot override the
@@ -76,10 +140,14 @@ Set `aws.region` on every AWS fleet. Fleet Manager currently uses one AWS
 SDK credential configuration and creates a regional EC2 client for each fleet.
 
 Set `aws.cloudWatch.logGroupName` on a fleet to send
-`superplane-runner.service` output to CloudWatch Logs. The runner AMI must
-contain the Amazon CloudWatch Agent. Fleet Manager writes the runtime agent
-configuration, uses the fleet's `aws.region`, names the stream after the EC2
-instance ID, and starts the agent before it installs and starts the runner.
+runner output, system journal entries, and cloud-init logs to CloudWatch Logs.
+The runner AMI must contain an Amazon CloudWatch Agent with native `journald`
+support. Fleet Manager writes the runtime agent configuration and uses the
+fleet's `aws.region`. The runner stream uses the EC2 instance ID. System and
+cloud-init streams use that ID with `/system`, `/cloud-init`, or
+`/cloud-init-output` appended. The agent starts before the runner. See the
+[AWS runner AMI guide](../../release/runner/packer/aws/README.md#system-logs)
+for queries and rollout requirements.
 Logging setup is best effort and does not prevent the runner from starting.
 The log group must already exist, and `aws.iamInstanceProfile` must name an
 instance profile that permits `logs:CreateLogStream`, `logs:DescribeLogGroups`,
@@ -94,6 +162,10 @@ allows `ssm:UpdateInstanceInformation` and the
 Its trust policy must allow EC2 to assume the role. The example sets
 `aws.iamInstanceProfile` to `superplane-runner-instance-profile` and leaves
 `aws.keyName` empty because Session Manager does not require an SSH key.
+
+Set `azure.dataCollectionRuleId` for optional system, runner, and cloud-init
+logs. See the [Azure logging guide](../../release/runner/packer/azure/README.md#system-logs)
+for setup and queries.
 
 Azure fleets also require `runnerReleaseBaseUrl`. Bootstrap uses the same
 archive layout and `install.sh` flow as AWS. Set `azure.imageId` to one of
@@ -136,6 +208,10 @@ for arm64. `gcp.diskType` defaults to `pd-balanced`. Leave
 `gcp.serviceAccountEmail` empty to start instances without a service
 account. Runner tasks then cannot get Google Cloud credentials from the
 metadata server. Use `gcp.networkTags` to apply firewall rules.
+
+Set `gcp.cloudLogging: true` for optional system, runner, and cloud-init logs.
+See the [GCP logging guide](../../release/runner/packer/gce/README.md#system-logs)
+for service account permissions, setup, and queries.
 
 GCP labels allow only lowercase letters, digits, underscores, and dashes. The
 top-level `id` and each GCP fleet `id` must follow that rule. Fleet Manager

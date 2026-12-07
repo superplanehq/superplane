@@ -23,6 +23,53 @@ const bashStep = `steps:
     bash: git status --short
 `
 
+func TestParseValidatesInputDeclarationsAndReferences(t *testing.T) {
+	for _, test := range []struct{ name, declaration, text, field string }{
+		{"missing type", "  branch: {}\n", bashStep, "inputs.branch.type"},
+		{"unknown property", "  branch: {type: string, required: true}\n", bashStep, "inputs.branch.required"},
+		{"invalid name", "  Branch: {type: string}\n", bashStep, "inputs"},
+		{"null default", "  branch: {type: string, default: null}\n", bashStep, "inputs.branch.default"},
+		{"wrong enum type", "  branch: {type: string, enum: [true]}\n", bashStep, "inputs.branch.enum[0]"},
+		{"empty enum", "  branch: {type: string, enum: []}\n", bashStep, "inputs.branch.enum"},
+		{"wrong format", "  branch: {type: number, format: uuid}\n", bashStep, "inputs.branch.format"},
+		{"invalid UUID", "  branch: {type: string, format: uuid, default: main}\n", bashStep, "inputs.branch.default"},
+		{"default outside enum", "  branch: {type: string, enum: [main], default: next}\n", bashStep, "inputs.branch.default"},
+		{"unknown reference", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", "echo {{ inputs.missing }}", 1), "steps[0].bash"},
+		{"input expression", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", `echo {{ inputs.branch + '-preview' }}`, 1), "steps[0].bash"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := automationspec.Parse(definitionHeader + "inputs:\n" + test.declaration + manualTrigger + test.text)
+			var diagnostic *automationspec.Diagnostic
+			if !errors.As(err, &diagnostic) || !strings.HasPrefix(diagnostic.Path, test.field) {
+				t.Fatalf("expected a diagnostic at %s, got %v", test.field, err)
+			}
+		})
+	}
+}
+
+func TestEncodePreservesEmptyAndZeroInputDefaults(t *testing.T) {
+	document, err := automationspec.Parse(definitionHeader + `inputs:
+  branch: {type: string, default: ''}
+  dry_run: {type: boolean, default: false}
+  retries: {type: number, default: 0}
+` + manualTrigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, inputErr := roundTrip.ResolveInputs(nil)
+	if inputErr != nil || !reflect.DeepEqual(values, map[string]string{"branch": "", "dry_run": "false", "retries": "0"}) {
+		t.Fatalf("unexpected defaults: %v (%v)", values, inputErr)
+	}
+}
+
 func TestParseKeepsStepOrderAndText(t *testing.T) {
 	source := definitionHeader + `# Comments are allowed in the source.
 triggers:
@@ -90,6 +137,26 @@ func TestParseKeepsWebhookTriggers(t *testing.T) {
 	}
 }
 
+func TestGitHubPullRequestActivityRequiresWorkspaceContext(t *testing.T) {
+	trigger := "triggers:\n  - uses: github_pull_request\n    config:\n      repository: acme/app\n"
+	document, err := automationspec.Parse(definitionHeader + "github_pull_request_tools: [close_pull_request]\n" + trigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := document.Triggers[0].ResolvedRunContext(); !reflect.DeepEqual(got, []string{"workspace"}) {
+		t.Fatalf("expected workspace context, got %v", got)
+	}
+	for _, source := range []string{
+		strings.Replace(trigger, "    config:", "    run_context: [task]\n    config:", 1),
+		trigger + "      actions: [assigned]\n",
+		trigger + "github_pull_request_tools: [open_pull_request]\n",
+	} {
+		if _, err := automationspec.Parse(definitionHeader + source + bashStep); err == nil {
+			t.Fatalf("accepted invalid definition:\n%s", source)
+		}
+	}
+}
+
 func TestParseAcceptsDurationTimeout(t *testing.T) {
 	document, err := automationspec.Parse(definitionHeader + "timeout: 15m\n" + manualTrigger + bashStep)
 	if err != nil {
@@ -114,6 +181,9 @@ func TestParseRejectsInvalidDefinitionAtItsSource(t *testing.T) {
 		{"missing step name", definitionHeader + manualTrigger + "steps:\n  - bash: pwd\n", "steps[0].name", 7, 5},
 		{"null icon", definitionHeader + "icon: null\n" + manualTrigger + bashStep, "icon", 4, 7},
 		{"wrong version case", strings.Replace(definitionHeader, "v2", "V2", 1) + manualTrigger + bashStep, "apiVersion", 1, 13},
+		{"zero run limit", definitionHeader + "max_simultaneous_runs: 0\n" + manualTrigger + bashStep, "max_simultaneous_runs", 4, 24},
+		{"fractional run limit", definitionHeader + "max_simultaneous_runs: 1.5\n" + manualTrigger + bashStep, "max_simultaneous_runs", 4, 24},
+		{"run limit above API range", definitionHeader + "max_simultaneous_runs: 2147483648\n" + manualTrigger + bashStep, "max_simultaneous_runs", 4, 24},
 		{"quoted number", definitionHeader + "timeout: '900'\n" + manualTrigger + bashStep, "timeout", 4, 10},
 		{"timeout over integer range", definitionHeader + "timeout: 18446744073709551615\n" + manualTrigger + bashStep, "timeout", 4, 10},
 		{"out of range timeout", definitionHeader + "timeout: 86401s\n" + manualTrigger + bashStep, "timeout", 4, 10},
@@ -128,7 +198,8 @@ func TestParseRejectsInvalidDefinitionAtItsSource(t *testing.T) {
 		{"two step actions", definitionHeader + manualTrigger + bashStep + "    prompt: Summarize changes\n", "steps[0].prompt", 9, 13},
 		{"secrets on prompt", definitionHeader + manualTrigger + "steps:\n  - name: Inspect\n    prompt: Inspect\n    secrets: [TOKEN]\n", "steps[0].secrets", 9, 14},
 		{"duplicate secrets", definitionHeader + manualTrigger + bashStep + "    secrets: [TOKEN, TOKEN]\n", "steps[0].secrets[1]", 9, 22},
-		{"invalid working directory type", definitionHeader + manualTrigger + bashStep + "    working_directory: false\n", "steps[0].working_directory", 9, 24},
+		{"Bash working directory", definitionHeader + manualTrigger + bashStep + "    working_directory: repo\n", "steps[0].working_directory", 9, 5},
+		{"Prompt working directory", definitionHeader + manualTrigger + bashStep + "  - name: Review\n    prompt: Inspect repo/\n    working_directory: repo\n", "steps[1].working_directory", 11, 5},
 		{"name on subscription", definitionHeader + manualTrigger + bashStep + "agent: {harness: codex, credentials: {source: subscription, name: shared}}\n", "agent.credentials.name", 9, 67},
 		{"named integration", definitionHeader + manualTrigger + bashStep + "agent: {harness: codex, credentials: {source: integration, name: team}}\n", "agent.credentials.source", 9, 47},
 		{"hosted credentials override", definitionHeader + manualTrigger + bashStep + "agent: {harness: superplane, credentials: {source: hosted}}\n", "agent.credentials", 9, 43},
@@ -145,6 +216,7 @@ func TestParseRejectsInvalidDefinitionAtItsSource(t *testing.T) {
 		{"workspace task event context", definitionHeader + "triggers:\n  - uses: task_enters_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"workspace task exit context", definitionHeader + "triggers:\n  - uses: task_leaves_stage\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"workspace PR context", definitionHeader + "triggers:\n  - uses: pull_request_updated\n    run_context: [workspace]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
+		{"task PR opened context", definitionHeader + "triggers:\n  - uses: pull_request_opened\n    run_context: [task]\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 		{"task webhook context", definitionHeader + "triggers:\n  - uses: webhook\n    run_context: [task]\n    config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}\n" + bashStep, "triggers[0].run_context[0]", 6, 19},
 	}
 	for _, test := range cases {
@@ -179,6 +251,7 @@ func TestValidateStagePointsAtTheTriggerType(t *testing.T) {
 		invalidStage automationspec.Stage
 	}{
 		{"pull_request_updated", automationspec.Verify, automationspec.Backlog},
+		{"pull_request_opened", automationspec.Verify, automationspec.Backlog},
 		{"task_enters_stage", automationspec.Backlog, automationspec.Verify},
 	} {
 		t.Run(test.use, func(t *testing.T) {
@@ -282,6 +355,7 @@ func TestParseResolvesExecutionContext(t *testing.T) {
 		{"schedule and task entry", "[{uses: task_enters_stage}, {uses: schedule, config: {cron: '0 9 * * *'}}]", [][]string{{"task"}, {"workspace"}}},
 		{"schedule and task exit", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_leaves_stage}]", [][]string{{"workspace"}, {"task"}}},
 		{"schedule and PR update", "[{uses: schedule, run_context: [workspace], config: {cron: '0 9 * * *'}}, {uses: pull_request_updated, run_context: [task]}]", [][]string{{"workspace"}, {"task"}}},
+		{"PR opened and updated", "[{uses: pull_request_opened, config: {include_drafts: false}}, {uses: pull_request_updated}]", [][]string{{"workspace"}, {"task"}}},
 		{"webhook default", "[" + webhook + "]", [][]string{{"workspace"}}},
 		{"webhook and task event", "[" + webhook + ", {uses: task_enters_stage}]", [][]string{{"workspace"}, {"task"}}},
 		{"webhook and manual", "[" + webhook + ", {uses: manual}]", [][]string{{"workspace"}, {"task"}}},

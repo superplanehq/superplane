@@ -65,7 +65,8 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false),
 		), 480)
 	markNoTaskRunner(&webhookRunner, provider, settings.Icon)
-	appendWebhookPayloadInstructions(webhookRunner.Configuration)
+	appendCustomAutomationPromptInstructions(webhookRunner.Configuration, webhookPayloadInstructions)
+	setGitHubPullRequestPayloadEnv(webhookRunner.Configuration, settings.hasGitHubPullRequestActivity())
 	doc.Spec.Nodes = append(doc.Spec.Nodes, webhookRunner)
 	offset := 0
 	for _, trigger := range settings.Triggers {
@@ -73,7 +74,7 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			continue
 		}
 		offset++
-		node := customAutomationWebhookNode(provider, settings, trigger, 80+offset*180)
+		node := customAutomationWebhookNode(provider, factory.OnboardingConfigValue().VCSIntegrationID, settings, trigger, 80+offset*180)
 		doc.Spec.Nodes = append(doc.Spec.Nodes, node)
 		doc.Spec.Edges = append(doc.Spec.Edges, yaml.Edge{SourceID: node.ID, TargetID: customStageWebhookRunnerID, Channel: "default"})
 	}
@@ -194,6 +195,16 @@ func editLegacyCustomStageGraph(version *models.CanvasVersion, settings *customA
 // environment entries and secret sources, stay.
 func editCustomStageRunner(node *models.Node, baseID string, settings *customAutomationSettings) {
 	node.Configuration = maps.Clone(node.Configuration)
+	if !settings.keepExistingRunLimits && (settings.MaxSimultaneousRuns > 0 || node.Concurrency != nil) {
+		limit := &models.ConcurrencySpec{}
+		if node.Concurrency != nil {
+			limit.Key = node.Concurrency.Key
+		}
+		if settings.MaxSimultaneousRuns > 0 {
+			limit.Max = &settings.MaxSimultaneousRuns
+		}
+		node.Concurrency = limit
+	}
 	if node.ComponentName() != settings.Agent.component() {
 		node.ID = baseID + "-" + strings.ToLower(strings.ReplaceAll(settings.Agent.component(), ".", "-"))
 	}
@@ -206,7 +217,7 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	delete(node.Configuration, "llmProvider")
 	settings.Agent.applyLLMProvider(node.Configuration)
 	addCustomStageStepSecrets(node.Configuration, settings.Steps)
-	node.Configuration["steps"] = customAutomationStepConfiguration(settings.Steps)
+	setCustomAutomationSteps(node.Configuration, settings.Steps)
 	node.Configuration["executionTimeoutSeconds"] = settings.ExecutionTimeoutSeconds
 	node.Configuration["machineType"] = settings.fleetID()
 	if settings.model() != "" {
@@ -262,7 +273,8 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		if saved := savedCustomStageWebhookRunner(live.Nodes); saved != nil && isFactoryAgentHarness(node.ComponentName()) {
 			node = *saved
 			editCustomStageRunner(&node, customStageWebhookRunnerID, settings)
-			appendWebhookPayloadInstructions(node.Configuration)
+			appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
+			setGitHubPullRequestPayloadEnv(node.Configuration, settings.hasGitHubPullRequestActivity())
 		}
 		if isFactoryAgentHarness(node.ComponentName()) {
 			runnerID = node.ID
@@ -322,7 +334,7 @@ func customStageCore(version *models.CanvasVersion) *models.CanvasVersion {
 
 func customStageWebhookPart(node models.Node) bool {
 	return node.ID == customStageWebhookRunnerID || strings.HasPrefix(node.ID, customStageWebhookRunnerID+"-") ||
-		node.ComponentName() == factorycomponent.OnWebhookTriggerName
+		node.ComponentName() == factorycomponent.OnWebhookTriggerName || (node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true)
 }
 
 func checkCustomStageFormGraph(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) error {

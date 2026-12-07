@@ -115,6 +115,24 @@ func FindBillingPlanByProduct(tx *gorm.DB, productID string) (*BillingPlan, erro
 	return &plan, err
 }
 
+func (p BillingPlan) UsesPolarSeatPrice() bool {
+	return p.Category == "paid" && p.PerSeat && p.PolarProductID != nil && strings.TrimSpace(*p.PolarProductID) != ""
+}
+
+// UpdatePolarPrice requires the plan row lock and retains the assigned-plan guard.
+func (p *BillingPlan) UpdatePolarPrice(tx *gorm.DB, cents int64) error {
+	next := *p
+	next.PriceCents = cents
+	if err := checkLinkedPlanChange(tx, p, &next); err != nil {
+		return err
+	}
+	// Advance the marker even when the price is unchanged so older reads must retry.
+	return tx.Model(p).Updates(map[string]any{
+		"price_cents": cents,
+		"updated_at":  gorm.Expr("GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')"),
+	}).Error
+}
+
 // LockBillingPlanByProduct finds the plan for a Polar product and locks the
 // row FOR UPDATE. The subscription assignment path holds the lock through the
 // write of organization_billing_plans.plan_id. SaveBillingPlan takes the same
@@ -149,6 +167,10 @@ func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan) error {
 		var current BillingPlan
 		if err := inner.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", plan.ID).Error; err != nil {
 			return err
+		}
+		if current.UsesPolarSeatPrice() && plan.UsesPolarSeatPrice() && *current.PolarProductID == *plan.PolarProductID {
+			// The webhook owns the price; a stale admin form must not replace it.
+			plan.PriceCents = current.PriceCents
 		}
 		if current.Key != plan.Key {
 			return fmt.Errorf("%w: plan keys cannot change", ErrCatalogPlan)

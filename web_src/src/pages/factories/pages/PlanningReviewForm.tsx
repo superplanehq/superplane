@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useByokRunnerModelDefault } from "@/hooks/useByokRunnerModelDefault";
@@ -51,7 +52,7 @@ export function PlanningReviewForm({
   restoreError,
   onRetryRestore,
   restoreRetryDisabled = false,
-  disabled = false,
+  disabled: disabledByParent = false,
   beforeSteps,
 }: {
   draft: PlanningReviewDraft;
@@ -78,6 +79,8 @@ export function PlanningReviewForm({
   disabled?: boolean;
   beforeSteps?: ReactNode;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const disabled = disabledByParent || configurationReadOnly;
   const updateComponent = (id: string, next: PlanningReviewComponent) => {
     onChange({
       ...draft,
@@ -103,7 +106,7 @@ export function PlanningReviewForm({
           modelLabel={modelLabel}
           modelDescription={modelDescription}
           modelOnly={modelOnly}
-          applyModelDefault={applyModelDefault}
+          applyModelDefault={applyModelDefault && !configurationReadOnly}
           onRestoreDefaultPrompt={onRestoreDefaultPrompt}
           restoreDefaultPromptDisabled={restoreDefaultPromptDisabled}
           restoreError={restoreError}
@@ -258,6 +261,7 @@ function AgentPanel({
       data-testid={`planning-review-concurrency-max-${component.id}`}
       type="number"
       min={1}
+      placeholder="1"
       value={component.concurrency.max}
       disabled={disabled}
       onChange={(event) =>

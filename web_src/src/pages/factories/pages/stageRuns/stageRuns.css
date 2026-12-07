@@ -161,6 +161,33 @@
   stroke-width: 1.7;
 }
 
+/* Vivid lanes are saturated, so neutral grays lose contrast. Derive text and dividers from the lane foreground. */
+.stage-runs-board .line-board-column-vivid {
+  --stage-run-lane-text: color-mix(in srgb, var(--workflow-vivid-fg) 82%, transparent);
+  --stage-run-lane-icon: color-mix(in srgb, var(--workflow-vivid-fg) 68%, transparent);
+  --stage-run-lane-divider: color-mix(in srgb, var(--workflow-vivid-fg) 10%, transparent);
+}
+
+.stage-runs-board .line-board-column-vivid .stage-section-heading {
+  border-color: var(--stage-run-lane-divider);
+  color: var(--stage-run-lane-text);
+}
+
+.stage-runs-board .line-board-column-vivid .stage-section-heading button:hover,
+.stage-runs-board .line-board-column-vivid .stage-automation-row:hover,
+.stage-runs-board .line-board-column-vivid .stage-automation-row:focus-within {
+  color: var(--workflow-vivid-fg);
+}
+
+.stage-runs-board .line-board-column-vivid .stage-section-heading svg,
+.stage-runs-board .line-board-column-vivid .stage-automation-row > button[data-automation-action] {
+  color: var(--stage-run-lane-icon);
+}
+
+.stage-runs-board .line-board-column-vivid .stage-automation-row {
+  color: var(--stage-run-lane-text);
+}
+
 .stage-runs-board .stage-active-runs {
   border-color: var(--stage-run-active-divider);
   background: var(--stage-run-active-rows);

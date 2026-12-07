@@ -1,12 +1,6 @@
 apiVersion: v2
 kind: Factory
 name: codex
-repositories:
-  binding:
-    integration_name: github-superplanehq (1)
-  primary:
-    repository: superplanehq/superplane
-    ref: main
 stages:
   - id: backlog
     name: Backlog
@@ -22,8 +16,6 @@ stages:
       - id: github-issues
         name: GitHub issues
         uses: '@superplane/intake/github-issues'
-        binding:
-          integration_name: github-superplanehq (1)
         with:
           intake:
             labels:
@@ -56,6 +48,9 @@ stages:
     name: Verify
     auto_advance: false
     automations:
+      - id: import-pull-requests
+        name: Import new pull requests into Verify
+        uses: automations/import-pull-requests.yaml
       - id: address-pr-feedback
         name: Address PR feedback
         uses: '@superplane/pr-discussion'
@@ -73,9 +68,6 @@ stages:
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
-            runner_integration_ids:
-              - 3e8fbd20-d522-4ce9-a57a-c7f88f4cc41f
-              - 3688ceb6-1613-495e-b9b6-427bc8eac8f3
       - id: merge-confidence
         name: Merge confidence
         uses: '@superplane/merge-confidence'
@@ -106,6 +98,13 @@ stages:
             publish_review_findings: true
             review_findings_body: false
             review_findings_comment: true
+  - id: update-docs
+    name: Update docs
+    auto_advance: true
+    automations:
+      - id: update-docs
+        name: Update Docs
+        uses: automations/update-docs.yaml
   - id: done
     name: Done
     auto_advance: true

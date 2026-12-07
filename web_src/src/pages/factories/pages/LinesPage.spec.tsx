@@ -392,9 +392,20 @@ async function resetLinesBoardMocks() {
 }
 
 describe("LinesPage custom Backlog runs", () => {
+  const mockEmptyTaskRuns = () =>
+    vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/stage-runs"),
+      response: new Response(),
+    });
+  let listTaskRuns: ReturnType<typeof mockEmptyTaskRuns>;
+
   beforeEach(async () => {
     await resetLinesBoardMocks();
+    listTaskRuns = mockEmptyTaskRuns();
   });
+
+  afterEach(() => listTaskRuns.mockRestore());
 
   it.each(["STATE_STARTED", "STATE_CANCELLING"] as const)(
     "refreshes older %s task-entry runs without reloading cached pages",
@@ -439,6 +450,8 @@ describe("LinesPage custom Backlog runs", () => {
             listRuns.mock.calls.some(([options]) => options.path.canvasId === "inspect-task" && options.query?.before),
           ).toBe(true),
         );
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         const stage = await screen.findByTestId("redesign-console-automation-inspect-task-inspect-task");
         expect(stage).toHaveTextContent("Inspect task");
         if (state !== "STATE_CANCELLING") {
@@ -447,9 +460,9 @@ describe("LinesPage custom Backlog runs", () => {
         expect(stage).toHaveTextContent("1 agent run");
         expect(screen.getByTestId("split-run-intent-document")).toBeInTheDocument();
 
-        const user = userEvent.setup();
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toHaveAttribute(
             "aria-expanded",
@@ -470,6 +483,7 @@ describe("LinesPage custom Backlog runs", () => {
         );
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByTestId("redesign-console-automation-inspect-task-inspect-task")).toHaveTextContent(
             "2 agent runs",
@@ -499,7 +513,8 @@ describe("LinesPage custom Backlog runs", () => {
         data: [{ id: "inspect-task", name: "Inspect task", columnKey: "backlog", templateId: "custom-verification" }],
       });
       renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/842`);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      const historyError = await screen.findByRole("alert");
+      expect(historyError).toHaveTextContent("Could not load Backlog automation runs.");
       listRuns.mockResolvedValue({
         data: {
           runs: [
@@ -515,13 +530,15 @@ describe("LinesPage custom Backlog runs", () => {
         response: new Response(),
       });
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await user.click(within(historyError).getByRole("button", { name: "Retry" }));
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(await screen.findByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       listRuns.mockRejectedValue(new Error("Refresh unavailable"));
       await user.click(screen.getByRole("button", { name: "Close" }));
       await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
@@ -533,6 +550,47 @@ describe("LinesPage custom Backlog runs", () => {
 describe("LinesPage board", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
+  });
+
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -2763,10 +2821,10 @@ describe("LinesPage board editing", () => {
     expect(screen.queryByTestId("lines-backlog-menu-edit-automation")).not.toBeInTheDocument();
   });
 
-  it("opens Set parallelism and saves a new cap", async () => {
+  it.each([false, true])("saves a new parallelism cap with YAML management set to %s", async (yamlManaged) => {
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     const user = userEvent.setup();
-    renderLinesBoard();
+    renderLinesBoard(undefined, undefined, { ...REFUND_FACTORY, configurationSource: { enabled: yamlManaged } });
 
     await user.click(screen.getByTestId("lines-phase-menu-0"));
     expect(screen.getByTestId("lines-phase-menu-0-parallelism")).toHaveTextContent("Set parallelism (10)");

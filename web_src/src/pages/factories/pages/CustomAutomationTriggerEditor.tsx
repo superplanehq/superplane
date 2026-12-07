@@ -1,3 +1,4 @@
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,6 +9,7 @@ import {
   AlarmClock,
   ChevronDown,
   GitCommitHorizontal,
+  GitPullRequest,
   LogOut,
   MousePointerClick,
   Plus,
@@ -77,7 +79,7 @@ export function TriggerEditor({
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-8 py-10">
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Automation</h3>
-        <div className="flex flex-col gap-2">
+        <FactoryConfigurationReadOnlyFields className="flex flex-col gap-2">
           <Label htmlFor="automation-name">Automation name</Label>
           <div className="flex items-center gap-2">
             <AutomationIconPicker icon={icon} onChange={onIconChange} />
@@ -89,7 +91,7 @@ export function TriggerEditor({
               className="min-w-0 flex-1 shadow-none"
             />
           </div>
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
@@ -111,32 +113,36 @@ export function TriggerEditor({
             }}
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
+            onIncludeDraftsChange={(includeDrafts) => updateTrigger(trigger.id, { ...trigger, includeDrafts })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
             factoryId={factoryId}
             factoryKey={factoryKey}
           />
         ))}
-        <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        <FactoryConfigurationReadOnlyFields>
+          <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Agent</h3>
-        <PlanningReviewForm
-          draft={draft}
-          onChange={onDraftChange}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          factoryKey={factoryKey}
-          appearance="fields"
-          view="implementation"
-          showConcurrency={false}
-          showResources={false}
-          showSteps={false}
-          modelOnly
-          applyModelDefault={false}
-          showModel={showModel}
-          modelDescription="The model used for this automation."
-        />
+        <FactoryConfigurationReadOnlyFields>
+          <PlanningReviewForm
+            draft={draft}
+            onChange={onDraftChange}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={factoryKey}
+            appearance="fields"
+            view="implementation"
+            showResources={false}
+            showSteps={false}
+            modelOnly
+            applyModelDefault={false}
+            showModel={showModel}
+            modelDescription="The model used for this automation."
+          />
+        </FactoryConfigurationReadOnlyFields>
       </section>
     </div>
   );
@@ -187,6 +193,7 @@ function TriggerCard({
   onRemove,
   onScheduleChange,
   onWebhookChange,
+  onIncludeDraftsChange,
   onContextsChange,
   organizationId,
   factoryId,
@@ -200,11 +207,13 @@ function TriggerCard({
   onRemove: () => void;
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
+  onIncludeDraftsChange: (includeDrafts: boolean) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
   factoryId: string;
   factoryKey: string;
 }) {
+  const includeDraftsId = useId();
   const configurable = repeatableTriggerMode(trigger.mode);
   const stageLabel = useCustomAutomationStageLabel(columnKey);
   return (
@@ -229,22 +238,38 @@ function TriggerCard({
             <TriggerOption mode={trigger.mode} columnKey={columnKey} />
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground hover:text-destructive"
-          aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
-          onClick={onRemove}
-        >
-          <Trash2 className="size-4" aria-hidden />
-        </Button>
+        <FactoryConfigurationReadOnlyFields>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
+            onClick={onRemove}
+          >
+            <Trash2 className="size-4" aria-hidden />
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
       {trigger.mode === "manual" ? (
-        <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        <FactoryConfigurationReadOnlyFields>
+          <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        </FactoryConfigurationReadOnlyFields>
+      ) : null}
+      {trigger.mode === "pr_opened" ? (
+        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
+          <Label htmlFor={includeDraftsId} className="flex items-center gap-2">
+            <Checkbox
+              id={includeDraftsId}
+              checked={trigger.includeDrafts ?? false}
+              onChange={(event) => onIncludeDraftsChange(event.target.checked)}
+            />
+            Include draft pull requests
+          </Label>
+        </FactoryConfigurationReadOnlyFields>
       ) : null}
       {configurable && expanded ? (
-        <div className="border-t border-border px-4 py-4">
+        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
           {trigger.mode === "webhook" ? (
             <CustomAutomationWebhookFields
               idPrefix={trigger.id}
@@ -270,7 +295,7 @@ function TriggerCard({
               onChange={onScheduleChange}
             />
           )}
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       ) : null}
     </div>
   );
@@ -365,6 +390,7 @@ function AutomationIconPicker({ icon, onChange }: { icon: string; onChange: (ico
 
 function availableTriggerModes(columnKey: CustomAutomationColumn): CustomAutomationMode[] {
   if (columnKey.startsWith("custom-")) return ["manual", "automatic", "webhook"];
+  if (columnKey === "verify") return ["manual", "pr_opened", "automatic", "leave", "scheduled", "webhook"];
   return ["manual", "automatic", "leave", "scheduled", "webhook"];
 }
 
@@ -394,6 +420,7 @@ function triggerTitle(
 ): string {
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -401,19 +428,19 @@ function triggerTitle(
   return "Manual";
 }
 
+const triggerOptionIcons = {
+  automatic: GitCommitHorizontal,
+  leave: LogOut,
+  manual: MousePointerClick,
+  pr_opened: GitPullRequest,
+  scheduled: AlarmClock,
+  webhook: Webhook,
+};
+
 function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; columnKey: CustomAutomationColumn }) {
-  const automatic = mode === "automatic" || mode === "leave";
+  const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened";
   const stageLabel = useCustomAutomationStageLabel(columnKey);
-  const Icon =
-    mode === "scheduled"
-      ? AlarmClock
-      : mode === "webhook"
-        ? Webhook
-        : mode === "leave"
-          ? LogOut
-          : automatic
-            ? GitCommitHorizontal
-            : MousePointerClick;
+  const Icon = triggerOptionIcons[mode];
   return (
     <span className="flex min-w-0 items-center gap-3 text-left">
       <span
@@ -437,11 +464,13 @@ function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; column
                 : "Runs on the repository default branch."
               : mode === "leave"
                 ? `Runs when a task leaves ${stageLabel}.`
-                : automatic
-                  ? columnKey === "verify"
-                    ? "Runs after each new commit."
-                    : `Runs when a task enters ${stageLabel}.`
-                  : "Choose where a person can start a run."}
+                : mode === "pr_opened"
+                  ? "Starts a workspace run when a pull request opens."
+                  : automatic
+                    ? columnKey === "verify"
+                      ? "Runs after each new commit."
+                      : `Runs when a task enters ${stageLabel}.`
+                    : "Choose where a person can start a run."}
         </span>
       </span>
     </span>

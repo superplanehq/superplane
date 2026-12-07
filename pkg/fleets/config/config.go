@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ const (
 var gcpLabelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
 
 type Config struct {
+	Organization           string               `json:"organization,omitempty"`
 	ID                     string               `json:"id"`
 	SuperPlaneURL          string               `json:"superplaneUrl"`
 	InstallationAdminToken string               `json:"installationAdminToken"`
@@ -134,6 +136,7 @@ type Azure struct {
 	SubnetID               string            `json:"subnetId"`
 	NetworkSecurityGroupID string            `json:"networkSecurityGroupId"`
 	IdentityID             string            `json:"identityId"`
+	DataCollectionRuleID   string            `json:"dataCollectionRuleId"`
 	Zones                  []string          `json:"zones"`
 	DiskSizeGB             int32             `json:"diskSizeGb"`
 	EphemeralOSDisk        bool              `json:"ephemeralOSDisk"`
@@ -148,6 +151,7 @@ type GCP struct {
 	Architecture        string            `json:"architecture"`
 	Subnetwork          string            `json:"subnetwork"`
 	ServiceAccountEmail string            `json:"serviceAccountEmail"`
+	CloudLogging        bool              `json:"cloudLogging"`
 	NetworkTags         []string          `json:"networkTags"`
 	DiskSizeGB          int64             `json:"diskSizeGb"`
 	DiskType            string            `json:"diskType"`
@@ -246,6 +250,7 @@ func (c *Config) RequestTimeout() time.Duration {
 
 func (c *Config) applyDefaults() {
 	c.ID = strings.TrimSpace(c.ID)
+	c.Organization = strings.TrimSpace(c.Organization)
 	c.RunnerReleaseBaseURL = strings.TrimRight(
 		strings.TrimSpace(c.RunnerReleaseBaseURL),
 		"/",
@@ -313,6 +318,16 @@ func (c *Config) applyDefaults() {
 		fleet.Docker.ExtraHosts = nonEmpty(fleet.Docker.ExtraHosts)
 		fleet.Docker.User = strings.TrimSpace(fleet.Docker.User)
 	}
+}
+
+// ResourceOwnerID isolates provider discovery and runner ownership between organizations.
+// Pass the resolved organization UUID. Installation IDs stay unchanged.
+func (c *Config) ResourceOwnerID(organizationID string) string {
+	if organizationID == "" {
+		return c.ID
+	}
+	sum := sha256.Sum256([]byte(organizationID + "/" + c.ID))
+	return fmt.Sprintf("org-%x", sum[:16])
 }
 
 func (c *Config) validate() error {
@@ -510,6 +525,8 @@ func (f *Fleet) validateGCP(prefix string) error {
 		return fmt.Errorf("%s.gcp.architecture must be amd64 or arm64", prefix)
 	case f.GCP.Subnetwork == "":
 		return fmt.Errorf("%s.gcp.subnetwork is required", prefix)
+	case f.GCP.CloudLogging && f.GCP.ServiceAccountEmail == "":
+		return fmt.Errorf("%s.gcp.serviceAccountEmail is required when cloudLogging is enabled", prefix)
 	case f.GCP.DiskSizeGB < 1:
 		return fmt.Errorf("%s.gcp.diskSizeGb must be positive", prefix)
 	}

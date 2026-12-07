@@ -513,6 +513,7 @@ function mergedOnboarding(
   if (request.vcsIntegrationId) next.vcsIntegrationId = request.vcsIntegrationId;
   if (request.agentIntegrationId != null) next.agentIntegrationId = request.agentIntegrationId;
   if (request.codexSubscription != null) next.codexSubscription = request.codexSubscription;
+  applyAssignmentOnboarding(next, request);
   if (request.appRepository) next.appRepository = request.appRepository;
   if (request.appRepositoryId) next.appRepositoryId = request.appRepositoryId;
   if (request.backlogRepository) next.backlogRepository = request.backlogRepository;
@@ -524,6 +525,11 @@ function mergedOnboarding(
   if (request.provisionedLineId) next.provisionedLineId = request.provisionedLineId;
   if (request.complete) next.completedAt = new Date().toISOString();
   return next;
+}
+
+function applyAssignmentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
+  if (request.codexAssignmentMode != null) next.codexAssignmentMode = request.codexAssignmentMode;
+  if (request.codexAssignmentMemberIds != null) next.codexAssignmentMemberIds = request.codexAssignmentMemberIds;
 }
 
 function ensureAgentResources(fixture: FactoriesFixture, factoryId: string): FactoriesFactoryAgentResource[] {

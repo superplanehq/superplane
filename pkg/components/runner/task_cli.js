@@ -55,6 +55,15 @@ const COMMANDS = [
     tool: "create_task",
   },
   {
+    words: ["task", "import-pull-request"],
+    usage: "superplane task import-pull-request --pull-request URL --line LINE_ID [--owner-from-pr]",
+    flags: ["pull-request", "line", "owner-from-pr"],
+    boolean: ["owner-from-pr"],
+    alias: { "pull-request": "pull_request_url", line: "line_id", "owner-from-pr": "owner_from_pr" },
+    required: ["pull_request_url", "line_id"],
+    tool: "import_pull_request",
+  },
+  {
     words: ["task", "close"],
     usage: "superplane task close [--result completed|rejected|failed]",
     flags: ["result"],

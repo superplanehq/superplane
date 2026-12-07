@@ -10,12 +10,9 @@ import type { CustomAutomationMode } from "@/pages/factories/lib/customAutomatio
 const mutateAsync = vi.fn();
 const showErrorToast = vi.fn();
 const settings = vi.fn();
-const stageRunDesign = { current: true };
 vi.mock("./useFactoryCustomAutomationData", () => ({ useRunFactoryCustomAutomation: () => ({ mutateAsync }) }));
-vi.mock("./useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
 vi.mock("@/lib/toast", () => ({ showErrorToast }));
 beforeEach(() => {
-  stageRunDesign.current = true;
   mutateAsync.mockReset();
   showErrorToast.mockReset();
   settings.mockReset();
@@ -30,7 +27,7 @@ function Board({
   modes?: CustomAutomationMode[];
   names?: string[];
 }) {
-  const run = useColumnAutomationRun("org", "factory", "workspace", "line");
+  const run = useColumnAutomationRun("org", "factory", "line");
   const location = useLocation();
   const automations = names.map(
     (name, index) =>
@@ -56,7 +53,7 @@ function Board({
         testId="verify"
         onRowAction={settings}
       />
-      <output data-testid="location">{location.search}</output>
+      <output data-testid="location">{location.pathname + location.search}</output>
     </AutomationRowContext.Provider>
   );
 }
@@ -71,7 +68,7 @@ describe("column manual run", () => {
         }),
     );
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/org/workspaces/workspace?lineId=line"]}>
         <Board modes={["webhook", "manual"]} />
       </MemoryRouter>,
     );
@@ -83,30 +80,11 @@ describe("column manual run", () => {
     expect(mutateAsync).toHaveBeenCalledWith({ automationId: "verify-manual", workOrderId: "" });
     expect(settings).not.toHaveBeenCalled();
     await act(async () => finish({ runId: "run-1" }));
-    const params = new URLSearchParams(screen.getByTestId("location").textContent!);
-    expect(params.toString()).toBe("");
+    expect(screen.getByTestId("location")).toHaveTextContent("/org/workspaces/workspace?lineId=line");
     expect(window.sessionStorage.getItem("factory-stage-run-starts:org:factory")).toContain("run-1");
   });
 
-  it("opens the run page when stage runs are off", async () => {
-    stageRunDesign.current = false;
-    mutateAsync.mockResolvedValueOnce({ runId: "run-1" });
-    render(
-      <MemoryRouter>
-        <Board />
-      </MemoryRouter>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
-    await waitFor(() =>
-      expect(new URLSearchParams(screen.getByTestId("location").textContent!).get("automationRun")).toBe("run-1"),
-    );
-  });
-
-  it.each([
-    { stageRuns: true, otherEnabled: true },
-    { stageRuns: false, otherEnabled: false },
-  ])("blocks other automations during a start only when stage runs are off", ({ stageRuns, otherEnabled }) => {
-    stageRunDesign.current = stageRuns;
+  it("allows another automation to start while the first one is pending", () => {
     mutateAsync.mockImplementation(() => new Promise(() => {}));
     render(
       <MemoryRouter>
@@ -115,7 +93,11 @@ describe("column manual run", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Run Inspect repository" }));
     expect(screen.getByRole("button", { name: "Run Inspect repository" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Run Check links" }).hasAttribute("disabled")).toBe(!otherEnabled);
+    const other = screen.getByRole("button", { name: "Run Check links" });
+    expect(other).toBeEnabled();
+    fireEvent.click(other);
+    expect(mutateAsync).toHaveBeenCalledWith({ automationId: "verify-manual-1", workOrderId: "" });
+    expect(other).toBeDisabled();
   });
 
   it("reports failure and permits retry", async () => {

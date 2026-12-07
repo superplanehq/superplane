@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
 import type { MouseEvent, MutableRefObject, ReactNode } from "react";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
 import {
   customAutomationTriggerContexts,
@@ -86,10 +87,12 @@ export function AutomationFlow({
           </div>
         ))}
         <FlowConnector />
-        <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
-          <Plus className="size-3.5" aria-hidden />
-          Add step
-        </Button>
+        <FactoryConfigurationReadOnlyFields className="flex">
+          <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
+            <Plus className="size-3.5" aria-hidden />
+            Add step
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
     </aside>
   );
@@ -158,7 +161,7 @@ function StepCardActions({
   onRemove: () => void;
 }) {
   return (
-    <>
+    <FactoryConfigurationReadOnlyFields className="flex items-center">
       {stepCount > 1 ? (
         <Button
           type="button"
@@ -182,7 +185,7 @@ function StepCardActions({
       >
         <Trash2 className="size-3.5" aria-hidden />
       </Button>
-    </>
+    </FactoryConfigurationReadOnlyFields>
   );
 }
 
@@ -228,6 +231,7 @@ function triggerTitle(
 ): string {
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -245,6 +249,7 @@ function triggerDescription(
     return columnKey === "backlog" ? "Run automation on a schedule." : "Runs on the repository default branch.";
   }
   if (mode === "webhook") return "Runs when a webhook receives a request.";
+  if (mode === "pr_opened") return "Starts a workspace run when a pull request opens.";
   if (mode === "leave") {
     return `Runs when a task leaves ${stageLabel}.`;
   }

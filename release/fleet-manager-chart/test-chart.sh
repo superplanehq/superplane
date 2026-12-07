@@ -100,4 +100,18 @@ if helm template fleet-manager "${CHART_DIR}" \
   exit 1
 fi
 
+helm template fleet-manager "${CHART_DIR}" \
+  --values "${SCRIPT_DIR}/testdata/aws.yaml" \
+  --set installationAdminToken= \
+  --set apiToken=organization-token \
+  --set organization=acme \
+  >"${TMP_DIR}/organization.yaml"
+ruby -ryaml -e '
+  documents = YAML.load_stream(File.read(ARGV.fetch(0))).compact
+  secret = documents.find { |document| document["kind"] == "Secret" }
+  config = YAML.safe_load(secret.dig("stringData", "fleet-manager.yaml"))
+  abort "organization scope is missing" unless config["organization"] == "acme"
+  abort "organization token is missing" unless config["installationAdminToken"] == "organization-token"
+' "${TMP_DIR}/organization.yaml"
+
 echo "Fleet Manager chart tests passed."

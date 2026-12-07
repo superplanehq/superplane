@@ -400,11 +400,24 @@ func reconcileFactoryRepository(
 			}
 		}
 		isCustomAutomation := models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID
+		if isCustomAutomation {
+			for _, node := range nodes {
+				if config.EffectiveVCSProvider() == models.ProviderGitHub && node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
+					managedVCSNodeIDs[node.ID] = true
+					continue
+				}
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+					managedVCSNodeIDs[node.ID] = true
+					managedRunnerNodeIDs[customAutomationPROpenedRunnerID] = true
+				}
+			}
+		}
 		if isCustomAutomation && !pinnedRepository {
 			changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousApp, repository, previousDefaultBranch, nextBranch, previousGitHubHost, nextGitHubHost) || changed
 		}
 		if isCustomAutomation && !pinnedRepository && slices.ContainsFunc(nodes, func(node models.Node) bool {
-			return node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName
+			return node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName || node.Configuration["workspaceActivity"] == true
 		}) {
 			for i := range nodes {
 				if !isFactoryAgentHarness(nodes[i].ComponentName()) {
@@ -704,6 +717,9 @@ type configurationReplacement struct {
 func replaceNodeConfigurationValues(nodes []models.Node, replacements []configurationReplacement) bool {
 	changed := false
 	for i := range nodes {
+		if nodes[i].ComponentName() == "github.onPullRequest" && nodes[i].Configuration["workspaceActivity"] == true {
+			continue // The authored trigger repository does not follow the workspace default.
+		}
 		configuration, nodeChanged := replaceConfigurationValues(nodes[i].Configuration, replacements)
 		if !nodeChanged {
 			continue

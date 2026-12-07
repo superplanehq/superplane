@@ -555,6 +555,20 @@ CREATE TABLE public.factory_agent_resources (
 
 
 --
+-- Name: factory_assignment_rotations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_assignment_rotations (
+    factory_id uuid NOT NULL,
+    purpose text NOT NULL,
+    member_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    cursor bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_assignment_rotations_cursor_check CHECK ((cursor >= 0)),
+    CONSTRAINT factory_assignment_rotations_member_ids_check CHECK ((jsonb_typeof(member_ids) = 'array'::text))
+);
+
+
+--
 -- Name: factory_codex_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -615,7 +629,8 @@ CREATE TABLE public.factory_configuration_automations (
     stage_key text NOT NULL,
     manifest_id text NOT NULL,
     canvas_id uuid NOT NULL,
-    binding jsonb DEFAULT '{}'::jsonb NOT NULL
+    binding jsonb DEFAULT '{}'::jsonb NOT NULL,
+    supplied_inputs jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -648,6 +663,11 @@ CREATE TABLE public.factory_configuration_sources (
     configured_by_user_id uuid,
     last_successful_attempt_id uuid,
     diagnostic_attempt_id uuid,
+    provider text DEFAULT 'github'::text NOT NULL,
+    installation_external_id text DEFAULT ''::text NOT NULL,
+    repository_external_id text DEFAULT ''::text NOT NULL,
+    CONSTRAINT factory_configuration_sources_identity CHECK ((((provider = 'github'::text) AND (installation_id > 0) AND (repository_id > 0) AND (installation_external_id = ''::text) AND (repository_external_id = ''::text)) OR ((provider = 'bitbucket'::text) AND (installation_id = 0) AND (repository_id = 0) AND (installation_external_id <> ''::text) AND (repository_external_id <> ''::text)))),
+    CONSTRAINT factory_configuration_sources_provider CHECK ((provider = ANY (ARRAY['github'::text, 'bitbucket'::text]))),
     CONSTRAINT factory_configuration_sources_status CHECK ((status = ANY (ARRAY['disabled'::text, 'pending'::text, 'syncing'::text, 'successful'::text, 'failed'::text]))),
     CONSTRAINT factory_configuration_sources_trigger CHECK ((trigger = ANY (ARRAY['configure'::text, 'push'::text, 'manual'::text, 'retry'::text, 'webhook_ready'::text])))
 );
@@ -672,6 +692,17 @@ CREATE TABLE public.factory_configuration_sync_attempts (
     started_at timestamp with time zone NOT NULL,
     finished_at timestamp with time zone,
     CONSTRAINT factory_configuration_sync_attempts_outcome CHECK ((outcome = ANY (ARRAY['syncing'::text, 'successful'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_webhook_deliveries (
+    webhook_id uuid NOT NULL,
+    delivery text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -897,6 +928,19 @@ CREATE TABLE public.factory_pull_requests (
     draft_state_updated_at timestamp with time zone,
     CONSTRAINT factory_pull_requests_number_positive CHECK ((number > 0)),
     CONSTRAINT factory_pull_requests_state_valid CHECK ((state = ANY (ARRAY['open'::text, 'draft'::text, 'closed'::text, 'merged'::text])))
+);
+
+
+--
+-- Name: factory_run_assignments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_run_assignments (
+    run_id uuid NOT NULL,
+    purpose text NOT NULL,
+    factory_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    first_task_used boolean DEFAULT false NOT NULL
 );
 
 
@@ -3017,6 +3061,14 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 
 --
+-- Name: factory_assignment_rotations factory_assignment_rotations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_pkey PRIMARY KEY (factory_id, purpose);
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3078,6 +3130,14 @@ ALTER TABLE ONLY public.factory_configuration_sources
 
 ALTER TABLE ONLY public.factory_configuration_sync_attempts
     ADD CONSTRAINT factory_configuration_sync_attempts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries factory_configuration_webhook_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
+    ADD CONSTRAINT factory_configuration_webhook_deliveries_pkey PRIMARY KEY (webhook_id, delivery);
 
 
 --
@@ -3174,6 +3234,14 @@ ALTER TABLE ONLY public.factory_pull_request_runs
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_pkey PRIMARY KEY (run_id, purpose);
 
 
 --
@@ -4195,6 +4263,13 @@ CREATE UNIQUE INDEX factory_configuration_automations_manifest_id_key ON public.
 
 
 --
+-- Name: factory_configuration_sources_bitbucket_push; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_bitbucket_push ON public.factory_configuration_sources USING btree (installation_external_id, repository_external_id, branch) WHERE (enabled AND (provider = 'bitbucket'::text));
+
+
+--
 -- Name: factory_configuration_sources_push; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4213,6 +4288,20 @@ CREATE INDEX factory_configuration_sources_work ON public.factory_configuration_
 --
 
 CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_configuration_sync_attempts USING btree (factory_id, started_at DESC);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.factory_configuration_webhook_deliveries USING btree (created_at);
+
+
+--
+-- Name: factory_run_assignments_factory_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
 
 
 --
@@ -6098,6 +6187,14 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 
 --
+-- Name: factory_assignment_rotations factory_assignment_rotations_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6175,6 +6272,14 @@ ALTER TABLE ONLY public.factory_configuration_sources
 
 ALTER TABLE ONLY public.factory_configuration_sync_attempts
     ADD CONSTRAINT factory_configuration_sync_attempts_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_configuration_webhook_deliveries factory_configuration_webhook_deliveries_webhook_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
+    ADD CONSTRAINT factory_configuration_webhook_deliveries_webhook_id_fkey FOREIGN KEY (webhook_id) REFERENCES public.webhooks(id) ON DELETE CASCADE;
 
 
 --
@@ -6367,6 +6472,22 @@ ALTER TABLE ONLY public.factory_pull_requests
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
 
 
 --
@@ -7553,7 +7674,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261202195134	f
+20261207191316	f
 \.
 
 

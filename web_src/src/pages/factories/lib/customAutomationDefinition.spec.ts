@@ -11,6 +11,38 @@ import {
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
+  it("keeps input declarations and references in serialized automation YAML", () => {
+    const source = `apiVersion: v2
+kind: Automation
+name: Check deployment
+inputs:
+  destination: {type: string, format: uuid, description: Destination line}
+  dry_run: {type: boolean, default: false, enum: [false, true]}
+  retries: {type: number, default: 0}
+triggers: [{uses: manual}]
+steps:
+  - name: Check
+    prompt: 'Check {{ inputs.destination }}.'
+`;
+    const definition = parseAutomationForCanvas(source, "verify");
+    const edited = parseAutomationForCanvas(automationDefinitionYaml({ ...definition, name: "Review" }), "verify");
+    expect(edited.inputs).toEqual({
+      destination: { type: "string", format: "uuid", description: "Destination line" },
+      dry_run: { type: "boolean", default: false, enum: [false, true] },
+      retries: { type: "number", default: 0 },
+    });
+    expect(edited.steps[0]?.prompt).toBe("Check {{ inputs.destination }}.");
+  });
+
+  it.each([{ bash: "pwd" }, { prompt: "Review repo/README.md." }])("rejects a directory on step %j", (body) => {
+    const step = { name: "Review", ...body };
+    const first = { name: "Start", bash: "pwd" };
+    const definition = { ...newAutomationDefinition("backlog"), steps: [first, step] };
+    expect(parseAutomationForCanvas(dump(definition), "backlog").steps).toEqual([first, step]);
+    const withDirectory = { ...definition, steps: [first, { ...step, working_directory: "repo" }] };
+    expect(() => parseAutomationForCanvas(dump(withDirectory), "backlog")).toThrow("steps[1].working_directory");
+  });
+
   it.each([undefined, "0s", "30s", "90m", "2h", "24h"])("preserves an optional timeout of %s", (timeout) => {
     const definition = { ...newAutomationDefinition("backlog"), timeout: timeout };
     expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").timeout).toBe(timeout);
@@ -210,6 +242,23 @@ describe("webhook trigger conversion", () => {
 });
 
 describe("per-trigger run contexts", () => {
+  it.each([undefined, false, true])("preserves PR-opened draft inclusion %s alongside PR updates", (includeDrafts) => {
+    const source = dump({
+      ...newAutomationDefinition("verify"),
+      triggers: [
+        {
+          id: "opened",
+          uses: "pull_request_opened",
+          config: includeDrafts === undefined ? undefined : { include_drafts: includeDrafts },
+        },
+        { id: "updated", uses: "pull_request_updated" },
+      ],
+    });
+    const parsed = parseAutomationForCanvas(source, "verify");
+    const visual = automationDefinitionCanvas(parsed);
+    expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+  });
   it.each([
     ["backlog", "manual", undefined],
     ["verify", "manual", ["workspace"]],
@@ -252,6 +301,7 @@ describe("per-trigger run contexts", () => {
     ["implement", "manual", ["workspace"]],
     ["custom-qa", "manual", ["task", "workspace"]],
     ["verify", "pull_request_updated", ["workspace"]],
+    ["verify", "pull_request_opened", ["task"]],
     ["backlog", "schedule", ["task"]],
     ["backlog", "webhook", ["task"]],
     ["done", "task_leaves_stage", ["workspace"]],

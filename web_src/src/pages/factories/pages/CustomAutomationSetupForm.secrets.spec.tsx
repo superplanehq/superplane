@@ -13,8 +13,8 @@ let automation: FactoriesFactoryCustomAutomation = {
     startMode: "START_MODE_MANUAL",
     agent: { component: "runnerClaudeCode" },
     steps: [
-      { name: "Lint", type: "TYPE_BASH", command: "make lint", workingDirectory: "repo", secrets: ["deploy"] },
-      { name: "Review", type: "TYPE_PROMPT", prompt: "Review the repository.", workingDirectory: "repo" },
+      { name: "Lint", type: "TYPE_BASH", command: "make lint", secrets: ["deploy"] },
+      { name: "Review", type: "TYPE_PROMPT", prompt: "Review the repository." },
     ],
   },
 };

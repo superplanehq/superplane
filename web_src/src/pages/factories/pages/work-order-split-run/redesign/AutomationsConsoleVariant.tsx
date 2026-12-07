@@ -7,23 +7,24 @@ import {
   TimelineSeparator,
   TimelineTitle,
 } from "@/components/reui/timeline";
-import { Frame, FrameHeader } from "@/components/reui/frame";
 import { Badge } from "@/components/reui/badge";
 import { cn } from "@/lib/utils";
 import { Check, Circle, Clock, LoaderCircle, X } from "lucide-react";
 import { type ReactNode } from "react";
 
-import type { FactoriesFactoryPullRequest, FactoriesWorkOrderArtifact, FilesFile } from "@/api-client";
+import type {
+  FactoriesFactoryPullRequest,
+  FactoriesFactoryStageRun,
+  FactoriesWorkOrderArtifact,
+  FilesFile,
+} from "@/api-client";
 import type { ManualCustomAutomation } from "../../../lib/customAutomation";
-import { CustomAutomationRunAction } from "../../CustomAutomationRunAction";
 
 import { type SplitRunFixture, type SplitRunPhase } from "../splitRunMocks";
 import { eligibleColumnAutomations } from "../../../lib/customAutomationEligibility";
 import type { SplitRunSource } from "../splitRunSource";
 import { ConsoleSummaryPanel } from "./ConsoleSummaryPanel";
-import { timingsForConsoleColumns, type ColumnTiming } from "./columnTiming";
 import { ConsoleAutomationRunCard } from "./ConsoleAutomationRunCard";
-import { ColumnTimingMeta } from "./consoleColumnTiming";
 import { IntakeTimelineEvent } from "./consoleIntake";
 import {
   allStages,
@@ -35,8 +36,13 @@ import {
   type ConsoleAutomation,
   type ConsoleColumnId,
 } from "./automationsViewModel";
+import { consoleColumnList } from "./consoleColumns";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
-import { NodeIcon } from "./redesignShared";
+import { STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
+import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
+import { backlogCollapsed, taskRunsForColumn } from "../taskRuns/taskRuns";
+import { ColumnRunList, IdleManualAutomation } from "./consoleColumnRuns";
+import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 
 /**
  * Variant B: automation console. Backlog, Implement, Verify, and Done sit
@@ -113,7 +119,8 @@ export function AutomationsConsoleVariant({
   const outcome = outcomeSummary(fixture);
   const groups = stagesFromFixture(fixture);
   const stages = allStages(groups);
-  const columns = consoleColumns(groups, fixture.footer.run?.appId, fixture.stageColumns);
+  const taskRuns = useTaskRunsContext()?.runs;
+  const columns = consoleColumns(groups, fixture.footer.run?.appId, fixture.stageColumns, taskRuns);
   const currentColumn = reachedColumns(columns);
   const markers = columns.map((column, index) => columnMarker(column, index, currentColumn));
   const anyLive = hasLiveAutomation(columns);
@@ -169,17 +176,12 @@ export function AutomationsConsoleVariant({
   );
 }
 
-const CONSOLE_COLUMNS = [
-  { id: "backlog", title: "Backlog" },
-  { id: "implement", title: "Implement" },
-  { id: "verify", title: "Verify" },
-  { id: "done", title: "Done" },
-] as const;
-
 interface ConsoleColumn {
   id: ConsoleColumnId;
   title: string;
   automations: ConsoleAutomation[];
+  /** Automation runs on the task, one row each. */
+  taskRuns: FactoriesFactoryStageRun[];
 }
 
 function liveRunStop(
@@ -203,17 +205,20 @@ function consoleColumns(
   groups: ReturnType<typeof stagesFromFixture>,
   closerAppId?: string,
   stageColumns?: Array<{ id: string; title: string }>,
+  taskRuns: FactoriesFactoryStageRun[] = [],
 ): ConsoleColumn[] {
-  const orderedColumns = stageColumns?.length ? stageColumns : [...CONSOLE_COLUMNS];
+  const orderedColumns = consoleColumnList(stageColumns);
   const byColumn = stagesByConsoleColumn(
     groups,
     closerAppId,
     orderedColumns.map((column) => column.id),
   );
+  const columnIds = orderedColumns.map((column) => column.id);
   return orderedColumns.map((column) => ({
     id: column.id,
     title: column.title,
     automations: automationsFromStages(byColumn[column.id].filter((stage) => !isConsoleCreationStage(stage))),
+    taskRuns: taskRunsForColumn(taskRuns, column.id, columnIds),
   }));
 }
 
@@ -265,7 +270,6 @@ function ConsoleTimeline({
   onRerunStep?: (phase: SplitRunPhase) => void;
 }) {
   const offset = showIntake ? 1 : 0;
-  const timings = timingsForConsoleColumns(fixture);
   return (
     <section className="flex min-w-0 flex-col gap-4">
       <Timeline value={reachedColumnCount(markers) + offset} className="pl-1">
@@ -280,7 +284,6 @@ function ConsoleTimeline({
             organizationId={organizationId}
             factoryId={factoryId}
             orderId={orderId}
-            timing={timings.intake}
           />
         ) : null}
         {columns.map((column, index) => (
@@ -291,7 +294,6 @@ function ConsoleTimeline({
             step={index + 1 + offset}
             marker={markers[index]}
             currentColumn={currentColumn}
-            timing={timings[column.id]}
             fixture={fixture}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -317,7 +319,6 @@ function ColumnTimelineItem({
   step,
   marker,
   currentColumn,
-  timing,
   fixture,
   organizationId,
   factoryId,
@@ -336,7 +337,6 @@ function ColumnTimelineItem({
   step: number;
   marker: ColumnMarker;
   currentColumn: number;
-  timing?: ColumnTiming;
   fixture: SplitRunFixture;
   organizationId?: string;
   factoryId?: string;
@@ -357,74 +357,66 @@ function ColumnTimelineItem({
     column.automations.flatMap((automation) => automation.runs.flatMap((run) => run.appId ?? [])),
   );
   const idleManualAutomations = eligibleManualAutomations.filter((automation) => !runAppIds.has(automation.id));
-  const automationCount = column.automations.length + idleManualAutomations.length;
+  const automationCount = column.automations.length + idleManualAutomations.length + column.taskRuns.length;
+  const runCount = column.automations.length + column.taskRuns.length;
+  const canRunManual = Boolean(canStopRun && organizationId && factoryId && orderId);
+  const layout = STAGE_COLUMN_LAYOUT;
   return (
-    <TimelineItem step={step} className="group/column" data-testid={`redesign-console-column-${column.id}`}>
+    <TimelineItem
+      step={step}
+      className={cn("group/column", layout.item)}
+      data-testid={`redesign-console-column-${column.id}`}
+    >
       <TimelineHeader className="flex w-full items-center gap-2">
-        <TimelineSeparator />
+        <TimelineSeparator className={layout.rail} />
         <ColumnStatusIndicator marker={marker} columnId={column.id} />
-        <TimelineTitle className="font-semibold">{column.title}</TimelineTitle>
+        <TimelineTitle className={layout.title}>{column.title}</TimelineTitle>
         {automationCount > 0 ? (
-          <Badge variant="secondary" className="h-5 min-w-5 px-1.5">
+          <Badge variant="secondary" className={layout.badge}>
             {automationCount}
           </Badge>
         ) : null}
-        <ColumnTimingMeta columnId={column.id} timing={timing} />
       </TimelineHeader>
-      <TimelineContent className="mt-2 flex flex-col gap-3 text-foreground">
+      <TimelineContent className={cn("flex flex-col gap-3 text-foreground", layout.content)}>
         {automationCount === 0 ? (
           emptyCopy ? (
             <span className={META_TEXT_CLASSNAME}>{emptyCopy}</span>
           ) : null
         ) : (
-          column.automations.map((automation) => (
-            <ConsoleAutomationRunCard
-              key={automation.id}
-              automation={automation}
-              phase={fixture.phases.find((entry) => entry.id === automation.latest.id)}
-              phases={fixture.phases}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              orderId={orderId}
-              factoryKey={factoryKey}
-              orderNumber={orderNumber}
-              expandIdle={expandIdle}
-              canStopRun={canStopRun}
-              actionBusy={actionBusy}
-              onStopRun={onStopRun}
-              onRerunStep={onRerunStep}
-              manualRun={
-                canStopRun && organizationId && factoryId && orderId
-                  ? manualById.get(automation.latest.appId ?? "")
-                  : undefined
-              }
-            />
-          ))
-        )}
-        {canStopRun && organizationId && factoryId && orderId
-          ? idleManualAutomations.map((automation) => (
-              <Frame
+          <ColumnRunList
+            automations={column.automations}
+            taskRuns={column.taskRuns}
+            collapsed={backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
+            renderCard={(automation) => (
+              <ConsoleAutomationRunCard
                 key={automation.id}
-                variant="default"
-                spacing="sm"
-                stacked
-                dense
-                className="[--frame-radius:var(--radius-lg)]"
-              >
-                <FrameHeader className="flex min-w-0 flex-row items-center gap-2 py-2">
-                  <NodeIcon iconSlug={automation.icon} />
-                  <span className="truncate text-[13px] font-medium text-foreground">{automation.name}</span>
-                  <span className="ml-auto">
-                    <CustomAutomationRunAction
-                      organizationId={organizationId}
-                      factoryId={factoryId}
-                      workOrderId={orderId}
-                      automations={[automation]}
-                      placement="logs"
-                    />
-                  </span>
-                </FrameHeader>
-              </Frame>
+                automation={automation}
+                phase={fixture.phases.find((entry) => entry.id === automation.latest.id)}
+                phases={fixture.phases}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                orderId={orderId}
+                factoryKey={factoryKey}
+                orderNumber={orderNumber}
+                expandIdle={expandIdle}
+                canStopRun={canStopRun}
+                actionBusy={actionBusy}
+                onStopRun={onStopRun}
+                onRerunStep={onRerunStep}
+                manualRun={canRunManual ? manualById.get(automation.latest.appId ?? "") : undefined}
+              />
+            )}
+          />
+        )}
+        {canRunManual
+          ? idleManualAutomations.map((automation) => (
+              <IdleManualAutomation
+                key={automation.id}
+                automation={automation}
+                organizationId={organizationId!}
+                factoryId={factoryId!}
+                orderId={orderId!}
+              />
             ))
           : null}
       </TimelineContent>
@@ -447,7 +439,9 @@ function emptyColumnCopy(
 
 /** Timeline steps to fill: through the last column that has a run. */
 function reachedColumns(columns: ConsoleColumn[]): number {
-  const reached = columns.map((column) => column.automations.length > 0).lastIndexOf(true);
+  const reached = columns
+    .map((column) => column.automations.length > 0 || column.taskRuns.length > 0)
+    .lastIndexOf(true);
   return reached + 1;
 }
 
@@ -476,8 +470,10 @@ type ColumnMarker = "completed" | "running" | "waiting" | "failed" | "cancelled"
  * solution-agents-3: size-5 disk, size-3 icon, indicator in the header.
  */
 function columnMarker(column: ConsoleColumn, index: number, currentColumn: number): ColumnMarker {
+  // A failed automation run is optional work. Only a live run changes the marker.
+  if (column.taskRuns.some(isActiveStageRun)) return "running";
   if (column.automations.length === 0) {
-    return index + 1 < currentColumn ? "completed" : "pending";
+    return index + 1 < currentColumn || column.taskRuns.length > 0 ? "completed" : "pending";
   }
   const statuses = column.automations.map((automation) => automation.latest.status);
   if (statuses.some((status) => status === "running")) return "running";
@@ -507,12 +503,7 @@ function ColumnStatusIndicator({ marker, columnId }: { marker: ColumnMarker; col
   return (
     <TimelineIndicator
       aria-hidden={false}
-      className={cn(
-        "flex size-5 items-center justify-center border-none",
-        marker === "pending"
-          ? "bg-muted text-muted-foreground"
-          : "bg-foreground text-background group-data-completed/timeline-item:bg-foreground group-data-completed/timeline-item:text-background",
-      )}
+      className={cn("flex size-5 items-center justify-center border-none", STAGE_MARKER[marker])}
       data-testid={`redesign-console-column-marker-${columnId}`}
       data-status={marker}
     >
