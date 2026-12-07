@@ -51,9 +51,11 @@ export function planPanelChat(args: {
 
 function planPanelView(latest: BacklogAnalysisRun | undefined, noteAnalyzing: boolean): CreateWithAgentView {
   const run = latest?.run;
+  const machineStatus = planPanelMachineStatus(run, noteAnalyzing);
   return {
     repository: "",
-    machineStatus: planPanelMachineStatus(run, noteAnalyzing),
+    machineStatus,
+    runnerState: planPanelRunnerState(run, machineStatus),
     canvasId: latest?.canvasId ?? "",
     canvasRunId: run?.id ?? "",
     executionId: firstExecutionId(run),
@@ -75,8 +77,8 @@ function planPanelMachineStatus(
   if (!run) {
     return noteAnalyzing ? "running" : "passed";
   }
-  if (run.state === "STATE_PENDING") {
-    return "starting";
+  if ((run.queueItems?.length ?? 0) > 0 || run.state === "STATE_PENDING") {
+    return "queued";
   }
   if (run.state === "STATE_STARTED" || run.state === "STATE_CANCELLING") {
     return "running";
@@ -85,6 +87,19 @@ function planPanelMachineStatus(
     return "failed";
   }
   return "passed";
+}
+
+function planPanelRunnerState(
+  run: CanvasesCanvasRun | undefined,
+  machineStatus: CreateWithAgentMachineStatus,
+): string | undefined {
+  if (machineStatus !== "queued" || !run) {
+    return undefined;
+  }
+  if ((run.queueItems?.length ?? 0) > 0) {
+    return "queued";
+  }
+  return "pending";
 }
 
 function firstExecutionId(run: CanvasesCanvasRun | undefined): string {
