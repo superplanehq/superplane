@@ -21,7 +21,7 @@
 
 ## About
 
-SuperPlane is an open-source workflow engine for building and running software
+SuperPlane is an open source workflow engine for building and running software
 factories with coding agents. Your team defines the workflow in YAML: what work
 to pick up, what agents do at each stage, and what checks or approvals a change
 needs before it can ship.
