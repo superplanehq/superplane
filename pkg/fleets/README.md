@@ -117,6 +117,10 @@ Its trust policy must allow EC2 to assume the role. The example sets
 `aws.iamInstanceProfile` to `superplane-runner-instance-profile` and leaves
 `aws.keyName` empty because Session Manager does not require an SSH key.
 
+Set `azure.dataCollectionRuleId` for optional system, runner, and cloud-init
+logs. See the [Azure logging guide](../../release/runner/packer/azure/README.md#system-logs)
+for setup and queries.
+
 Azure fleets also require `runnerReleaseBaseUrl`. Bootstrap uses the same
 archive layout and `install.sh` flow as AWS. Set `azure.imageId` to one of
 these IDs:
