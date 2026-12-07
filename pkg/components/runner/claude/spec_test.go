@@ -181,7 +181,7 @@ func TestBuildClaudeCodeTaskRunsOrderedSteps(t *testing.T) {
 	assert.Contains(t, runScript, `return "default"`)
 	assert.NotContains(t, runScript, "bypassPermissions")
 	assert.Contains(t, runScript, "--mcp-config")
-	assert.Contains(t, runScript, "agent_message.js")
+	assert.NotContains(t, runScript, "agent_message.js")
 	assert.Contains(t, runScript, "superplane_global")
 	assert.NotContains(t, runScript, "planning_session_mcp.js")
 	assert.NotContains(t, runScript, "mcp__superplane__propose_draft")

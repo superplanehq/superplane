@@ -561,16 +561,15 @@ func TestCodexAnalysisRunPreservesFailedResultWhenMessageUploadFails(t *testing.
 	)
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
-	assert.Contains(t, string(output), "Planning message upload failed")
+	assert.NotContains(t, string(output), "Planning message upload failed")
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	content, err := os.ReadFile(result)
 	require.NoError(t, err)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(content, &payload))
-	assert.Equal(t, string(message), payload["result"])
+	assert.Equal(t, "I found useful context before the tool failed.", payload["result"])
 	assert.Equal(t, true, payload["is_error"])
 	assert.Equal(t, "Codex failed with exit code 1.", payload["error"])
 	assert.NotNil(t, payload["usage"])
@@ -956,13 +955,8 @@ const tool = (id, text) => emit({id, type: "command_execution", command: "cat " 
 						assert.Contains(t, persisted, "Useful tool output")
 						assert.Contains(t, persisted, "Useful final answer")
 					}
-					message, err := os.ReadFile(messagePath)
-					if removeAuth {
-						assert.ErrorIs(t, err, os.ErrNotExist, "unsafe assistant messages must not be saved")
-					} else {
-						require.NoError(t, err)
-						persisted += string(message)
-					}
+					_, err = os.Stat(messagePath)
+					assert.ErrorIs(t, err, os.ErrNotExist)
 				}
 				surfaces := string(restored) + string(output) + string(result) + persisted
 				for _, bundle := range []map[string]any{initial, rotated} {

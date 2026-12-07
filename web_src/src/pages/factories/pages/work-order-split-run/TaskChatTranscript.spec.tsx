@@ -189,4 +189,38 @@ describe("TaskChatTranscript", () => {
     expect(screen.getByText("Live activity")).toBeTruthy();
     expect(screen.getByText("Implement is in progress.")).toBeTruthy();
   });
+
+  it("shows an expired action without a confirm button", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "action-4",
+            kind: "action",
+            text: "Start Implement",
+            dataJson: JSON.stringify({ state: "expired", type: "start_automation" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("This action expired. Ask again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  it("removes a pinned decision", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Keep the helper · Remove" }));
+    expect(handlers.onUnpin).toHaveBeenCalledWith("d1");
+  });
 });

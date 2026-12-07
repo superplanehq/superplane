@@ -452,9 +452,8 @@ func TestClaudeAnalysisRunRecordsTheAgentMessage(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "The plan is ready.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }
@@ -492,9 +491,8 @@ func TestClaudeAnalysisRunRecordsAgentMessageFromFailedTurn(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }

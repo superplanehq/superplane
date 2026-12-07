@@ -1160,12 +1160,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   const now = helpers.now || Date.now;
   const sleep = helpers.sleep || defaultSleep;
   const cwd = helpers.cwd || process.cwd();
-  const recordAgentMessage =
-    helpers.recordAgentMessage ||
-    ((text) =>
-      require(path.join(sp, "agent_message.js")).recordAgentMessage(
-        text,
-      ));
+  const recordAgentMessage = helpers.recordAgentMessage || (async () => {});
   const planning = planningEnabled(env);
   if (visualEvidenceEnabled(env)) {
     const outputDir = path.join(sp, "evidence");

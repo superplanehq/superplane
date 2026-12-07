@@ -438,12 +438,6 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planningMCPEnabled()) {
-    const result = JSON.parse(resultJSON);
-    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
-      result.result,
-    );
-  }
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
