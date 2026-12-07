@@ -11,9 +11,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v6"
@@ -53,6 +55,7 @@ type Config struct {
 	SubnetID               string
 	NetworkSecurityGroupID string
 	IdentityID             string
+	DataCollectionRuleID   string
 	Zones                  []string
 	DiskSizeGB             int32
 	EphemeralOSDisk        bool
@@ -64,6 +67,9 @@ type Provider struct {
 	config Config
 	image  galleryImageReference
 	log    *slog.Logger
+
+	loggingMu         sync.Mutex
+	configuredLogging map[string]string
 }
 
 func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) {
@@ -77,6 +83,7 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	config.SubnetID = strings.TrimSpace(config.SubnetID)
 	config.NetworkSecurityGroupID = strings.TrimSpace(config.NetworkSecurityGroupID)
 	config.IdentityID = strings.TrimSpace(config.IdentityID)
+	config.DataCollectionRuleID = strings.TrimSpace(config.DataCollectionRuleID)
 	config.Zones = nonEmpty(config.Zones)
 	switch {
 	case config.FleetManagerID == "":
@@ -101,6 +108,12 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 		return nil, fmt.Errorf("Azure identity ID is required")
 	case client == nil:
 		return nil, fmt.Errorf("Azure compute client is required")
+	}
+	if config.DataCollectionRuleID != "" {
+		rule, err := arm.ParseResourceID(config.DataCollectionRuleID)
+		if err != nil || !strings.EqualFold(rule.ResourceType.String(), "Microsoft.Insights/dataCollectionRules") || rule.SubscriptionID == "" || rule.ResourceGroupName == "" {
+			return nil, fmt.Errorf("azure.dataCollectionRuleId must identify an Azure Monitor data collection rule")
+		}
 	}
 	image, err := parseGalleryImageID(config.ImageID)
 	if err != nil {
@@ -127,7 +140,10 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Provider{client: client, config: config, image: image, log: log}, nil
+	return &Provider{
+		client: client, config: config, image: image, log: log,
+		configuredLogging: make(map[string]string),
+	}, nil
 }
 
 func (p *Provider) Name() string {
@@ -179,6 +195,7 @@ func (p *Provider) List(ctx context.Context, fleetID string) ([]provider.Resourc
 		}
 		resources = append(resources, resource)
 	}
+	p.reconcileLogging(ctx, fleetID, vmNames)
 	return resources, nil
 }
 
@@ -220,7 +237,7 @@ func vmNameFromNIC(name string) (string, bool) {
 }
 
 func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, error) {
-	return buildUserData(request)
+	return buildUserData(request, p.config.DataCollectionRuleID != "")
 }
 
 func (p *Provider) Create(
@@ -266,6 +283,7 @@ func (p *Provider) Create(
 			p.vmParameters(request, name, *nic.ID, zone, sshKey, tags),
 		)
 		if err == nil {
+			p.ensureLogging(ctx, name, request.FleetID)
 			resource := provider.Resource{
 				ID:        name,
 				RunnerID:  request.RunnerID,

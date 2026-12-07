@@ -180,6 +180,14 @@ build {
   }
 
   provisioner "shell" {
+    inline = [
+      "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog",
+      "sudo systemctl enable rsyslog.service && sudo rsyslogd -N1",
+      "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
+    ]
+  }
+
+  provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; {{ .Vars }} sudo -E sh '{{ .Path }}'"
     inline = [
       "/usr/sbin/waagent -force -deprovision+user && export HISTSIZE=0 && sync",
