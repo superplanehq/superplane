@@ -40,6 +40,19 @@ func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
 	assert.Contains(t, found.Reason, "workspace")
 }
 
+func TestResolveTaskChatCanvasRefusesAnotherWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	other, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("other"), "", "")
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, other.ID, "Nightly", "nightly")
+
+	_, _, err = resolveTaskChatCanvas(db, factory, canvas.ID.String())
+	assert.ErrorIs(t, err, models.ErrTaskChatRequestConflict)
+}
+
 func TestAutomationRunBlockRefusesAWorkspaceAutomation(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
