@@ -55,13 +55,14 @@ type failure struct {
 	code   string
 }
 
-// Server serves GET and PATCH /subscriptions/{id} like Polar. Next-period
+// Server serves product reads and subscription reads and writes. Next-period
 // product and seat changes share a pending update. Immediate seat changes
 // preserve the pending product and clear only its scheduled seat count.
 type Server struct {
 	t                    *testing.T
 	mu                   sync.Mutex
 	subs                 map[string]*Subscription
+	products             map[string]map[string]any
 	requests             []Request
 	failures             []failure
 	losePurchaseResponse bool
@@ -71,7 +72,7 @@ type Server struct {
 // NewServer starts the fake and points the Polar client at it.
 func NewServer(t *testing.T) *Server {
 	t.Helper()
-	s := &Server{t: t, subs: map[string]*Subscription{}}
+	s := &Server{t: t, subs: map[string]*Subscription{}, products: map[string]map[string]any{}}
 	s.server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.server.Close)
 	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
@@ -102,6 +103,16 @@ func (s *Server) Update(id string, change func(sub *Subscription)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change(s.subs[id])
+}
+
+func (s *Server) SetProductSeatPrice(productID, priceID string, cents int64, revision time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.products[productID] = map[string]any{
+		"id": productID, "modified_at": revision, "is_recurring": true,
+		"recurring_interval": "month", "recurring_interval_count": 1,
+		"prices": []any{SeatPrice(priceID, cents, false)},
+	}
 }
 
 // FailNext answers the next count requests with the status and Polar error code.
@@ -143,14 +154,18 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
 	defer s.mu.Unlock()
 	w.Header().Set("Polar-Version", req.Header.Get("Polar-Version"))
 
-	id, ok := strings.CutPrefix(req.URL.Path, "/subscriptions/")
-	sub := s.subs[id]
-	if !ok || sub == nil {
+	subID, isSubscription := strings.CutPrefix(req.URL.Path, "/subscriptions/")
+	productID, isProduct := strings.CutPrefix(req.URL.Path, "/products/")
+	sub, product := s.subs[subID], s.products[productID]
+	if !(isSubscription && sub != nil) && !(isProduct && product != nil && req.Method == http.MethodGet) {
 		s.t.Errorf("unexpected Polar request %s %s", req.Method, req.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	request := Request{Method: req.Method, SubscriptionID: id}
+	request := Request{Method: req.Method}
+	if isSubscription {
+		request.SubscriptionID = subID
+	}
 	if req.Method == http.MethodPatch {
 		require.NoError(s.t, json.NewDecoder(req.Body).Decode(&request.Body))
 	}
@@ -160,6 +175,10 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
 		next := s.failures[0]
 		s.failures = s.failures[1:]
 		s.writeJSON(w, next.status, map[string]any{"error": next.code, "detail": "details"})
+		return
+	}
+	if isProduct {
+		s.writeJSON(w, http.StatusOK, product)
 		return
 	}
 
@@ -282,5 +301,6 @@ func (s *Server) AddSeatPlan(db *gorm.DB, orgID uuid.UUID, seats int, periodEnd 
 		"cancel_at_period_end": false,
 	}).Error)
 	s.Add(sub)
+	s.SetProductSeatPrice(product, "price_"+product, sub.SeatPriceCents, time.Now())
 	return sub
 }

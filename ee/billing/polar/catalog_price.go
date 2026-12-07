@@ -14,6 +14,16 @@ import (
 var ErrCatalogPriceUnavailable = errors.New("Polar seat price is unavailable")
 
 func ApplyProductUpdate(ctx context.Context, db *gorm.DB, productID string) error {
+	err := RefreshCatalogSeatPrice(ctx, db, productID)
+	if errors.Is(err, ErrCatalogPriceUnavailable) {
+		return nil
+	}
+	return err
+}
+
+// RefreshCatalogSeatPrice refreshes the offer for a linked seat product.
+// An unavailable offer cannot be used to schedule a new subscription rate.
+func RefreshCatalogSeatPrice(ctx context.Context, db *gorm.DB, productID string) error {
 	plan, err := billingmodels.FindBillingPlanByProduct(db, productID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
@@ -22,13 +32,10 @@ func ApplyProductUpdate(ctx context.Context, db *gorm.DB, productID string) erro
 		return err
 	}
 	_, err = ReconcileCatalogSeatPrice(ctx, db, plan, nil)
-	if errors.Is(err, ErrCatalogPriceUnavailable) {
-		return nil
-	}
 	return err
 }
 
-// ReconcileCatalogSeatPrice validates the same snapshot for webhooks and checkout.
+// ReconcileCatalogSeatPrice validates the same snapshot for catalog sync and checkout.
 // A stale response cannot prove the price of a new checkout.
 func ReconcileCatalogSeatPrice(ctx context.Context, db *gorm.DB, plan *billingmodels.BillingPlan, seats *int) (SeatPrice, error) {
 	if !plan.UsesPolarSeatPrice() {
