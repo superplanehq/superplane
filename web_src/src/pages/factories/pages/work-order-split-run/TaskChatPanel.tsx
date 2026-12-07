@@ -47,6 +47,8 @@ export function TaskChatPanel({
             onConfirm={(messageId, choice) => chat.confirm({ messageId, choice })}
             onReject={(messageId) => chat.reject(messageId)}
             onUnpin={(messageId) => chat.unpin(messageId)}
+            onStop={() => chat.stop()}
+            onStopAssistant={() => chat.stop()}
           />
         )}
       </div>

@@ -6,6 +6,7 @@ import {
   factoriesGetTaskChat,
   factoriesRejectTaskChatAction,
   factoriesSendTaskChatMessage,
+  factoriesStopTaskChatAssistant,
   factoriesUnpinTaskChatDecision,
   type FactoriesTaskChat,
 } from "@/api-client";
@@ -89,6 +90,13 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     },
     onSuccess: store,
   });
+  const stop = useMutation({
+    mutationFn: async () => {
+      const response = await factoriesStopTaskChatAssistant(withOrganizationHeader({ organizationId, path, body: {} }));
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
   const unpin = useMutation({
     mutationFn: async (messageId: string) => {
       const response = await factoriesUnpinTaskChatDecision(
@@ -99,7 +107,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     onSuccess: store,
   });
 
-  const mutations = [send, answer, confirm, reject, unpin];
+  const mutations = [send, answer, confirm, reject, stop, unpin];
   const error = mutations.map((item) => item.error).find(Boolean) || query.error;
   return {
     chat: query.data ?? null,
@@ -109,6 +117,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     answer: answer.mutate,
     confirm: confirm.mutate,
     reject: reject.mutate,
+    stop: stop.mutate,
     unpin: unpin.mutate,
     busy: mutations.some((item) => item.isPending),
   };

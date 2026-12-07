@@ -16,6 +16,7 @@ const handlers = {
   onReject: vi.fn(),
   onUnpin: vi.fn(),
   onStop: vi.fn(),
+  onStopAssistant: vi.fn(),
 };
 
 describe("TaskChatTranscript", () => {
@@ -45,6 +46,8 @@ describe("TaskChatTranscript", () => {
 
     expect(screen.getByText("The assistant is working.")).toBeTruthy();
     expect(screen.getByText("This action is running.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Stop the assistant" }));
+    expect(handlers.onStopAssistant).toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Stop" }));
     expect(handlers.onStop).toHaveBeenCalledWith("action-1");
   });

@@ -17,6 +17,7 @@ type TaskChatTranscriptProps = {
   onReject: (messageId: string) => void;
   onUnpin: (messageId: string) => void;
   onStop?: (messageId: string) => void;
+  onStopAssistant?: () => void;
 };
 
 export function TaskChatTranscript({
@@ -28,6 +29,7 @@ export function TaskChatTranscript({
   onReject,
   onUnpin,
   onStop,
+  onStopAssistant,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   if (messages.length === 0) {
@@ -37,9 +39,14 @@ export function TaskChatTranscript({
   return (
     <div className="flex flex-col gap-3 px-3 py-3" data-testid="task-chat-transcript">
       {chat?.state === "running" ? (
-        <p className="text-xs text-muted-foreground" role="status">
-          The assistant is working.
-        </p>
+        <div className="flex items-center gap-2" role="status">
+          <p className="text-xs text-muted-foreground">The assistant is working.</p>
+          {onStopAssistant ? (
+            <Button type="button" size="sm" variant="outline" disabled={!canUpdate || busy} onClick={onStopAssistant}>
+              Stop the assistant
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {chat?.decisions && chat.decisions.length > 0 ? (
         <div className="flex flex-wrap gap-2">
