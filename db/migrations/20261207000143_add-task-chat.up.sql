@@ -58,8 +58,11 @@ ALTER TABLE task_chat_messages ADD COLUMN IF NOT EXISTS source_message_id uuid;
 ALTER TABLE task_chat_messages ADD COLUMN IF NOT EXISTS created_at timestamp with time zone DEFAULT now();
 
 CREATE UNIQUE INDEX IF NOT EXISTS task_chat_messages_chat_sequence_key ON task_chat_messages (chat_id, sequence);
-CREATE UNIQUE INDEX IF NOT EXISTS task_chat_messages_source_key ON task_chat_messages (chat_id, source_message_id) WHERE source_message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_chat_messages_source_key ON task_chat_messages (chat_id, source_message_id) WHERE source_message_id IS NOT NULL AND data->>'source' = 'planning_session';
 CREATE INDEX IF NOT EXISTS task_chat_messages_chat_created_idx ON task_chat_messages (chat_id, created_at, id);
+CREATE INDEX IF NOT EXISTS task_chat_messages_author_run_id_idx ON task_chat_messages (author_run_id) WHERE author_run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS task_chat_messages_action_run_idx ON task_chat_messages ((data->>'run_id')) WHERE kind = 'action';
+CREATE INDEX IF NOT EXISTS task_chats_canvas_run_id_idx ON task_chats (canvas_run_id) WHERE canvas_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS task_chat_attachments (
     id uuid DEFAULT public.uuid_generate_v4() NOT NULL,

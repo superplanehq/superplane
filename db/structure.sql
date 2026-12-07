@@ -5930,6 +5930,20 @@ CREATE INDEX task_chat_attachments_message_id_idx ON public.task_chat_attachment
 
 
 --
+-- Name: task_chat_messages_action_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_messages_action_run_idx ON public.task_chat_messages USING btree (((data ->> 'run_id'::text))) WHERE (kind = 'action'::text);
+
+
+--
+-- Name: task_chat_messages_author_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_messages_author_run_id_idx ON public.task_chat_messages USING btree (author_run_id) WHERE (author_run_id IS NOT NULL);
+
+
+--
 -- Name: task_chat_messages_chat_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5947,7 +5961,7 @@ CREATE UNIQUE INDEX task_chat_messages_chat_sequence_key ON public.task_chat_mes
 -- Name: task_chat_messages_source_key; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX task_chat_messages_source_key ON public.task_chat_messages USING btree (chat_id, source_message_id) WHERE (source_message_id IS NOT NULL);
+CREATE UNIQUE INDEX task_chat_messages_source_key ON public.task_chat_messages USING btree (chat_id, source_message_id) WHERE ((source_message_id IS NOT NULL) AND ((data ->> 'source'::text) = 'planning_session'::text));
 
 
 --
@@ -5962,6 +5976,13 @@ CREATE UNIQUE INDEX task_chat_run_requests_chat_request_key ON public.task_chat_
 --
 
 CREATE INDEX task_chat_run_requests_run_id_idx ON public.task_chat_run_requests USING btree (run_id) WHERE (run_id IS NOT NULL);
+
+
+--
+-- Name: task_chats_canvas_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chats_canvas_run_id_idx ON public.task_chats USING btree (canvas_run_id) WHERE (canvas_run_id IS NOT NULL);
 
 
 --
@@ -7931,7 +7952,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207134708	f
+20261207194801	f
 \.
 
 

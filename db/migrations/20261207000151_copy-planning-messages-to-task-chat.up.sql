@@ -57,7 +57,7 @@ FROM (
       AND message.role IN ('user', 'agent', 'plan')
 ) AS numbered
 JOIN task_chats AS chat ON chat.work_order_id = numbered.draft_work_order_id
-ON CONFLICT (chat_id, source_message_id) WHERE source_message_id IS NOT NULL DO NOTHING;
+ON CONFLICT (chat_id, source_message_id) WHERE source_message_id IS NOT NULL AND data->>'source' = 'planning_session' DO NOTHING;
 
 CREATE TEMP TABLE task_chat_sequence_plan ON COMMIT DROP AS
 SELECT
@@ -67,6 +67,7 @@ SELECT
         ORDER BY
             CASE WHEN message.data->>'source' = 'planning_session' THEN 0 ELSE 1 END,
             CASE WHEN message.data->>'source' = 'planning_session' THEN message.created_at END,
+            CASE WHEN message.data->>'source' = 'planning_session' THEN message.source_message_id END,
             message.sequence,
             message.id
     ) AS next_sequence
