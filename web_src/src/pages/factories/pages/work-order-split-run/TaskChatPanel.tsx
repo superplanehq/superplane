@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkOrderFileUpload, type UploadedWorkOrderFile } from "@/hooks/useWorkOrderFileUpload";
 
+import { DictateButton } from "../../DictateButton";
+import { useWorkOrderFieldDictation } from "../../useWorkOrderFieldDictation";
 import { PlanningCreditNotice } from "./PlanningReview";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskChatTranscript } from "./TaskChatTranscript";
@@ -25,6 +28,16 @@ export function TaskChatPanel({
 }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<UploadedWorkOrderFile[]>([]);
+  const fileUpload = useWorkOrderFileUpload({ organizationId, factoryId, orderId: workOrderId });
+  const dictation = useWorkOrderFieldDictation({
+    title: "",
+    description: text,
+    maxTitleLength: 1,
+    maxDescriptionLength: 16000,
+    onTitleChange: () => undefined,
+    onDescriptionChange: setText,
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const stickToLatest = useRef(true);
   useEffect(() => {
@@ -33,11 +46,25 @@ export function TaskChatPanel({
     node.scrollTop = node.scrollHeight;
   }, [chat.chat?.messages?.length]);
   const readOnly = Boolean(chat.chat?.readOnly) || !canUpdate;
-  const canSend = canUpdate && !readOnly && !chat.busy && text.trim() !== "";
+  const canSend =
+    canUpdate && !readOnly && !chat.busy && !fileUpload.isUploading && (text.trim() !== "" || files.length > 0);
   const submit = () => {
-    const body = text.trim();
     if (!canSend) return;
-    chat.send(body, { onSuccess: () => setText("") });
+    const fileIds = files.map((file) => file.id);
+    chat.send(
+      { text: text.trim(), fileIds },
+      {
+        onSuccess: () => {
+          setText("");
+          setFiles([]);
+        },
+      },
+    );
+  };
+  const addFiles = async (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const uploaded = await fileUpload.uploadFiles(Array.from(list));
+    setFiles((current) => [...current, ...uploaded]);
   };
 
   return (
@@ -91,23 +118,73 @@ export function TaskChatPanel({
       ) : null}
       {readOnly ? null : (
         <form
-          className="flex gap-2 p-3"
+          className="flex flex-col gap-2 p-3"
           onSubmit={(event) => {
             event.preventDefault();
             submit();
           }}
         >
-          <Textarea
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder="Message the assistant"
-            disabled={!canUpdate || chat.busy}
-            rows={2}
-            aria-label="Message the assistant"
-          />
-          <Button type="submit" disabled={!canSend}>
-            Send
-          </Button>
+          {files.length > 0 ? (
+            <ul className="flex flex-wrap gap-2">
+              {files.map((file) => (
+                <li key={file.id}>
+                  <button
+                    type="button"
+                    className="rounded-full border px-2 py-1 text-xs"
+                    onClick={() => setFiles((current) => current.filter((item) => item.id !== file.id))}
+                  >
+                    {file.filename} · Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="flex gap-2">
+            <Textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              onFocus={dictation.rememberDescription}
+              placeholder="Message the assistant"
+              disabled={!canUpdate || chat.busy}
+              rows={2}
+              aria-label="Message the assistant"
+            />
+            <div className="flex flex-col gap-2">
+              <DictateButton
+                dictation={dictation}
+                disabled={!canUpdate || chat.busy}
+                copy={{
+                  dictate: "Dictate",
+                  stopDictation: "Stop dictation",
+                  microphoneDenied: "Allow the microphone to dictate.",
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!canUpdate || chat.busy || fileUpload.isUploading}
+                asChild
+              >
+                <label>
+                  {fileUpload.isUploading ? "Uploading" : "Attach"}
+                  <input
+                    type="file"
+                    className="sr-only"
+                    accept="image/*,video/*,audio/*"
+                    multiple
+                    onChange={(event) => {
+                      void addFiles(event.target.files);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              </Button>
+              <Button type="submit" disabled={!canSend}>
+                Send
+              </Button>
+            </div>
+          </div>
         </form>
       )}
     </section>

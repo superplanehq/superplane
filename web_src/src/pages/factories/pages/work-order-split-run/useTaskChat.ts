@@ -73,9 +73,9 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
   };
 
   const send = useMutation({
-    mutationFn: async (text: string) => {
+    mutationFn: async (input: { text: string; fileIds?: string[] }) => {
       const response = await factoriesSendTaskChatMessage(
-        withOrganizationHeader({ organizationId, path, body: { text } }),
+        withOrganizationHeader({ organizationId, path, body: { text: input.text, fileIds: input.fileIds } }),
       );
       return response.data?.chat;
     },
