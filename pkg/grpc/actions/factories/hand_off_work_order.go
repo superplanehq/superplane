@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -53,6 +54,8 @@ type handOffPullRequest struct {
 	State          string
 	HeadBranch     string
 	HeadRepository string
+	GitHubHost     githubcommon.Host
+	ParticipantIDs []string
 }
 
 type parsedHandOffPullRequestURL struct {
@@ -516,7 +519,27 @@ func loadGitHubHandOffPullRequest(
 		State:          githubPR.GetState(),
 		HeadBranch:     githubPR.GetHead().GetRef(),
 		HeadRepository: githubPR.GetHead().GetRepo().GetFullName(),
+		GitHubHost:     parsed.Host,
+		ParticipantIDs: gitHubPullRequestParticipantIDs(githubPR),
 	}, nil
+}
+
+func gitHubPullRequestParticipantIDs(pr *github.PullRequest) []string {
+	var ids []string
+	seen := make(map[int64]bool)
+	add := func(user *github.User) {
+		id := user.GetID()
+		if id <= 0 || user.GetType() == "Bot" || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	add(pr.GetUser())
+	for _, assignee := range pr.Assignees {
+		add(assignee)
+	}
+	return ids
 }
 
 func loadBitbucketHandOffPullRequest(

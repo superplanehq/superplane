@@ -445,6 +445,15 @@ test("each global tool command calls that tool", async () => {
       body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1" },
     },
     {
+      argv: [
+        "task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42",
+        "--line", "line-1", "--owner-from-pr",
+      ],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1", owner_from_pr: true },
+    },
+    {
       argv: ["task", "close", "--result", "rejected"],
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",
@@ -525,6 +534,12 @@ test("each global tool command calls that tool", async () => {
     assert.equal(calls[0].authorization, "Bearer token");
     assert.deepEqual(calls[0].body, item.body);
   }
+
+  calls.length = 0;
+  const importArgs = { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1", owner_from_pr: false };
+  await registry.findTool("import_pull_request").handler(importArgs, createClient(taskEnv, fetchImpl));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body, importArgs);
 
   calls.length = 0;
   let local = "";

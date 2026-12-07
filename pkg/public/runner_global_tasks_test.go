@@ -196,14 +196,15 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 
 	const importPath = "/api/v1/runner/tasks/import-pull-request"
 	repo := "acme/app"
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repo}))
+	subscription := false
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repo, CodexSubscription: &subscription}))
 	line, err := factory.CreateLine(db, "Verify line", nil)
 	require.NoError(t, err)
-	order, err := factory.CreateWorkOrder(db, "Tracked PR", "", nil, nil, nil)
+	order, err := factory.CreateWorkOrder(db, "Tracked PR", "", nil, []uuid.UUID{r.User}, nil)
 	require.NoError(t, err)
 	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
 	require.NoError(t, err)
-	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q}`, pr.URL, line.ID.String())
+	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q,"owner_from_pr":true}`, pr.URL, line.ID.String())
 	reused := runnerRequest(t, server, http.MethodPost, token, importPath, request)
 	require.Equal(t, http.StatusOK, reused.Code, reused.Body.String())
 	var imported runnerCreateTaskView
@@ -211,9 +212,32 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	assert.False(t, imported.Created)
 	assert.Equal(t, order.ID.String(), imported.ID)
 	assert.Equal(t, models.FactoryWorkOrderStateDraft, imported.State)
+	stored, err := factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{r.User}, stored.AssigneeIDs())
+	invalidOption := strings.Replace(request, `"owner_from_pr":true`, `"owner_from_pr":"true"`, 1)
+	require.Equal(t, http.StatusBadRequest, runnerRequest(t, server, http.MethodPost, token, importPath, invalidOption).Code)
 	invalidLine := strings.Replace(request, line.ID.String(), uuid.NewString(), 1)
 	require.Equal(t, http.StatusNotFound, runnerRequest(t, server, http.MethodPost, token, importPath, invalidLine).Code)
 	require.Equal(t, http.StatusUnauthorized, runnerRequest(t, server, http.MethodPost, "", importPath, request).Code)
+	signer := jwt.NewSigner("test")
+	scope, err := runner.ParseRunnerToken(signer, token)
+	require.NoError(t, err)
+	scope.Scopes = []runner.RunnerToolScope{runner.ScopeTasksRead}
+	readOnly, err := runner.MintRunnerToken(signer, *scope, time.Minute)
+	require.NoError(t, err)
+	denied := runnerRequest(t, server, http.MethodPost, readOnly, importPath, request)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	assert.Contains(t, denied.Body.String(), "This run cannot use this tool")
+
+	taskCtx, _, _ := mustTaskLinkedAgentRun(t, r)
+	taskToken := runnerTokenFrom(runner.AttachRunnerEnv(taskCtx, nil, 60))
+	taskScope, err := runner.ParseRunnerToken(signer, taskToken)
+	require.NoError(t, err)
+	require.True(t, taskScope.HasScope(runner.ScopeTasksCreate))
+	denied = runnerRequest(t, server, http.MethodPost, taskToken, importPath, request)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	assert.Contains(t, denied.Body.String(), "Only workspace runs can import a pull request")
 }
 
 func TestRunnerCreatedTasksLinkToTheCreatingRun(t *testing.T) {
