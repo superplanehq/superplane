@@ -524,16 +524,48 @@ func (o *FactoryWorkOrder) endAnalysisSessionForTransition(tx *gorm.DB, actor *u
 		return err
 	}
 	if toState == FactoryWorkOrderStateOpen {
-		_, err = run.RequestCompletion(tx, actor)
-		return err
+		if _, err = run.RequestCompletion(tx, actor); err != nil {
+			return err
+		}
+		return cancelRunnerTasksForRun(tx, run.ID)
 	}
 	// The run that closed the draft must finish its own step.
 	if caller != nil && run.ID == caller.ID {
 		return nil
 	}
 
-	_, err = run.RequestCancellation(tx, actor)
-	return err
+	if _, err = run.RequestCancellation(tx, actor); err != nil {
+		return err
+	}
+	return cancelRunnerTasksForRun(tx, run.ID)
+}
+
+// cancelRunnerTasksForRun releases a runner that is still working on a
+// planning run. The subscription lease stays on that task until it stops.
+func cancelRunnerTasksForRun(tx *gorm.DB, runID uuid.UUID) error {
+	var taskIDs []string
+	err := tx.Table("workflow_node_execution_kvs AS kv").
+		Joins("JOIN workflow_node_executions AS execution ON execution.id = kv.execution_id AND execution.workflow_id = kv.workflow_id AND execution.node_id = kv.node_id").
+		Where("execution.run_id = ? AND kv.key = ?", runID, "task_id").
+		Pluck("kv.value", &taskIDs).Error
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, raw := range taskIDs {
+		taskID, parseErr := uuid.Parse(strings.TrimSpace(raw))
+		if parseErr != nil {
+			continue
+		}
+		task, findErr := FindRunnerTask(tx, taskID)
+		if findErr != nil {
+			continue
+		}
+		if cancelErr := task.RequestCancel(tx, now); cancelErr != nil && !errors.Is(cancelErr, ErrRunnerTaskNotCompletable) && !errors.Is(cancelErr, ErrRunnerTaskNotReservable) {
+			return cancelErr
+		}
+	}
+	return nil
 }
 
 // loadSourceRunRefs resolves the originating canvas run + app for an order

@@ -1,0 +1,188 @@
+package models
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// TaskChatRunRequestHash identifies one start payload. A retry with the same
+// request id and the same hash returns the first result. A different payload
+// with the same id is a conflict.
+func TaskChatRunRequestHash(automationID, instructions, revision, intent string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		strings.TrimSpace(automationID),
+		instructions,
+		revision,
+		strings.TrimSpace(intent),
+	}, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+type TaskChatRunRequestInput struct {
+	RequestID       string
+	PayloadHash     string
+	AutomationID    string
+	CanvasID        *uuid.UUID
+	Instructions    string
+	Revision        datatypes.JSON
+	ActingUserID    *uuid.UUID
+	OriginMessageID *uuid.UUID
+	Status          string
+	Result          datatypes.JSON
+}
+
+// BeginRunRequest stores a request or returns the first one.
+// created is false when the same payload was already stored.
+func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (*TaskChatRunRequest, bool, error) {
+	requestID := strings.TrimSpace(input.RequestID)
+	if requestID == "" || input.PayloadHash == "" {
+		return nil, false, ErrTaskChatRequestConflict
+	}
+	var existing TaskChatRunRequest
+	err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&existing).Error
+	if err == nil {
+		if existing.PayloadHash != input.PayloadHash {
+			return nil, false, ErrTaskChatRequestConflict
+		}
+		return &existing, false, nil
+	}
+	if !errorsIsNotFound(err) {
+		return nil, false, err
+	}
+	result := input.Result
+	if len(result) == 0 {
+		result = datatypes.JSON([]byte("{}"))
+	}
+	revision := input.Revision
+	request := &TaskChatRunRequest{
+		ID:              uuid.New(),
+		ChatID:          c.ID,
+		RequestID:       requestID,
+		PayloadHash:     input.PayloadHash,
+		AutomationID:    strings.TrimSpace(input.AutomationID),
+		CanvasID:        input.CanvasID,
+		Instructions:    input.Instructions,
+		Revision:        revision,
+		ActingUserID:    input.ActingUserID,
+		OriginMessageID: input.OriginMessageID,
+		Status:          input.Status,
+		Result:          result,
+		CreatedAt:       time.Now(),
+	}
+	// A failed insert aborts the Postgres transaction, so a later select in
+	// the same transaction cannot recover the first row. Do nothing on the
+	// unique key, then read the stored row.
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "chat_id"}, {Name: "request_id"}},
+		DoNothing: true,
+	}).Create(request).Error; err != nil {
+		return nil, false, err
+	}
+	var stored TaskChatRunRequest
+	if err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&stored).Error; err != nil {
+		return nil, false, err
+	}
+	if stored.PayloadHash != input.PayloadHash {
+		return nil, false, ErrTaskChatRequestConflict
+	}
+	return &stored, stored.ID == request.ID, nil
+}
+
+func errorsIsNotFound(err error) bool {
+	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+func FindTaskChatRunRequestByRun(tx *gorm.DB, runID uuid.UUID) (*TaskChatRunRequest, error) {
+	var request TaskChatRunRequest
+	err := tx.Where("run_id = ?", runID).First(&request).Error
+	if errorsIsNotFound(err) {
+		return nil, ErrTaskChatNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &request, nil
+}
+
+// BindQueuedTaskChatRequest attaches the oldest queued request for this
+// automation to the run that admission just started. Instructions stay on
+// the request, so the dispatch can read them.
+func BindQueuedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID uuid.UUID) error {
+	if workOrderID == uuid.Nil || canvasID == uuid.Nil || runID == uuid.Nil {
+		return nil
+	}
+	chat, err := FindTaskChatByWorkOrder(tx, workOrderID)
+	if errors.Is(err, ErrTaskChatNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var request TaskChatRunRequest
+	err = tx.Where("chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ?", chat.ID, canvasID, "queued").
+		Order("created_at ASC").
+		First(&request).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return request.BindRun(tx, runID, "accepted", nil)
+}
+
+// MarkTaskChatRunStartedByChat records that a run the chat started was
+// requested by the chat. The start event is written before the request is
+// bound, so this updates that event.
+func MarkTaskChatRunStartedByChat(tx *gorm.DB, runID uuid.UUID) error {
+	if runID == uuid.Nil {
+		return nil
+	}
+	var message TaskChatMessage
+	err := tx.Where("author_run_id = ? AND kind = ?", runID, TaskChatMessageRunEvent).
+		Order("sequence DESC").
+		First(&message).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return err
+		}
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["started_by"] = "chat"
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&message).Update("data", datatypes.JSON(encoded)).Error
+}
+
+func (request *TaskChatRunRequest) BindRun(tx *gorm.DB, runID uuid.UUID, status string, result datatypes.JSON) error {
+	request.RunID = &runID
+	request.Status = status
+	if len(result) > 0 {
+		request.Result = result
+	}
+	return tx.Model(request).Updates(map[string]any{
+		"run_id": request.RunID,
+		"status": request.Status,
+		"result": request.Result,
+	}).Error
+}

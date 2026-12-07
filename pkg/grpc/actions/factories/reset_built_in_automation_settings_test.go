@@ -978,6 +978,7 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 			require.NotNil(t, current)
 			assert.Equal(t, tc.instructions, current.Configuration["additionalInstructions"])
 			assert.NotContains(t, liveCanvasJSON(t, canvas), "Retired planning prompt")
+			assert.Contains(t, liveCanvasJSON(t, canvas), "write the plan with add_artifact")
 			assert.Equal(t, model, current.Configuration["model"])
 			assert.Equal(t, "low", current.Configuration["thinkingLevel"])
 			require.NotNil(t, current.Concurrency)

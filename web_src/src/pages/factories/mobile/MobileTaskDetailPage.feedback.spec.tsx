@@ -124,23 +124,25 @@ function renderRunningTask() {
   );
 }
 
-describe("MobileTaskDetailPage missing refinement session", () => {
+describe("MobileTaskDetailPage without a planning session", () => {
   beforeEach(() => {
     findPlanningSession.mockReset();
     findPlanningSession.mockResolvedValue(null);
     liveCanvas.current = undefined;
   });
 
-  it("keeps the description and explains why replies are not available", async () => {
+  it("keeps the description and Start and does not open a planning session", async () => {
     useWorkOrder.mockReturnValue({ data: DRAFT_WORK_ORDER, isLoading: false, isError: false });
     renderTask(
       `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${DRAFT_WORK_ORDER.number}?lineId=${REFUND_LINE_PLAN_ID}`,
     );
 
-    expect(await screen.findByText(MOBILE_TASK_COPY.noRefinementSession)).toBeInTheDocument();
+    expect(await screen.findByTestId("task-chat-panel")).toBeInTheDocument();
+    expect(screen.queryByText(MOBILE_TASK_COPY.noRefinementSession)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Description" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
     expect(screen.queryByTestId("split-run-intent-composer")).not.toBeInTheDocument();
+    expect(findPlanningSession).not.toHaveBeenCalled();
   });
 });
 

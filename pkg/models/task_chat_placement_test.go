@@ -1,0 +1,485 @@
+package models_test
+
+import (
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
+)
+
+func TestPlaceAutomationStartsOnlyTheRequestedStep(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Place one automation", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	lineStep, lineEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: lineStep.ID, Entrypoint: lineEntry,
+	}})
+	require.NoError(t, err)
+
+	stageID := uuid.New()
+	customStage := models.FactoryLineStage{
+		ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase,
+	}
+	auto := true
+	customStage.AutoAdvance = &auto
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], customStage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	first, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "lint")
+	second, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Test", "test")
+	require.NoError(t, first.SetColumnKey(db, customStage.Key))
+	require.NoError(t, second.SetColumnKey(db, customStage.Key))
+
+	var placement *models.TaskChatPlacement
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var placeErr error
+		placement, placeErr = order.PlaceAutomation(tx, first.ID, &r.User)
+		return placeErr
+	}))
+
+	require.NotNil(t, placement.Started)
+	require.NotNil(t, placement.Started.Execution)
+	assert.Equal(t, customStage.Key, placement.ToStage)
+	assert.True(t, placement.Moved)
+	assert.False(t, placement.StartCanvas)
+
+	stored, err := factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryWorkOrderStateOpen, stored.State)
+	dispatch, err := stored.LatestLineDispatch(db)
+	require.NoError(t, err)
+	assert.Equal(t, customStage.Key, dispatch.CurrentStageKey)
+
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
+	require.Len(t, executions, 1)
+	require.NotNil(t, executions[0].RunID)
+	run, err := models.FindUnscopedCanvasRun(db, *executions[0].RunID)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, run.WorkflowID)
+
+	var otherRuns int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", second.ID).Count(&otherRuns).Error)
+	assert.Zero(t, otherRuns)
+	var lineRuns int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", lineStep.ID).Count(&lineRuns).Error)
+	assert.Zero(t, lineRuns)
+}
+
+func TestPlaceAutomationCancelsThePreviousStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Move and cancel", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify step", "verify")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := line.Dispatch(tx, order)
+		return err
+	}))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := order.PlaceAutomation(tx, second.ID, &r.User)
+		return err
+	}))
+
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ?", dispatch.ID).Order("step_index ASC").Find(&executions).Error)
+	require.Len(t, executions, 2)
+	assert.Equal(t, models.FactoryWorkOrderExecutionStatusFinished, executions[0].Status)
+	assert.Equal(t, models.FactoryWorkOrderExecutionStatusPending, executions[1].Status)
+	assert.Equal(t, 1, executions[1].StepIndex)
+}
+
+func TestPreviewTaskChatMoveOrdersOpenRuns(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Order the cancels", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify step", "verify")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := line.Dispatch(tx, order)
+		return err
+	}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := order.PlaceAutomation(tx, second.ID, &r.User)
+		return err
+	}))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ?", dispatch.ID).Find(&executions).Error)
+	require.Len(t, executions, 2)
+	high, err := models.CreateCanvasRunInTransaction(db, first.ID, firstEntry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	low, err := models.CreateCanvasRunInTransaction(db, second.ID, secondEntry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&executions[0]).Updates(map[string]any{
+		"status": models.FactoryWorkOrderExecutionStatusRunning, "run_id": high.ID,
+	}).Error)
+	require.NoError(t, db.Model(&executions[1]).Updates(map[string]any{
+		"status": models.FactoryWorkOrderExecutionStatusRunning, "run_id": low.ID,
+	}).Error)
+
+	preview, err := order.PreviewTaskChatMove(db, models.FactoryLineStageBacklog)
+	require.NoError(t, err)
+	want := []string{high.ID.String(), low.ID.String()}
+	slices.Sort(want)
+	assert.Equal(t, want, preview.SideEffects.CancelsRunIDs)
+}
+
+func TestEnsureTaskChatReturnsTheSameChat(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "One chat", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		first, err := models.EnsureTaskChat(tx, order)
+		if err != nil {
+			return err
+		}
+		second, err := models.EnsureTaskChat(tx, order)
+		if err != nil {
+			return err
+		}
+		if first.ID != second.ID || first.ID == uuid.Nil {
+			t.Errorf("expected one chat, got %s and %s", first.ID, second.ID)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestTaskChatRunRequestIsIdempotent(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Retry", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+
+	hash := models.TaskChatRunRequestHash("implement", "keep the helper", "", "explicit")
+	first, created, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-1", PayloadHash: hash, AutomationID: "implement", Instructions: "keep the helper", Status: "accepted",
+	})
+	require.NoError(t, err)
+	assert.True(t, created)
+	second, created, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-1", PayloadHash: hash, AutomationID: "implement", Instructions: "keep the helper", Status: "accepted",
+	})
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, first.ID, second.ID)
+
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-1", PayloadHash: models.TaskChatRunRequestHash("implement", "other", "", "explicit"), Status: "accepted",
+	})
+	assert.ErrorIs(t, err, models.ErrTaskChatRequestConflict)
+}
+
+func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Copied plan", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	session := &models.FactoryPlanningSession{
+		OrganizationID:   factory.OrganizationID,
+		FactoryID:        factory.ID,
+		Repository:       "acme/app",
+		Kind:             models.PlanningSessionKindWorkOrderAnalysis,
+		State:            models.PlanningSessionStateRunning,
+		DraftWorkOrderID: &order.ID,
+		HeartbeatAt:      time.Now(),
+	}
+	require.NoError(t, db.Create(session).Error)
+	require.NoError(t, db.Create(&models.PlanningSessionMessage{
+		SessionID: session.ID,
+		Role:      models.PlanningSessionMessageRoleUser,
+		Text:      "Narrow the refund helper.",
+		UserID:    &r.User,
+	}).Error)
+
+	sqlBytes, err := os.ReadFile("../../db/migrations/20261207000151_copy-planning-messages-to-task-chat.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(sqlBytes)).Error)
+	require.NoError(t, db.Exec(string(sqlBytes)).Error)
+
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	messages, err := chat.ListMessages(db, 20)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, models.TaskChatMessageUser, messages[0].Kind)
+	assert.Equal(t, "Narrow the refund helper.", messages[0].Text)
+}
+
+func TestPlaceAutomationRefusesAnUnknownStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Unknown stage", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	step, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: step.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	other, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Extra", "extra")
+	require.NoError(t, other.SetColumnKey(db, "custom-"+uuid.NewString()))
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := order.PlaceAutomation(tx, other.ID, &r.User)
+		return placeErr
+	})
+	require.ErrorIs(t, err, models.ErrFactoryTaskMoveInvalid)
+
+	var dispatches int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderLineDispatch{}).Where("work_order_id = ?", order.ID).Count(&dispatches).Error)
+	assert.Zero(t, dispatches)
+}
+
+func TestPlacementCountsTheStageCompleteWhenTheStartedAutomationPasses(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "One of two", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	lineStep, lineEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: lineStep.ID, Entrypoint: lineEntry,
+	}})
+	require.NoError(t, err)
+	stageID := uuid.New()
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	first, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "lint")
+	second, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Test", "test")
+	require.NoError(t, first.SetColumnKey(db, stage.Key))
+	require.NoError(t, second.SetColumnKey(db, stage.Key))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := order.PlaceAutomation(tx, first.ID, &r.User)
+		return placeErr
+	}))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var started models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ? AND status = ?", dispatch.ID, models.FactoryWorkOrderExecutionStatusPending).First(&started).Error)
+	require.NoError(t, started.MarkFinished(db, models.CanvasRunResultPassed))
+
+	dispatch, err = order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	require.NotNil(t, dispatch.PlacementStepIndex)
+	assert.Equal(t, started.StepIndex, *dispatch.PlacementStepIndex)
+
+	result, err := dispatch.StageResult(db, started.StepIndex)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasRunResultPassed, result)
+
+	var executions int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", dispatch.ID).Count(&executions).Error)
+	assert.Equal(t, int64(1), executions)
+}
+
+func TestPlaceAutomationRefusesAQueuedStep(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Queued step", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	step, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: step.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		return placeErr
+	}))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", dispatch.ID).Update("status", models.FactoryWorkOrderExecutionStatusFinished).Error)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderQueueItem{
+		ID: uuid.New(), OrganizationID: factory.OrganizationID, FactoryID: factory.ID, WorkOrderID: order.ID,
+		LineID: dispatch.LineID, LineDispatchID: dispatch.ID, AppID: step.ID, StageKey: dispatch.CurrentStageKey,
+		StepIndex: 0, StepName: "Implement", CreatedAt: time.Now(),
+	}).Error)
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		return placeErr
+	})
+	require.ErrorIs(t, err, models.ErrTaskChatAutomationActive)
+}
+
+func TestSettleTaskChatAutomationRecordsTheActor(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Restart", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	step, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: step.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	var firstRun uuid.UUID
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		placement, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		if placeErr != nil {
+			return placeErr
+		}
+		firstRun = placement.Started.Run.ID
+		return nil
+	}))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, settleErr := order.SettleTaskChatAutomation(tx, step.ID, &r.User)
+		return settleErr
+	}))
+	cancelled, err := models.FindUnscopedCanvasRun(db, firstRun)
+	require.NoError(t, err)
+	require.NotNil(t, cancelled.CancelledBy)
+	assert.Equal(t, r.User, *cancelled.CancelledBy)
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		placement, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		if placeErr != nil {
+			return placeErr
+		}
+		require.NotNil(t, placement.Started.Run)
+		assert.NotEqual(t, firstRun, placement.Started.Run.ID)
+		return nil
+	}))
+}
+
+func TestFinishedTaskChatRunRecordsTheStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Finish the run", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	step, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: step.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	var runID uuid.UUID
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		placement, placeErr := order.PlaceAutomation(tx, step.ID, &r.User)
+		if placeErr != nil {
+			return placeErr
+		}
+		runID = placement.Started.Run.ID
+		return nil
+	}))
+	finished := time.Now()
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", runID).Updates(map[string]any{
+		"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed, "finished_at": finished,
+	}).Error)
+
+	factoryID, orderID, err := models.RecordFinishedTaskChatRun(db, runID)
+	require.NoError(t, err)
+	assert.Equal(t, factory.ID, factoryID)
+	assert.Equal(t, order.ID, orderID)
+
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var events []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageRunEvent).Order("sequence ASC").Find(&events).Error)
+	require.NotEmpty(t, events)
+	assert.Contains(t, events[len(events)-1].Text, "finished")
+}
+
+func TestBindQueuedTaskChatRequestKeepsTheInstructions(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Queued instructions", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvasID := uuid.New()
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-queue", PayloadHash: "hash", AutomationID: "implement", CanvasID: &canvasID,
+		Instructions: "Use the refund copy.", Status: "queued",
+	})
+	require.NoError(t, err)
+	runID := uuid.New()
+	require.NoError(t, models.BindQueuedTaskChatRequest(db, order.ID, canvasID, runID))
+
+	text, err := models.TaskChatDispatchInstructions(db, runID)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Use the refund copy.")
+}
+
+func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Skip an empty stage", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Ship", "ship")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry, StageKey: "ship",
+	}})
+	require.NoError(t, err)
+	base := line.StagesValue()
+	require.GreaterOrEqual(t, len(base), 2)
+	gap := models.FactoryLineStage{ID: uuid.New(), Key: "gap", Name: "Gap", Kind: models.FactoryLineStagePhase}
+	ship := models.FactoryLineStage{ID: uuid.New(), Key: "ship", Name: "Ship", Kind: models.FactoryLineStagePhase}
+	stages := []models.FactoryLineStage{base[0], gap, ship}
+	stages = append(stages, base[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+
+	preview, err := order.PreviewTaskChatMove(db, "gap")
+	require.NoError(t, err)
+	require.NotNil(t, preview)
+	assert.NotEqual(t, "gap", preview.SideEffects.AutoAdvanceStage)
+	assert.NotEqual(t, "ship", preview.SideEffects.AutoAdvanceStage)
+	assert.Contains(t, preview.SideEffects.AutoAdvanceAutomationIDs, canvas.ID.String())
+}

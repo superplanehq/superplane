@@ -108,6 +108,11 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	key := decodeArtifactTitle(r.Header.Get("X-SuperPlane-Artifact-Key"))
+	baseVersion, baseOK := parseArtifactBaseVersion(r.Header.Get("X-SuperPlane-Artifact-Base-Version"))
+	if !baseOK {
+		http.Error(w, "base_version must be a non-negative integer", http.StatusBadRequest)
+		return
+	}
 	storedKey := scopedArtifactLinkKey(scope.WorkOrderID, key)
 	if len(storedKey) > models.MaxFactoryWorkOrderArtifactKeyBytes {
 		http.Error(w, "key is too long", http.StatusBadRequest)
@@ -177,12 +182,20 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	}
 	var artifact *models.FactoryWorkOrderArtifact
 	var created bool
+	var conflictArtifact *models.FactoryWorkOrderArtifact
+	var conflictVersion int64
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if _, lockErr := models.LockOrganization(tx, scope.OrganizationID); lockErr != nil {
 			return lockErr
 		}
 		if lockErr := models.LockFactoryWorkOrder(tx, artifactContext.Order.ID); lockErr != nil {
 			return lockErr
+		}
+		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID)
+		if checkErr != nil {
+			conflictArtifact = found
+			conflictVersion = version
+			return checkErr
 		}
 		previousID, findErr := existingRunnerArtifactFileID(tx, artifactContext.Order, storedKey)
 		if findErr != nil {
@@ -204,6 +217,10 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	})
 	if err != nil {
 		cleanupRunnerArtifact(provider, file, logger)
+		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
+			writeArtifactVersionConflict(w, conflictArtifact, conflictVersion)
+			return
+		}
 		logger.WithError(err).Error("failed to attach runner artifact")
 		if errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid) {
 			http.Error(w, "Artifact key is already used", http.StatusBadRequest)
@@ -257,9 +274,10 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 }
 
 type runnerArtifactLinkRequest struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Key   string `json:"key"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Key         string `json:"key"`
+	BaseVersion *int64 `json:"base_version"`
 }
 
 type runnerArtifactLinkResponse struct {
@@ -322,8 +340,12 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 		Automation: artifactAutomationRef(artifactContext),
 		Run:        &factory.RunRef{ID: scope.CanvasRunID},
 	}
-	artifact, created, err := artifactContext.Order.UpsertArtifact(db, params)
+	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
 	if err != nil {
+		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
+			writeArtifactVersionConflict(w, conflict, conflictVersion)
+			return
+		}
 		logger.WithError(err).Warn("failed to attach runner link artifact")
 		writeArtifactLinkError(w, err)
 		return
@@ -354,9 +376,10 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 }
 
 type runnerArtifactMarkdownRequest struct {
-	Body  string `json:"body"`
-	Title string `json:"title"`
-	Key   string `json:"key"`
+	Body        string `json:"body"`
+	Title       string `json:"title"`
+	Key         string `json:"key"`
+	BaseVersion *int64 `json:"base_version"`
 }
 
 type runnerArtifactMarkdownResponse struct {
@@ -418,8 +441,12 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		Automation: artifactAutomationRef(artifactContext),
 		Run:        &factory.RunRef{ID: scope.CanvasRunID},
 	}
-	artifact, created, err := artifactContext.Order.UpsertArtifact(db, params)
+	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
 	if err != nil {
+		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
+			writeArtifactVersionConflict(w, conflict, conflictVersion)
+			return
+		}
 		logger.WithError(err).Warn("failed to attach runner markdown artifact")
 		writeArtifactMarkdownError(w, err)
 		return
@@ -446,6 +473,70 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	}); err != nil {
 		log.WithError(err).Warn("failed to encode runner markdown artifact response")
 	}
+}
+
+func parseArtifactBaseVersion(raw string) (*int64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, true
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
+		return nil, false
+	}
+	return &value, true
+}
+
+func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID) (*models.FactoryWorkOrderArtifact, int64, error) {
+	if strings.TrimSpace(storedKey) == "" {
+		return nil, 0, nil
+	}
+	if base == nil {
+		required, err := models.ChatRevisionRequiresArtifactBase(tx, runID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if required {
+			found, version, err := order.CheckArtifactBaseVersion(tx, storedKey, nil)
+			if err != nil || found == nil {
+				return found, version, err
+			}
+			return found, version, models.ErrArtifactBaseVersionNeeded
+		}
+	}
+	return order.CheckArtifactBaseVersion(tx, storedKey, base)
+}
+
+func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
+	var artifact *models.FactoryWorkOrderArtifact
+	var created bool
+	var conflict *models.FactoryWorkOrderArtifact
+	var version int64
+	err := db.Transaction(func(tx *gorm.DB) error {
+		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
+		if checkErr != nil {
+			conflict = found
+			version = current
+			return checkErr
+		}
+		var upsertErr error
+		artifact, created, upsertErr = order.UpsertArtifact(tx, params)
+		return upsertErr
+	})
+	return artifact, created, conflict, version, err
+}
+
+func writeArtifactVersionConflict(w http.ResponseWriter, artifact *models.FactoryWorkOrderArtifact, version int64) {
+	payload := map[string]any{"version": version}
+	if artifact != nil {
+		payload["artifact_id"] = artifact.ID.String()
+		if len(artifact.Data) > 0 {
+			payload["content"] = json.RawMessage(artifact.Data)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func scopedArtifactLinkKey(workOrderID uuid.UUID, key string) string {

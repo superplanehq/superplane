@@ -91,7 +91,14 @@ function uploadableFile(rawPath, env) {
   return { ...file, contentType };
 }
 
-function uploadFile(file, title, key, client) {
+function baseVersion(input) {
+  if (!input || input.base_version == null || input.base_version === "") return undefined;
+  const value = Number(input.base_version);
+  if (!Number.isInteger(value) || value < 0) throw new Error("base_version must be a non-negative integer");
+  return value;
+}
+
+function uploadFile(file, title, key, base, client) {
   const headers = {
     "Content-Type": file.contentType,
     "Content-Length": String(file.sizeBytes),
@@ -99,6 +106,7 @@ function uploadFile(file, title, key, client) {
   };
   if (title) headers["X-SuperPlane-Artifact-Title"] = encodeURIComponent(title);
   if (key) headers["X-SuperPlane-Artifact-Key"] = encodeURIComponent(key);
+  if (base != null) headers["X-SuperPlane-Artifact-Base-Version"] = String(base);
   return client.upload("/api/v1/runner/task/artifacts", headers, fs.createReadStream(file.absolute));
 }
 
@@ -115,17 +123,17 @@ function posterKey(key) {
   return key ? `${key}${POSTER_KEY_SUFFIX}` : "";
 }
 
-async function uploadVideoWithPoster(file, poster, title, key, client) {
+async function uploadVideoWithPoster(file, poster, title, key, base, client) {
   const env = client.env;
   if (!files.SCREENSHOT_CONTENT_TYPES.has(poster.contentType)) {
     throw new Error("poster must be a PNG, JPEG, or WebP file");
   }
   files.requireInspectedScreenshot(poster, poster.contentType, env);
 
-  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), client);
+  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), undefined, client);
   let videoResult;
   try {
-    videoResult = await uploadFile(file, title, key, client);
+    videoResult = await uploadFile(file, title, key, base, client);
   } catch (error) {
     recordArtifacts([posterResult], env, { partialReason: `Video upload failed: ${error.message}` });
     throw error;
@@ -158,9 +166,9 @@ async function addFile(input, client) {
   }
   files.requireInspectedScreenshot(file, file.contentType, env);
   if (posterPath) {
-    return uploadVideoWithPoster(file, uploadableFile(posterPath, env), title, key, client);
+    return uploadVideoWithPoster(file, uploadableFile(posterPath, env), title, key, baseVersion(input), client);
   }
-  const result = await uploadFile(file, title, key, client);
+  const result = await uploadFile(file, title, key, baseVersion(input), client);
   recordArtifacts([result], env);
   return result;
 }
@@ -168,14 +176,20 @@ async function addFile(input, client) {
 async function addLink(input, client) {
   const url = linkTarget(input && input.url);
   const { title, key } = titleAndKey(input);
-  return client.request("POST", "/api/v1/runner/task/links", { url, title, key });
+  const body = { url, title, key };
+  const base = baseVersion(input);
+  if (base != null) body.base_version = base;
+  return client.request("POST", "/api/v1/runner/task/links", body);
 }
 
 async function addMarkdown(input, client) {
   const body = String((input && input.body) || "").trim();
   if (!body) throw new Error("body is required");
   const { title, key } = titleAndKey(input);
-  return client.request("POST", "/api/v1/runner/task/markdown", { body, title, key });
+  const payload = { body, title, key };
+  const base = baseVersion(input);
+  if (base != null) payload.base_version = base;
+  return client.request("POST", "/api/v1/runner/task/markdown", payload);
 }
 
 async function addArtifact(input, client) {
@@ -267,6 +281,7 @@ const ADD_ARTIFACT = {
         posterPath: { type: "string", description: "Optional. For a video: a PNG, JPEG, or WebP image that you read with get_artifact." },
         title: { type: "string", maxLength: 1024, description: "Optional. The label that people see. For a file, the default is the filename." },
         key: { type: "string", description: "Optional. A stable id. An artifact with the same key is replaced." },
+        base_version: { type: "integer", description: "The version from get_artifact. Required when this run is a task chat revision of an existing key. A mismatch returns the current version and content." },
       },
       required: ["type"],
     },

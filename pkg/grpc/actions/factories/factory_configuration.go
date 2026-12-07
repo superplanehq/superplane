@@ -163,6 +163,15 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 		return nil, nil, ErrFactoryConfigurationStalePlan
 	}
 	response.Changes = compareFactoryConfiguration(target, manifest)
+	assistantChanged := factoryAssistantChanged(target.factory, manifest.Assistant)
+	if len(response.Changes) == 0 && !assistantChanged {
+		return response, notifications, nil
+	}
+	if assistantChanged {
+		if err := saveFactoryAssistant(tx, target.factory, manifest.Assistant); err != nil {
+			return nil, nil, err
+		}
+	}
 	if len(response.Changes) == 0 {
 		return response, notifications, nil
 	}
