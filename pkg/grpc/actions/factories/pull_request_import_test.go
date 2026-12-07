@@ -2,17 +2,19 @@ package factories
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/json"
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -47,6 +49,8 @@ func TestImportFactoryPullRequest(t *testing.T) {
 	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry}})
 	require.NoError(t, err)
 	pr := forkHandOffPullRequest("acme/app", "contributor/app", 42, "feature")
+	contributor := support.CreateUser(t, r, r.Organization.ID)
+	pr.User = linkImportParticipant(t, db, *contributor.AccountID, 101, "contributor")
 	pr.Body = github.Ptr("Current description")
 	pr.Head.SHA = github.Ptr("0123456789abcdef0123456789abcdef01234567")
 	pr.Base.Ref = github.Ptr("main")
@@ -327,6 +331,179 @@ func TestSearchFactoryPullRequestImportItemsBatchesExistingTasks(t *testing.T) {
 	}
 }
 
+func TestRunnerPullRequestImportOwners(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	factory := seedHandOffFactory(t, r, db)
+	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry}})
+	require.NoError(t, err)
+	source, trigger := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "PR opened", "opened")
+	run, err := models.CreateCanvasRunInTransaction(db, source.ID, trigger, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+
+	author := support.CreateUser(t, r, r.Organization.ID)
+	first := support.CreateUser(t, r, r.Organization.ID)
+	last := support.CreateUser(t, r, r.Organization.ID)
+	linkImportParticipant(t, db, *author.AccountID, 101, "old-login")
+	renamed := &github.User{ID: github.Ptr(int64(101)), Login: github.Ptr("new-login")}
+	firstPR := linkImportParticipant(t, db, *first.AccountID, 102, "first-assignee")
+	lastPR := linkImportParticipant(t, db, *last.AccountID, 103, "last-assignee")
+	unlinked := &github.User{ID: github.Ptr(int64(999)), Login: github.Ptr("old-login")}
+	missingID := &github.User{Login: renamed.Login}
+	botType := &github.User{ID: renamed.ID, Login: renamed.Login, Type: github.Ptr("bOt")}
+	botLogin := &github.User{ID: renamed.ID, Login: github.Ptr(" Helper[BoT] ")}
+	deleted := support.CreateUser(t, r, r.Organization.ID)
+	deletedPR := linkImportParticipant(t, db, *deleted.AccountID, 104, "deleted-member")
+	require.NoError(t, db.Delete(deleted).Error)
+	nonhuman := support.CreateUser(t, r, r.Organization.ID)
+	nonhumanPR := linkImportParticipant(t, db, *nonhuman.AccountID, 105, "nonhuman-member")
+	require.NoError(t, db.Model(nonhuman).Update("type", models.UserTypeAPIKey).Error)
+	otherOrg, err := models.CreateOrganization(support.RandomName("other-org"), "")
+	require.NoError(t, err)
+	outsider := support.CreateUser(t, r, otherOrg.ID)
+	outsiderPR := linkImportParticipant(t, db, *outsider.AccountID, 106, "outside-member")
+
+	for _, id := range []uuid.UUID{r.User, first.ID, last.ID} {
+		connection, err := models.CreateCodexConnection(db, r.Organization.ID, id, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(connection).Updates(map[string]any{
+			"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+		}).Error)
+	}
+	defaultOwner := r.User.String()
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, models.ProviderGitHub, support.RandomName("enterprise"), map[string]any{"host": "acme.ghe.com"})
+	require.NoError(t, err)
+	enterpriseID := integration.ID.String()
+	assignees := []*github.User{nil, missingID, firstPR, firstPR, lastPR}
+	seenTasks := map[uuid.UUID]bool{}
+	for i, tc := range []struct {
+		name                                         string
+		author                                       *github.User
+		assignees                                    []*github.User
+		subscription, disabled, enterprise, mismatch bool
+		want                                         uuid.UUID
+	}{
+		{name: "renamed author wins", author: renamed, assignees: assignees, want: author.ID},
+		{name: "matching login with different ID", author: unlinked, assignees: assignees, want: first.ID},
+		{name: "missing ID", author: missingID, assignees: assignees, want: first.ID},
+		{name: "bot type", author: botType, assignees: assignees, want: first.ID},
+		{name: "bot login", author: botLogin, assignees: assignees, want: first.ID},
+		{name: "ineligible members", author: deletedPR, assignees: []*github.User{outsiderPR, nonhumanPR, lastPR, firstPR}, want: last.ID},
+		{name: "Codex ineligible author", author: renamed, assignees: assignees, subscription: true, want: first.ID},
+		{name: "Codex eligible author wins over assignees and default", author: lastPR, assignees: assignees, subscription: true, want: last.ID},
+		{name: "reviewer alone does not assign", want: uuid.Nil},
+		{name: "workspace default", author: unlinked, subscription: true, want: r.User},
+		{name: "option disabled", author: firstPR, subscription: true, disabled: true, want: r.User},
+		{name: "enterprise account ID is not a match", author: firstPR, subscription: true, enterprise: true, want: r.User},
+		{name: "workspace host mismatch", author: firstPR, enterprise: true, mismatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vcsID := ""
+			if tc.enterprise {
+				vcsID = enterpriseID
+			}
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+				CodexSubscription: &tc.subscription, CodexDefaultOwnerID: &defaultOwner, VCSIntegrationID: &vcsID,
+			}))
+			pr := openHandOffPullRequest("acme/app", 50+i, "feature")
+			pr.User, pr.Assignees = tc.author, tc.assignees
+			pr.RequestedReviewers = []*github.User{lastPR}
+			useGitHub(t, pr)
+			rawURL := pr.GetHTMLURL()
+			if tc.enterprise && !tc.mismatch {
+				rawURL = strings.Replace(rawURL, "github.com", "acme.ghe.com", 1)
+			}
+			order, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, rawURL, line.ID, run.ID, !tc.disabled)
+			if tc.mismatch {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, handOffPullRequestHostMismatch)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, created)
+			require.False(t, seenTasks[order.ID])
+			seenTasks[order.ID] = true
+			assertImportOwner(t, db, order, tc.want)
+		})
+	}
+
+	importPR := func(t *testing.T, number int, participant *github.User) (*models.FactoryWorkOrder, bool, error) {
+		t.Helper()
+		pr := openHandOffPullRequest("acme/app", number, "feature")
+		pr.User = participant
+		useGitHub(t, pr)
+		return ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, pr.GetHTMLURL(), line.ID, run.ID, true)
+	}
+	checkImport := func(t *testing.T, number int, participant *github.User, want uuid.UUID) {
+		t.Helper()
+		order, created, err := importPR(t, number, participant)
+		require.NoError(t, err)
+		require.True(t, created)
+		assertImportOwner(t, db, order, want)
+	}
+	subscription, empty := true, ""
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, CodexDefaultOwnerID: &empty, VCSIntegrationID: &empty,
+	}))
+	t.Run("missing default remains an error", func(t *testing.T) {
+		order, created, err := importPR(t, 80, nil)
+		require.ErrorIs(t, err, models.ErrSubscriptionOwnerRequired)
+		assert.False(t, created)
+		assert.Nil(t, order)
+	})
+	t.Run("provider errors do not fall back", func(t *testing.T) {
+		providerErr := errors.New("provider unavailable")
+		useGitHubError(t, providerErr)
+		_, _, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, "https://github.com/acme/app/pull/81", line.ID, run.ID, true)
+		require.ErrorIs(t, err, providerErr)
+	})
+	t.Run("candidate lookup errors do not fall back", func(t *testing.T) {
+		lookupErr := errors.New("candidate lookup failed")
+		const callback = "test:pr_import_owner_lookup_error"
+		require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+			if strings.Contains(tx.Statement.SQL.String(), "account_linked_accounts") {
+				_ = tx.AddError(lookupErr)
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, db.Callback().Row().Remove(callback)) })
+		order, created, err := importPR(t, 81, firstPR)
+		require.ErrorIs(t, err, lookupErr)
+		assert.False(t, created)
+		assert.Nil(t, order)
+	})
+	t.Run("direct match keeps the reserved turn and rotation available", func(t *testing.T) {
+		mode := models.FactoryCodexAssignmentModeRoundRobin
+		members := []string{last.ID.String(), first.ID.String()}
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
+		reservation := &models.FactoryRunAssignment{RunID: run.ID, FactoryID: factory.ID, Purpose: models.AssignmentPurposeCodexSubscription, OwnerUserID: r.User}
+		require.NoError(t, reservation.Create(db))
+		checkImport(t, 82, firstPR, first.ID)
+		checkImport(t, 83, nil, r.User)
+		checkImport(t, 84, firstPR, first.ID)
+		checkImport(t, 85, nil, last.ID)
+	})
+}
+
+func linkImportParticipant(t *testing.T, db *gorm.DB, accountID uuid.UUID, id int64, login string) *github.User {
+	t.Helper()
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(accountID, models.ProviderGitHub, strconv.FormatInt(id, 10), login, login, "")))
+	return &github.User{ID: github.Ptr(id), Login: github.Ptr(login)}
+}
+
+func assertImportOwner(t *testing.T, db *gorm.DB, order *models.FactoryWorkOrder, want uuid.UUID) {
+	t.Helper()
+	owners, err := order.ListAssignees(db)
+	require.NoError(t, err)
+	if want == uuid.Nil {
+		assert.Empty(t, owners)
+		return
+	}
+	require.Len(t, owners, 1)
+	assert.Equal(t, want, owners[0].UserID)
+}
+
 func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	r := support.Setup(t)
 	ctx := t.Context()
@@ -340,7 +517,9 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	require.NoError(t, err)
 	arrivals := make(chan struct{}, 2)
 	release := make(chan struct{})
-	fake := &concurrentImportGitHub{fakeFactoryGitHub: &fakeFactoryGitHub{pullRequest: openHandOffPullRequest("acme/app", 42, "branch")}, arrivals: arrivals, release: release}
+	pr := openHandOffPullRequest("acme/app", 42, "branch")
+	pr.User = linkImportParticipant(t, db, r.Account.ID, 101, "original-author")
+	fake := &concurrentImportGitHub{fakeFactoryGitHub: &fakeFactoryGitHub{pullRequest: pr}, arrivals: arrivals, release: release}
 	original := newFactoryGitHubAPI
 	newFactoryGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (factoryGitHubAPI, error) { return fake, nil }
 	t.Cleanup(func() { newFactoryGitHubAPI = original })
@@ -353,7 +532,7 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	outcomes := make(chan outcome, 2)
 	for range 2 {
 		go func() {
-			order, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID)
+			order, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID, true)
 			outcomes <- outcome{order, created, err}
 		}()
 	}
@@ -372,6 +551,7 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	assert.NotEqual(t, first.created, second.created)
 	assert.Equal(t, &run.ID, first.order.SourceRunID)
 	assert.Nil(t, first.order.CreatedByID)
+	assertImportOwner(t, db, first.order, r.User)
 	stage, err := models.WorkOrderBoardColumn(db, first.order)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasColumnKeyVerify, stage)
@@ -384,13 +564,24 @@ func TestImportFactoryPullRequestConcurrent(t *testing.T) {
 	orders, err := factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{})
 	require.NoError(t, err)
 	assert.Len(t, orders, 1)
+	replacement := support.CreateUser(t, r, r.Organization.ID)
+	pr.User = linkImportParticipant(t, db, *replacement.AccountID, 102, "new-author")
+	reused, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID, true)
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, first.order.ID, reused.ID)
+	assertImportOwner(t, db, reused, r.User)
+	stage, err = models.WorkOrderBoardColumn(db, reused)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasColumnKeyVerify, stage)
 	_, err = first.order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived})
 	require.NoError(t, err)
-	archived, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID)
+	archived, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, req.PullRequestUrl, line.ID, run.ID, true)
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, first.order.ID, archived.ID)
 	assert.True(t, archived.IsArchived())
+	assertImportOwner(t, db, archived, r.User)
 }
 
 type concurrentImportGitHub struct {
@@ -469,6 +660,17 @@ func TestPullRequestImportBitbucket(t *testing.T) {
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
 	assert.True(t, hasBranchArtifact(artifacts, "feature", "contributor/app"))
+	source, trigger := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "PR opened", "opened")
+	run, err := models.CreateCanvasRunInTransaction(db, source.ID, trigger, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	stubBitbucketMergeAPI(t, map[string][]*http.Response{
+		"/2.0/repositories/acme/app/pullrequests/43": {okBitbucketResponse(strings.ReplaceAll(body, "42", "43"))},
+	})
+	runnerOrder, created, err := ImportPullRequestFromRun(ctx, IntakeDependencies{}, factory, "https://bitbucket.org/acme/app/pull-requests/43", line.ID, run.ID, true)
+	require.NoError(t, err)
+	require.True(t, created)
+	assert.NotEqual(t, order.ID, runnerOrder.ID)
+	assertImportOwner(t, db, runnerOrder, uuid.Nil)
 }
 
 // Imported Bitbucket PRs have no new provider event to start Merge confidence.

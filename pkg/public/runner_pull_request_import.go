@@ -25,6 +25,7 @@ func (s *Server) handleRunnerImportPullRequest(w http.ResponseWriter, r *http.Re
 	var request struct {
 		PullRequestURL string `json:"pull_request_url"`
 		LineID         string `json:"line_id"`
+		OwnerFromPR    bool   `json:"owner_from_pr"`
 	}
 	if err := decodeRunnerJSON(w, r, &request, runnerTaskMutationBodyMaxBytes); err != nil {
 		return
@@ -40,7 +41,7 @@ func (s *Server) handleRunnerImportPullRequest(w http.ResponseWriter, r *http.Re
 		writeRunnerTaskError(w, err)
 		return
 	}
-	order, created, err := factoryactions.ImportPullRequestFromRun(ctx, s.ownerDeps(), factory, request.PullRequestURL, lineID, scope.CanvasRunID)
+	order, created, err := factoryactions.ImportPullRequestFromRun(ctx, s.ownerDeps(), factory, request.PullRequestURL, lineID, scope.CanvasRunID, request.OwnerFromPR)
 	if err != nil {
 		safe := status.Convert(grpc.SanitizeError(ctx, err))
 		http.Error(w, safe.Message(), runtime.HTTPStatusFromCode(safe.Code()))
