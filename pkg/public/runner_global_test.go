@@ -88,8 +88,8 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 	require.NotEmpty(t, token)
 	scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
 	require.NoError(t, err)
-	assert.Equal(t, runner.RunnerFlowPlanning, scope.Flow)
-	assert.Equal(t, session.ID, scope.PlanningSessionID)
+	assert.Equal(t, runner.RunnerFlowTask, scope.Flow)
+	assert.Equal(t, uuid.Nil, scope.PlanningSessionID)
 
 	owner := mustTaskOwnerMember(t, r, "planning-dev")
 	rec := suggestRunnerOwners(t, server, token, `{"paths":["pkg/payments"]}`)
@@ -102,9 +102,7 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 	assert.Contains(t, draft.AssigneeIDs(), owner.ID)
 
 	require.NoError(t, db.Model(session).Update("state", models.PlanningSessionStateEnded).Error)
-	rec = assignRunnerOwner(t, server, token, `{"user":"planning-dev","reason":"Owns pkg/payments."}`)
-	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	assert.False(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, env, 60)))
+	assert.True(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, env, 60)))
 }
 
 // everyGlobalRunnerTool lists the tools that every run receives.
@@ -115,7 +113,8 @@ var everyGlobalRunnerTool = []string{
 }
 
 func globalRunnerToolsWith(tools ...string) []string {
-	return append(append([]string{}, everyGlobalRunnerTool...), tools...)
+	base := append(append([]string{}, everyGlobalRunnerTool...), tools...)
+	return append(base, "ask_user", "post_message")
 }
 
 func listRunnerTools(t *testing.T, server *Server, token string) []string {

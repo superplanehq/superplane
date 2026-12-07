@@ -184,7 +184,7 @@ func ApplyPlanningFollowUp(task ClaudeCodeTask, environment []runner.TaskEnviron
 // Line apps never attach a planning token, so they keep the default step list
 // and finish.
 func applyPlanningFollowUp(task ClaudeCodeTask, environment []runner.TaskEnvironmentVariable, spec RunClaudeCodeSpec) ClaudeCodeTask {
-	if !runner.HasPlanningSessionToken(environment) {
+	if !runner.HasConversationWait(environment) {
 		return task
 	}
 	task.Files = runner.AppendAttachmentSetupFiles(runner.AppendAttachmentLimitFile(append(task.Files, runner.FollowUpLoopFile())))

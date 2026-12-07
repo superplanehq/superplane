@@ -3,10 +3,9 @@ import { type ReactNode } from "react";
 
 import type { FactoriesFactory, FactoriesFactoryPullRequest } from "@/api-client";
 import { useFactory } from "@/hooks/useFactoryData";
-import { useWorkOrderFileUpload } from "@/hooks/useWorkOrderFileUpload";
 
-import { analysisFirstResultDelivered, hasAnalysisPlan, hasAnalysisScore } from "../../lib/analysisOutcome";
-import { currentPlanningRunFailure, latestBacklogAnalysisRun } from "../../lib/backlogAnalysis";
+import { hasAnalysisPlan, hasAnalysisScore } from "../../lib/analysisOutcome";
+import { latestBacklogAnalysisRun, planningRunFailure } from "../../lib/backlogAnalysis";
 import { formatWorkOrderIdentifier } from "../../lib/workspaceKey";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { planningHeaderSpendActive } from "./planningHeaderSpend";
@@ -15,19 +14,26 @@ import type { DraftStartSelection } from "./draftStartModel";
 import { useDraftStartDefaults, useDraftStartSelection, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { SplitRunPopupTabs } from "./SplitRunPopupTabs";
 import { SplitRunReview } from "./SplitRunReview";
-import { draftStripAnalysis } from "./draftStripAnalysis";
-import { classicSplitRunFooter, isTaskResultFooter, SPLIT_RUN_ANALYZING_NOTE } from "./splitRunFooter";
+import {
+  classicSplitRunFooter,
+  composerCreditVerdict,
+  creditBillingHref,
+  isTaskResultFooter,
+  SPLIT_RUN_ANALYZING_NOTE,
+} from "./splitRunFooter";
 import { refinePopupShowsAutomations, SPLIT_RUN_POPUP_DIALOG_CLASSNAME } from "./splitRunPopupModel";
 import { isPullRequestReviewFooter } from "./splitRunPullRequestReview";
 import { useSplitRunPopupData } from "./useSplitRunPopupData";
 import { useSplitRunFooterActions } from "./useSplitRunFooterActions";
 import { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { useCurrentPopupDismiss } from "./useCurrentPopupDismiss";
-import { useAnalysisPlanningSession, planningSessionCanStart } from "./useAnalysisPlanningSession";
+import { planPanelChat } from "./planPanelModel";
 import { useBacklogPlanningRunRefresh } from "./useBacklogPlanningRunRefresh";
 import { useWorkOrderFullPagePreference } from "./workOrderFullPagePreference";
 import type { WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunBody";
 import { draftStartAction, footerMutationHandlers } from "./workOrderPopupActions";
+import type { CreateWithAgentView } from "../createWithAgentTypes";
+import type { IntentAnalysisChat } from "./intentAnalysisChat";
 import { AnalysisPopupHeader, LoadingWorkOrderPopup } from "./workOrderPopupHeader";
 import { workOrderPopupMode } from "./workOrderPopupMode";
 import { factoryPlanningEnabled } from "../planningSettingsModel";
@@ -51,7 +57,6 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
     analysisRuns,
     fixed = false,
     onClose,
-    canUpdate = true,
   } = props;
   const titlePrefix = popupTitlePrefix(fixture, factoryKey, orderNumber);
   const factoryQuery = useFactory(organizationId ?? "", factoryId ?? "");
@@ -59,48 +64,23 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
   const refinementEnabled = factoryPlanningEnabled(factoryQuery.data);
   const refinementFeature = { isLoading: factoryQuery.isPending };
   const isAnalyzing = fixture.footer.note?.headline === SPLIT_RUN_ANALYZING_NOTE.headline;
-  const canLookupSession = Boolean(organizationId && factoryId && orderId);
   const hasLookupIdentity = Boolean(factoryId && orderId);
   const popupData = useSplitRunPopupData({ organizationId, factoryId, orderId, fixture });
-  const fileUpload = useWorkOrderFileUpload({
-    organizationId: organizationId ?? "",
-    factoryId: factoryId ?? "",
-    orderId,
-  });
-  const analysis = useAnalysisPlanningSession({
-    organizationId,
-    factoryId,
-    workOrderId: orderId,
-    enabled: canLookupSession,
-    canUpdate,
-    refinementCanStart: planningSessionCanStart({
-      factoryLoaded: Boolean(factoryQuery.data),
-      planningEnabled: refinementEnabled,
-      isDraft: fixture.footer.kind === "draft",
-      analysisActive: isAnalyzing,
-    }),
-    isUploading: fileUpload.isUploading,
-    uploadFiles: fileUpload.uploadFiles,
-    analysisDelivered: analysisFirstResultDelivered({
-      checks: fixture.checks,
-      artifacts: popupData.artifacts,
-    }),
-  });
-  const planningFailure = currentPlanningRunFailure(analysis.run, analysisRuns);
+  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(analysisRuns ?? [])?.run);
   useBacklogPlanningRunRefresh({
     organizationId,
     factoryId,
     orderId,
     isDraft: refinementEnabled && fixture.footer.kind === "draft",
-    hasSession: Boolean(analysis.session),
+    hasSession: false,
     latestRun: latestBacklogAnalysisRun(analysisRuns ?? [])?.run,
   });
   const mode = workOrderPopupMode({
-    hasPlanningSession: Boolean(analysis.session),
-    hasAnalysisResult: popupHasAnalysisResult(fixture, popupData, planningFailure),
+    hasPlanningSession: false,
+    hasAnalysisResult: popupHasAnalysisResult(fixture, popupData, planningFailure, analysisRuns),
     refinementEnabled,
     refinementLoading: refinementFeature.isLoading,
-    sessionLoading: analysis.isLoading,
+    sessionLoading: false,
     artifactsLoading: popupData.artifactsLoading,
     artifactsFailed: Boolean(popupData.artifactsError),
     analysisActive: isAnalyzing,
@@ -131,7 +111,6 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
         <AnalysisWorkOrderPopup
           {...props}
           titlePrefix={titlePrefix}
-          analysis={analysis}
           popupData={popupData}
           planningFailure={planningFailure}
           fullPage={fullPage}
@@ -146,8 +125,14 @@ function popupHasAnalysisResult(
   fixture: WorkOrderSplitRunPopupProps["fixture"],
   popupData: ReturnType<typeof useSplitRunPopupData>,
   planningFailure?: string,
+  analysisRuns?: WorkOrderSplitRunPopupProps["analysisRuns"],
 ): boolean {
-  return Boolean(planningFailure) || hasAnalysisScore(fixture.checks) || hasAnalysisPlan(popupData.artifacts);
+  return (
+    Boolean(planningFailure) ||
+    hasAnalysisScore(fixture.checks) ||
+    hasAnalysisPlan(popupData.artifacts) ||
+    Boolean(latestBacklogAnalysisRun(analysisRuns ?? []))
+  );
 }
 
 function AnalysisWorkOrderPopup({
@@ -165,14 +150,13 @@ function AnalysisWorkOrderPopup({
   canUpdate = true,
   manualCustomAutomations,
   backlogCustomRunsStatus,
-  analysis,
+  analysisRuns,
   popupData,
   titlePrefix,
   planningFailure,
   fullPage,
   toggleFullPage,
 }: WorkOrderSplitRunPopupProps & {
-  analysis: ReturnType<typeof useAnalysisPlanningSession>;
   popupData: ReturnType<typeof useSplitRunPopupData>;
   titlePrefix?: string;
   planningFailure?: string;
@@ -208,7 +192,7 @@ function AnalysisWorkOrderPopup({
     orderId,
     lineId,
     fixture: viewFixture,
-    analysis,
+    analysisRuns,
     planningFailure,
     canUpdate,
     draftModel,
@@ -261,7 +245,7 @@ function AnalysisWorkOrderPopup({
         sidebarNote={!unified && showSidebarNote ? review : undefined}
         analysis={stripAnalysis}
         sourceOnly={sourceOnly}
-        sessionLookupError={analysis.queryError?.message}
+        creditVerdict={composerCreditVerdict(viewFixture.footer.note, creditBillingHref(organizationId, factoryKey))}
         panelReview={panelReview}
         header={(views) => (
           <AnalysisPopupHeader
@@ -279,7 +263,7 @@ function AnalysisWorkOrderPopup({
             footerBusy={footerActions.busy}
             reviewActions={reviewActions}
             showOwnerRow={!unified}
-            planningSpend={draftPlanningHeaderSpend(fixture, analysis.view)}
+            planningSpend={draftPlanningHeaderSpend(fixture, draftChrome.planView)}
             views={views}
           />
         )}
@@ -302,9 +286,9 @@ function popupTitlePrefix(
 
 function draftPlanningHeaderSpend(
   fixture: WorkOrderSplitRunPopupProps["fixture"],
-  view: ReturnType<typeof useAnalysisPlanningSession>["view"],
+  view: CreateWithAgentView | undefined,
 ) {
-  if (!planningHeaderSpendActive(fixture.footer.kind, view)) {
+  if (!view || !planningHeaderSpendActive(fixture.footer.kind, view)) {
     return undefined;
   }
   return {
@@ -427,7 +411,7 @@ type AnalysisDraftChromeArgs = {
   factoryKey?: string;
   lineId?: string;
   fixture: WorkOrderSplitRunPopupProps["fixture"];
-  analysis: ReturnType<typeof useAnalysisPlanningSession>;
+  analysisRuns?: WorkOrderSplitRunPopupProps["analysisRuns"];
   planningFailure?: string;
   canUpdate: boolean;
   draftModel?: string;
@@ -437,9 +421,13 @@ type AnalysisDraftChromeArgs = {
   disabled: boolean;
 };
 
-function analysisDraftChrome(args: AnalysisDraftChromeArgs) {
+function analysisDraftChrome(args: AnalysisDraftChromeArgs): {
+  footerModelSelect: ReactNode;
+  stripAnalysis: IntentAnalysisChat | undefined;
+  planView: CreateWithAgentView | undefined;
+} {
   if (!factoryPlanningEnabled(args.factory)) {
-    return { footerModelSelect: undefined, stripAnalysis: undefined };
+    return { footerModelSelect: undefined, stripAnalysis: undefined, planView: undefined };
   }
   const modelSelects = draftModelSelects({
     organizationId: args.organizationId,
@@ -452,9 +440,22 @@ function analysisDraftChrome(args: AnalysisDraftChromeArgs) {
     onChange: args.onDraftStartChange,
     disabled: args.disabled,
   });
+  const stripAnalysis = planPanelChat({
+    organizationId: args.organizationId,
+    factoryId: args.factoryId,
+    factory: args.factory,
+    fixture: args.fixture,
+    analysisRuns: args.analysisRuns,
+    modelSelect: modelSelects.strip,
+    canUpdate: args.canUpdate,
+  });
+  if (stripAnalysis && args.planningFailure) {
+    stripAnalysis.planningFailure = args.planningFailure;
+  }
   return {
     footerModelSelect: modelSelects.footer,
-    stripAnalysis: draftStripAnalysis(args, modelSelects.strip),
+    stripAnalysis,
+    planView: stripAnalysis?.view,
   };
 }
 

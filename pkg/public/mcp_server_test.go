@@ -199,7 +199,7 @@ func TestMCPToolCallWorkspaceBindingAndMissingAgent(t *testing.T) {
 		assert.Equal(t, "Not found", item["text"])
 	})
 
-	t.Run("missing agent is a tool error", func(t *testing.T) {
+	t.Run("task chat exists without a planning session", func(t *testing.T) {
 		rec := callTool("get_task_agent", map[string]any{"task": orderA.ID.String()})
 		assert.Equal(t, http.StatusOK, rec.Code)
 		var body map[string]any
@@ -207,12 +207,12 @@ func TestMCPToolCallWorkspaceBindingAndMissingAgent(t *testing.T) {
 		assert.Nil(t, body["error"])
 		result, ok := body["result"].(map[string]any)
 		require.True(t, ok)
-		assert.Equal(t, true, result["isError"])
+		assert.NotEqual(t, true, result["isError"])
 		content, ok := result["content"].([]any)
 		require.True(t, ok)
 		item, ok := content[0].(map[string]any)
 		require.True(t, ok)
-		assert.Equal(t, "This task has no agent session.", item["text"])
+		assert.Contains(t, item["text"], "idle")
 	})
 }
 

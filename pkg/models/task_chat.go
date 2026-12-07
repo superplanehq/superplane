@@ -1,0 +1,479 @@
+package models
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	TaskChatStateIdle    = "idle"
+	TaskChatStateRunning = "running"
+
+	TaskChatWaitIdle     = ""
+	TaskChatWaitPending  = "pending"
+	TaskChatWaitResolved = "resolved"
+
+	TaskChatWaitKindMessage  = "message"
+	TaskChatWaitKindEnded    = "ended"
+	TaskChatWaitKindQuestion = "question"
+
+	TaskChatMessageUser      = "user"
+	TaskChatMessageAssistant = "assistant"
+	TaskChatMessageRunEvent  = "run_event"
+	TaskChatMessageQuestion  = "question"
+	TaskChatMessageAnswer    = "answer"
+	TaskChatMessageAction    = "action"
+	TaskChatMessageDecision  = "decision"
+	TaskChatMessageNotice    = "notice"
+
+	TaskChatQuestionOpen     = "open"
+	TaskChatQuestionAnswered = "answered"
+	TaskChatQuestionExpired  = "expired"
+
+	TaskChatActionProposed  = "proposed"
+	TaskChatActionQueued    = "queued"
+	TaskChatActionConfirmed = "confirmed"
+	TaskChatActionRejected  = "rejected"
+	TaskChatActionRunning   = "running"
+	TaskChatActionDone      = "done"
+	TaskChatActionFailed    = "failed"
+	TaskChatActionExpired   = "expired"
+
+	TaskChatHeartbeatStale     = 5 * time.Minute
+	TaskChatPostsPerRunLimit   = 20
+	TaskChatInstructionLimit   = 16_000
+	TaskChatMessageLimit       = 16_000
+	TaskChatAttachmentLimit    = 10
+	TaskChatDefaultWindowRunes = 24_000
+)
+
+var (
+	ErrTaskChatNotFound          = errors.New("task chat not found")
+	ErrTaskChatReadOnly          = errors.New("this task chat is read only")
+	ErrTaskChatActionsDisabled   = errors.New("actions are disabled for this task")
+	ErrTaskChatRequestConflict   = errors.New("request id was already used with a different payload")
+	ErrTaskChatAutomationActive  = errors.New("this automation is already running on the task")
+	ErrTaskChatQuestionClosed    = errors.New("this question is not open")
+	ErrTaskChatActionClosed      = errors.New("this action is not waiting for confirmation")
+	ErrTaskChatActionExpired     = errors.New("this action expired because the task changed")
+	ErrTaskChatPostLimit         = errors.New("this run posted too many chat messages")
+	ErrArtifactVersionConflict   = errors.New("artifact version conflict")
+	ErrArtifactBaseVersionNeeded = errors.New("base_version is required to update an existing artifact")
+	ErrTaskChatWaitIdle          = errors.New("task chat wait is idle")
+	ErrTaskChatOrigin            = errors.New("the origin message is not from this turn")
+	ErrTaskChatRevision          = errors.New("the revision is not a pull request or branch on this task")
+)
+
+type TaskChat struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	FactoryID      uuid.UUID
+	WorkOrderID    uuid.UUID
+	State          string
+	CanvasID       *uuid.UUID
+	CanvasRunID    *uuid.UUID
+	WaitState      string
+	WaitKind       string
+	WaitMessageID  *uuid.UUID
+	HeartbeatAt    *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+func (TaskChat) TableName() string { return "task_chats" }
+
+type TaskChatMessage struct {
+	ID              uuid.UUID
+	ChatID          uuid.UUID
+	Sequence        int64
+	Kind            string
+	AuthorUserID    *uuid.UUID
+	AuthorRunID     *uuid.UUID
+	Text            string
+	Data            datatypes.JSON
+	Delivered       bool
+	SourceMessageID *uuid.UUID
+	CreatedAt       time.Time
+}
+
+func (TaskChatMessage) TableName() string { return "task_chat_messages" }
+
+// StopRunningTaskChatAction records that the run for a running action card stopped.
+func StopRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID) error {
+	if tx == nil || runID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = jsonb_set(data, '{state}', '"cancelled"'::jsonb)
+		 WHERE kind = ? AND data->>'run_id' = ? AND data->>'state' = ?`,
+		TaskChatMessageAction,
+		runID.String(),
+		TaskChatActionRunning,
+	).Error
+}
+
+type TaskChatAttachment struct {
+	ID          uuid.UUID
+	MessageID   uuid.UUID
+	FileID      uuid.UUID
+	Filename    string
+	ContentType string
+	CreatedAt   time.Time
+}
+
+func (TaskChatAttachment) TableName() string { return "task_chat_attachments" }
+
+type TaskChatRunRequest struct {
+	ID              uuid.UUID
+	ChatID          uuid.UUID
+	RequestID       string
+	PayloadHash     string
+	AutomationID    string
+	CanvasID        *uuid.UUID
+	RunID           *uuid.UUID
+	Instructions    string
+	Revision        datatypes.JSON
+	ActingUserID    *uuid.UUID
+	OriginMessageID *uuid.UUID
+	ActionMessageID *uuid.UUID
+	Status          string
+	Result          datatypes.JSON
+	CreatedAt       time.Time
+}
+
+func (TaskChatRunRequest) TableName() string { return "task_chat_run_requests" }
+
+// EnsureTaskChat returns the chat for a task and creates it when missing.
+// Opening a task does not start a run.
+func EnsureTaskChat(tx *gorm.DB, order *FactoryWorkOrder) (*TaskChat, error) {
+	if order == nil {
+		return nil, ErrTaskChatNotFound
+	}
+	chat, err := FindTaskChatByWorkOrder(tx, order.ID)
+	if err == nil {
+		return chat, nil
+	}
+	if !errors.Is(err, ErrTaskChatNotFound) {
+		return nil, err
+	}
+	now := time.Now()
+	chat = &TaskChat{
+		ID:             uuid.New(),
+		OrganizationID: order.OrganizationID,
+		FactoryID:      order.FactoryID,
+		WorkOrderID:    order.ID,
+		State:          TaskChatStateIdle,
+		WaitState:      TaskChatWaitIdle,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	// A failed insert aborts the Postgres transaction, so a later select in
+	// the same transaction cannot recover the first row.
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "work_order_id"}},
+		DoNothing: true,
+	}).Create(chat).Error; err != nil {
+		return nil, err
+	}
+	return FindTaskChatByWorkOrder(tx, order.ID)
+}
+
+func FindTaskChatByWorkOrder(tx *gorm.DB, workOrderID uuid.UUID) (*TaskChat, error) {
+	var chat TaskChat
+	err := tx.Where("work_order_id = ?", workOrderID).First(&chat).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrTaskChatNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &chat, nil
+}
+
+// WorkOrderIDsWithOpenTaskChatQuestions reports tasks whose chat has an
+// open question. The board uses this instead of a planning session survey.
+func WorkOrderIDsWithOpenTaskChatQuestions(tx *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	open := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return open, nil
+	}
+	var rows []struct {
+		WorkOrderID uuid.UUID
+	}
+	err := tx.Table("task_chats").
+		Select("DISTINCT task_chats.work_order_id").
+		Joins("JOIN task_chat_messages ON task_chat_messages.chat_id = task_chats.id").
+		Where("task_chats.work_order_id IN ?", ids).
+		Where("task_chat_messages.kind = ? AND task_chat_messages.data->>'state' = ?", TaskChatMessageQuestion, TaskChatQuestionOpen).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		open[row.WorkOrderID] = true
+	}
+	return open, nil
+}
+
+func FindTaskChat(tx *gorm.DB, id uuid.UUID) (*TaskChat, error) {
+	var chat TaskChat
+	err := tx.Where("id = ?", id).First(&chat).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrTaskChatNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &chat, nil
+}
+
+func (o *FactoryWorkOrder) TaskChatDiscussionAllowed() error {
+	if o == nil || o.IsArchived() {
+		return ErrTaskChatReadOnly
+	}
+	return nil
+}
+
+func (o *FactoryWorkOrder) TaskChatActionsAllowed() error {
+	if err := o.TaskChatDiscussionAllowed(); err != nil {
+		return err
+	}
+	if o.State == FactoryWorkOrderStateClosed {
+		return ErrTaskChatActionsDisabled
+	}
+	return nil
+}
+
+func (c *TaskChat) lock(tx *gorm.DB) error {
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", c.ID).First(c).Error
+}
+
+type TaskChatMessageInput struct {
+	Kind         string
+	Text         string
+	Data         datatypes.JSON
+	AuthorUserID *uuid.UUID
+	AuthorRunID  *uuid.UUID
+	Delivered    bool
+	SourceID     *uuid.UUID
+}
+
+func (c *TaskChat) AppendMessage(tx *gorm.DB, input TaskChatMessageInput) (*TaskChatMessage, error) {
+	var message *TaskChatMessage
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		if err := c.lock(inner); err != nil {
+			return err
+		}
+		var sequence int64
+		if err := inner.Model(&TaskChatMessage{}).Where("chat_id = ?", c.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&sequence).Error; err != nil {
+			return err
+		}
+		data := input.Data
+		if len(data) == 0 {
+			data = datatypes.JSON([]byte("{}"))
+		}
+		now := time.Now()
+		message = &TaskChatMessage{
+			ID:              uuid.New(),
+			ChatID:          c.ID,
+			Sequence:        sequence + 1,
+			Kind:            input.Kind,
+			AuthorUserID:    input.AuthorUserID,
+			AuthorRunID:     input.AuthorRunID,
+			Text:            input.Text,
+			Data:            data,
+			Delivered:       input.Delivered,
+			SourceMessageID: input.SourceID,
+			CreatedAt:       now,
+		}
+		if err := inner.Create(message).Error; err != nil {
+			return err
+		}
+		c.UpdatedAt = now
+		return inner.Model(c).Update("updated_at", now).Error
+	})
+	return message, err
+}
+
+func (c *TaskChat) ListMessages(tx *gorm.DB, limit int) ([]TaskChatMessage, error) {
+	return c.ListMessagesBeforeSequence(tx, 0, limit)
+}
+
+// ListMessagesBeforeSequence returns the newest messages before a sequence,
+// oldest first. before <= 0 means the newest page.
+func (c *TaskChat) ListMessagesBeforeSequence(tx *gorm.DB, before int64, limit int) ([]TaskChatMessage, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	query := tx.Where("chat_id = ?", c.ID)
+	if before > 0 {
+		query = query.Where("sequence < ?", before)
+	}
+	var messages []TaskChatMessage
+	err := query.Order("sequence DESC").Limit(limit).Find(&messages).Error
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(messages)
+	return messages, nil
+}
+
+func (c *TaskChat) ListMessagesByKind(tx *gorm.DB, kind string) ([]TaskChatMessage, error) {
+	var messages []TaskChatMessage
+	err := tx.Where("chat_id = ? AND kind = ?", c.ID, kind).Order("sequence ASC").Find(&messages).Error
+	return messages, err
+}
+
+// ActingUserForOrigin is the author of the user message this assistant turn
+// received. An older message, or a message the assistant wrote, is refused.
+func (c *TaskChat) ActingUserForOrigin(message *TaskChatMessage) (uuid.UUID, error) {
+	if message == nil || message.AuthorUserID == nil {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	if message.Kind != TaskChatMessageUser && message.Kind != TaskChatMessageAnswer {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	if c.WaitState != TaskChatWaitResolved || c.WaitMessageID == nil || *c.WaitMessageID != message.ID {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	return *message.AuthorUserID, nil
+}
+
+func (c *TaskChat) ListMessagesBefore(tx *gorm.DB, before time.Time, query string, limit int) ([]TaskChatMessage, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	db := tx.Where("chat_id = ?", c.ID)
+	if !before.IsZero() {
+		db = db.Where("created_at < ?", before)
+	}
+	needle := strings.TrimSpace(query)
+	if needle != "" {
+		db = db.Where("text ILIKE ?", "%"+needle+"%")
+	}
+	var messages []TaskChatMessage
+	err := db.Order("sequence DESC").Limit(limit).Find(&messages).Error
+	return messages, err
+}
+
+func (c *TaskChat) FindMessage(tx *gorm.DB, id uuid.UUID) (*TaskChatMessage, error) {
+	var message TaskChatMessage
+	err := tx.Where("chat_id = ? AND id = ?", c.ID, id).First(&message).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrTaskChatNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &message, nil
+}
+
+func (c *TaskChat) AttachmentsForMessages(tx *gorm.DB, messageIDs []uuid.UUID) ([]TaskChatAttachment, error) {
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+	var attachments []TaskChatAttachment
+	err := tx.Where("message_id IN ?", messageIDs).Order("created_at ASC").Find(&attachments).Error
+	return attachments, err
+}
+
+func (c *TaskChat) AddAttachment(tx *gorm.DB, messageID, fileID uuid.UUID, filename, contentType string) error {
+	return tx.Create(&TaskChatAttachment{
+		ID:          uuid.New(),
+		MessageID:   messageID,
+		FileID:      fileID,
+		Filename:    filename,
+		ContentType: contentType,
+		CreatedAt:   time.Now(),
+	}).Error
+}
+
+// RecentWindow returns the newest messages that fit the rune budget and how
+// many older messages were left out.
+func (c *TaskChat) RecentWindow(tx *gorm.DB, hardLimit int) (ConversationWindow, error) {
+	messages, err := c.ListMessages(tx, 1000)
+	if err != nil {
+		return ConversationWindow{}, err
+	}
+	turns := make([]ConversationTurn, 0, len(messages))
+	for _, message := range messages {
+		if message.Kind != TaskChatMessageUser && message.Kind != TaskChatMessageAssistant && message.Kind != TaskChatMessageAnswer && message.Kind != TaskChatMessageNotice {
+			continue
+		}
+		role := "User"
+		if message.Kind != TaskChatMessageUser && message.Kind != TaskChatMessageAnswer {
+			role = "Agent"
+		}
+		current := c.WaitState == TaskChatWaitResolved && c.WaitMessageID != nil && *c.WaitMessageID == message.ID
+		turns = append(turns, ConversationTurn{Role: role, Text: message.Text, ID: message.ID.String(), Current: current})
+	}
+	if hardLimit <= 0 {
+		hardLimit = TaskChatDefaultWindowRunes
+	}
+	return WindowConversation(turns, hardLimit, ConversationWindowRetentionPercent), nil
+}
+
+// FindTaskChatByRun returns the chat whose assistant run is this canvas run.
+func FindTaskChatByRun(tx *gorm.DB, runID uuid.UUID) (*TaskChat, error) {
+	var chat TaskChat
+	err := tx.Where("canvas_run_id = ?", runID).First(&chat).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrTaskChatNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &chat, nil
+}
+
+// BeginWait delivers the next user message or marks the assistant as waiting.
+// A delivered message is the text the follow-up loop should run next.
+func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
+	var message *TaskChatMessage
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		if err := c.lock(inner); err != nil {
+			return err
+		}
+		var pending TaskChatMessage
+		err := inner.Where(
+			"chat_id = ? AND delivered = ? AND kind IN ?",
+			c.ID,
+			false,
+			[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+		).Order("sequence ASC").First(&pending).Error
+		if err == nil {
+			if err := inner.Model(&pending).Update("delivered", true).Error; err != nil {
+				return err
+			}
+			pending.Delivered = true
+			message = &pending
+			return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &pending.ID)
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		return c.saveWait(inner, TaskChatWaitPending, "", nil)
+	})
+	return message, err
+}
+
+func (c *TaskChat) saveWait(tx *gorm.DB, state, kind string, messageID *uuid.UUID) error {
+	c.WaitState = state
+	c.WaitKind = kind
+	c.WaitMessageID = messageID
+	c.UpdatedAt = time.Now()
+	return tx.Model(c).Updates(map[string]any{
+		"wait_state":      c.WaitState,
+		"wait_kind":       c.WaitKind,
+		"wait_message_id": c.WaitMessageID,
+		"updated_at":      c.UpdatedAt,
+	}).Error
+}

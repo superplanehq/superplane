@@ -24,8 +24,6 @@ import { WORK_ORDER_FULL_PAGE_STORAGE_KEY } from "./workOrderFullPagePreference"
 const lookupState = vi.hoisted(() => ({
   factoryPending: false,
   planning: { enabled: true, clarity: true, confidence: true },
-  sessionLoading: false,
-  queryError: null as Error | null,
   artifactsLoading: false,
   artifactsError: null as Error | null,
   ready: false,
@@ -59,22 +57,6 @@ const listTaskRuns = vi.fn<() => Promise<{ data: { runs: FactoriesFactoryStageRu
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<typeof ApiClient>("api-client"),
   factoriesListFactoryStageRuns: () => listTaskRuns(),
-}));
-
-vi.mock("./useAnalysisPlanningSession", () => ({
-  useAnalysisPlanningSession: () => ({
-    organizationId: "organization-1",
-    factoryId: "factory-1",
-    session: null,
-    isLoading: lookupState.sessionLoading,
-    queryError: lookupState.queryError,
-    view: { machineStatus: "waiting", messages: [], executionId: "", canvasId: "" },
-    composer: "",
-    canSend: false,
-    onComposerChange: () => undefined,
-    onSend: async () => false,
-    onSubmitSurvey: () => undefined,
-  }),
 }));
 
 vi.mock("./useSplitRunPopupData", () => ({
@@ -169,8 +151,6 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     listTaskRuns.mockResolvedValue({ data: { runs: [] } });
     lookupState.factoryPending = false;
     lookupState.planning = { enabled: true, clarity: true, confidence: true };
-    lookupState.sessionLoading = false;
-    lookupState.queryError = null;
     lookupState.artifactsLoading = false;
     lookupState.artifactsError = null;
     lookupState.ready = false;
@@ -208,7 +188,6 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
 
   it.each([false, true])("keeps one connected dialog through delayed data (full screen: %s)", (fullPage) => {
     window.localStorage.setItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY, fullPage ? "1" : "0");
-    lookupState.sessionLoading = true;
     lookupState.artifactsLoading = true;
     const client = renderPopup();
     const dialog = screen.getByRole("dialog");
@@ -216,7 +195,6 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     expect(screen.getByRole("status")).toBeVisible();
     if (fullPage) expect(dialog).toHaveClass("h-full", "w-full");
 
-    lookupState.sessionLoading = false;
     client.refreshPopup();
     expect(dialog.isConnected).toBe(true);
     lookupState.artifactsLoading = false;
@@ -230,14 +208,14 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
   });
 
   it.each(["close", "escape", "backdrop"])("stays closed after %s dismissal while data loads", (dismissal) => {
-    lookupState.sessionLoading = true;
+    lookupState.artifactsLoading = true;
     const onClose = vi.fn(() => client.dismissPopup());
     const client = renderPopup(onClose);
     if (dismissal === "close") fireEvent.click(screen.getByRole("button", { name: "Close" }));
     if (dismissal === "escape") fireEvent.keyDown(document, { key: "Escape" });
     if (dismissal === "backdrop") fireEvent.click(screen.getByRole("dialog").parentElement!);
     expect(onClose).toHaveBeenCalledTimes(1);
-    lookupState.sessionLoading = false;
+    lookupState.artifactsLoading = false;
     lookupState.ready = true;
     client.refreshPopup();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -309,15 +287,6 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a loading popup while the refinement session loads", () => {
-    lookupState.sessionLoading = true;
-
-    renderPopup();
-
-    expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
-    expect(screen.getByRole("dialog")).toBeVisible();
-  });
-
   it("shows a loading popup while draft artifacts load", () => {
     lookupState.artifactsLoading = true;
 
@@ -366,16 +335,5 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
 
     expect(screen.queryByTestId("work-order-split-run-loading")).not.toBeInTheDocument();
     expect(screen.getByTestId("work-order-split-run")).toBeInTheDocument();
-  });
-
-  it("shows a recovery alert when the refinement session lookup fails", () => {
-    lookupState.queryError = new Error("session unavailable");
-
-    renderPopup();
-
-    expect(screen.getByTestId("work-order-split-run")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "The refinement session did not load. Refresh the page to try again.",
-    );
   });
 });

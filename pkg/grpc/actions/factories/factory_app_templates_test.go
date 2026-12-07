@@ -1141,7 +1141,7 @@ func TestMaterializeBacklogDefaults(t *testing.T) {
 	prompt := implementationStep(t, refinement, "Refine Task")
 	text, ok := prompt["prompt"].(string)
 	require.True(t, ok)
-	assert.Equal(t, "Review and score this task\n\n{{ root().data.workOrder }}", text)
+	assert.Equal(t, intakeRefinementPrompt(), text)
 }
 
 func TestBuildBacklogCanvasUsesMinimalTaskPrompt(t *testing.T) {
@@ -1149,7 +1149,7 @@ func TestBuildBacklogCanvasUsesMinimalTaskPrompt(t *testing.T) {
 	refinement := findYAMLNode(t, canvas, backlogRefinementNodeID)
 	assert.Equal(t, true, refinement.Configuration[runner.SkipSetupCommandsField])
 	text := backlogRefinementPromptText(t, canvas)
-	assert.Equal(t, "Review and score this task\n\n{{ root().data.workOrder }}", text)
+	assert.Equal(t, intakeRefinementPrompt(), text)
 }
 
 func backlogRefinementPromptText(t *testing.T, canvas *yaml.Canvas) string {
