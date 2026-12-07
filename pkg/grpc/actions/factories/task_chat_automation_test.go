@@ -40,6 +40,33 @@ func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
 	assert.Contains(t, found.Reason, "workspace")
 }
 
+func TestAutomationRunBlockRefusesAWorkspaceAutomation(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Nightly", "nightly")
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ?", canvas.ID).Update("metadata", datatypes.NewJSONType(map[string]any{
+		models.FactoryAppTemplateMetadataKey: map[string]any{"runsOnTask": false},
+	})).Error)
+	assert.Contains(t, automationRunBlock(db, canvas), "workspace")
+}
+
+func TestPostTaskChatRunMessageRefusesAnEndedChat(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Ended", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Update("wait_kind", models.TaskChatWaitKindEnded).Error)
+
+	_, err = PostTaskChatRunMessage(db, order, uuid.New(), "Still here")
+	assert.ErrorIs(t, err, models.ErrTaskChatReadOnly)
+}
+
 func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

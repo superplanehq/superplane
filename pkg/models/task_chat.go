@@ -183,6 +183,31 @@ func FindTaskChatByWorkOrder(tx *gorm.DB, workOrderID uuid.UUID) (*TaskChat, err
 	return &chat, nil
 }
 
+// WorkOrderIDsWithOpenTaskChatQuestions reports tasks whose chat has an
+// open question. The board uses this instead of a planning session survey.
+func WorkOrderIDsWithOpenTaskChatQuestions(tx *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	open := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return open, nil
+	}
+	var rows []struct {
+		WorkOrderID uuid.UUID
+	}
+	err := tx.Table("task_chats").
+		Select("DISTINCT task_chats.work_order_id").
+		Joins("JOIN task_chat_messages ON task_chat_messages.chat_id = task_chats.id").
+		Where("task_chats.work_order_id IN ?", ids).
+		Where("task_chat_messages.kind = ? AND task_chat_messages.data->>'state' = ?", TaskChatMessageQuestion, TaskChatQuestionOpen).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		open[row.WorkOrderID] = true
+	}
+	return open, nil
+}
+
 func FindTaskChat(tx *gorm.DB, id uuid.UUID) (*TaskChat, error) {
 	var chat TaskChat
 	err := tx.Where("id = ?", id).First(&chat).Error

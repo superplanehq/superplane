@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,6 +25,13 @@ export function TaskChatPanel({
 }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const [text, setText] = useState("");
+  const scroller = useRef<HTMLDivElement>(null);
+  const stickToLatest = useRef(true);
+  useEffect(() => {
+    const node = scroller.current;
+    if (!node || !stickToLatest.current) return;
+    node.scrollTop = node.scrollHeight;
+  }, [chat.chat?.messages?.length]);
   const readOnly = Boolean(chat.chat?.readOnly) || !canUpdate;
   const canSend = canUpdate && !readOnly && !chat.busy && text.trim() !== "";
   const submit = () => {
@@ -35,7 +42,27 @@ export function TaskChatPanel({
 
   return (
     <section className="flex min-h-96 flex-1 flex-col" aria-label="Task chat" data-testid="task-chat-panel">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          stickToLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+        }}
+      >
+        {chat.canLoadOlder ? (
+          <div className="px-3 pt-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={chat.loadingOlder}
+              onClick={() => void chat.loadOlder()}
+            >
+              {chat.loadingOlder ? "Loading older messages" : "Load older"}
+            </Button>
+          </div>
+        ) : null}
         {chat.isLoading && !chat.chat ? (
           <p className="px-3 py-6 text-sm text-muted-foreground">Loading the chat.</p>
         ) : (

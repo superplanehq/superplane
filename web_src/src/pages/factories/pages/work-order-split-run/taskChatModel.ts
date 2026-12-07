@@ -98,13 +98,21 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
     completed = [];
   };
   for (const message of messages) {
+    const runID = runEventID(message);
+    if (runID) {
+      flush();
+      const previous = items.findIndex(
+        (item) => item.kind === "completed-runs" && item.messages.some((entry) => runEventID(entry) === runID),
+      );
+      if (previous >= 0 && items[previous]?.kind === "completed-runs") {
+        items[previous] = { kind: "completed-runs", messages: [message] };
+      } else {
+        items.push({ kind: "completed-runs", messages: [message] });
+      }
+      continue;
+    }
     if (isFinishedRunEvent(message)) {
-      const runID = stringField(parseTaskChatData(message.dataJson).run_id);
-      const previous = runID
-        ? completed.findIndex((item) => stringField(parseTaskChatData(item.dataJson).run_id) === runID)
-        : -1;
-      if (previous >= 0) completed[previous] = message;
-      else completed.push(message);
+      completed.push(message);
       continue;
     }
     flush();
@@ -117,6 +125,11 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
 export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {
   const data = parseTaskChatData(message.dataJson);
   return stringField(data.result) === "failed" || stringField(data.state) === "failed";
+}
+
+function runEventID(message: FactoriesTaskChatMessage): string {
+  if (message.kind !== "run_event") return "";
+  return stringField(parseTaskChatData(message.dataJson).run_id);
 }
 
 function isFinishedRunEvent(message: FactoriesTaskChatMessage): boolean {

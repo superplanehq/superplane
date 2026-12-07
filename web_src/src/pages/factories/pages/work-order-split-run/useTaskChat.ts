@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import {
   factoriesAnswerTaskChatQuestion,
@@ -45,6 +46,31 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     if (chat) queryClient.setQueryData(queryKey, chat);
   };
   const path = { factoryId, workOrderId };
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const oldestSequence = query.data?.messages?.[0]?.sequence ?? 0;
+
+  const loadOlder = async () => {
+    if (!ready || oldestSequence <= 1 || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const response = await factoriesGetTaskChat(
+        withOrganizationHeader({
+          organizationId,
+          path,
+          query: { beforeSequence: String(oldestSequence) },
+        }),
+      );
+      const older = response.data?.chat?.messages ?? [];
+      queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) => {
+        if (!current) return response.data?.chat ?? null;
+        const seen = new Set((current.messages ?? []).map((message) => message.id));
+        const prefix = older.filter((message) => message.id && !seen.has(message.id));
+        return { ...current, messages: [...prefix, ...(current.messages ?? [])] };
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const send = useMutation({
     mutationFn: async (text: string) => {
@@ -119,6 +145,9 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     reject: reject.mutate,
     stop: stop.mutate,
     unpin: unpin.mutate,
-    busy: mutations.some((item) => item.isPending),
+    loadOlder,
+    canLoadOlder: oldestSequence > 1,
+    loadingOlder,
+    busy: mutations.some((item) => item.isPending) || loadingOlder,
   };
 }

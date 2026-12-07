@@ -110,7 +110,7 @@ func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	db := database.DB(r.Context())
-	_, order, ok := s.taskChatOrder(w, db, scope)
+	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
 	if !ok {
 		return
 	}
@@ -124,6 +124,7 @@ func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request)
 		writeTaskChatActionError(w, err)
 		return
 	}
+	factoryactions.PublishTaskChatEffects(factoryModel, order, nil)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
 }
 
@@ -140,7 +141,7 @@ func (s *Server) handleRunnerTaskChatPost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	db := database.DB(r.Context())
-	_, order, ok := s.taskChatOrder(w, db, scope)
+	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
 	if !ok {
 		return
 	}
@@ -149,6 +150,7 @@ func (s *Server) handleRunnerTaskChatPost(w http.ResponseWriter, r *http.Request
 		writeTaskChatActionError(w, err)
 		return
 	}
+	factoryactions.PublishTaskChatEffects(factoryModel, order, nil)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
 }
 
@@ -175,7 +177,7 @@ func (s *Server) handleRunnerTaskChatDecision(w http.ResponseWriter, r *http.Req
 		sourceID = parsed
 	}
 	db := database.DB(r.Context())
-	_, order, ok := s.taskChatOrder(w, db, scope)
+	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
 	if !ok {
 		return
 	}
@@ -194,6 +196,7 @@ func (s *Server) handleRunnerTaskChatDecision(w http.ResponseWriter, r *http.Req
 		writeTaskChatActionError(w, err)
 		return
 	}
+	factoryactions.PublishTaskChatEffects(factoryModel, order, nil)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
 }
 
@@ -380,11 +383,6 @@ func writeTaskChatBilling(w http.ResponseWriter, db *gorm.DB, orgID uuid.UUID) b
 }
 
 func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
-	if !ok || !s.requireAssistantFlow(w, scope) {
-		return
-	}
-	query := r.URL.Query().Get("q")
 	before, err := parseTaskChatTime(r.URL.Query().Get("before"))
 	if err != nil {
 		http.Error(w, "before is not a time", http.StatusBadRequest)
@@ -395,6 +393,11 @@ func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "after is not a time", http.StatusBadRequest)
 		return
 	}
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
+	if !ok || !s.requireAssistantFlow(w, scope) {
+		return
+	}
+	query := r.URL.Query().Get("q")
 	db := database.DB(r.Context())
 	_, order, ok := s.taskChatOrder(w, db, scope)
 	if !ok {

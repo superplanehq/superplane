@@ -351,9 +351,15 @@ func taskChatRunOnOrder(tx *gorm.DB, order *models.FactoryWorkOrder, chat *model
 
 // AskTaskChatUser stores one open question for the calling run.
 func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID, automationName string, questions []models.TaskChatQuestionInput) (*models.TaskChatMessage, error) {
+	if err := order.TaskChatDiscussionAllowed(); err != nil {
+		return nil, err
+	}
 	chat, err := models.EnsureTaskChat(tx, order)
 	if err != nil {
 		return nil, err
+	}
+	if chat.WaitKind == models.TaskChatWaitKindEnded {
+		return nil, models.ErrTaskChatReadOnly
 	}
 	factoryModel := &models.Factory{}
 	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
@@ -378,9 +384,15 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 
 // PostTaskChatRunMessage records a progress note from a run.
 func PostTaskChatRunMessage(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID, text string) (*models.TaskChatMessage, error) {
+	if err := order.TaskChatDiscussionAllowed(); err != nil {
+		return nil, err
+	}
 	chat, err := models.EnsureTaskChat(tx, order)
 	if err != nil {
 		return nil, err
+	}
+	if chat.WaitKind == models.TaskChatWaitKindEnded {
+		return nil, models.ErrTaskChatReadOnly
 	}
 	return chat.PostRunMessage(tx, runID, text)
 }

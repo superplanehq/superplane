@@ -2494,6 +2494,8 @@ message WorkOrderSummary {
   string source_run_id = 22;
   string refinement_model = 23;
   PendingHandOff pending_handoff = 24;
+  // True when the task chat has an open question.
+  bool task_chat_open_question = 25;
 }
 
 // WorkOrderCheckScore is the board-card view of a check.

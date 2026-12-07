@@ -23,6 +23,22 @@ describe("groupTaskChatMessages", () => {
     expect(items[2]?.kind === "message" ? items[2].message.text : "").toBe("Why did it fail?");
   });
 
+  it("folds a started event and a finished event for one run", () => {
+    const items = groupTaskChatMessages([
+      { id: "s", kind: "run_event", text: "started", dataJson: JSON.stringify({ state: "started", run_id: "run-a" }) },
+      { id: "u", kind: "user", text: "What happened?" },
+      {
+        id: "f",
+        kind: "run_event",
+        text: "passed",
+        dataJson: JSON.stringify({ state: "finished", result: "failed", run_id: "run-a" }),
+      },
+    ]);
+    const folded = items.filter((item) => item.kind === "completed-runs");
+    expect(folded).toHaveLength(1);
+    expect(folded[0]?.kind === "completed-runs" ? folded[0].messages.map((message) => message.id) : []).toEqual(["f"]);
+  });
+
   it("keeps the latest event for one run", () => {
     const items = groupTaskChatMessages([
       run("1", "finished"),
@@ -39,7 +55,9 @@ describe("groupTaskChatMessages", () => {
         dataJson: JSON.stringify({ state: "finished", run_id: "run-a" }),
       },
     ]);
-    const folded = items[0]?.kind === "completed-runs" ? items[0].messages : [];
-    expect(folded.map((message) => message.id)).toEqual(["1", "3"]);
+    const folded = items.filter((item) => item.kind === "completed-runs");
+    expect(
+      folded.map((item) => (item.kind === "completed-runs" ? item.messages.map((message) => message.id) : [])),
+    ).toEqual([["1"], ["3"]]);
   });
 });
