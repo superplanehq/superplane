@@ -37,6 +37,17 @@ function renderHost(step: OnboardingCardStep) {
   const props = { organizationId: "org-1", flow: { busy: false, cardStep: step, finishSetup }, chrome };
   return { ...render(<FirstRunCardScreenHost {...props} />), props, finishSetup };
 }
+
+async function getCardFrameForMessages() {
+  // Flush the session update and the form's message listener before sending a message.
+  await act(async () => {});
+  const frame = screen.getByTitle<HTMLIFrameElement>("Secure card setup");
+  // Happy DOM blocks external iframe loads. Use a local document to give the frame a window.
+  frame.srcdoc = "";
+  expect(frame.contentWindow).not.toBeNull();
+  return frame;
+}
+
 beforeEach(() => {
   window.history.replaceState({}, "", "/org-1/setup?step=card");
   openCardSetup.mockReset().mockResolvedValue({ token: "polar_cst_test", origin: "https://sandbox.polar.sh" });
@@ -130,7 +141,7 @@ it("keeps plan activation errors retryable", async () => {
 
 it("embeds the sandbox card form and verifies a trusted success before finishing", async () => {
   const { finishSetup } = renderHost(cardStep());
-  const frame = (await screen.findByTitle("Secure card setup")) as HTMLIFrameElement;
+  const frame = await getCardFrameForMessages();
   expect(new URL(frame.src).origin).toBe("https://sandbox.polar.sh");
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   const success = { type: "POLAR_PAYMENT_METHOD", event: "success", paymentMethodId: "pm_test" };
@@ -154,7 +165,7 @@ it("embeds the sandbox card form and verifies a trusted success before finishing
 
 it("offers a new card session when the embedded form rejects an expired session", async () => {
   const { finishSetup } = renderHost(cardStep());
-  const frame = (await screen.findByTitle("Secure card setup")) as HTMLIFrameElement;
+  const frame = await getCardFrameForMessages();
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -188,7 +199,7 @@ it("keeps inline card submission on the current page and returns to the reviewed
       flow={{ busy: false, cardStep: cardStep({ welcomeCreditCents: 1000 }), finishSetup, reviewedPurchase }}
     />,
   );
-  const frame = (await screen.findByTitle("Secure card setup")) as HTMLIFrameElement;
+  const frame = await getCardFrameForMessages();
   expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   expect(screen.queryByText("$10 in signup credit")).not.toBeInTheDocument();
   const send = (event: string) =>
