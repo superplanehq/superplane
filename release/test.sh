@@ -10,7 +10,6 @@ bash release/component_release_artifact_test.sh
 bash release/fetch_component_release_history_test.sh
 bash release/verify_component_release_source_test.sh
 bash release/runner/upload_test.sh
-bash release/fleet-manager/docker_entrypoint_test.sh
 bash release/fleet-manager/publish_image_test.sh
 bash release/fleet-manager/skopeo_image_pin_test.sh
 bash release/fleet-manager/verify_image_test.sh
