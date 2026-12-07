@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func GetTaskChat(ctx context.Context, organizationID string, req *pb.GetTaskChatRequest) (*pb.GetTaskChatResponse, error) {
@@ -217,15 +218,18 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 	db := database.DB(ctx)
 	var chat *models.TaskChat
 	var started *TaskChatEffects
+	expiredCard := false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var ensureErr error
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
 		if ensureErr != nil {
 			return ensureErr
 		}
-		message, findErr := chat.FindMessage(tx, parsedID)
-		if findErr != nil {
-			return findErr
+		var message models.TaskChatMessage
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND chat_id = ?", parsedID, chat.ID).
+			First(&message).Error; err != nil {
+			return err
 		}
 		var card taskChatCard
 		if err := json.Unmarshal(message.Data, &card); err != nil {
@@ -242,7 +246,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if !confirm || choice == "cancel" {
 			card.State = models.TaskChatActionRejected
-			if err := saveTaskChatCard(tx, message, &card); err != nil {
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
 				return err
 			}
 			woke, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "The action was rejected.")
@@ -261,14 +265,15 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if fresh != card.Fingerprint {
 			card.State = models.TaskChatActionExpired
-			if err := saveTaskChatCard(tx, message, &card); err != nil {
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
 				return err
 			}
-			return models.ErrTaskChatActionExpired
+			expiredCard = true
+			return nil
 		}
 		if choice == "queue" {
 			card.State = models.TaskChatActionQueued
-			return saveTaskChatCard(tx, message, &card)
+			return saveTaskChatCard(tx, &message, &card)
 		}
 		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
 		if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
@@ -280,13 +285,13 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		card.State = models.TaskChatActionRunning
 		card.ActingUserID = userID.String()
-		if err := saveTaskChatCard(tx, message, &card); err != nil {
+		if err := saveTaskChatCard(tx, &message, &card); err != nil {
 			return err
 		}
 		started = effects
 		_, err = chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind:         models.TaskChatMessageDecision,
-			Text:         message.Text,
+			Text:         confirmedDecisionText(&card),
 			Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"card"}`)),
 			AuthorUserID: &userID,
 			Delivered:    true,
@@ -306,6 +311,9 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
+	}
+	if expiredCard {
+		return nil, factoryErrorToStatus(models.ErrTaskChatActionExpired, "failed to update task chat action")
 	}
 	PublishTaskChatEffects(factoryModel, order, started)
 	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
@@ -490,6 +498,17 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 		}
 	}
 	return nil
+}
+
+func confirmedDecisionText(card *taskChatCard) string {
+	name := strings.TrimSpace(card.AutomationName)
+	if name == "" {
+		name = strings.TrimSpace(card.Stage)
+	}
+	if name == "" {
+		name = "the action"
+	}
+	return "Confirmed " + name
 }
 
 func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskChatCard) error {

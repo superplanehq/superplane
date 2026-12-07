@@ -62,6 +62,10 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
+	if body.Intent != models.TaskChatActionIntentExplicit && body.Intent != models.TaskChatActionIntentInferred {
+		http.Error(w, "intent must be explicit or inferred", http.StatusBadRequest)
+		return
+	}
 	db := database.DB(r.Context())
 	factoryModel, order, originID, actor, ok := s.taskChatActingUser(w, r, db, scope, body.OriginMessageID, "work_orders", "update")
 	if !ok {
@@ -503,8 +507,10 @@ func writeTaskChatActionError(w http.ResponseWriter, err error) {
 		http.Error(w, "Run not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryTaskMoveInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	case errors.Is(err, models.ErrTaskChatRequestConflict), errors.Is(err, models.ErrTaskChatRevision):
+	case errors.Is(err, models.ErrTaskChatRevision):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, models.ErrTaskChatRequestConflict):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatAutomationActive):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatActionsDisabled), errors.Is(err, models.ErrTaskChatReadOnly):

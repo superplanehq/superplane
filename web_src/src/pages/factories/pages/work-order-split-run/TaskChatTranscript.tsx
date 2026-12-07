@@ -53,15 +53,16 @@ export function TaskChatTranscript({
         <section aria-label="Pinned decisions" className="flex flex-wrap gap-2">
           <h3 className="w-full text-xs text-muted-foreground">Pinned decisions</h3>
           {chat.decisions.map((decision) => (
-            <button
+            <Button
               key={decision.id}
               type="button"
-              className="rounded-full border px-2 py-1 text-xs"
+              size="sm"
+              variant="outline"
               disabled={!canUpdate || busy || !decision.id}
               onClick={() => decision.id && onUnpin(decision.id)}
             >
               {decision.text} · Remove
-            </button>
+            </Button>
           ))}
         </section>
       ) : null}
@@ -162,6 +163,15 @@ function MessageRow({
   return (
     <article className="rounded-md border px-3 py-2 text-sm">
       <p className="whitespace-pre-wrap">{message.text}</p>
+      {message.attachments && message.attachments.length > 0 ? (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {message.attachments.map((file) => (
+            <li key={file.id ?? file.fileId} className="text-xs text-muted-foreground">
+              {file.filename || "Attachment"}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {question && question.state === "open"
         ? question.questions.map((item, index) => (
             <div key={`${item.prompt}-${index}`} className="mt-2 flex flex-wrap gap-2">

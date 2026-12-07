@@ -299,6 +299,9 @@ func runTaskChatStart(
 			return nil, err
 		}
 	}
+	if started.runID == uuid.Nil && !started.queued {
+		return nil, errors.New("this automation did not start a run")
+	}
 	return started, nil
 }
 

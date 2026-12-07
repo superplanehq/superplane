@@ -96,6 +96,11 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 	}); err != nil {
 		return err
 	}
+	if state == "finished" || state == "failed" || state == "cancelled" {
+		if err := FinishRunningTaskChatAction(tx, run.ID, state); err != nil {
+			return err
+		}
+	}
 	if chat.CanvasRunID != nil && *chat.CanvasRunID == run.ID && (state == "finished" || state == "failed" || state == "cancelled") {
 		return tx.Model(chat).Updates(map[string]any{
 			"state":         TaskChatStateIdle,

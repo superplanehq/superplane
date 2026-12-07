@@ -57,7 +57,7 @@ func TestWriteTaskChatActionErrorUses400ForABadRevision(t *testing.T) {
 
 	response = httptest.NewRecorder()
 	writeTaskChatActionError(response, models.ErrTaskChatRequestConflict)
-	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Equal(t, http.StatusConflict, response.Code)
 }
 
 func TestRequireAssistantFlowRejectsATaskRun(t *testing.T) {

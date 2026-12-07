@@ -331,12 +331,22 @@ func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string, actor *uuid
 			return nil, err
 		}
 		result := &FactoryTaskMoveResult{FromStage: from, Stage: stage.Key}
+		if err := o.promoteDraftForWorkingStage(tx, stage, actor); err != nil {
+			return nil, err
+		}
 		if err := o.enterMoveDestination(tx, created, stage, uuid.Nil, actor, result); err != nil {
 			return nil, err
 		}
 		return result, nil
 	}
 	return o.moveExistingDispatch(tx, dispatch, stage, actor)
+}
+
+func (o *FactoryWorkOrder) promoteDraftForWorkingStage(tx *gorm.DB, stage FactoryLineStage, actor *uuid.UUID) error {
+	if stage.Kind == FactoryLineStageBacklog || stage.Kind == FactoryLineStageDone {
+		return nil
+	}
+	return o.TransitionOnDispatch(tx, actor)
 }
 
 func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, actor *uuid.UUID) (*FactoryTaskMoveResult, error) {
@@ -396,6 +406,9 @@ func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWo
 		return nil, err
 	}
 	result.Started = released
+	if err := o.promoteDraftForWorkingStage(tx, stage, actor); err != nil {
+		return nil, err
+	}
 	if err := o.enterMoveDestination(tx, dispatch, stage, uuid.Nil, actor, result); err != nil {
 		return nil, err
 	}

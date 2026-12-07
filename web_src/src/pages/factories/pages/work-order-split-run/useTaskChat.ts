@@ -21,6 +21,25 @@ import { parseTaskChatData } from "./taskChatModel";
 
 const TASK_CHAT_POLL_MS = 15_000;
 
+function mergeNewestPage(
+  current: FactoriesTaskChat | null | undefined,
+  newest: FactoriesTaskChat | null | undefined,
+) {
+  if (!newest) return current ?? null;
+  const fresh = newest.messages ?? [];
+  if (!current?.messages?.length || fresh.length === 0) return newest;
+  const freshIds = new Set(fresh.map((message) => message.id).filter(Boolean));
+  const oldestFresh = fresh.reduce((oldest, message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return sequence > 0 && sequence < oldest ? sequence : oldest;
+  }, Number.POSITIVE_INFINITY);
+  const kept = current.messages.filter((message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return Boolean(message.id) && !freshIds.has(message.id) && sequence > 0 && sequence < oldestFresh;
+  });
+  return { ...newest, messages: [...kept, ...fresh] };
+}
+
 function prependOlderMessages(
   current: FactoriesTaskChat | null | undefined,
   older: FactoriesTaskChat | null | undefined,
@@ -53,12 +72,15 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
       const response = await factoriesGetTaskChat(
         withOrganizationHeader({ organizationId, path: { factoryId, workOrderId } }),
       );
-      return response.data?.chat ?? null;
+      const newest = response.data?.chat ?? null;
+      const current = queryClient.getQueryData<FactoriesTaskChat | null>(queryKey);
+      return mergeNewestPage(current, newest);
     },
   });
 
   const store = (chat?: FactoriesTaskChat) => {
-    if (chat) queryClient.setQueryData(queryKey, chat);
+    if (!chat) return;
+    queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) => mergeNewestPage(current, chat));
   };
   const path = { factoryId, workOrderId };
   const [loadingOlder, setLoadingOlder] = useState(false);

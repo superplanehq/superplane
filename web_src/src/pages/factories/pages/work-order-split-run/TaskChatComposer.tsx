@@ -107,9 +107,9 @@ function TaskChatFileList({ files, onRemove }: { files: UploadedWorkOrderFile[];
     <ul className="flex flex-wrap gap-2">
       {files.map((file) => (
         <li key={file.id}>
-          <button type="button" className="rounded-full border px-2 py-1 text-xs" onClick={() => onRemove(file.id)}>
+          <Button type="button" size="sm" variant="outline" onClick={() => onRemove(file.id)}>
             {file.filename} · Remove
-          </button>
+          </Button>
         </li>
       ))}
     </ul>

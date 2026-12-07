@@ -124,6 +124,26 @@ func ReleaseStaleRunningTaskChats(tx *gorm.DB, now time.Time, limit int) error {
 	).Error
 }
 
+// FinishRunningTaskChatAction sets the action card for a finished run.
+func FinishRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID, state string) error {
+	if tx == nil || runID == uuid.Nil {
+		return nil
+	}
+	next := "done"
+	if state == "failed" || state == "cancelled" {
+		next = state
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
+		 WHERE kind = ? AND data->>'run_id' = ? AND data->>'state' = ?`,
+		next,
+		TaskChatMessageAction,
+		runID.String(),
+		TaskChatActionRunning,
+	).Error
+}
+
 // StopRunningTaskChatAction records that the run for a running action card stopped.
 func StopRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID) error {
 	if tx == nil || runID == uuid.Nil {
