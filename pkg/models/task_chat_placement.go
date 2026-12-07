@@ -72,7 +72,7 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 	if !found {
 		return nil, ErrFactoryTaskMoveInvalid
 	}
-	from := placementCurrentStage(o, dispatch)
+	from := placementCurrentStage(o, dispatch, stages)
 	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key}
 	if from != stage.Key {
 		cancels, err := openRunIDs(tx, dispatch)
@@ -86,11 +86,12 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 			}
 		}
 	}
-	if stage.AutoAdvanceEnabled() {
-		if next, ok := nextStage(stages, stage.Key); ok {
-			effects.AutoAdvanceStage = next.Key
-			effects.AutoAdvanceCloses = next.Kind == FactoryLineStageDone
-		}
+	landed, ids, closes := walkAutoAdvance(stages, steps, stage)
+	if landed.Key != stage.Key {
+		effects.AutoAdvanceStage = landed.Key
+		effects.AutoAdvanceStageName = landed.Name
+		effects.AutoAdvanceAutomationIDs = ids
+		effects.AutoAdvanceCloses = closes
 	}
 	return &TaskChatStartPreview{OwnerStage: stage.Key, StageKind: stage.Kind, SideEffects: effects}, nil
 }
@@ -184,19 +185,19 @@ func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *
 // SettleTaskChatAutomation stops one active automation so it can start again.
 // Sibling automations in the stage stay. The acting user is stored on the
 // cancellation.
-func (o *FactoryWorkOrder) SettleTaskChatAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) ([]*RunCancellationResult, error) {
+func (o *FactoryWorkOrder) SettleTaskChatAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) ([]*RunCancellationResult, []*FactoryLineStepResult, error) {
 	plan, err := o.planTaskChatStart(tx, appID)
 	if err != nil || plan == nil || plan.Line == nil || plan.Dispatch == nil || plan.Index < 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	dispatch, err := lockTaskChatPlacement(tx, o, plan.Line.ID, plan.Dispatch)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var cancelled []*RunCancellationResult
 	var executions []FactoryWorkOrderExecution
 	if err := tx.Where("line_dispatch_id = ? AND step_index = ? AND status IN ?", dispatch.ID, plan.Index, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&executions).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, execution := range executions {
 		if execution.RunID == nil {
@@ -204,18 +205,19 @@ func (o *FactoryWorkOrder) SettleTaskChatAutomation(tx *gorm.DB, appID uuid.UUID
 		}
 		run, err := FindUnscopedCanvasRun(tx, *execution.RunID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		result, err := run.RequestCancellation(tx, actor)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		cancelled = append(cancelled, result)
 	}
-	if _, err := dispatch.releaseOpenWorkForCustomRetry(tx, plan.Index); err != nil {
-		return nil, err
+	admitted, err := dispatch.releaseOpenWorkForCustomRetry(tx, plan.Index)
+	if err != nil {
+		return nil, nil, err
 	}
-	return cancelled, nil
+	return cancelled, admitted, nil
 }
 
 type taskChatStartPlan struct {
@@ -271,12 +273,12 @@ func (o *FactoryWorkOrder) planTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*tas
 		plan.Stage = stage
 		plan.StartCanvas = stage.Kind != FactoryLineStageDone
 	}
-	plan.From = placementCurrentStage(o, dispatch)
+	plan.From = placementCurrentStage(o, dispatch, stages)
 	cancels, err := openRunIDs(tx, dispatch)
 	if err != nil {
 		return nil, err
 	}
-	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps, plan.Index, cancels)
+	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps, cancels)
 	return plan, nil
 }
 
@@ -299,6 +301,13 @@ func (o *FactoryWorkOrder) placementLine(tx *gorm.DB) (*FactoryLine, *FactoryWor
 	}
 	if len(lines) == 0 {
 		return nil, nil, nil
+	}
+	for index := range lines {
+		for _, stage := range lines[index].StagesValue() {
+			if stage.Kind == FactoryLineStageBacklog {
+				return &lines[index], nil, nil
+			}
+		}
 	}
 	return &lines[0], nil, nil
 }
@@ -336,12 +345,16 @@ func stageByKey(stages []FactoryLineStage, key string) (FactoryLineStage, bool) 
 	return FactoryLineStage{}, false
 }
 
-func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLineDispatch) string {
+func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLineDispatch, stages []FactoryLineStage) string {
 	if dispatch != nil && dispatch.CurrentStageKey != "" {
 		return dispatch.CurrentStageKey
 	}
 	if order != nil && order.State == FactoryWorkOrderStateDraft {
-		return FactoryLineStageBacklog
+		for _, stage := range stages {
+			if stage.Kind == FactoryLineStageBacklog {
+				return stage.Key
+			}
+		}
 	}
 	return ""
 }
@@ -366,7 +379,7 @@ func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]string, 
 	return ids, nil
 }
 
-func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, index int, cancels []string) TaskChatSideEffects {
+func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, cancels []string) TaskChatSideEffects {
 	effects := TaskChatSideEffects{
 		FromStage:     from,
 		FromStageName: stageNameByKey(stages, from),
@@ -376,24 +389,40 @@ func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLin
 	if from != "" && from != stage.Key {
 		effects.CancelsRunIDs = cancels
 	}
-	if !stage.AutoAdvanceEnabled() {
+	landed, ids, closes := walkAutoAdvance(stages, steps, stage)
+	if landed.Key == "" || landed.Key == stage.Key {
 		return effects
 	}
-	next, found := nextStage(stages, stage.Key)
-	if !found {
-		return effects
-	}
-	effects.AutoAdvanceStage = next.Key
-	effects.AutoAdvanceStageName = next.Name
-	if next.Kind == FactoryLineStageDone {
-		effects.AutoAdvanceCloses = true
-	}
-	for _, step := range steps {
-		if step.StageKey == next.Key && step.StartMode != "manual" {
-			effects.AutoAdvanceAutomationIDs = append(effects.AutoAdvanceAutomationIDs, step.AppID.String())
-		}
-	}
+	effects.AutoAdvanceStage = landed.Key
+	effects.AutoAdvanceStageName = landed.Name
+	effects.AutoAdvanceAutomationIDs = ids
+	effects.AutoAdvanceCloses = closes
 	return effects
+}
+
+// walkAutoAdvance follows the same empty-stage walk as execution.
+// It stops on a stage that starts work, a stage that does not advance, or Done.
+func walkAutoAdvance(stages []FactoryLineStage, steps []FactoryLineStep, stage FactoryLineStage) (FactoryLineStage, []string, bool) {
+	cursor := stage
+	for {
+		if !cursor.AutoAdvanceEnabled() {
+			return cursor, nil, false
+		}
+		next, found := nextStage(stages, cursor.Key)
+		if !found {
+			return cursor, nil, false
+		}
+		var ids []string
+		for _, step := range steps {
+			if step.StageKey == next.Key && step.StartMode != "manual" {
+				ids = append(ids, step.AppID.String())
+			}
+		}
+		if len(ids) > 0 || next.Kind == FactoryLineStageDone || !next.AutoAdvanceEnabled() {
+			return next, ids, next.Kind == FactoryLineStageDone
+		}
+		cursor = next
+	}
 }
 
 func stageNameByKey(stages []FactoryLineStage, key string) string {

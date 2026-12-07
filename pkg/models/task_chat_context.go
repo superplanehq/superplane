@@ -1,12 +1,15 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/blob"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -192,7 +195,11 @@ func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat)
 	var body strings.Builder
 	fmt.Fprintf(&body, "Task: %s\n", order.Title)
 	fmt.Fprintf(&body, "State: %s\n", order.State)
-	fmt.Fprintf(&body, "Stage: %s\n", placementCurrentStage(order, dispatch))
+	_, stages, stageErr := placementPlan(tx, line, dispatch)
+	if stageErr != nil {
+		return "", stageErr
+	}
+	fmt.Fprintf(&body, "Stage: %s\n", placementCurrentStage(order, dispatch, stages))
 	if strings.TrimSpace(order.Description) != "" {
 		fmt.Fprintf(&body, "Description:\n%s\n", strings.TrimSpace(order.Description))
 	}
@@ -270,8 +277,33 @@ func writeTaskChatAttachments(body *strings.Builder, tx *gorm.DB, chat *TaskChat
 	body.WriteString("\n")
 	for _, attachment := range attachments {
 		fmt.Fprintf(body, "- %s (%s)\n", attachment.Filename, attachment.ContentType)
+		writeSmallTextAttachment(body, tx, attachment)
 	}
 	return nil
+}
+
+func writeSmallTextAttachment(body *strings.Builder, tx *gorm.DB, attachment TaskChatAttachment) {
+	if !strings.HasPrefix(attachment.ContentType, "text/") {
+		return
+	}
+	file, err := FindFile(tx, attachment.FileID)
+	if err != nil || file.SizeBytes <= 0 || file.SizeBytes > 8000 || file.State != FileStateReady {
+		return
+	}
+	provider := blob.Current()
+	if provider == nil {
+		return
+	}
+	reader, err := provider.Get(context.Background(), file.StorageKey)
+	if err != nil {
+		return
+	}
+	defer reader.Close()
+	content, err := io.ReadAll(io.LimitReader(reader, 8001))
+	if err != nil || len(content) > 8000 {
+		return
+	}
+	fmt.Fprintf(body, "  content:\n%s\n", strings.TrimSpace(string(content)))
 }
 
 func writeTaskChatArtifacts(body *strings.Builder, tx *gorm.DB, order *FactoryWorkOrder) error {

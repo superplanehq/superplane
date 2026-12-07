@@ -375,7 +375,7 @@ func TestSettleTaskChatAutomationRecordsTheActor(t *testing.T) {
 	}))
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		_, settleErr := order.SettleTaskChatAutomation(tx, step.ID, &r.User)
+		_, _, settleErr := order.SettleTaskChatAutomation(tx, step.ID, &r.User)
 		return settleErr
 	}))
 	cancelled, err := models.FindUnscopedCanvasRun(db, firstRun)

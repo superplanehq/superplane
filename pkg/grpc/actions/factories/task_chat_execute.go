@@ -251,17 +251,19 @@ func runTaskChatStart(
 	} else if active && choice != "stop_and_start" {
 		return nil, models.ErrTaskChatAutomationActive
 	} else if active {
-		cancelled, err := order.SettleTaskChatAutomation(tx, canvas.ID, &input.Actor)
+		cancelled, admitted, err := order.SettleTaskChatAutomation(tx, canvas.ID, &input.Actor)
 		if err != nil {
 			return nil, err
 		}
 		started.effects.Cancellations = append(started.effects.Cancellations, cancelled...)
+		appendAdmittedRuns(&started.effects, admitted)
 	}
 	placement, err := order.PlaceAutomation(tx, canvas.ID, &input.Actor)
 	if err != nil {
 		return nil, err
 	}
 	started.effects.Cancellations = append(started.effects.Cancellations, placement.Cancellations...)
+	appendAdmittedRuns(&started.effects, placement.Admitted)
 	if placement.Started != nil && placement.Started.QueueItem != nil {
 		if err := markTaskChatRequestQueued(tx, chat, input, canvas.ID); err != nil {
 			return nil, err
@@ -303,6 +305,14 @@ func runTaskChatStart(
 		return nil, errors.New("this automation did not start a run")
 	}
 	return started, nil
+}
+
+func appendAdmittedRuns(effects *TaskChatEffects, admitted []*models.FactoryLineStepResult) {
+	for _, step := range admitted {
+		if step != nil && step.Run != nil {
+			effects.Runs = append(effects.Runs, step.Run)
+		}
+	}
 }
 
 func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskChatStartInput, canvasID uuid.UUID) error {

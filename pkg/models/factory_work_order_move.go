@@ -325,7 +325,7 @@ func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string, actor *uuid
 		if err != nil {
 			return nil, err
 		}
-		from := placementCurrentStage(o, nil)
+		from := placementCurrentStage(o, nil, planStages)
 		created, err := createPlacementDispatch(tx, line, o, steps, planStages, stage.Key)
 		if err != nil {
 			return nil, err
