@@ -44,7 +44,11 @@ export function BillingSeatsCard({
       <OverCapacityNotice
         seats={seats}
         canManageBilling={canManageBilling}
-        adminAction="Buy seats or remove members to invite again."
+        adminAction={
+          seats.priceUnavailable
+            ? "Remove members to free seats for invitations."
+            : "Buy seats or remove members to invite again."
+        }
         memberAction="Ask an organization admin to buy seats or remove members."
       />
       <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
@@ -84,6 +88,9 @@ export function BillingSeatsCard({
         Pending invitations do not count at renewal. After renewal, an invitation needs a free seat.
       </p>
       <div className="mt-4 space-y-3">
+        {seats.priceUnavailable && (
+          <p role="status">Seat purchases are unavailable until SuperPlane can verify the subscription price.</p>
+        )}
         {!canManageBilling && <p className="text-sm text-muted-foreground">Ask an organization admin to buy seats.</p>}
         {canBuySeats &&
           !cancelAtPeriodEnd &&

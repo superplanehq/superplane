@@ -44,6 +44,7 @@ const estimate: OrganizationsPreviewSeatPurchaseResponse = {
   purchasedSeats: 4,
   targetSeats: 5,
   proratedChargeCents: "473",
+  seatPriceCents: "1000",
   periodStart: "2026-10-20T08:00:00Z",
   periodEnd: "2026-11-15T00:00:00Z",
   newMonthlyTotalCents: "5000",
@@ -218,6 +219,7 @@ describe("useSeatPurchase", () => {
       confirmedSubscriptionId: "sub_team",
       confirmedPeriodStart: "2026-10-15T00:00:00Z",
       confirmedPeriodEnd: "2026-11-15T00:00:00Z",
+      confirmedSeatPriceCents: "1000",
     });
     act(() => hook.result.current.setAdditionalSeats("2"));
     expect(hook.result.current.additionalSeats).toBe("1");

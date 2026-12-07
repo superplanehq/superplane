@@ -118,8 +118,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, orgID uuid.UUID) (Result, er
 		return result, err
 	}
 	result.CurrentSeats = snapshot.Seats
-	if strings.TrimSpace(snapshot.ID) == "" {
-		return result, fmt.Errorf("polar returned no subscription for %s", subscriptionID)
+	if snapshot.ID != subscriptionID {
+		return result, fmt.Errorf("polar returned a different subscription for %s", subscriptionID)
 	}
 	if err := polar.ApplyOrganizationSubscription(ctx, r.db.WithContext(ctx), orgID, *snapshot); err != nil {
 		return result, fmt.Errorf("apply polar subscription %s: %w", subscriptionID, err)
