@@ -271,3 +271,21 @@ func TestProviderCreatesRunnerWithProcessOptions(t *testing.T) {
 		t.Fatalf("runner command = %#v, want %#v", args[imageIndex+1:], wantCommand)
 	}
 }
+
+func TestListSkipsLegacyDiscoveryForOrganizationManager(t *testing.T) {
+	commands := &fakeCommandRunner{outputs: [][]byte{[]byte("ours\trunner-ours\tbuilds\trunning\tscoped-manager\n"), []byte("legacy\trunner-legacy\tbuilds\trunning\t\n")}}
+	p, err := newProvider(Config{FleetManagerID: "scoped-manager", Image: "runner:dev", Network: "shared-network", SkipLegacyDiscovery: true}, commands, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, err := p.List(t.Context(), "builds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources) != 1 || resources[0].RunnerID != "runner-ours" {
+		t.Fatalf("resources = %#v", resources)
+	}
+	if len(commands.calls) != 1 {
+		t.Fatal("organization manager must not adopt unowned containers")
+	}
+}
