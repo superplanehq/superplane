@@ -27,7 +27,6 @@ const (
 	ScopeChecksWrite       RunnerToolScope = "checks:write"
 	ScopeArtifactsRead     RunnerToolScope = "artifacts:read"
 	ScopeArtifactsWrite    RunnerToolScope = "artifacts:write"
-	ScopePlanWrite         RunnerToolScope = "plan:write"
 	ScopeEvidenceWrite     RunnerToolScope = "evidence:write"
 	ScopeMergeChecksWrite  RunnerToolScope = "merge_checks:write"
 	ScopePullRequestsRead  RunnerToolScope = "pull_requests:read"

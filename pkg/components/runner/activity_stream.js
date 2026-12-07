@@ -585,7 +585,8 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
   const baseURL = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
   const token = String(env.SUPERPLANE_RUN_TOKEN || "");
   const request = fetchImpl || globalThis.fetch;
-  const enabled = Boolean(baseURL && token && typeof request === "function");
+  // Planning session activity routes are gone. Keep the local activity log.
+  const enabled = false;
   let timer;
   let dirty = false;
   let pending = Promise.resolve();

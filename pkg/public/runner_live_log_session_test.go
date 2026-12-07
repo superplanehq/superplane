@@ -126,7 +126,6 @@ func mustRunnerLiveLogServer(t *testing.T, r *support.ResourceRegistry) (*Server
 		nil,
 	)
 	require.NoError(t, err)
-	server.registerPlanningSessionRoutes()
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
 	return server, signer
 }
