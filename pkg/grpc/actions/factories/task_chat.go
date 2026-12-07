@@ -330,13 +330,20 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 			return nil
 		}
 		run, findErr := models.FindUnscopedCanvasRun(tx, *chat.CanvasRunID)
-		if findErr != nil {
-			return nil
+		if findErr == nil {
+			if _, err := run.RequestCancellation(tx, &userID); err != nil {
+				return err
+			}
 		}
-		if _, err := run.RequestCancellation(tx, &userID); err != nil {
+		if err := tx.Model(chat).Updates(map[string]any{
+			"state":         models.TaskChatStateIdle,
+			"canvas_run_id": nil,
+		}).Error; err != nil {
 			return err
 		}
-		return tx.Model(chat).Update("state", models.TaskChatStateIdle).Error
+		chat.State = models.TaskChatStateIdle
+		chat.CanvasRunID = nil
+		return nil
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")

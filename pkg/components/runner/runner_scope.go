@@ -54,6 +54,17 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates [
 		if err != nil || chat.OrganizationID != scope.OrganizationID || chat.FactoryID != scope.FactoryID || chat.WorkOrderID != scope.WorkOrderID {
 			return fmt.Errorf("runner task chat does not match")
 		}
+		if chat.State != models.TaskChatStateRunning {
+			return fmt.Errorf("runner task chat is inactive")
+		}
+		run, err := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
+		if err != nil || run.State != models.CanvasRunStateStarted {
+			return fmt.Errorf("runner task chat is inactive")
+		}
+		var order models.FactoryWorkOrder
+		if err := db.First(&order, "id = ?", chat.WorkOrderID).Error; err != nil || order.IsArchived() {
+			return fmt.Errorf("runner task chat is inactive")
+		}
 		return nil
 	case RunnerFlowTask:
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
