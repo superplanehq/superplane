@@ -37,6 +37,7 @@ const (
 	TaskChatQuestionExpired  = "expired"
 
 	TaskChatActionProposed  = "proposed"
+	TaskChatActionQueued    = "queued"
 	TaskChatActionConfirmed = "confirmed"
 	TaskChatActionRejected  = "rejected"
 	TaskChatActionRunning   = "running"

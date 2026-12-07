@@ -408,3 +408,105 @@ func storeTaskChatCard(tx *gorm.DB, chat *models.TaskChat, card *taskChatCard, a
 		Delivered:    true,
 	})
 }
+
+// ResumeQueuedTaskChatCards starts a card that waited for a writer run.
+// The user already confirmed the card. The card starts when that run finishes.
+func ResumeQueuedTaskChatCards(ctx context.Context, deps IntakeDependencies, db *gorm.DB, finishedRunID uuid.UUID) error {
+	if finishedRunID == uuid.Nil {
+		return nil
+	}
+	var messages []models.TaskChatMessage
+	err := db.Where(
+		"kind = ? AND data ->> 'state' = ? AND data ->> 'run_id' = ?",
+		models.TaskChatMessageAction,
+		models.TaskChatActionQueued,
+		finishedRunID.String(),
+	).Find(&messages).Error
+	if err != nil || len(messages) == 0 {
+		return err
+	}
+	for i := range messages {
+		if err := resumeQueuedTaskChatCard(ctx, deps, db, messages[i].ID, finishedRunID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *gorm.DB, messageID, finishedRunID uuid.UUID) error {
+	var effects *TaskChatEffects
+	var factoryModel *models.Factory
+	var order *models.FactoryWorkOrder
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var message models.TaskChatMessage
+		if err := tx.First(&message, "id = ?", messageID).Error; err != nil {
+			return err
+		}
+		var card taskChatCard
+		if err := json.Unmarshal(message.Data, &card); err != nil {
+			return err
+		}
+		if card.State != models.TaskChatActionQueued || card.RunID != finishedRunID.String() {
+			return nil
+		}
+		chat := &models.TaskChat{}
+		if err := tx.First(chat, "id = ?", message.ChatID).Error; err != nil {
+			return err
+		}
+		order = &models.FactoryWorkOrder{}
+		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+			return err
+		}
+		factoryModel = &models.Factory{}
+		if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+			return err
+		}
+		if _, active := activePullRequestWriter(tx, order.ID); active {
+			return nil
+		}
+		actor, err := uuid.Parse(card.ActingUserID)
+		if err != nil {
+			return err
+		}
+		canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, firstNonEmpty(card.CanvasID, card.Automation))
+		if err != nil {
+			return err
+		}
+		origin, _ := uuid.Parse(card.OriginMessageID)
+		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
+			Automation:   card.Automation,
+			Instructions: card.Instructions,
+			RequestID:    card.RequestID,
+			Intent:       card.Intent,
+			OriginID:     origin,
+			Actor:        actor,
+			NamedByUser:  card.NamedByUser,
+		}, uuid.Nil, "")
+		if err != nil {
+			return err
+		}
+		card.State = models.TaskChatActionRunning
+		if started.runID != uuid.Nil {
+			card.RunID = started.runID.String()
+		}
+		if err := saveTaskChatCard(tx, &message, &card); err != nil {
+			return err
+		}
+		effects = &started.effects
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	PublishTaskChatEffects(factoryModel, order, effects)
+	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}

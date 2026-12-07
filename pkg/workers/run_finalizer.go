@@ -432,6 +432,9 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", orderID)
 		}
 	}
+	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {
+		w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
+	}
 
 	if err := messages.NewCanvasRunMessage(workflowID.String(), runID.String()).Publish(); err != nil {
 		w.logger.WithError(err).Warnf("Failed to publish run state message for run %s", runID)

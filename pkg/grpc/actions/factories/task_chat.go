@@ -237,7 +237,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return models.ErrTaskChatActionExpired
 		}
 		if choice == "queue" {
-			card.State = "queued"
+			card.State = models.TaskChatActionQueued
 			return saveTaskChatCard(tx, message, &card)
 		}
 		effects, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
