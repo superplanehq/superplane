@@ -6,7 +6,5 @@ if [ "${1:-}" = "sync-fleets" ] || [ "${1:-}" = "--version" ] || [ "${1:-}" = "-
   exec /usr/local/bin/fleet-manager "$@"
 fi
 
-if ! /usr/local/bin/fleet-manager sync-fleets; then
-  echo "Warning: Fleet synchronization failed. Starting Fleet Manager." >&2
-fi
+/usr/local/bin/fleet-manager sync-fleets
 exec /usr/local/bin/fleet-manager "$@"
