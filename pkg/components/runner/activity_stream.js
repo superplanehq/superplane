@@ -18,6 +18,9 @@ const ANSI_PATTERN = /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\
 const UNSAFE_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001A\u001C-\u001F\u007F]/g;
 
 function analysisActivityEnabled(env) {
+  if (Boolean(String((env && env.SUPERPLANE_TASK_CHAT_ID) || "").trim())) {
+    return true;
+  }
   return (
     String((env && env.SUPERPLANE_PLANNING_SESSION_KIND) || "") === "work_order_analysis" &&
     Boolean(String((env && env.SUPERPLANE_PLANNING_SESSION_ID) || "").trim())
