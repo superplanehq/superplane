@@ -1068,6 +1068,13 @@ func (f *Factory) insertWorkOrder(
 	if err := order.RecordStatusUpdated(tx, initialStatus); err != nil {
 		return nil, err
 	}
+	// The chat exists before any line admission. Creating it during
+	// StartStep takes a key share on the organization, and suspension
+	// cancellation then skips that organization instead of waiting for
+	// the line lock.
+	if _, err := EnsureTaskChat(tx, order); err != nil {
+		return nil, err
+	}
 
 	return f.FindWorkOrder(tx, order.ID)
 }
