@@ -380,77 +380,63 @@ test("skips git-cliff for release candidates", () => {
   assert.equal(fs.existsSync(output), false);
 });
 
-test("manifest verification rejects altered assets", () => {
+test("manifest verification rejects missing or altered Fleet Manager archives", (t) => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "component-release-"),
   );
-  fs.writeFileSync(path.join(directory, "runner-linux-amd64.tar.gz"), "amd64");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const archives = [
+    "fleet-manager-darwin-amd64.tar.gz",
+    "fleet-manager-darwin-arm64.tar.gz",
+  ];
+  for (const archive of archives) {
+    fs.writeFileSync(path.join(directory, archive), "archive");
+  }
   fs.writeFileSync(path.join(directory, "checksums.txt"), "checksums");
   fs.writeFileSync(
     path.join(directory, "release-notes.md"),
-    "## runner/v1.2.3\n",
+    "## fleet-manager/v1.2.3\n",
   );
 
+  const release = {
+    component: "fleet-manager",
+    version: "v1.2.3",
+    sha: "a".repeat(40),
+    workflowID: "workflow-1",
+    directory,
+    assetNames: [...archives, "checksums.txt"],
+  };
   const manifest = createManifest({
-    component: "runner",
-    version: "v1.2.3",
-    sha: "a".repeat(40),
-    workflowID: "workflow-1",
+    ...release,
     pipelineID: "pipeline-1",
-    directory,
-    assetNames: ["runner-linux-amd64.tar.gz", "checksums.txt"],
   });
-  verifyManifest(manifest, {
-    component: "runner",
-    version: "v1.2.3",
-    sha: "a".repeat(40),
-    workflowID: "workflow-1",
-    directory,
-    assetNames: ["runner-linux-amd64.tar.gz", "checksums.txt"],
-  });
+  verifyManifest(manifest, release);
 
   assert.throws(
-    () =>
-      verifyManifest(manifest, {
-        component: "runner",
-        version: "v1.2.3",
-        sha: "a".repeat(40),
-        workflowID: "workflow-2",
-        directory,
-        assetNames: ["runner-linux-amd64.tar.gz", "checksums.txt"],
-      }),
+    () => verifyManifest(manifest, { ...release, workflowID: "workflow-2" }),
     /manifest identity/,
   );
-
-  fs.writeFileSync(
-    path.join(directory, "runner-linux-amd64.tar.gz"),
-    "changed",
-  );
   assert.throws(
     () =>
       verifyManifest(manifest, {
-        component: "runner",
-        version: "v1.2.3",
-        sha: "a".repeat(40),
-        workflowID: "workflow-1",
-        directory,
-        assetNames: ["runner-linux-amd64.tar.gz", "checksums.txt"],
-      }),
-    /checksum/,
-  );
-
-  assert.throws(
-    () =>
-      verifyManifest(manifest, {
-        component: "runner",
-        version: "v1.2.3",
-        sha: "a".repeat(40),
-        workflowID: "workflow-1",
-        directory,
-        assetNames: ["runner-linux-amd64.tar.gz"],
+        ...release,
+        assetNames: ["checksums.txt"],
       }),
     /filenames/,
   );
+
+  for (const archive of archives) {
+    const archivePath = path.join(directory, archive);
+    fs.writeFileSync(archivePath, "changed");
+    assert.throws(() => verifyManifest(manifest, release), /checksum/);
+
+    fs.unlinkSync(archivePath);
+    assert.throws(() => verifyManifest(manifest, release), {
+      code: "ENOENT",
+      path: archivePath,
+    });
+    fs.writeFileSync(archivePath, "archive");
+  }
 });
 
 function sha256OfZeros(size) {
