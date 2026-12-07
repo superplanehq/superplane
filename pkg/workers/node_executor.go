@@ -555,8 +555,9 @@ func (w *NodeExecutor) executeActionNode(
 			w.encryptor,
 			workflow.OrganizationID,
 		),
-		CodexSubscription: contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
-		Logger:            logger,
+		CodexSubscription:  contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
+		ClaudeSubscription: contexts.NewClaudeSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
+		Logger:             logger,
 	}
 	if node.AppInstallationID != nil {
 		instance, err := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)

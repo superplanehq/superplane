@@ -584,6 +584,16 @@ describe("LinesPage board", () => {
     );
   });
 
+  it("names Claude in the subscription badge of a Claude subscription workspace", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: "claude" },
+    });
+
+    expect(screen.getByRole("link", { name: "Claude Subscription" })).toBeInTheDocument();
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
+  });
+
   it("hides the subscription badge when subscription mode is disabled", () => {
     renderLinesBoard(undefined, undefined, {
       ...REFUND_FACTORY,

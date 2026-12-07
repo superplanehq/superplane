@@ -31,7 +31,12 @@ import {
   useDefaultBranchGate,
   type OnboardingRepositorySelection,
 } from "./selectOnboardingRepository";
-import { isHostedAgentReady, type OnboardingAgentPlan } from "./onboardingAgentReadiness";
+import {
+  isHostedAgentReady,
+  subscriptionProviderForChoice,
+  type OnboardingAgentCredentialChoice,
+  type OnboardingAgentPlan,
+} from "./onboardingAgentReadiness";
 import { useOnboardingConnectionDialogs } from "./useOnboardingConnectionDialogs";
 import { useOnboardingIntegrationSelections } from "./useOnboardingIntegrationSelections";
 import type { IntegrationId, IssuesChoiceId, WizardStepId } from "./onboardingFixtures";
@@ -386,22 +391,24 @@ export function useOnboardingPageModel(args: {
   const customProvider = bringYourOwnKey.customProviderAllowed;
   const [savedCredentialChoice, setAgentCredentialChoice] = useOnboardingModelSource(args.factoryId);
   const onboarding = args.factory?.onboarding;
-  const savedSource = savedCredentialChoice ?? (onboarding?.codexSubscription ? "subscription" : null);
+  const savedSource = savedCredentialChoice ?? savedSubscriptionChoice(onboarding);
   // A stored subscription choice cannot enable subscription setup on hosted installations.
-  const agentCredentialChoice = savedSource === "subscription" && !bringYourOwnKey.noHostedDefault ? null : savedSource;
+  const agentCredentialChoice =
+    subscriptionProviderForChoice(savedSource) && !bringYourOwnKey.noHostedDefault ? null : savedSource;
   const integrations = useOnboardingIntegrationSelections(args.organizationId, onboarding);
   const { connectedIntegrations, existingIntegrationNames } = useTrimmedIntegrationNames(args.organizationId);
-  const { agent, subscriptionReady, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
-    organizationId: args.organizationId,
-    factoryId: args.factoryId,
-    connected: integrations.connected,
-    customProvider,
-    agentCredentialChoice,
-    subscriptionOffered: bringYourOwnKey.noHostedDefault,
-    setSelections: integrations.setSelections,
-    connectedIntegrations,
-    agentIntegrationId: onboarding?.agentIntegrationId,
-  });
+  const { agent, subscriptionReady, claudeSubscriptionReady, selectModel, onSelectionsChange } =
+    useOnboardingAgentPageState({
+      organizationId: args.organizationId,
+      factoryId: args.factoryId,
+      connected: integrations.connected,
+      customProvider,
+      agentCredentialChoice,
+      subscriptionOffered: bringYourOwnKey.noHostedDefault,
+      setSelections: integrations.setSelections,
+      connectedIntegrations,
+      agentIntegrationId: onboarding?.agentIntegrationId,
+    });
   const setup = useOnboardingSetupState(
     args.factory?.name ?? "",
     onboardingSetupOptions(args.factoryId, onboarding, integrations.connected, agent.remainingCreditCents),
@@ -464,6 +471,7 @@ export function useOnboardingPageModel(args: {
       offered: bringYourOwnKey.noHostedDefault,
       ready: subscriptionReady,
       connect: dialogs.connectSubscription,
+      claude: { ready: claudeSubscriptionReady, connect: dialogs.connectClaudeSubscription },
     },
     agentCredentialChoice,
     setAgentCredentialChoice,
@@ -486,4 +494,10 @@ export function useOnboardingPageModel(args: {
     ...wired.jira,
     ...wired.linear,
   };
+}
+
+/** A saved Claude Code harness on a subscription workspace means a Claude subscription. */
+function savedSubscriptionChoice(onboarding: FactoriesFactory["onboarding"]): OnboardingAgentCredentialChoice | null {
+  if (!onboarding?.codexSubscription) return null;
+  return onboarding.subscriptionProvider === "claude" ? "claude-subscription" : "subscription";
 }

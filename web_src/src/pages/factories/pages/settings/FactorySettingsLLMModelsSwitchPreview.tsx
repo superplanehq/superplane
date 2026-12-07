@@ -292,7 +292,7 @@ function ProviderModelChecklist({ provider }: { provider: LLMModelsSwitchProvide
 type SwitchDialogProps = {
   saving?: boolean;
   providerSelector?: ReactNode;
-  source: "hosted" | "subscription" | LLMModelsSwitchProvider;
+  source: "hosted" | "subscription" | "claude-subscription" | LLMModelsSwitchProvider;
   dialog: LLMModelsSwitchDialog;
   onCancel: () => void;
   onContinueToKey: () => void;

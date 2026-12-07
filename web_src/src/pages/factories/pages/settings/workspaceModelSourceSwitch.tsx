@@ -1,4 +1,5 @@
 import { ArrowLeft } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { cn } from "@/lib/utils";
+import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
+import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
 import { IntakeDefaultOwnerField } from "../IntakeDefaultOwnerField";
@@ -22,6 +25,7 @@ import {
 } from "./FactorySettingsLLMModelsSwitchPreview";
 import { renderModelSourceSwitchHeader } from "./modelSourceSwitchHeader";
 import { byokProviderProductName } from "./organizationLLMModelsCopy";
+import { isSubscriptionTarget, type SubscriptionSwitchTarget } from "./useModelSourceSwitch";
 import type { useWorkspaceModelSettings } from "./useWorkspaceModelSettings";
 import { WorkspaceModelSourceSelector } from "./WorkspaceModelSourceSelector";
 
@@ -53,7 +57,7 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
         className={cn("max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto", choosing ? "max-w-3xl" : "max-w-lg")}
       >
         {renderSourceDialogHeader(settings, setup)}
-        {dialog?.step !== "subscription" && dialog?.step !== "connect" && (
+        {!isSubscriptionTarget(dialog?.step ?? "") && dialog?.step !== "connect" && (
           <SourceDialogBackButton settings={settings} setup={setup} />
         )}
         {renderSourceDialogBody(settings, setup)}
@@ -68,7 +72,7 @@ function SourceDialogBackButton({ settings, setup }: { settings: Settings; setup
   const { switcher } = settings;
   const dialog = switcher.dialog;
   if (!dialog || dialog.step === "choose") return null;
-  const compact = dialog.step === "subscription" || dialog.step === "connect";
+  const compact = isSubscriptionTarget(dialog.step) || dialog.step === "connect";
   const label = dialog.step === "connect" ? "Back to owner selection" : "Back to sources";
   return (
     <Button
@@ -99,7 +103,9 @@ function renderSourceDialogBody(settings: Settings, setup: CodexSetup) {
     case "choose":
       return <WorkspaceModelSourceSelector settings={settings} />;
     case "subscription":
-      return <SubscriptionOwnerStep settings={settings} />;
+      return <SubscriptionOwnerStep settings={settings} target="subscription" />;
+    case "claude-subscription":
+      return <SubscriptionOwnerStep settings={settings} target="claude-subscription" />;
     case "connect":
       return <CodexConnectionSetupContent setup={setup} />;
     case "warn":
@@ -112,7 +118,7 @@ function ProviderSwitchStep({ settings, dialog }: { settings: Settings; dialog: 
   const { switcher, source, currentProvider } = settings;
   return (
     <SwitchDialogContent
-      source={source === "hosted" || source === "subscription" ? source : (currentProvider ?? "anthropic")}
+      source={source === "own-key" ? (currentProvider ?? "anthropic") : source}
       dialog={dialog}
       saving={switcher.saving}
       providerSelector={dialog.target !== "hosted" ? <ProviderSelector settings={settings} /> : undefined}
@@ -163,13 +169,13 @@ function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
       </DialogHeader>
     );
   }
+  const changingOwner = settings.source === dialog.step;
+  const switchTitle = dialog.step === "claude-subscription" ? "Switch to Claude Code" : "Switch to Codex";
   return (
     <DialogHeader className="text-left">
       <div className="flex items-center gap-2 pr-4">
         <SourceDialogBackButton settings={settings} setup={setup} />
-        <DialogTitle>
-          {settings.source === "subscription" ? "Change default task owner" : "Switch to Codex"}
-        </DialogTitle>
+        <DialogTitle>{changingOwner ? "Change default task owner" : switchTitle}</DialogTitle>
       </div>
     </DialogHeader>
   );
@@ -190,10 +196,37 @@ function useWorkspaceCodexSetup(settings: Settings) {
   });
 }
 
-function SubscriptionOwnerStep({ settings }: { settings: Settings }) {
+const SUBSCRIPTION_STEP_COPY = {
+  subscription: {
+    provider: "codex",
+    noMembers: "No members have ChatGPT connected.",
+    connect: "Connect Codex",
+    description: "Select a member with ChatGPT connected.",
+    switchAction: "Switch to Codex",
+  },
+  "claude-subscription": {
+    provider: "claude",
+    noMembers: "No members have Claude connected.",
+    connect: "Connect Claude",
+    description: "Select a member with Claude connected.",
+    switchAction: "Switch to Claude Code",
+  },
+} as const;
+
+function SubscriptionOwnerStep({ settings, target }: { settings: Settings; target: SubscriptionSwitchTarget }) {
   const { organizationId, factoryId, switcher } = settings;
-  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true);
-  const changingOwner = settings.source === "subscription";
+  const copy = SUBSCRIPTION_STEP_COPY[target];
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, copy.provider);
+  const [claudeOpen, setClaudeOpen] = useState(false);
+  const claude = useClaudeConnection(organizationId, claudeOpen);
+  const connect = () => {
+    if (target === "claude-subscription") {
+      setClaudeOpen(true);
+      return;
+    }
+    switcher.setDialog({ step: "connect" });
+  };
+  const changingOwner = settings.source === target;
   const selectedEligible =
     eligibility.data?.members?.some((member) => member.userId === switcher.defaultOwnerId && member.eligible) === true;
   const noConnectedMembers =
@@ -204,15 +237,9 @@ function SubscriptionOwnerStep({ settings }: { settings: Settings }) {
         <section className="flex flex-col gap-3" aria-label="Default task owner">
           <p className="text-sm font-medium">Default task owner (required)</p>
           <div className="flex flex-col items-start gap-3 rounded-md border border-border p-4">
-            <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={switcher.saving}
-              onClick={() => switcher.setDialog({ step: "connect" })}
-            >
-              Connect Codex
+            <p className="text-sm text-muted-foreground">{copy.noMembers}</p>
+            <Button type="button" variant="outline" size="sm" disabled={switcher.saving} onClick={connect}>
+              {copy.connect}
             </Button>
           </div>
         </section>
@@ -222,13 +249,24 @@ function SubscriptionOwnerStep({ settings }: { settings: Settings }) {
           factoryId={factoryId}
           required
           prospectiveSubscription
-          description="Select a member with ChatGPT connected."
+          subscriptionProvider={copy.provider}
+          description={copy.description}
           value={switcher.defaultOwnerId}
           onChange={switcher.setDefaultOwnerId}
           disabled={switcher.saving}
-          onConnectCodex={() => switcher.setDialog({ step: "connect" })}
+          onConnectCodex={target === "subscription" ? () => switcher.setDialog({ step: "connect" }) : undefined}
         />
       )}
+      {claudeOpen ? (
+        <ClaudeConnectionDialog
+          claude={claude}
+          open
+          onOpenChange={(open) => {
+            setClaudeOpen(open);
+            if (!open) void eligibility.refetch();
+          }}
+        />
+      ) : null}
       <div className="space-y-1 border-t border-border pt-4 text-sm">
         <p className="font-medium">Applies to all intakes</p>
         <p className="text-muted-foreground">
@@ -243,9 +281,9 @@ function SubscriptionOwnerStep({ settings }: { settings: Settings }) {
         <Button
           type="button"
           disabled={!selectedEligible || switcher.saving || eligibility.isFetching}
-          onClick={() => void switcher.saveSwitch("subscription")}
+          onClick={() => void switcher.saveSwitch(target)}
         >
-          {changingOwner ? "Save default owner" : "Switch to Codex"}
+          {changingOwner ? "Save default owner" : copy.switchAction}
         </Button>
       </DialogFooter>
     </>

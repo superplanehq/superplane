@@ -1,0 +1,200 @@
+package public
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"gorm.io/gorm"
+)
+
+const maxClaudeSubscriptionBodyBytes = 16 * 1024
+
+type claudeProgressRequest struct {
+	AuthorizeURL string `json:"authorizeUrl"`
+	Error        string `json:"error"`
+}
+
+type claudeCheckpointRequest struct {
+	Token        string `json:"token"`
+	AccountLabel string `json:"accountLabel"`
+}
+
+// handleRunnerClaudeSubscriptionProgress records the sign-in link (with the
+// reason after a rejected code), or ends the sign-in with an error that the
+// member can read.
+func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionLoginPurpose)
+	if !ok {
+		return
+	}
+	var request claudeProgressRequest
+	if !readClaudeSubscriptionJSON(w, r, &request) {
+		return
+	}
+	authorizeURL := strings.TrimSpace(request.AuthorizeURL)
+	message := strings.TrimSpace(request.Error)
+	if (authorizeURL == "" && message == "") || (authorizeURL != "" && !runneraction.ValidClaudeAuthorizeURL(authorizeURL)) {
+		http.Error(w, "Invalid sign-in details", http.StatusBadRequest)
+		return
+	}
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if authorizeURL == "" {
+			return connection.RecordLoginError(tx, scope.TaskID, scope.Generation, message, time.Now())
+		}
+		return connection.RecordAuthorizeURL(tx, scope.TaskID, scope.Generation, authorizeURL, message, time.Now())
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+// handleRunnerClaudeSubscriptionCode gives the sign-in task the code that its
+// member submitted. A code is returned once.
+func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionLoginPurpose)
+	if !ok {
+		return
+	}
+	var code []byte
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		if err != nil {
+			return err
+		}
+		ciphertext, err := connection.ConsumeCode(tx, scope.TaskID, scope.Generation, time.Now())
+		if err != nil || ciphertext == nil {
+			return err
+		}
+		code, err = s.encryptor.Decrypt(r.Context(), ciphertext, []byte(connection.ID.String()))
+		return err
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if code == nil {
+		_ = writeJSON(w, http.StatusOK, map[string]any{"pending": true})
+		return
+	}
+	_ = writeJSON(w, http.StatusOK, map[string]any{"code": string(code)})
+}
+
+// handleRunnerClaudeSubscriptionCheckpoint stores the token from `claude setup-token`.
+func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionLoginPurpose)
+	if !ok {
+		return
+	}
+	var request claudeCheckpointRequest
+	if !readClaudeSubscriptionJSON(w, r, &request) {
+		return
+	}
+	token := strings.TrimSpace(request.Token)
+	if !runneraction.ValidClaudeOAuthToken(token) {
+		http.Error(w, "Claude subscription token is invalid", http.StatusBadRequest)
+		return
+	}
+	label := strings.TrimSpace(request.AccountLabel)
+	if len(label) > 256 {
+		label = label[:256]
+	}
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if err := connection.RequireLogin(scope.TaskID, scope.Generation); err != nil {
+			return err
+		}
+		ciphertext, err := s.encryptor.Encrypt(r.Context(), []byte(token), []byte(connection.ID.String()))
+		if err != nil {
+			return err
+		}
+		return connection.StoreToken(tx, scope.TaskID, scope.Generation, ciphertext, label, time.Now())
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+// handleRunnerClaudeSubscriptionAuthFailure lets a Run Claude Code task report
+// that Claude rejected its token. Only the token version of that run changes.
+func (s *Server) handleRunnerClaudeSubscriptionAuthFailure(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionRunPurpose)
+	if !ok {
+		return
+	}
+	var marked bool
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if _, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID); err != nil {
+			return err
+		}
+		task, err := models.FindRunnerTask(tx, scope.TaskID)
+		if err != nil {
+			return models.ErrClaudeConnectionStale
+		}
+		if task.OrganizationID != scope.OrganizationID {
+			return models.ErrClaudeConnectionStale
+		}
+		marked, err = models.MarkClaudeConnectionReconnectRequired(tx, scope.ConnectionID, scope.Generation, time.Now())
+		return err
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "marked": marked})
+}
+
+func (s *Server) authenticateClaudeSubscriptionRunner(w http.ResponseWriter, r *http.Request, purpose string) (*runneraction.ClaudeSubscriptionScope, bool) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	scope, err := runneraction.ParseClaudeSubscriptionToken(s.jwt, token, purpose)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	return scope, true
+}
+
+func readClaudeSubscriptionJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxClaudeSubscriptionBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil || json.Unmarshal(body, target) != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func writeClaudeSubscriptionError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, models.ErrClaudeConnectionStale):
+		// The sign-in was canceled or replaced. The runner stops.
+		http.Error(w, "The Claude sign-in is no longer active", http.StatusConflict)
+	default:
+		// Error details can contain credentials. Log only the type.
+		middleware.SetServerError(r.Context(), errors.New("claude subscription request failed"), map[string]string{"cause": safeCodexCheckpointCause(err)})
+		http.Error(w, "Claude subscription request failed", http.StatusInternalServerError)
+	}
+}

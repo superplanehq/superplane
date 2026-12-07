@@ -178,10 +178,19 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 		}
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
 		source, _ := credentials["source"].(string)
-		if strings.TrimSpace(source) == "subscription" {
-			return ErrCodexConnectionNotFound
+		if strings.TrimSpace(source) != "subscription" {
+			return nil
 		}
-		return nil
+		component, err := execution.ComponentName(tx)
+		if err != nil {
+			return err
+		}
+		if component == "runnerClaudeCode" {
+			// Claude subscriptions take no lease. The owner's connection is
+			// the credential source.
+			return requireClaudeSubscriptionExecution(tx, execution)
+		}
+		return ErrCodexConnectionNotFound
 	}
 	if lease.RevokedAt != nil {
 		return ErrCodexConnectionStale
@@ -236,7 +245,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 	if err != nil {
 		return err
 	}
-	ownerID, err := requireSubscriptionRunOwner(tx, connection.OrganizationID, *lease.FactoryID, execution.RunID, connection.OwnerUserID)
+	ownerID, err := requireSubscriptionRunOwner(tx, SubscriptionProviderCodex, connection.OrganizationID, *lease.FactoryID, execution.RunID, connection.OwnerUserID)
 	if err != nil {
 		return err
 	}

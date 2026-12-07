@@ -290,6 +290,32 @@ describe("agentFinishReady", () => {
     ).toBe(true);
   });
 
+  it("finishes on a subscription only when that provider is connected", () => {
+    const subscriptions = { ...ready, providerConnected: true, agentReady: true, hostedAgentReady: true };
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "claude-subscription", subscriptionReady: true }),
+    ).toBe(false);
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "claude-subscription", claudeSubscriptionReady: true }),
+    ).toBe(true);
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "subscription", claudeSubscriptionReady: true }),
+    ).toBe(false);
+  });
+
+  it("plans Claude Code with a Claude model for a Claude subscription", () => {
+    const args = { connected: connected("openai"), hostedModels: { anthropic: [], openai: [], openrouter: [] } };
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: true, provider: "claude" } })).toEqual({
+      component: "runnerClaudeCode",
+      credentialsSource: "subscription",
+      harness: "AGENT_HARNESS_CLAUDE_CODE",
+      model: "claude-sonnet-4-6",
+      planningModel: "claude-sonnet-4-6",
+    });
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: true } })?.component).toBe("runnerCodex");
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: false, provider: "claude" } })).toBeUndefined();
+  });
+
   it("allows hosted models when the organization chose them", () => {
     expect(
       agentFinishReady({ ...ready, credentialChoice: "hosted", providerConnected: false, agentReady: false }),

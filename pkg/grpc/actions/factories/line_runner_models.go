@@ -116,6 +116,9 @@ func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node model
 		}
 		return models.FactoryCodexSubscriptionModels(tx, orgID, factoryID, ownerIDs[0])
 	}
+	if node.ComponentName() == "runnerClaudeCode" && credentials["source"] == "subscription" {
+		return models.ClaudeSubscriptionModels(), nil
+	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		return hostedSelectableLineRunnerModels(tx, orgID, factoryID)
 	}

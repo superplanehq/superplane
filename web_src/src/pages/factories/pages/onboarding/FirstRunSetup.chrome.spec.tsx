@@ -270,7 +270,12 @@ describe("FirstRunSetup chrome", () => {
       pageModel({
         hostedModelsAvailable: true,
         bringYourOwnKey: result.current.allowed,
-        subscription: { offered: result.current.noHostedDefault, ready: false, connect: vi.fn() },
+        subscription: {
+          offered: result.current.noHostedDefault,
+          ready: false,
+          connect: vi.fn(),
+          claude: { ready: false, connect: vi.fn() },
+        },
       }),
       "/org-1/workspaces/PAY/setup?step=agent",
     );

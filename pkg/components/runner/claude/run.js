@@ -278,6 +278,92 @@ function writeSessionID(taskDir, sessionID) {
   }
 }
 
+// A Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`)
+// only works without --bare, which never reads OAuth. In that mode the task gets
+// the isolation --bare would give some other way: a fresh config dir inside the
+// task (no user settings, hooks, plugins, memory or credentials from the runner),
+// no settings files, and only the MCP servers SuperPlane configures.
+const CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
+
+function subscriptionAuthEnabled(env = process.env) {
+  return (
+    Boolean(String(env[CLAUDE_OAUTH_TOKEN_ENV] || "").trim()) &&
+    !String(env.ANTHROPIC_API_KEY || "").trim()
+  );
+}
+
+function claudeIsolationArgs(env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return ["--bare"];
+  }
+  return ["--setting-sources", "", "--strict-mcp-config"];
+}
+
+function claudeChildEnv(taskDir, env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return env;
+  }
+  const configDir = path.join(taskDir, "claude-config");
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const childEnv = {
+    ...env,
+    // Stable across the task's prompt steps, so --resume finds the session.
+    CLAUDE_CONFIG_DIR: configDir,
+    DISABLE_AUTOUPDATER: "1",
+  };
+  delete childEnv.ANTHROPIC_API_KEY;
+  delete childEnv.ANTHROPIC_AUTH_TOKEN;
+  delete childEnv[CLAUDE_SUBSCRIPTION_RUN_TOKEN_ENV];
+  return childEnv;
+}
+
+// A connected Claude subscription (not a token secret) gets a run token that
+// can only report that Claude rejected the stored token. SuperPlane then asks
+// the task owner to reconnect.
+const CLAUDE_SUBSCRIPTION_RUN_TOKEN_ENV = "SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN";
+
+function claudeSubscriptionAuthFailure(text) {
+  const lower = String(text || "").toLowerCase();
+  return (
+    /oauth token (has )?(expired|been revoked|revoked)|token (has )?expired|token (has been )?revoked/.test(lower) ||
+    /invalid (bearer|oauth|authentication|api) (token|key|credentials)|authentication_error|invalid x-api-key/.test(lower) ||
+    /please run \/login|run \/login|not logged in/.test(lower) ||
+    /\b401\b/.test(lower)
+  );
+}
+
+async function reportSubscriptionAuthFailure(resultJSON, env = process.env) {
+  const token = String(env[CLAUDE_SUBSCRIPTION_RUN_TOKEN_ENV] || "").trim();
+  const base = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
+  if (!token || !base || !subscriptionAuthEnabled(env)) {
+    return false;
+  }
+  let result = {};
+  try {
+    result = JSON.parse(resultJSON);
+  } catch (_error) {
+    return false;
+  }
+  if (!claudeSubscriptionAuthFailure(claudeErrorText(result))) {
+    return false;
+  }
+  try {
+    const response = await fetch(`${base}/api/v1/runner/claude-subscription/auth-failure`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(15000),
+    });
+    await response.body?.cancel();
+    if (response.ok) {
+      println("Claude rejected the subscription token. Reconnect Claude in Settings > Claude Code.");
+    }
+    return response.ok;
+  } catch (_error) {
+    return false;
+  }
+}
+
 function claudeContinuationArgs(promptCount, sessionID, env = process.env) {
   if (planningAnalysisEnabled(env) && envFlag(env, "SUPERPLANE_ANALYSIS_REWIND")) {
     return [];
@@ -347,7 +433,7 @@ async function runPrompt(promptFile, model, thinking) {
   configureArtifactOutput(sp);
 
   const claudeArgs = [
-    "--bare",
+    ...claudeIsolationArgs(),
     "-p",
     "--output-format",
     "stream-json",
@@ -405,8 +491,12 @@ async function runPrompt(promptFile, model, thinking) {
     activity,
     model,
   );
+  if (subscriptionAuthEnabled()) {
+    println("Using Claude subscription credentials");
+  }
   const child = spawn(command, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    env: claudeChildEnv(sp),
   });
   const stderrDone = pipeRedactedStderr(child.stderr);
 
@@ -438,6 +528,9 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
+  if (failed) {
+    await reportSubscriptionAuthFailure(resultJSON);
+  }
   if (planningMCPEnabled()) {
     const result = JSON.parse(resultJSON);
     await require(path.join(sp, "agent_message.js")).recordAgentMessage(
@@ -1437,6 +1530,11 @@ if (require.main === module) {
 
 module.exports = {
   allowedClaudeTools,
+  claudeSubscriptionAuthFailure,
+  reportSubscriptionAuthFailure,
+  claudeChildEnv,
+  claudeIsolationArgs,
+  subscriptionAuthEnabled,
   disallowedClaudeTools,
   claudeContinuationArgs,
   claudePermissionMode,

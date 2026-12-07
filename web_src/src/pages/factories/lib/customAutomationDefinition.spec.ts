@@ -46,7 +46,7 @@ describe("automation YAML validation", () => {
 
   it.each([
     ["harness: superplane\n  credentials: {source: hosted}", "agent.credentials"],
-    ["harness: claude-code\n  credentials: {source: subscription}", "agent.credentials.source"],
+    ["harness: openrouter\n  credentials: {source: subscription}", "agent.credentials.source"],
     ["harness: codex\n  credentials: {source: subscription, name: team}", "agent.credentials.name"],
     ["harness: openrouter\n  credentials: {source: hosted, name: team}", "agent.credentials.name"],
     ["harness: claude-code\n  credentials: {source: integration, name: team}", "workspace settings"],
@@ -68,6 +68,7 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "codex", credentials: { source: "subscription" } },
+    { harness: "claude-code", credentials: { source: "subscription" } },
     { harness: "openrouter", credentials: { source: "hosted" } },
   ] as const)("preserves credentials for $harness", (agent) => {
     const definition = { ...newAutomationDefinition("backlog"), agent };
@@ -76,7 +77,7 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "superplane", credentials: { source: "integration", name: "team" } },
-    { harness: "claude-code", credentials: { source: "subscription" } },
+    { harness: "openrouter", credentials: { source: "subscription" } },
     { harness: "codex", credentials: { source: "subscription", name: "team" } },
     { harness: "openrouter", credentials: { source: "hosted", name: "team" } },
     { harness: "codex", credentials: { source: "unknown" } },

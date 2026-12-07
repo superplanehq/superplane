@@ -13,6 +13,7 @@ import {
   Receipt,
   Server,
   Settings,
+  Sparkles,
   Users,
   Webhook,
 } from "lucide-react";
@@ -25,6 +26,7 @@ export type FactorySettingsSection =
   | "security"
   | "notifications"
   | "codex-usage"
+  | "claude-code"
   | "repository"
   | "superplane-mcp-server"
   | "mcp"
@@ -133,6 +135,14 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         scope: "account",
         section: "codex-usage",
         keywords: ["chatgpt", "subscription", "quota", "remaining", "limits"],
+      },
+      {
+        id: "account-claude-code",
+        label: "Claude Code",
+        Icon: Sparkles,
+        scope: "account",
+        section: "claude-code",
+        keywords: ["claude", "anthropic", "subscription", "setup-token", "oauth", "token"],
       },
     ],
   },

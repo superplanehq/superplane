@@ -7,6 +7,7 @@ import { ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCop
 import { useWorkspaceModelSettings } from "./useWorkspaceModelSettings";
 import { workspaceModelSourceLabel } from "./workspaceModelSource";
 import { WorkspaceModelSourceDialog } from "./workspaceModelSourceSwitch";
+import { WorkspaceClaudeMembers } from "./WorkspaceClaudeMembers";
 import { WorkspaceCodexMembers } from "./WorkspaceCodexMembers";
 
 export function FactorySettingsOrganizationLLMModelsPage() {
@@ -77,6 +78,15 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
           onboarding={settings.factory.onboarding}
           defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
           onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("subscription", ownerId)}
+        />
+      ) : null}
+      {settings.source === "claude-subscription" ? (
+        <WorkspaceClaudeMembers
+          organizationId={settings.organizationId}
+          factoryId={settings.factoryId}
+          canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
+          defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
+          onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("claude-subscription", ownerId)}
         />
       ) : null}
     </div>

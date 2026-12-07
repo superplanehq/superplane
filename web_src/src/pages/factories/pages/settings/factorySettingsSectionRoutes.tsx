@@ -48,6 +48,7 @@ import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/L
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
@@ -86,6 +87,11 @@ export const factorySettingsSectionRoutes = [
     key="factory-settings-account-codex-usage"
     path="account/codex-usage"
     element={<FactorySettingsAccountCodexUsagePage />}
+  />,
+  <Route
+    key="factory-settings-account-claude-code"
+    path="account/claude-code"
+    element={<FactorySettingsAccountClaudePage />}
   />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route

@@ -107,6 +107,42 @@ func TestScheduledSubscriptionRejectsUntrustedOrAmbiguousRunAssociations(t *test
 	}
 }
 
+// A Claude subscription workspace runs the scheduled proposal with Claude
+// Code. A Codex proposal agent cannot use the owner's Claude connection.
+func TestScheduledSubscriptionOwnerFollowsTheWorkspaceProvider(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		component string
+		wantErr   error
+	}{
+		{name: "Claude Code agent", component: "runnerClaudeCode"},
+		{name: "Codex agent", component: "runnerCodex", wantErr: models.ErrSubscriptionTaskAssociation},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			db, connection, _, _ := newReadyCodexConnection(t)
+			factory, err := models.FindFactory(db, connection.OrganizationID, support.CodexWorkspaceID(t, db, connection.OrganizationID))
+			require.NoError(t, err)
+			enabled := true
+			claude := string(models.SubscriptionProviderClaude)
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled, MemberSubscriptionProvider: &claude}))
+			nodes := scheduledSubscriptionNodes(connection.OwnerUserID)
+			nodes[1].Ref = datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: scenario.component}})
+			canvas, _ := support.CreateCanvas(t, connection.OrganizationID, connection.OwnerUserID, nodes, nil)
+			require.NoError(t, db.Model(canvas).Updates(map[string]any{"factory_id": factory.ID, "column_key": models.CanvasColumnKeyBacklog}).Error)
+			run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "schedule", models.CanvasRunStateStarted, "")
+			require.NoError(t, err)
+
+			ownerID, err := models.FindSubscriptionIntakeOwnerForRun(db, connection.OrganizationID, factory.ID, run.ID)
+			if scenario.wantErr != nil {
+				require.ErrorIs(t, err, scenario.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, connection.OwnerUserID, ownerID)
+		})
+	}
+}
+
 func scheduledSubscriptionNodes(ownerID uuid.UUID) []models.CanvasNode {
 	return []models.CanvasNode{
 		{NodeID: "schedule", Type: models.NodeTypeTrigger, Ref: datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "schedule"}}), Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata("scheduled-intake", 1))},

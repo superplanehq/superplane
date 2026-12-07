@@ -1045,6 +1045,7 @@ function LineDetailHeader({
   );
   const visibleFilterCount =
     countWorkOrderFilters(visibleWorkOrderFilters(state.filters, showPullRequestMerge)) - state.filters.lineIds.length;
+  const subscriptionName = factory?.onboarding?.subscriptionProvider === "claude" ? "Claude" : "ChatGPT";
 
   return (
     <>
@@ -1064,12 +1065,12 @@ function LineDetailHeader({
                   <TooltipTrigger asChild>
                     <Badge asChild variant="outline" className="font-normal">
                       <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
-                        ChatGPT Subscription
+                        {subscriptionName} Subscription
                       </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
-                    This workspace uses ChatGPT subscriptions as a model source.
+                    This workspace uses {subscriptionName} subscriptions as a model source.
                   </TooltipContent>
                 </Tooltip>
               ) : null}

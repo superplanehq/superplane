@@ -42,6 +42,17 @@ func ListSelectableLLMModels(
 		if err != nil {
 			return nil, grpcerrors.Internal(err, "failed to load workspace")
 		}
+		if f.SubscriptionProvider() == models.SubscriptionProviderClaude {
+			out := &pb.ListSelectableLLMModelsResponse{}
+			for _, id := range models.ClaudeSubscriptionModels() {
+				out.Models = append(out.Models, &pb.SelectableLLMModel{
+					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "Claude subscription"},
+					Provider: &pb.SelectableLLMNamedID{Id: models.UsageProviderAnthropic, Name: "Anthropic"},
+					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
+				})
+			}
+			return out, nil
+		}
 		if f.OnboardingConfigValue().CodexSubscription {
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
 			callerID, err := uuid.Parse(rawCaller)

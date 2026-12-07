@@ -106,6 +106,58 @@ describe("subscription model picker", () => {
   });
 });
 
+describe("Claude subscription model picker", () => {
+  const claudeModels = ["sonnet", "opus", "haiku"].map((id) => selectableModel("subscription", "anthropic", id));
+
+  it("offers the subscription models and keeps an alias saved by the workspace", async () => {
+    // API-key models must not leak in, and a workspace without API keys must still get a usable list.
+    mockSelectableModels([...claudeModels, selectableModel("byok", "anthropic", "claude-opus-5-5")]);
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="sonnet"
+        onChange={onChange}
+        organizationId="org-1"
+        factoryId="factory-1"
+        modelOnly
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", {
+      factoryId: "factory-1",
+      sources: ["subscription"],
+      enabled: true,
+    });
+    const trigger = screen.getByTestId("field-model-hosted-model");
+    expect(trigger).toBeEnabled();
+    expect(trigger).toHaveTextContent("sonnet");
+    expect(trigger).not.toHaveTextContent("unavailable");
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "opus" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "haiku" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /claude-opus-5-5/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "opus" }));
+    expect(onChange).toHaveBeenCalledWith("opus");
+  });
+
+  it("warns in Claude terms when the saved model is not offered", () => {
+    mockSelectableModels(claudeModels);
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="gpt-5.4"
+        onChange={vi.fn()}
+        organizationId="org-1"
+        modelOnly
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Your Claude subscription cannot run this model.");
+  });
+});
+
 describe("workspace policy replacement", () => {
   for (const scenario of [
     {

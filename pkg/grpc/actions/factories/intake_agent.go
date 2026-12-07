@@ -67,7 +67,8 @@ func (a *intakeAgent) credentials() map[string]any {
 }
 
 func (a *intakeAgent) model() string {
-	if a != nil && a.subscription() {
+	// The ChatGPT catalog belongs to the task owner. Claude subscriptions use Claude model names.
+	if a != nil && a.subscription() && a.Component == "runnerCodex" {
 		return ""
 	}
 	if a != nil && a.Component == models.SuperPlaneRunnerComponent {
@@ -117,11 +118,8 @@ func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 
 func resolveIntakeAgentUncached(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	config := factory.OnboardingConfigValue()
-	if config.CodexSubscription {
-		return &intakeAgent{
-			Component:   "runnerCodex",
-			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
-		}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := fillCustomProviderModel(tx, factory, intakeAgentFromSetup(tx, factory, config.AgentIntegrationID)); agent != nil {
 		return agent

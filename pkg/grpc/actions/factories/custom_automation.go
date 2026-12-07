@@ -705,8 +705,10 @@ func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.Facto
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:
 	case runner.CredentialsSourceSubscription:
-		if agent.Component != "runnerCodex" {
-			return nil, invalidArgument("ChatGPT subscription uses Codex")
+		// The task owner's ChatGPT subscription runs Codex. The task owner's
+		// Claude subscription runs Claude Code.
+		if agent.Component != "runnerCodex" && agent.Component != "runnerClaudeCode" {
+			return nil, invalidArgument("A subscription uses Codex (ChatGPT) or Claude Code (Claude)")
 		}
 	default:
 		return nil, invalidArgument("agent credential source is not supported")

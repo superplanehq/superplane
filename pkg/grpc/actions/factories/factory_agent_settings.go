@@ -67,8 +67,8 @@ func (s *factoryAgentSettings) configure(node yaml.Node) yaml.Node {
 	// Subscription credentials come from the workspace source. An admin reset
 	// must not restore a retired hosted or BYOK source from saved node options.
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	if node.Component == "runnerCodex" && credentials["source"] == "subscription" {
-		s = s.forCodexSubscription()
+	if (node.Component == "runnerCodex" || node.Component == "runnerClaudeCode") && credentials["source"] == "subscription" {
+		s = s.forSubscription(node.Component)
 	}
 	if s.component != "" && node.Component != s.component {
 		for _, field := range []string{"credentials", "model", "maxTurns", "llmProvider", "hostedProvider"} {
@@ -95,15 +95,17 @@ func (s *factoryAgentSettings) configure(node yaml.Node) yaml.Node {
 	return node
 }
 
-func (s *factoryAgentSettings) forCodexSubscription() *factoryAgentSettings {
+// forSubscription keeps a saved model only when it was saved for the same
+// subscription agent. Otherwise the template model stays.
+func (s *factoryAgentSettings) forSubscription(component string) *factoryAgentSettings {
 	snapshot := *s
-	snapshot.component = "runnerCodex"
+	snapshot.component = component
 	snapshot.configuration = maps.Clone(s.configuration)
 	if snapshot.configuration == nil {
 		snapshot.configuration = map[string]any{}
 	}
 	credentials, _ := s.configuration["credentials"].(map[string]any)
-	if s.component != "runnerCodex" || credentials["source"] != "subscription" {
+	if s.component != component || credentials["source"] != "subscription" {
 		delete(snapshot.configuration, "model")
 	}
 	for _, field := range []string{"maxTurns", "llmProvider", "hostedProvider"} {

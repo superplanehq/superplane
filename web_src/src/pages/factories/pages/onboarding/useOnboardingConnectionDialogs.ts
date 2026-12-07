@@ -6,6 +6,8 @@ import {
 } from "@/pages/home/useIntegrationConnectDialog";
 import { Fragment, createElement, useState } from "react";
 
+import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
+import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupDialog } from "../../codex/CodexConnectionSetupDialog";
 import { OnboardingConnectDialogs } from "./CustomProviderConnectDialog";
 import { AGENT_PROVIDER_IDS } from "./onboardingAgentReadiness";
@@ -23,6 +25,8 @@ export function useOnboardingConnectionDialogs(args: {
 }) {
   const { bringYourOwnKey, connect, integrations, connectedIntegrations, existingIntegrationNames } = args;
   const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
+  const [claudeDialogOpen, setClaudeDialogOpen] = useState(false);
+  const claude = useClaudeConnection(args.organizationId, bringYourOwnKey.noHostedDefault);
   const [customProviderDialogOpen, setCustomProviderDialogOpen] = useState(false);
   const requestConnect = (id: IntegrationId) => {
     if (providerConnectionDenied(id, bringYourOwnKey)) return false;
@@ -40,6 +44,7 @@ export function useOnboardingConnectionDialogs(args: {
   return {
     requestConnect,
     connectSubscription: () => setSubscriptionDialogOpen(true),
+    connectClaudeSubscription: () => setClaudeDialogOpen(true),
     integrationDialogs: createElement(
       Fragment,
       null,
@@ -58,6 +63,11 @@ export function useOnboardingConnectionDialogs(args: {
         open: bringYourOwnKey.noHostedDefault && subscriptionDialogOpen,
         onOpenChange: setSubscriptionDialogOpen,
         onConnected: () => setSubscriptionDialogOpen(false),
+      }),
+      createElement(ClaudeConnectionDialog, {
+        claude,
+        open: bringYourOwnKey.noHostedDefault && claudeDialogOpen,
+        onOpenChange: setClaudeDialogOpen,
       }),
     ),
   };
