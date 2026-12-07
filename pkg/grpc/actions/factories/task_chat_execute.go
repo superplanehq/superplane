@@ -102,6 +102,14 @@ func prepareTaskChatStart(
 	if err != nil {
 		return nil, nil, err
 	}
+	if strings.TrimSpace(input.RequestID) != "" {
+		request, findErr := findTaskChatRequest(tx, chat.ID, input.RequestID)
+		if findErr == nil && request.CanvasID == nil {
+			if err := tx.Model(request).Update("canvas_id", canvas.ID).Error; err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	if reason := automationRunBlock(tx, canvas); reason != "" {
 		return nil, nil, errors.New(reason)
 	}
@@ -115,7 +123,7 @@ func prepareTaskChatStart(
 	}
 	writerRun, writer := uuid.Nil, false
 	if canvasWritesPullRequest(tx, canvas.ID) {
-		writerRun, writer = activePullRequestWriter(tx, order.ID)
+		writerRun, writer = activeExclusivePullRequestRun(tx, order.ID)
 	}
 	effects := models.TaskChatSideEffects{}
 	stageKind := ""
@@ -152,6 +160,21 @@ func prepareTaskChatStart(
 	if writer {
 		card.RunID = writerRun.String()
 		card.Choices = []string{"queue", "stop_and_start", "cancel"}
+	} else if active {
+		card.Choices = []string{"stop_and_start", "cancel"}
+	}
+	if input.Choice == "queue" {
+		if !writer {
+			return nil, nil, errors.New("queue is only available while a pull request writer is active")
+		}
+		card.State = models.TaskChatActionQueued
+		if err := markTaskChatRequestQueued(tx, chat, input, canvas.ID); err != nil {
+			return nil, nil, err
+		}
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+			return nil, nil, err
+		}
+		return &card, nil, nil
 	}
 	if !models.TaskChatActionRunsImmediately(class) {
 		card.State = models.TaskChatActionProposed
@@ -164,6 +187,13 @@ func prepareTaskChatStart(
 	if err != nil {
 		return nil, nil, err
 	}
+	if started.queued {
+		card.State = models.TaskChatActionQueued
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+			return nil, nil, err
+		}
+		return &card, nil, nil
+	}
 	card.State = models.TaskChatActionRunning
 	if started.runID != uuid.Nil {
 		card.RunID = started.runID.String()
@@ -173,6 +203,7 @@ func prepareTaskChatStart(
 
 type taskChatStarted struct {
 	runID   uuid.UUID
+	queued  bool
 	effects TaskChatEffects
 }
 
@@ -191,8 +222,13 @@ func runTaskChatStart(
 	if choice == "cancel" {
 		return nil, models.ErrTaskChatActionClosed
 	}
+	started := &taskChatStarted{}
 	if choice == "queue" {
-		return &taskChatStarted{}, nil
+		if err := markTaskChatRequestQueued(tx, chat, input, canvas.ID); err != nil {
+			return nil, err
+		}
+		started.queued = true
+		return started, nil
 	}
 	if err := requireTaskChatPermission(ctx, deps, input.Actor, order.OrganizationID, "canvases", "update"); err != nil {
 		return nil, err
@@ -206,24 +242,31 @@ func runTaskChatStart(
 		if err != nil {
 			return nil, err
 		}
-		started := &taskChatStarted{}
 		started.effects.Cancellations = append(started.effects.Cancellations, cancelled)
 	}
 	if active, err := order.TaskChatAutomationActive(tx, canvas.ID); err != nil {
 		return nil, err
 	} else if active && choice != "stop_and_start" {
 		return nil, models.ErrTaskChatAutomationActive
-	}
-	if active, _ := order.TaskChatAutomationActive(tx, canvas.ID); active {
-		if err := cancelCanvasRuns(tx, order, canvas.ID, input.Actor); err != nil {
+	} else if active {
+		cancelled, err := order.SettleTaskChatAutomation(tx, canvas.ID, &input.Actor)
+		if err != nil {
 			return nil, err
 		}
+		started.effects.Cancellations = append(started.effects.Cancellations, cancelled...)
 	}
 	placement, err := order.PlaceAutomation(tx, canvas.ID, &input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	started := &taskChatStarted{effects: TaskChatEffects{Cancellations: placement.Cancellations}}
+	started.effects.Cancellations = append(started.effects.Cancellations, placement.Cancellations...)
+	if placement.Started != nil && placement.Started.QueueItem != nil {
+		if err := markTaskChatRequestQueued(tx, chat, input, canvas.ID); err != nil {
+			return nil, err
+		}
+		started.queued = true
+		return started, nil
+	}
 	if placement.Started != nil && placement.Started.Run != nil {
 		started.runID = placement.Started.Run.ID
 		started.effects.Runs = append(started.effects.Runs, placement.Started.Run)
@@ -247,8 +290,27 @@ func runTaskChatStart(
 		if err := bindTaskChatRequest(tx, chat, input, started.runID); err != nil {
 			return nil, err
 		}
+		if err := models.MarkTaskChatRunStartedByChat(tx, started.runID); err != nil {
+			return nil, err
+		}
 	}
 	return started, nil
+}
+
+func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskChatStartInput, canvasID uuid.UUID) error {
+	if chat == nil || strings.TrimSpace(input.RequestID) == "" {
+		return nil
+	}
+	request, err := findTaskChatRequest(tx, chat.ID, input.RequestID)
+	if err != nil {
+		return err
+	}
+	request.Status = models.TaskChatActionQueued
+	request.CanvasID = &canvasID
+	return tx.Model(request).Updates(map[string]any{
+		"status":    request.Status,
+		"canvas_id": request.CanvasID,
+	}).Error
 }
 
 func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStartInput, runID uuid.UUID) error {
@@ -287,26 +349,6 @@ func findTaskChatRequest(tx *gorm.DB, chatID uuid.UUID, requestID string) (*mode
 	var request models.TaskChatRunRequest
 	err := tx.Where("chat_id = ? AND request_id = ?", chatID, strings.TrimSpace(requestID)).First(&request).Error
 	return &request, err
-}
-
-func cancelCanvasRuns(tx *gorm.DB, order *models.FactoryWorkOrder, canvasID uuid.UUID, actor uuid.UUID) error {
-	var executions []models.FactoryWorkOrderExecution
-	if err := tx.Where("work_order_id = ? AND status IN ?", order.ID, []string{models.FactoryWorkOrderExecutionStatusPending, models.FactoryWorkOrderExecutionStatusRunning}).Find(&executions).Error; err != nil {
-		return err
-	}
-	for _, execution := range executions {
-		if execution.RunID == nil {
-			continue
-		}
-		run, err := models.FindUnscopedCanvasRun(tx, *execution.RunID)
-		if err != nil || run.WorkflowID != canvasID {
-			continue
-		}
-		if _, err := run.RequestCancellation(tx, &actor); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string) (*models.Canvas, string, error) {
@@ -377,11 +419,40 @@ func canvasWritesPullRequest(tx *gorm.DB, canvasID uuid.UUID) bool {
 		if err != nil {
 			continue
 		}
-		if strings.Contains(string(raw), "open_pull_request") {
+		var config map[string]any
+		if json.Unmarshal(raw, &config) != nil {
+			continue
+		}
+		access, _ := config["access"].(string)
+		if access == models.FactoryPullRequestAccessExclusive {
 			return true
 		}
 	}
-	return false
+	var count int64
+	err := tx.Model(&models.FactoryPullRequestRun{}).
+		Joins("JOIN canvas_runs ON canvas_runs.id = factory_pull_request_runs.run_id").
+		Where("canvas_runs.workflow_id = ? AND factory_pull_request_runs.access = ?", canvasID, models.FactoryPullRequestAccessExclusive).
+		Count(&count).Error
+	return err == nil && count > 0
+}
+
+func activeExclusivePullRequestRun(tx *gorm.DB, orderID uuid.UUID) (uuid.UUID, bool) {
+	if runID, ok := activePullRequestWriter(tx, orderID); ok {
+		return runID, true
+	}
+	var activity models.FactoryPullRequestRun
+	err := tx.Model(&models.FactoryPullRequestRun{}).
+		Select("factory_pull_request_runs.run_id").
+		Joins("JOIN factory_pull_requests ON factory_pull_requests.id = factory_pull_request_runs.pull_request_id").
+		Joins("JOIN canvas_runs ON canvas_runs.id = factory_pull_request_runs.run_id").
+		Where("factory_pull_requests.work_order_id = ? AND factory_pull_request_runs.access = ? AND canvas_runs.state <> ?", orderID, models.FactoryPullRequestAccessExclusive, models.CanvasRunStateFinished).
+		Order("factory_pull_request_runs.created_at ASC").
+		Limit(1).
+		Scan(&activity).Error
+	if err != nil || activity.RunID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	return activity.RunID, true
 }
 
 func activePullRequestWriter(tx *gorm.DB, orderID uuid.UUID) (uuid.UUID, bool) {

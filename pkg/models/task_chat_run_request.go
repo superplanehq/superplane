@@ -3,6 +3,7 @@ package models
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -110,6 +111,67 @@ func FindTaskChatRunRequestByRun(tx *gorm.DB, runID uuid.UUID) (*TaskChatRunRequ
 		return nil, err
 	}
 	return &request, nil
+}
+
+// BindQueuedTaskChatRequest attaches the oldest queued request for this
+// automation to the run that admission just started. Instructions stay on
+// the request, so the dispatch can read them.
+func BindQueuedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID uuid.UUID) error {
+	if workOrderID == uuid.Nil || canvasID == uuid.Nil || runID == uuid.Nil {
+		return nil
+	}
+	chat, err := FindTaskChatByWorkOrder(tx, workOrderID)
+	if errors.Is(err, ErrTaskChatNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var request TaskChatRunRequest
+	err = tx.Where("chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ?", chat.ID, canvasID, "queued").
+		Order("created_at ASC").
+		First(&request).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return request.BindRun(tx, runID, "accepted", nil)
+}
+
+// MarkTaskChatRunStartedByChat records that a run the chat started was
+// requested by the chat. The start event is written before the request is
+// bound, so this updates that event.
+func MarkTaskChatRunStartedByChat(tx *gorm.DB, runID uuid.UUID) error {
+	if runID == uuid.Nil {
+		return nil
+	}
+	var message TaskChatMessage
+	err := tx.Where("author_run_id = ? AND kind = ?", runID, TaskChatMessageRunEvent).
+		Order("sequence DESC").
+		First(&message).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return err
+		}
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["started_by"] = "chat"
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&message).Update("data", datatypes.JSON(encoded)).Error
 }
 
 func (request *TaskChatRunRequest) BindRun(tx *gorm.DB, runID uuid.UUID, status string, result datatypes.JSON) error {

@@ -487,6 +487,9 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err := tx.Create(run).Error; err != nil {
 		return nil, err
 	}
+	if err := BindQueuedTaskChatRequest(tx, order.ID, step.AppID, run.ID); err != nil {
+		return nil, err
+	}
 
 	execution := &FactoryWorkOrderExecution{
 		ID:             uuid.New(),
@@ -1124,7 +1127,7 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 		if !ok || execution.Status != FactoryWorkOrderExecutionStatusFinished {
 			return "", nil
 		}
-		if execution.Result != CanvasRunResultPassed {
+		if execution.Result != CanvasRunResultPassed && execution.Result != FactoryWorkOrderExecutionResultSkipped {
 			return execution.Result, nil
 		}
 	}

@@ -251,7 +251,7 @@ func MoveTaskChatFromRunner(tx *gorm.DB, factoryModel *models.Factory, order *mo
 		}
 		return taskChatActionBody(&card, message.ID.String()), nil, nil
 	}
-	moved, err := order.MoveToStage(tx, stageKey)
+	moved, err := order.MoveToStage(tx, stageKey, &actor)
 	if err != nil {
 		return nil, nil, err
 	}

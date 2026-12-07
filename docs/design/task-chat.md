@@ -89,8 +89,10 @@ Other entry automations of S do not start. Leave automations of C do
 not start. Open runs of the old stage are cancelled. Those
 cancellations are side effects, so the action is not `explicit`.
 
-After A finishes, the column settings apply. A later auto-advance that
-starts another automation is a side effect, so the action is not
+After A finishes, the column settings apply. A placement counts the
+stage as complete when A passes. Automations in that stage that did
+not start do not block the later auto-advance. A later auto-advance
+that starts another automation is a side effect, so the action is not
 `explicit`.
 
 An automation with no owner stage starts without a move.
@@ -98,8 +100,9 @@ An automation with no owner stage starts without a move.
 Leave Backlog opens the task. Enter Done closes the task, and that
 action is `always_confirm`.
 
-`writes_pr` is true when a live node configuration contains
-`open_pull_request`. The check does not use a stage key.
+`writes_pr` is true when the automation has an exclusive pull request
+run, or a node whose access is exclusive. The check does not use a
+stage key. A mention of the tool name in a prompt is not enough.
 
 ## Tools
 
@@ -164,8 +167,8 @@ The panel shows the latest plan artifact. Score chips come from the
 task checks. Start uses the dispatch controls. A failure comes from
 the latest Planning run in run history. That run also supplies the
 header spend while it is active. A queued Planning run shows a queue
-notice. The artifact has no writer run id, so the panel does not name
-a writer run.
+notice. The latest artifact version stores the run that wrote it.
+The panel names that run.
 
 Questions, live work, and messages are in task chat.
 

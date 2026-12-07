@@ -127,15 +127,15 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if err := markQuestionAnswered(tx, message, option.Label, userID); err != nil {
 			return err
 		}
-		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
-			Kind:         models.TaskChatMessageAnswer,
-			Text:         option.Label,
-			AuthorUserID: &userID,
-			Delivered:    option.Action != nil,
-		}); err != nil {
-			return err
-		}
 		if option.Action == nil {
+			if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+				Kind:         models.TaskChatMessageAnswer,
+				Text:         option.Label,
+				AuthorUserID: &userID,
+				Delivered:    false,
+			}); err != nil {
+				return err
+			}
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if wakeErr != nil {
 				return wakeErr
@@ -158,6 +158,14 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		})
 		if startErr != nil {
 			return startErr
+		}
+		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind:         models.TaskChatMessageAnswer,
+			Text:         option.Label,
+			AuthorUserID: &userID,
+			Delivered:    true,
+		}); err != nil {
+			return err
 		}
 		if _, err := storeTaskChatCard(tx, chat, card, userID); err != nil {
 			return err
@@ -570,7 +578,7 @@ func executeConfirmedCard(
 		}
 		return &started.effects, nil
 	case models.TaskChatActionMoveTask:
-		moved, err := order.MoveToStage(tx, card.Stage)
+		moved, err := order.MoveToStage(tx, card.Stage, &actor)
 		if err != nil {
 			return nil, err
 		}

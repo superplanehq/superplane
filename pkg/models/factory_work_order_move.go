@@ -119,7 +119,7 @@ func (o *FactoryWorkOrder) MoveFromRun(tx *gorm.DB, runID uuid.UUID, to FactoryT
 		return nil, err
 	}
 	result.Started = released
-	if err := o.enterMoveDestination(tx, dispatch, stage, runID, result); err != nil {
+	if err := o.enterMoveDestination(tx, dispatch, stage, runID, nil, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -152,7 +152,7 @@ func (o *FactoryWorkOrder) MoveWaitingFromRun(tx *gorm.DB, runID uuid.UUID, stag
 	if err := dispatch.Reactivate(tx); err != nil {
 		return nil, err
 	}
-	if err := o.enterMoveDestination(tx, dispatch, stage, runID, result); err != nil {
+	if err := o.enterMoveDestination(tx, dispatch, stage, runID, nil, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -239,7 +239,7 @@ func (o *FactoryWorkOrder) lockWaitingLineDispatch(tx *gorm.DB, stageKey string)
 
 // enterMoveDestination enters stage and follows empty stages and auto
 // advance, like the finalizer does after a stage passes.
-func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, runID uuid.UUID, result *FactoryTaskMoveResult) error {
+func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, runID uuid.UUID, actor *uuid.UUID, result *FactoryTaskMoveResult) error {
 	for {
 		if err := dispatch.EnterStage(tx, stage.Key); err != nil {
 			return err
@@ -253,7 +253,11 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 			if err := dispatch.Finish(tx, outcome); err != nil {
 				return err
 			}
-			_, err := o.UpdateStatus(tx, FactoryWorkOrderStatusUpdate{ToState: state, Result: FactoryWorkOrderResultCompleted, Run: &factory.RunRef{ID: runID}, OnRunsCancelled: func(stops []*RunCancellationResult) { result.Cancellations = append(result.Cancellations, stops...) }})
+			update := FactoryWorkOrderStatusUpdate{ToState: state, Result: FactoryWorkOrderResultCompleted, Actor: actor, OnRunsCancelled: func(stops []*RunCancellationResult) { result.Cancellations = append(result.Cancellations, stops...) }}
+			if runID != uuid.Nil {
+				update.Run = &factory.RunRef{ID: runID}
+			}
+			_, err := o.UpdateStatus(tx, update)
 			if err != nil {
 				return err
 			}
@@ -297,7 +301,7 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 
 // MoveToStage moves the task to stageKey and starts that stage's work.
 // The lock order matches MoveFromRun. The caller is the task chat, not a run.
-func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string) (*FactoryTaskMoveResult, error) {
+func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string, actor *uuid.UUID) (*FactoryTaskMoveResult, error) {
 	if err := o.TaskChatActionsAllowed(); err != nil {
 		return nil, err
 	}
@@ -327,15 +331,15 @@ func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string) (*FactoryTa
 			return nil, err
 		}
 		result := &FactoryTaskMoveResult{FromStage: from, Stage: stage.Key}
-		if err := o.enterMoveDestination(tx, created, stage, uuid.Nil, result); err != nil {
+		if err := o.enterMoveDestination(tx, created, stage, uuid.Nil, actor, result); err != nil {
 			return nil, err
 		}
 		return result, nil
 	}
-	return o.moveExistingDispatch(tx, dispatch, stage)
+	return o.moveExistingDispatch(tx, dispatch, stage, actor)
 }
 
-func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage) (*FactoryTaskMoveResult, error) {
+func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, actor *uuid.UUID) (*FactoryTaskMoveResult, error) {
 	runs, err := o.ListRuns(tx)
 	if err != nil {
 		return nil, err
@@ -381,7 +385,7 @@ func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWo
 		if err != nil {
 			return nil, err
 		}
-		cancelled, err := run.RequestCancellation(tx, nil)
+		cancelled, err := run.RequestCancellation(tx, actor)
 		if err != nil {
 			return nil, err
 		}
@@ -392,7 +396,7 @@ func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWo
 		return nil, err
 	}
 	result.Started = released
-	if err := o.enterMoveDestination(tx, dispatch, stage, uuid.Nil, result); err != nil {
+	if err := o.enterMoveDestination(tx, dispatch, stage, uuid.Nil, actor, result); err != nil {
 		return nil, err
 	}
 	return result, nil
