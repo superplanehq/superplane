@@ -69,13 +69,6 @@ const COMMANDS = [
     tool: "close_task",
   },
   {
-    words: ["task", "plan"],
-    usage: "superplane task plan [--file PATH] [--scores PATH] [--survey PATH]",
-    flags: ["file", "scores", "survey"],
-    tool: "propose_plan",
-    prepare: planInput,
-  },
-  {
     words: ["task", "evidence", "unavailable"],
     usage: "superplane task evidence unavailable --reason TEXT --attempts PATH",
     flags: ["reason", "attempts"],
@@ -281,17 +274,6 @@ function shellPaths(input) {
     if (resolved[name]) resolved[name] = path.resolve(resolved[name]);
   }
   return resolved;
-}
-
-function planInput(input) {
-  const body = {};
-  if (input.file) body.spec = readText(input.file);
-  if (input.scores) body.scores = readJSON(input.scores);
-  if (input.survey) body.survey = readJSON(input.survey);
-  if (!body.spec && !body.scores && !body.survey) {
-    throw new Error("usage: superplane task plan [--file PATH] [--scores PATH] [--survey PATH]");
-  }
-  return body;
 }
 
 function evidenceUnavailableInput(input) {

@@ -42,7 +42,6 @@ func TestAppendGlobalMCP(t *testing.T) {
 			"superplane_mcp/modules/checks.js",
 			"superplane_mcp/modules/artifacts.js",
 			"superplane_mcp/modules/files.js",
-			"superplane_mcp/modules/plan.js",
 			"superplane_mcp/modules/evidence.js",
 			"superplane_mcp/modules/merge.js",
 			"superplane_mcp/modules/pull_requests.js",
