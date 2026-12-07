@@ -21,6 +21,15 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 	if err != nil {
 		return err
 	}
+	var existing int64
+	if err := tx.Model(&TaskChatMessage{}).
+		Where("chat_id = ? AND kind = ? AND author_run_id = ? AND data->>'state' = ?", chat.ID, TaskChatMessageRunEvent, run.ID, state).
+		Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return nil
+	}
 	if stageName == "" && run.FactoryContext != nil {
 		stageName = run.FactoryContext.Data().StageName
 	}
