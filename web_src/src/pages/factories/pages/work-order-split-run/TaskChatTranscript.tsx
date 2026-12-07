@@ -1,11 +1,11 @@
 import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
 import { Button } from "@/components/ui/button";
 
+import { TaskChatRunGroup } from "./TaskChatRunCard";
 import {
   groupTaskChatMessages,
   taskChatActionCard,
   taskChatQuestionCard,
-  taskChatRunFailed,
   type TaskChatTranscriptItem,
 } from "./taskChatModel";
 
@@ -19,6 +19,7 @@ type TaskChatTranscriptProps = {
   onUnpin: (messageId: string) => void;
   onStop?: (messageId: string) => void;
   onStopAssistant?: () => void;
+  runHref?: (runId: string, canvasId: string) => string | null;
 };
 
 export function TaskChatTranscript({
@@ -31,6 +32,7 @@ export function TaskChatTranscript({
   onUnpin,
   onStop,
   onStopAssistant,
+  runHref,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   const items = groupTaskChatMessages(messages);
@@ -48,7 +50,8 @@ export function TaskChatTranscript({
         </div>
       ) : null}
       {chat?.decisions && chat.decisions.length > 0 ? (
-        <div className="flex flex-wrap gap-2">
+        <section aria-label="Pinned decisions" className="flex flex-wrap gap-2">
+          <h3 className="w-full text-xs text-muted-foreground">Pinned decisions</h3>
           {chat.decisions.map((decision) => (
             <button
               key={decision.id}
@@ -60,10 +63,11 @@ export function TaskChatTranscript({
               {decision.text} · Remove
             </button>
           ))}
-        </div>
+        </section>
       ) : null}
       {openQuestions.length > 0 ? (
         <section aria-label="Open questions" className="space-y-2">
+          <h3 className="text-xs text-muted-foreground">Open questions</h3>
           {openQuestions.map((message) => (
             <MessageRow
               key={message.id}
@@ -91,6 +95,7 @@ export function TaskChatTranscript({
           onConfirm={onConfirm}
           onReject={onReject}
           onStop={onStop}
+          runHref={runHref}
         />
       ))}
       {chat?.readOnly ? (
@@ -108,6 +113,7 @@ function TranscriptItem({
   onConfirm,
   onReject,
   onStop,
+  runHref,
 }: {
   item: TaskChatTranscriptItem;
   canAct: boolean;
@@ -116,22 +122,10 @@ function TranscriptItem({
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
+  runHref?: (runId: string, canvasId: string) => string | null;
 }) {
   if (item.kind === "completed-runs") {
-    const failed = item.messages.some((message) => taskChatRunFailed(message));
-    return (
-      <details className="rounded-md border px-3 py-2 text-sm">
-        <summary>
-          {item.messages.length} run{item.messages.length === 1 ? "" : "s"} finished
-          {failed ? ", including a failure" : ""}
-        </summary>
-        <ul className="mt-2 space-y-1">
-          {item.messages.map((message) => (
-            <li key={message.id}>{message.text}</li>
-          ))}
-        </ul>
-      </details>
-    );
+    return <TaskChatRunGroup messages={item.messages} runHref={runHref} />;
   }
   return (
     <MessageRow

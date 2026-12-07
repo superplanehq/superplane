@@ -117,4 +117,76 @@ describe("TaskChatTranscript", () => {
     expect(screen.getByText("This action was rejected.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
+
+  it("shows a pinned decision when the transcript is empty", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByRole("region", { name: "Pinned decisions" })).toBeTruthy();
+    expect(screen.getByText("No messages yet. Ask about this task.")).toBeTruthy();
+  });
+
+  it("expands a finished run to the log, checks, artifact version, and run link", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "r1",
+            kind: "run_event",
+            text: "Implement failed",
+            dataJson: JSON.stringify({
+              state: "failed",
+              result: "failed",
+              run_id: "run-1",
+              canvas_id: "canvas-1",
+              failure_reason: "The build did not pass.",
+              checks: [{ name: "Build", level: "error" }],
+              artifact_versions: [{ key: "plan", version: 2 }],
+            }),
+          },
+        ])}
+        canUpdate
+        runHref={(runId, canvasId) => `/runs/${canvasId}/${runId}`}
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByText("Implement failed"));
+    expect(screen.getByText("Log: The build did not pass.")).toBeTruthy();
+    expect(screen.getByText("Build (error)")).toBeTruthy();
+    expect(screen.getByText("plan version 2")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toBe("/runs/canvas-1/run-1");
+  });
+
+  it("shows live activity while a run is active", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "r1",
+            kind: "run_event",
+            text: "Implement started",
+            dataJson: JSON.stringify({
+              state: "started",
+              run_id: "run-1",
+              automation_name: "Implement",
+              activity: ["Implement is in progress."],
+            }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("Implement is running")).toBeTruthy();
+    expect(screen.getByText("Live activity")).toBeTruthy();
+    expect(screen.getByText("Implement is in progress.")).toBeTruthy();
+  });
 });

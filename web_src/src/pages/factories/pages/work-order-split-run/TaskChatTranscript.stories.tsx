@@ -39,7 +39,17 @@ export const Discussion: Story = {
 export const RunningWork: Story = {
   args: {
     chat: chat([
-      { id: "r1", kind: "run_event", text: "Implementation started", dataJson: JSON.stringify({ state: "started" }) },
+      {
+        id: "r1",
+        kind: "run_event",
+        text: "Implementation started",
+        dataJson: JSON.stringify({
+          state: "started",
+          run_id: "run-1",
+          automation_name: "Implement",
+          activity: ["Implement is in progress."],
+        }),
+      },
     ]),
   },
 };
@@ -56,8 +66,22 @@ export const CompletedGroup: Story = {
 export const Failure: Story = {
   args: {
     chat: chat([
-      { id: "r1", kind: "run_event", text: "Implementation failed", dataJson: JSON.stringify({ state: "failed" }) },
+      {
+        id: "r1",
+        kind: "run_event",
+        text: "Implementation failed",
+        dataJson: JSON.stringify({
+          state: "failed",
+          result: "failed",
+          run_id: "run-1",
+          canvas_id: "canvas-1",
+          failure_reason: "The build did not pass.",
+          checks: [{ name: "Build", level: "error" }],
+          artifact_versions: [{ key: "plan", version: 2 }],
+        }),
+      },
     ]),
+    runHref: () => "/runs/canvas-1/run-1",
   },
 };
 

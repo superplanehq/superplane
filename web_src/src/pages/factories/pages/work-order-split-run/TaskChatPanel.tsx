@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 
+import { getWorkOrderRunHref } from "../../lib/workOrderExecutions";
 import { PlanningCreditNotice } from "./PlanningReview";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskChatComposer } from "./TaskChatComposer";
@@ -11,6 +12,7 @@ import { useTaskChat } from "./useTaskChat";
 type TaskChatPanelProps = {
   organizationId: string;
   factoryId: string;
+  factoryKey?: string;
   workOrderId: string;
   canUpdate: boolean;
   creditVerdict?: ComposerCreditVerdict;
@@ -19,6 +21,7 @@ type TaskChatPanelProps = {
 export function TaskChatPanel({
   organizationId,
   factoryId,
+  factoryKey,
   workOrderId,
   canUpdate,
   creditVerdict,
@@ -69,6 +72,11 @@ export function TaskChatPanel({
             onUnpin={(messageId) => chat.unpin(messageId)}
             onStop={() => chat.stop()}
             onStopAssistant={() => chat.stop()}
+            runHref={
+              factoryKey
+                ? (runId, canvasId) => getWorkOrderRunHref(organizationId, factoryKey, canvasId, runId)
+                : undefined
+            }
           />
         )}
       </div>

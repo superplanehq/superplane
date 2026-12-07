@@ -6,15 +6,16 @@ export function mobileTaskChat(
   factoryId: string,
   workOrderId: string,
   canUpdate: boolean,
-  creditVerdict?: ComposerCreditVerdict,
+  options?: { creditVerdict?: ComposerCreditVerdict; factoryKey?: string },
 ) {
   return (
     <TaskChatPanel
       organizationId={organizationId}
       factoryId={factoryId}
+      factoryKey={options?.factoryKey}
       workOrderId={workOrderId}
       canUpdate={canUpdate}
-      creditVerdict={creditVerdict}
+      creditVerdict={options?.creditVerdict}
     />
   );
 }

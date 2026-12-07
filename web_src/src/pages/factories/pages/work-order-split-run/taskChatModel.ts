@@ -127,6 +127,70 @@ export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {
   return stringField(data.result) === "failed" || stringField(data.state) === "failed";
 }
 
+export type TaskChatRunCheck = { name: string; level: string };
+export type TaskChatRunArtifact = { name: string; version: string };
+
+export type TaskChatRunCard = {
+  runId: string;
+  canvasId: string;
+  state: string;
+  active: boolean;
+  failed: boolean;
+  automationName: string;
+  stage: string;
+  failureReason: string;
+  checks: TaskChatRunCheck[];
+  artifacts: TaskChatRunArtifact[];
+  activity: string[];
+};
+
+export function taskChatRunCard(message: FactoriesTaskChatMessage): TaskChatRunCard | null {
+  if (message.kind !== "run_event") return null;
+  const data = parseTaskChatData(message.dataJson);
+  const state = stringField(data.state);
+  return {
+    runId: stringField(data.run_id),
+    canvasId: stringField(data.canvas_id),
+    state,
+    active: state !== "" && !finishedRunStates.has(state),
+    failed: taskChatRunFailed(message),
+    automationName: stringField(data.automation_name),
+    stage: stringField(data.stage),
+    failureReason: stringField(data.failure_reason),
+    checks: runChecks(data.checks),
+    artifacts: runArtifacts(data.artifact_versions),
+    activity: stringList(data.activity),
+  };
+}
+
+function runChecks(value: unknown): TaskChatRunCheck[] {
+  return objectRecords(value)
+    .map((item) => ({
+      name: stringField(item.name) || stringField(item.key),
+      level: stringField(item.level),
+    }))
+    .filter((item) => item.name !== "");
+}
+
+function runArtifacts(value: unknown): TaskChatRunArtifact[] {
+  return objectRecords(value)
+    .map((item) => ({
+      name: stringField(item.key) || stringField(item.artifact_id),
+      version: versionField(item.version),
+    }))
+    .filter((item) => item.name !== "");
+}
+
+function versionField(value: unknown): string {
+  if (typeof value === "number") return String(value);
+  return stringField(value);
+}
+
+function objectRecords(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
+}
+
 function runEventID(message: FactoriesTaskChatMessage): string {
   if (message.kind !== "run_event") return "";
   return stringField(parseTaskChatData(message.dataJson).run_id);

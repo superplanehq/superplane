@@ -61,6 +61,28 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 	if len(run.Errors) > 0 && strings.TrimSpace(run.Errors[0].Message) != "" {
 		payload["failure_reason"] = run.Errors[0].Message
 	}
+	payload["canvas_id"] = run.WorkflowID.String()
+	checkRows, err := taskChatRunChecks(tx, order, run.ID)
+	if err != nil {
+		return err
+	}
+	if len(checkRows) > 0 {
+		payload["checks"] = checkRows
+	}
+	artifactRows, err := taskChatRunArtifacts(tx, order.ID, run.ID)
+	if err != nil {
+		return err
+	}
+	if len(artifactRows) > 0 {
+		payload["artifact_versions"] = artifactRows
+	}
+	if state == "started" || state == "running" {
+		line := "The run is in progress."
+		if automationName != "" {
+			line = automationName + " is in progress."
+		}
+		payload["activity"] = []string{line}
+	}
 	data, err := jsonData(payload)
 	if err != nil {
 		return err
@@ -149,6 +171,42 @@ func recordFinishedTaskChatRunWithoutExecution(tx *gorm.DB, run *CanvasRun) (uui
 		return uuid.Nil, uuid.Nil, err
 	}
 	return order.FactoryID, order.ID, nil
+}
+
+func taskChatRunChecks(tx *gorm.DB, order *FactoryWorkOrder, runID uuid.UUID) ([]map[string]any, error) {
+	checks, err := order.ListChecks(tx)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]map[string]any, 0)
+	for _, check := range checks {
+		if check.RunID == nil || *check.RunID != runID {
+			continue
+		}
+		rows = append(rows, map[string]any{"key": check.Key, "name": check.Name, "level": check.Level})
+	}
+	return rows, nil
+}
+
+func taskChatRunArtifacts(tx *gorm.DB, orderID, runID uuid.UUID) ([]map[string]any, error) {
+	versions, err := ListArtifactVersionsByRun(tx, orderID, runID)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]map[string]any, 0, len(versions))
+	for _, version := range versions {
+		name := version.ArtifactID.String()
+		artifact := &FactoryWorkOrderArtifact{}
+		if err := tx.Select("key").First(artifact, "id = ?", version.ArtifactID).Error; err == nil && artifact.Key != nil && *artifact.Key != "" {
+			name = *artifact.Key
+		}
+		rows = append(rows, map[string]any{
+			"key":         name,
+			"artifact_id": version.ArtifactID.String(),
+			"version":     version.Version,
+		})
+	}
+	return rows, nil
 }
 
 func taskChatOrderForRun(tx *gorm.DB, run *CanvasRun) (*FactoryWorkOrder, error) {

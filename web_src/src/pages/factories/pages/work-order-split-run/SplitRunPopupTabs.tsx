@@ -189,39 +189,42 @@ function SplitRunPopupTabsContent({
           <TaskChatSlot
             organizationId={organizationId}
             factoryId={factoryId}
+            factoryKey={factoryKey}
             orderId={orderId}
             canUpdate={canUpdate}
             creditVerdict={creditVerdict}
           />
-          <TaskRunsLoadError />
-          <SplitRunPopupOverview
-            fixture={fixture}
-            edits={edits}
-            popupData={popupData}
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            orderId={orderId}
-            orderNumber={orderNumber}
-            files={files}
-            resultFooter={resultFooter}
-            sidebarNote={sidebarNote}
-            analysis={analysis}
-            sourceOnly={sourceOnly}
-            automationRuns={
-              <BacklogCustomRunCards
-                fixture={consoleFixture}
-                organizationId={organizationId}
-                factoryId={factoryId}
-                factoryKey={factoryKey}
-                orderId={orderId}
-                orderNumber={orderNumber}
-                canUpdate={canUpdate}
-                footerActions={footerActions}
-                manualCustomAutomations={manualCustomAutomations}
-              />
-            }
-          />
+          <div className="min-h-0 overflow-y-auto">
+            <TaskRunsLoadError />
+            <SplitRunPopupOverview
+              fixture={fixture}
+              edits={edits}
+              popupData={popupData}
+              organizationId={organizationId}
+              factoryId={factoryId}
+              factoryKey={factoryKey}
+              orderId={orderId}
+              orderNumber={orderNumber}
+              files={files}
+              resultFooter={resultFooter}
+              sidebarNote={sidebarNote}
+              analysis={analysis}
+              sourceOnly={sourceOnly}
+              automationRuns={
+                <BacklogCustomRunCards
+                  fixture={consoleFixture}
+                  organizationId={organizationId}
+                  factoryId={factoryId}
+                  factoryKey={factoryKey}
+                  orderId={orderId}
+                  orderNumber={orderNumber}
+                  canUpdate={canUpdate}
+                  footerActions={footerActions}
+                  manualCustomAutomations={manualCustomAutomations}
+                />
+              }
+            />
+          </div>
         </div>
       </>
     );
@@ -230,50 +233,53 @@ function SplitRunPopupTabsContent({
   return (
     <>
       {header(null)}
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {historyErrorNote}
         <TaskChatSlot
           organizationId={organizationId}
           factoryId={factoryId}
+          factoryKey={factoryKey}
           orderId={orderId}
           canUpdate={canUpdate}
           creditVerdict={creditVerdict}
         />
-        <TaskRunsLoadError />
-        <AutomationsConsoleVariant
-          fixture={consoleFixture}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          orderId={orderId}
-          factoryKey={factoryKey}
-          orderNumber={orderNumber}
-          lineId={lineId}
-          taskDescription={edits.description}
-          canEditDescription={edits.canEditDescription}
-          descriptionBusy={edits.descriptionBusy}
-          onDescriptionSave={edits.saveDescription}
-          owner={edits.owner}
-          assigneeIds={edits.assigneeIds}
-          canEditOwner={edits.canEdit}
-          ownerBusy={edits.ownerBusy}
-          onOwnerSave={edits.saveOwner}
-          source={fixture.source}
-          files={files}
-          pullRequests={popupData.pullRequests}
-          artifacts={popupData.artifacts}
-          panelReview={panelReview}
-          canStopRun={Boolean(canUpdate && organizationId && factoryId && orderId)}
-          manualCustomAutomations={manualCustomAutomations}
-          actionBusy={footerActions.busy}
-          onStopRun={(run) => void footerActions.handleStopAutomation(run)}
-          onRerunStep={(phase) =>
-            void footerActions.handleStop("rerun-step", {
-              kind: "failed",
-              lineName: fixture.lineName,
-              stepIndex: phase.stepIndex,
-            })
-          }
-        />
+        <div className="min-h-0 max-h-80 overflow-y-auto px-5 py-4">
+          <TaskRunsLoadError />
+          <AutomationsConsoleVariant
+            fixture={consoleFixture}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            orderId={orderId}
+            factoryKey={factoryKey}
+            orderNumber={orderNumber}
+            lineId={lineId}
+            taskDescription={edits.description}
+            canEditDescription={edits.canEditDescription}
+            descriptionBusy={edits.descriptionBusy}
+            onDescriptionSave={edits.saveDescription}
+            owner={edits.owner}
+            assigneeIds={edits.assigneeIds}
+            canEditOwner={edits.canEdit}
+            ownerBusy={edits.ownerBusy}
+            onOwnerSave={edits.saveOwner}
+            source={fixture.source}
+            files={files}
+            pullRequests={popupData.pullRequests}
+            artifacts={popupData.artifacts}
+            panelReview={panelReview}
+            canStopRun={Boolean(canUpdate && organizationId && factoryId && orderId)}
+            manualCustomAutomations={manualCustomAutomations}
+            actionBusy={footerActions.busy}
+            onStopRun={(run) => void footerActions.handleStopAutomation(run)}
+            onRerunStep={(phase) =>
+              void footerActions.handleStop("rerun-step", {
+                kind: "failed",
+                lineName: fixture.lineName,
+                stepIndex: phase.stepIndex,
+              })
+            }
+          />
+        </div>
       </div>
     </>
   );
@@ -282,12 +288,14 @@ function SplitRunPopupTabsContent({
 function TaskChatSlot({
   organizationId,
   factoryId,
+  factoryKey,
   orderId,
   canUpdate,
   creditVerdict,
 }: {
   organizationId?: string;
   factoryId?: string;
+  factoryKey?: string;
   orderId?: string;
   canUpdate: boolean;
   creditVerdict?: ComposerCreditVerdict;
@@ -297,6 +305,7 @@ function TaskChatSlot({
     <TaskChatPanel
       organizationId={organizationId}
       factoryId={factoryId}
+      factoryKey={factoryKey}
       workOrderId={orderId}
       canUpdate={canUpdate}
       creditVerdict={creditVerdict}

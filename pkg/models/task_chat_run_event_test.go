@@ -41,6 +41,8 @@ func TestCaptureFactoryEventContextRecordsTheStartedRun(t *testing.T) {
 	require.NoError(t, db.Where("author_run_id = ? AND kind = ?", run.ID, models.TaskChatMessageRunEvent).Find(&messages).Error)
 	require.Len(t, messages, 1)
 	assert.Contains(t, messages[0].Text, "started")
+	assert.Contains(t, string(messages[0].Data), run.WorkflowID.String())
+	assert.Contains(t, string(messages[0].Data), "is in progress")
 }
 
 func TestLinkRunRecordsTheStartedChatEvent(t *testing.T) {

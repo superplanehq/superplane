@@ -269,13 +269,10 @@ function LoadedMobileTask({
   return (
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
-      {mobileTaskChat(
-        organizationId,
-        factoryId,
-        orderId,
-        model.canUpdate,
-        composerCreditVerdict(fixture.footer.note, creditBillingHref(organizationId, routeSegment)),
-      )}
+      {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate, {
+        creditVerdict: composerCreditVerdict(fixture.footer.note, creditBillingHref(organizationId, routeSegment)),
+        factoryKey: routeSegment,
+      })}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
         <MobileTaskHeader order={order} model={model} />
         {planningFailure ? (
