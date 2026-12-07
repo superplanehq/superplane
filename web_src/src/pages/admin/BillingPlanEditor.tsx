@@ -361,7 +361,7 @@ function planNumberFields(plan: BillingPlan, assigned: boolean) {
       label: "Price (USD)",
       unit: "USD",
       help: syncedPrice
-        ? "SuperPlane uses the active price from Polar for new subscriptions."
+        ? "Change the price in Polar. Existing subscriptions use the new price at their next renewal."
         : locked
           ? "Pricing is locked because this plan is linked to a Polar product."
           : "The plan price in US dollars.",

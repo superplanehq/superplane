@@ -3,9 +3,8 @@
 // status, and the billing period. Reconciliation repairs lost webhooks: a
 // missed renewal, a payment failure, or a recovery.
 //
-// Reconciliation only reads Polar. It never writes a seat count, so it never
-// charges, credits, or schedules a renewal quantity. Paid seats renew
-// unchanged until an Admin changes them.
+// Reconciliation schedules catalog price changes for the next billing period.
+// It never writes a seat count or changes the rate of the current period.
 //
 // Reconciliation settles an in-flight seat purchase only when the verified
 // Polar snapshot proves its success. It keeps the identity and the status of
@@ -26,9 +25,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// Client is the part of the Polar API that reconciliation uses. It only reads.
+// Client is the part of the Polar API that reconciliation uses.
 type Client interface {
 	GetSubscription(ctx context.Context, subscriptionID string) (*polar.SubscriptionData, error)
+	polar.SubscriptionPriceClient
 }
 
 // Action is what Reconcile did for an organization.
@@ -123,6 +123,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, orgID uuid.UUID) (Result, er
 	}
 	if err := polar.ApplyOrganizationSubscription(ctx, r.db.WithContext(ctx), orgID, *snapshot); err != nil {
 		return result, fmt.Errorf("apply polar subscription %s: %w", subscriptionID, err)
+	}
+	if err := polar.ReconcileSubscriptionSeatPrice(ctx, r.db.WithContext(ctx), r.client, orgID, *snapshot); err != nil {
+		return result, fmt.Errorf("schedule polar subscription price %s: %w", subscriptionID, err)
 	}
 	result.Action = ActionReconciled
 	return result, nil

@@ -43,8 +43,10 @@ func DescribeOrganizationBilling(
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to describe organization billing")
 	}
+	renewalPrice := plan.PolarSeatPriceCents
 	if billingmodels.BillingEnabled() && (plan.IsPaidPerSeat() || (plan.PurchasedSeats != nil && billingmodels.PolarSubscriptionIsPaymentBlocked(plan.PolarSubscriptionStatus))) {
 		plan = resolveSubscriptionSeatPrice(ctx, db, plan)
+		renewalPrice = subscriptionRenewalSeatPrice(ctx, plan)
 	}
 
 	productFeatures, err := plan.ResolveProductFeatures(db)
@@ -133,6 +135,7 @@ func DescribeOrganizationBilling(
 	if !billingmodels.BillingEnabled() {
 		return response, nil
 	}
+	response.ExpectedRenewalSeatPriceCents = renewalPrice
 	if err := describePastDue(db, plan, response); err != nil {
 		return nil, err
 	}
@@ -159,7 +162,7 @@ func DescribeOrganizationBilling(
 		response.SubscriptionPriceUnavailable = plan.PolarSeatPriceCents == nil
 		if seats.RenewalQuantity != nil {
 			response.ExpectedRenewalSeats = new(int32(*seats.RenewalQuantity))
-			if price := plan.PolarSeatPriceCents; price != nil {
+			if price := renewalPrice; price != nil {
 				response.ExpectedRenewalCents = new(int64(*seats.RenewalQuantity) * *price)
 			}
 		}
@@ -188,8 +191,8 @@ func DescribeOrganizationBilling(
 	// A plan without paid seats has no renewal count until it is repaired.
 	if seats.RenewalQuantity != nil {
 		response.ExpectedRenewalSeats = new(int32(*seats.RenewalQuantity))
-		if price != nil {
-			response.ExpectedRenewalCents = new(int64(*seats.RenewalQuantity) * *price)
+		if renewalPrice != nil {
+			response.ExpectedRenewalCents = new(int64(*seats.RenewalQuantity) * *renewalPrice)
 		}
 	}
 	if seats.PlanMaximum != nil {
@@ -201,6 +204,44 @@ func DescribeOrganizationBilling(
 		response.PurchasableSeats = new(int32(*seats.Purchasable))
 	}
 	return response, nil
+}
+
+func subscriptionRenewalSeatPrice(ctx context.Context, plan *billingmodels.OrganizationBillingPlan) *int64 {
+	current := plan.PolarSeatPriceCents
+	if plan.CancelAtPeriodEnd {
+		return nil
+	}
+	if current == nil || !plan.Catalog.UsesPolarSeatPrice() || plan.Catalog.PolarPriceID == nil || *current == plan.Catalog.PriceCents {
+		return current
+	}
+	if plan.PolarSubscriptionID == nil || !polar.Configured() {
+		return nil
+	}
+	subscription, err := polar.NewClientFromEnv().GetSubscription(ctx, *plan.PolarSubscriptionID)
+	if err != nil {
+		log.WithError(err).WithField("organization_id", plan.OrganizationID).Warn("renewal seat price is unavailable")
+		return nil
+	}
+	if subscription.ID != *plan.PolarSubscriptionID || subscription.ProductID != *plan.Catalog.PolarProductID ||
+		subscription.CancelAtPeriodEnd || subscription.PauseAtPeriodEnd || plan.CurrentPeriodEnd == nil ||
+		!subscription.CurrentPeriodEnd.Time.Equal(*plan.CurrentPeriodEnd) ||
+		(plan.PolarModifiedAt != nil && subscription.ModifiedAt.Time.Before(*plan.PolarModifiedAt)) {
+		return nil
+	}
+	price, err := subscription.SeatPrice()
+	if err != nil || price.Cents != *current {
+		return nil
+	}
+	pending := subscription.PendingUpdate
+	if pending == nil || pending.ProductID == nil {
+		return current
+	}
+	// Polar resolves a scheduled product's current price when the next period starts.
+	if *pending.ProductID != subscription.ProductID || !pending.AppliesAt.Time.Equal(subscription.CurrentPeriodEnd.Time) ||
+		plan.Catalog.PolarCheckoutUnavailable {
+		return nil
+	}
+	return new(plan.Catalog.PriceCents)
 }
 
 func resolveSubscriptionSeatPrice(ctx context.Context, db *gorm.DB, plan *billingmodels.OrganizationBillingPlan) *billingmodels.OrganizationBillingPlan {

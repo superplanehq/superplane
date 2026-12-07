@@ -34,6 +34,7 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
   const name = billing.planName || current?.name || "No plan selected";
   const price = billing.planPriceCents ?? current?.priceCents;
   const perSeat = billing.planPerSeat ?? current?.perSeat;
+  const renewalPriceChange = renewalPriceChangeCopy(billing);
   const canChange =
     canManageBilling &&
     !billingPaymentBlocked(billing.polarSubscriptionStatus) &&
@@ -75,6 +76,7 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
           <PlanPrice price={price} perSeat={perSeat} />
         )}
       </div>
+      {renewalPriceChange && <p className="pb-4 text-sm text-muted-foreground">{renewalPriceChange}</p>}
       {billing.subscriptionCheckoutPending && (
         <p role="status" className="pb-4 text-sm text-muted-foreground">
           {BILLING_CHECKOUT_PENDING_COPY}
@@ -96,6 +98,23 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
       />
     </FactorySettingsCard>
   );
+}
+
+function renewalPriceChangeCopy(billing: OrganizationsDescribeOrganizationBillingResponse) {
+  const nextPrice = billing.expectedRenewalSeatPriceCents;
+  const date = billingPeriodEndLabel(billing.currentPeriodEnd);
+  if (
+    billing.planSource !== "polar" ||
+    !billing.planPerSeat ||
+    billing.cancelAtPeriodEnd ||
+    billing.subscriptionPriceUnavailable ||
+    nextPrice === undefined ||
+    billing.planPriceCents === undefined ||
+    nextPrice === billing.planPriceCents ||
+    !date
+  )
+    return undefined;
+  return `${formatUsdCents(Number(nextPrice))} per seat per month from ${date}.`;
 }
 
 function SubscriptionStatus({

@@ -1176,6 +1176,7 @@ message DescribeOrganizationBillingResponse {
   google.protobuf.Timestamp paid_access_ends_at = 40;
   bool subscription_price_unavailable = 41;
   bool subscription_checkout_pending = 42;
+  optional int64 expected_renewal_seat_price_cents = 43;
 }
 
 message SeatPurchase {
