@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,7 +67,11 @@ func (o *FactoryWorkOrder) PreviewTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*
 	preview.OwnerStage = stageKey
 	preview.StageKind = stage.Kind
 	from := placementCurrentStage(o, dispatch)
-	preview.SideEffects = previewSideEffects(from, stage, stages, steps, index, openRunIDs(tx, dispatch))
+	cancels, err := openRunIDs(tx, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	preview.SideEffects = previewSideEffects(from, stage, stages, steps, index, cancels)
 	return preview, nil
 }
 
@@ -91,7 +96,11 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 	from := placementCurrentStage(o, dispatch)
 	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key}
 	if from != stage.Key {
-		effects.CancelsRunIDs = openRunIDs(tx, dispatch)
+		cancels, err := openRunIDs(tx, dispatch)
+		if err != nil {
+			return nil, err
+		}
+		effects.CancelsRunIDs = cancels
 		for _, step := range steps {
 			if step.StageKey == stage.Key && step.StartMode != "manual" {
 				effects.EntryAutomationIDs = append(effects.EntryAutomationIDs, step.AppID.String())
@@ -264,13 +273,15 @@ func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLi
 	return ""
 }
 
-func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) []string {
+func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]string, error) {
 	if dispatch == nil {
-		return nil
+		return nil, nil
 	}
 	var executions []FactoryWorkOrderExecution
-	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&executions).Error; err != nil {
-		return nil
+	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).
+		Order("run_id ASC").
+		Find(&executions).Error; err != nil {
+		return nil, err
 	}
 	ids := make([]string, 0, len(executions))
 	for _, execution := range executions {
@@ -278,7 +289,8 @@ func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) []string {
 			ids = append(ids, execution.RunID.String())
 		}
 	}
-	return ids
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, index int, cancels []string) TaskChatSideEffects {

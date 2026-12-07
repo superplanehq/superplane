@@ -2,6 +2,7 @@ package models_test
 
 import (
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,6 +110,51 @@ func TestPlaceAutomationCancelsThePreviousStage(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusFinished, executions[0].Status)
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusPending, executions[1].Status)
 	assert.Equal(t, 1, executions[1].StepIndex)
+}
+
+func TestPreviewTaskChatMoveOrdersOpenRuns(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Order the cancels", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify step", "verify")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := line.Dispatch(tx, order)
+		return err
+	}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := order.PlaceAutomation(tx, second.ID, &r.User)
+		return err
+	}))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ?", dispatch.ID).Find(&executions).Error)
+	require.Len(t, executions, 2)
+	high, err := models.CreateCanvasRunInTransaction(db, first.ID, firstEntry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	low, err := models.CreateCanvasRunInTransaction(db, second.ID, secondEntry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&executions[0]).Updates(map[string]any{
+		"status": models.FactoryWorkOrderExecutionStatusRunning, "run_id": high.ID,
+	}).Error)
+	require.NoError(t, db.Model(&executions[1]).Updates(map[string]any{
+		"status": models.FactoryWorkOrderExecutionStatusRunning, "run_id": low.ID,
+	}).Error)
+
+	preview, err := order.PreviewTaskChatMove(db, models.FactoryLineStageBacklog)
+	require.NoError(t, err)
+	want := []string{high.ID.String(), low.ID.String()}
+	slices.Sort(want)
+	assert.Equal(t, want, preview.SideEffects.CancelsRunIDs)
 }
 
 func TestTaskChatRunRequestIsIdempotent(t *testing.T) {
