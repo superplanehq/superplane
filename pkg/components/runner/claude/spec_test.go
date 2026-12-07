@@ -181,7 +181,7 @@ func TestBuildClaudeCodeTaskRunsOrderedSteps(t *testing.T) {
 	assert.Contains(t, runScript, `return "default"`)
 	assert.NotContains(t, runScript, "bypassPermissions")
 	assert.Contains(t, runScript, "--mcp-config")
-	assert.Contains(t, runScript, "agent_message.js")
+	assert.NotContains(t, runScript, "agent_message.js")
 	assert.Contains(t, runScript, "superplane_global")
 	assert.NotContains(t, runScript, "planning_session_mcp.js")
 	assert.NotContains(t, runScript, "mcp__superplane__propose_draft")
@@ -354,7 +354,7 @@ func TestApplyPlanningFollowUpLeavesLineAutomationsUnchanged(t *testing.T) {
 	assert.Len(t, got.Files, len(base.Files))
 }
 
-func TestApplyPlanningFollowUpAppendsWaitLoopForPlanningToken(t *testing.T) {
+func TestApplyPlanningFollowUpIgnoresAPlanningSessionID(t *testing.T) {
 	t.Parallel()
 
 	spec := RunClaudeCodeSpec{
@@ -370,15 +370,10 @@ func TestApplyPlanningFollowUpAppendsWaitLoopForPlanningToken(t *testing.T) {
 		Value: "session-1",
 	}}, spec)
 
-	require.Len(t, got.Commands, len(base.Commands)+1)
-	last := got.Commands[len(got.Commands)-1]
-	assert.Equal(t, "Wait for the next message", last.Name)
-	assert.Equal(t, runner.LiveLogKindPrompt, last.Kind)
-	assert.Contains(t, last.Command, `node "$SUPERPLANE_TASK_DIR/follow_up_loop.js" 'opus'`)
-	assert.Contains(t, last.Command, `cd "$_sp_root"/'repo'`)
-	assert.Equal(t, runner.FollowUpLoopFile().Content, requireTaskFile(t, got.Files, "follow_up_loop.js").Content)
-	assert.NotEmpty(t, requireTaskFile(t, got.Files, runner.AttachmentFetchScriptPath).Content)
-	assert.NotEmpty(t, requireTaskFile(t, got.Files, runner.AttachmentProcessScriptPath).Content)
+	assert.Len(t, got.Commands, len(base.Commands))
+	for _, file := range got.Files {
+		assert.NotEqual(t, "follow_up_loop.js", file.Path)
+	}
 }
 
 func requireEnvironmentValue(t *testing.T, environment []runner.TaskEnvironmentVariable, name string) string {

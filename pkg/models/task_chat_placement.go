@@ -1,0 +1,633 @@
+package models
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// TaskChatPlacement is the result of moving a task so one automation can start.
+// Started is set when the automation is a line step. StartCanvas is set when
+// the caller must emit a canvas event. Other entry and leave automations do
+// not start.
+type TaskChatPlacement struct {
+	FromStage     string
+	ToStage       string
+	Moved         bool
+	Started       *FactoryLineStepResult
+	Admitted      []*FactoryLineStepResult
+	Cancellations []*RunCancellationResult
+	StartCanvas   bool
+	CanvasID      uuid.UUID
+}
+
+// TaskChatStartPreview describes a start before it runs.
+type TaskChatStartPreview struct {
+	InLine      bool
+	StepIndex   int
+	OwnerStage  string
+	StageKind   string
+	SideEffects TaskChatSideEffects
+	WritesPR    bool
+}
+
+// PreviewTaskChatStart computes the side effects of starting appID.
+// It does not change the task.
+func (o *FactoryWorkOrder) PreviewTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*TaskChatStartPreview, error) {
+	plan, err := o.planTaskChatStart(tx, appID)
+	if err != nil || plan == nil {
+		return nil, err
+	}
+	return &TaskChatStartPreview{
+		InLine:      plan.InLine,
+		StepIndex:   plan.Index,
+		OwnerStage:  plan.Stage.Key,
+		StageKind:   plan.Stage.Kind,
+		SideEffects: plan.Effects,
+	}, nil
+}
+
+// PreviewTaskChatMove computes the side effects of moving the task to a stage.
+// stageRef is a stage key or a stage name. It does not change the task.
+func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*TaskChatStartPreview, error) {
+	line, dispatch, err := o.placementLine(tx)
+	if err != nil {
+		return nil, err
+	}
+	if line == nil {
+		return nil, ErrFactoryTaskMoveInvalid
+	}
+	steps, stages, err := placementPlan(tx, line, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	stage, found := matchPlacementStage(stages, stageRef)
+	if !found {
+		return nil, ErrFactoryTaskMoveInvalid
+	}
+	from := placementCurrentStage(o, dispatch, stages)
+	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key, ToStageName: stage.Name}
+	if from != stage.Key {
+		cancels, err := openRunIDs(tx, dispatch)
+		if err != nil {
+			return nil, err
+		}
+		effects.CancelsRunIDs = cancels
+		for _, step := range steps {
+			if step.StageKey == stage.Key && step.StartMode != "manual" {
+				effects.EntryAutomationIDs = append(effects.EntryAutomationIDs, step.AppID.String())
+			}
+		}
+	}
+	landed, ids, closes := walkAutoAdvance(stages, steps, stage)
+	if landed.Key != stage.Key {
+		effects.AutoAdvanceStage = landed.Key
+		effects.AutoAdvanceStageName = landed.Name
+		effects.AutoAdvanceAutomationIDs = ids
+		effects.AutoAdvanceCloses = closes
+	}
+	return &TaskChatStartPreview{OwnerStage: stage.Key, StageKind: stage.Kind, SideEffects: effects}, nil
+}
+
+func matchPlacementStage(stages []FactoryLineStage, stageRef string) (FactoryLineStage, bool) {
+	stageRef = strings.TrimSpace(stageRef)
+	if stage, found := stageByKey(stages, stageRef); found {
+		return stage, true
+	}
+	for _, stage := range stages {
+		if strings.EqualFold(stage.Name, stageRef) || strings.EqualFold(stage.Key, stageRef) {
+			return stage, true
+		}
+	}
+	return FactoryLineStage{}, false
+}
+
+// PlaceAutomation moves the task to the automation's stage when needed and
+// starts only that automation when it is a line step.
+func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) (*TaskChatPlacement, error) {
+	if err := o.TaskChatActionsAllowed(); err != nil {
+		return nil, err
+	}
+	plan, err := o.planTaskChatStart(tx, appID)
+	if err != nil {
+		return nil, err
+	}
+	result := &TaskChatPlacement{CanvasID: appID, StartCanvas: plan.StartCanvas, FromStage: plan.From, ToStage: plan.Stage.Key}
+	model := ""
+	if plan.Dispatch != nil {
+		model = plan.Dispatch.Model
+	}
+	if err := o.ValidateSubscriptionCanvasModels(tx, appID, model); err != nil {
+		return nil, err
+	}
+	if plan.Line == nil || (!plan.InLine && plan.Stage.Key == "") {
+		return result, nil
+	}
+	dispatch, err := lockTaskChatPlacement(tx, o, plan.Line.ID, plan.Dispatch)
+	if err != nil {
+		return nil, err
+	}
+	plan.Dispatch = dispatch
+	if dispatch != nil {
+		busy, busyErr := stepIsBusy(tx, dispatch.ID, plan.Index)
+		if busyErr != nil {
+			return nil, busyErr
+		}
+		if busy {
+			return nil, ErrTaskChatAutomationActive
+		}
+	}
+	if dispatch == nil && plan.Stage.Key != "" {
+		dispatch, err = createPlacementDispatch(tx, plan.Line, o, plan.Steps, plan.Stages, plan.Stage.Key)
+		if err != nil {
+			return nil, err
+		}
+	} else if dispatch != nil && plan.From != plan.Stage.Key && plan.Stage.Key != "" {
+		if err := o.cancelPlacementWork(tx, dispatch, actor, result); err != nil {
+			return nil, err
+		}
+		if err := dispatch.EnterStage(tx, plan.Stage.Key); err != nil {
+			return nil, err
+		}
+	}
+	if plan.From != plan.Stage.Key && plan.Stage.Key != "" {
+		result.Moved = true
+	}
+	if err := o.applyPlacementState(tx, dispatch, plan.Stage, actor); err != nil {
+		return nil, err
+	}
+	if plan.Index < 0 || plan.Stage.Kind == FactoryLineStageDone {
+		result.StartCanvas = plan.Index < 0 && plan.Stage.Kind != FactoryLineStageDone
+		return result, nil
+	}
+	if err := dispatch.Reactivate(tx); err != nil {
+		return nil, err
+	}
+	started, err := dispatch.EnqueueOrStartStep(tx, o, plan.Index)
+	if err != nil {
+		return nil, err
+	}
+	if err := dispatch.markPlacementStep(tx, plan.Index); err != nil {
+		return nil, err
+	}
+	result.Started = started
+	result.StartCanvas = false
+	return result, nil
+}
+
+// SettleTaskChatAutomation stops one active automation so it can start again.
+// Sibling automations in the stage stay. The acting user is stored on the
+// cancellation.
+func (o *FactoryWorkOrder) SettleTaskChatAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) ([]*RunCancellationResult, []*FactoryLineStepResult, error) {
+	plan, err := o.planTaskChatStart(tx, appID)
+	if err != nil || plan == nil || plan.Line == nil || plan.Dispatch == nil || plan.Index < 0 {
+		return nil, nil, err
+	}
+	dispatch, err := lockTaskChatPlacement(tx, o, plan.Line.ID, plan.Dispatch)
+	if err != nil {
+		return nil, nil, err
+	}
+	var cancelled []*RunCancellationResult
+	var executions []FactoryWorkOrderExecution
+	if err := tx.Where("line_dispatch_id = ? AND step_index = ? AND status IN ?", dispatch.ID, plan.Index, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&executions).Error; err != nil {
+		return nil, nil, err
+	}
+	for _, execution := range executions {
+		if execution.RunID == nil {
+			continue
+		}
+		run, err := FindUnscopedCanvasRun(tx, *execution.RunID)
+		if err != nil {
+			return nil, nil, err
+		}
+		result, err := run.RequestCancellation(tx, actor)
+		if err != nil {
+			return nil, nil, err
+		}
+		cancelled = append(cancelled, result)
+	}
+	admitted, err := dispatch.releaseOpenWorkForCustomRetry(tx, plan.Index)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cancelled, admitted, nil
+}
+
+type taskChatStartPlan struct {
+	Line        *FactoryLine
+	Dispatch    *FactoryWorkOrderLineDispatch
+	Steps       []FactoryLineStep
+	Stages      []FactoryLineStage
+	Stage       FactoryLineStage
+	Index       int
+	InLine      bool
+	StartCanvas bool
+	From        string
+	Effects     TaskChatSideEffects
+}
+
+func (o *FactoryWorkOrder) planTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*taskChatStartPlan, error) {
+	line, dispatch, err := o.placementLine(tx)
+	if err != nil {
+		return nil, err
+	}
+	plan := &taskChatStartPlan{Line: line, Dispatch: dispatch, Index: -1, StartCanvas: true}
+	if line == nil {
+		return plan, nil
+	}
+	steps, stages, err := placementPlan(tx, line, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	plan.Steps = steps
+	plan.Stages = stages
+	index, stageKey, found := findPlacementStep(steps, appID)
+	if found {
+		stage, ok := stageByKey(stages, stageKey)
+		if !ok {
+			return nil, fmt.Errorf("%w: destination stage not found", ErrFactoryTaskMoveInvalid)
+		}
+		plan.Index = index
+		plan.InLine = true
+		plan.Stage = stage
+		plan.StartCanvas = false
+	} else {
+		canvas, canvasErr := FindCanvasInTransaction(tx, o.OrganizationID, appID)
+		if canvasErr != nil {
+			return nil, canvasErr
+		}
+		if canvas.ColumnKey == nil || strings.TrimSpace(*canvas.ColumnKey) == "" {
+			return plan, nil
+		}
+		stage, ok := stageByKey(stages, *canvas.ColumnKey)
+		if !ok {
+			return nil, fmt.Errorf("%w: destination stage not found", ErrFactoryTaskMoveInvalid)
+		}
+		plan.Stage = stage
+		plan.StartCanvas = stage.Kind != FactoryLineStageDone
+	}
+	plan.From = placementCurrentStage(o, dispatch, stages)
+	cancels, err := openRunIDs(tx, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps, cancels)
+	return plan, nil
+}
+
+func (o *FactoryWorkOrder) placementLine(tx *gorm.DB) (*FactoryLine, *FactoryWorkOrderLineDispatch, error) {
+	dispatch, err := o.LatestLineDispatch(tx)
+	if err != nil && !errors.Is(err, ErrFactoryWorkOrderLineDispatchNotFound) {
+		return nil, nil, err
+	}
+	factory, err := FindFactory(tx, o.OrganizationID, o.FactoryID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if dispatch != nil {
+		line, lineErr := factory.FindLine(tx, dispatch.LineID)
+		return line, dispatch, lineErr
+	}
+	lines, err := factory.ListLines(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(lines) == 0 {
+		return nil, nil, nil
+	}
+	for index := range lines {
+		for _, stage := range lines[index].StagesValue() {
+			if stage.Kind == FactoryLineStageBacklog {
+				return &lines[index], nil, nil
+			}
+		}
+	}
+	return &lines[0], nil, nil
+}
+
+func placementPlan(tx *gorm.DB, line *FactoryLine, dispatch *FactoryWorkOrderLineDispatch) ([]FactoryLineStep, []FactoryLineStage, error) {
+	if dispatch != nil && len(dispatch.Steps) > 0 {
+		return []FactoryLineStep(dispatch.Steps), dispatch.StagesValue(), nil
+	}
+	steps, err := line.ExecutionPlan(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	stages, err := line.executionStages(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return steps, stages, nil
+}
+
+func findPlacementStep(steps []FactoryLineStep, appID uuid.UUID) (int, string, bool) {
+	for index, step := range steps {
+		if step.AppID == appID {
+			return index, step.StageKey, true
+		}
+	}
+	return -1, "", false
+}
+
+func stageByKey(stages []FactoryLineStage, key string) (FactoryLineStage, bool) {
+	for _, stage := range stages {
+		if stage.Key == key {
+			return stage, true
+		}
+	}
+	return FactoryLineStage{}, false
+}
+
+func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLineDispatch, stages []FactoryLineStage) string {
+	if dispatch != nil && dispatch.CurrentStageKey != "" {
+		return dispatch.CurrentStageKey
+	}
+	if order != nil && order.State == FactoryWorkOrderStateDraft {
+		for _, stage := range stages {
+			if stage.Kind == FactoryLineStageBacklog {
+				return stage.Key
+			}
+		}
+	}
+	return ""
+}
+
+func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]string, error) {
+	if dispatch == nil {
+		return nil, nil
+	}
+	var executions []FactoryWorkOrderExecution
+	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).
+		Order("run_id ASC").
+		Find(&executions).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(executions))
+	for _, execution := range executions {
+		if execution.RunID != nil {
+			ids = append(ids, execution.RunID.String())
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, cancels []string) TaskChatSideEffects {
+	effects := TaskChatSideEffects{
+		FromStage:     from,
+		FromStageName: stageNameByKey(stages, from),
+		ToStage:       stage.Key,
+		ToStageName:   stage.Name,
+	}
+	if from != "" && from != stage.Key {
+		effects.CancelsRunIDs = cancels
+	}
+	landed, ids, closes := walkAutoAdvance(stages, steps, stage)
+	if landed.Key == "" || landed.Key == stage.Key {
+		return effects
+	}
+	effects.AutoAdvanceStage = landed.Key
+	effects.AutoAdvanceStageName = landed.Name
+	effects.AutoAdvanceAutomationIDs = ids
+	effects.AutoAdvanceCloses = closes
+	return effects
+}
+
+// walkAutoAdvance follows the same empty-stage walk as execution.
+// It stops on a stage that starts work, a stage that does not advance, or Done.
+func walkAutoAdvance(stages []FactoryLineStage, steps []FactoryLineStep, stage FactoryLineStage) (FactoryLineStage, []string, bool) {
+	cursor := stage
+	for {
+		if !cursor.AutoAdvanceEnabled() {
+			return cursor, nil, false
+		}
+		next, found := nextStage(stages, cursor.Key)
+		if !found {
+			return cursor, nil, false
+		}
+		var ids []string
+		for _, step := range steps {
+			if step.StageKey == next.Key && step.StartMode != "manual" {
+				ids = append(ids, step.AppID.String())
+			}
+		}
+		if stageHasSteps(steps, next.Key) || next.Kind == FactoryLineStageDone || !next.AutoAdvanceEnabled() {
+			return next, ids, next.Kind == FactoryLineStageDone
+		}
+		cursor = next
+	}
+}
+
+// stageHasSteps reports a stage that execution will enter and then stop on.
+// Manual steps count. An empty stage does not.
+func stageHasSteps(steps []FactoryLineStep, key string) bool {
+	for _, step := range steps {
+		if step.StageKey == key {
+			return true
+		}
+	}
+	return false
+}
+
+func stageNameByKey(stages []FactoryLineStage, key string) string {
+	for _, stage := range stages {
+		if stage.Key == key {
+			return stage.Name
+		}
+	}
+	return ""
+}
+
+func nextStage(stages []FactoryLineStage, key string) (FactoryLineStage, bool) {
+	for index, stage := range stages {
+		if stage.Key == key && index+1 < len(stages) {
+			return stages[index+1], true
+		}
+	}
+	return FactoryLineStage{}, false
+}
+
+// TaskChatAutomationActive reports a pending or running execution of appID.
+func (o *FactoryWorkOrder) TaskChatAutomationActive(tx *gorm.DB, appID uuid.UUID) (bool, error) {
+	preview, err := o.PreviewTaskChatStart(tx, appID)
+	if err != nil || preview == nil || !preview.InLine {
+		return false, err
+	}
+	_, dispatch, err := o.placementLine(tx)
+	if err != nil || dispatch == nil {
+		return false, err
+	}
+	busy, err := stepIsBusy(tx, dispatch.ID, preview.StepIndex)
+	return busy, err
+}
+
+func stepIsBusy(tx *gorm.DB, dispatchID uuid.UUID, index int) (bool, error) {
+	if index < 0 || dispatchID == uuid.Nil {
+		return false, nil
+	}
+	var executions int64
+	err := tx.Model(&FactoryWorkOrderExecution{}).
+		Where("line_dispatch_id = ? AND step_index = ? AND status IN ?", dispatchID, index, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).
+		Count(&executions).Error
+	if err != nil {
+		return false, err
+	}
+	var queued int64
+	err = tx.Model(&FactoryWorkOrderQueueItem{}).
+		Where("line_dispatch_id = ? AND step_index = ?", dispatchID, index).
+		Count(&queued).Error
+	if err != nil {
+		return false, err
+	}
+	return executions+queued > 0, nil
+}
+
+func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUID, dispatch *FactoryWorkOrderLineDispatch) (*FactoryWorkOrderLineDispatch, error) {
+	runs, err := order.ListRuns(tx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	if len(ids) > 0 {
+		var lockedRuns []CanvasRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
+			return nil, err
+		}
+	}
+	if lineID != uuid.Nil {
+		if _, err := lockFactoryLineForStepAdmission(tx, lineID); err != nil {
+			return nil, err
+		}
+	}
+	if dispatch != nil {
+		locked, err := LockWorkOrderLineDispatch(tx, dispatch.ID)
+		if err != nil {
+			return nil, err
+		}
+		dispatch = locked
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", order.ID).First(order).Error; err != nil {
+		return nil, err
+	}
+	return dispatch, nil
+}
+
+func (l *FactoryWorkOrderLineDispatch) markPlacementStep(tx *gorm.DB, startedIndex int) error {
+	if l == nil || startedIndex < 0 {
+		return nil
+	}
+	l.PlacementStepIndex = &startedIndex
+	return tx.Model(l).Update("placement_step_index", startedIndex).Error
+}
+
+func createPlacementDispatch(tx *gorm.DB, line *FactoryLine, order *FactoryWorkOrder, steps []FactoryLineStep, stages []FactoryLineStage, stageKey string) (*FactoryWorkOrderLineDispatch, error) {
+	if _, err := lockFactoryLineForStepAdmission(tx, line.ID); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	dispatch := &FactoryWorkOrderLineDispatch{
+		ID:              uuid.New(),
+		OrganizationID:  line.OrganizationID,
+		FactoryID:       line.FactoryID,
+		WorkOrderID:     order.ID,
+		LineID:          line.ID,
+		LineName:        line.Name,
+		Steps:           datatypes.JSONSlice[FactoryLineStep](steps),
+		Stages:          datatypes.JSONSlice[FactoryLineStage](stages),
+		State:           FactoryWorkOrderLineDispatchStateActive,
+		CurrentStageKey: stageKey,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := tx.Create(dispatch).Error; err != nil {
+		return nil, err
+	}
+	return dispatch, nil
+}
+
+func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, actor *uuid.UUID, result *TaskChatPlacement) error {
+	if _, err := lockFactoryLineForStepAdmission(tx, dispatch.LineID); err != nil {
+		return err
+	}
+	locked, err := LockWorkOrderLineDispatch(tx, dispatch.ID)
+	if err != nil {
+		return err
+	}
+	*dispatch = *locked
+	runs, err := o.ListRuns(tx)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	if len(ids) > 0 {
+		var lockedRuns []CanvasRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
+			return err
+		}
+	}
+	var openExecutions []FactoryWorkOrderExecution
+	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&openExecutions).Error; err != nil {
+		return err
+	}
+	for _, execution := range openExecutions {
+		if execution.RunID == nil {
+			continue
+		}
+		run, err := FindUnscopedCanvasRun(tx, *execution.RunID)
+		if err != nil {
+			return err
+		}
+		cancelled, err := run.RequestCancellation(tx, actor)
+		if err != nil {
+			return err
+		}
+		result.Cancellations = append(result.Cancellations, cancelled)
+	}
+	admitted, err := dispatch.releaseOpenWorkFrom(tx, 0)
+	if err != nil {
+		return err
+	}
+	result.Admitted = admitted
+	return nil
+}
+
+func (o *FactoryWorkOrder) applyPlacementState(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage, actor *uuid.UUID) error {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", o.ID).First(o).Error; err != nil {
+		return err
+	}
+	switch stage.Kind {
+	case FactoryLineStageBacklog:
+		if o.State == FactoryWorkOrderStateDraft {
+			return nil
+		}
+		_, err := o.UpdateStatus(tx, FactoryWorkOrderStatusUpdate{ToState: FactoryWorkOrderStateDraft, Actor: actor, SkipSame: true})
+		return err
+	case FactoryLineStageDone:
+		if dispatch != nil {
+			if err := dispatch.Finish(tx, CanvasRunResultPassed); err != nil {
+				return err
+			}
+		}
+		_, err := o.UpdateStatus(tx, FactoryWorkOrderStatusUpdate{
+			ToState: FactoryWorkOrderStateClosed,
+			Result:  FactoryWorkOrderResultCompleted,
+			Actor:   actor,
+		})
+		return err
+	default:
+		return o.TransitionOnDispatch(tx, actor)
+	}
+}

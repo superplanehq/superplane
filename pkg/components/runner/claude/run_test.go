@@ -252,13 +252,14 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	assert.Contains(t, analysis, "propose_plan")
+	assert.Contains(t, analysis, "add_artifact")
+	assert.NotContains(t, analysis, "Call propose_plan")
 	assert.NotContains(t, analysis, "Call propose_clarity")
 	assert.NotContains(t, analysis, "Call propose_confidence")
 	assert.NotContains(t, analysis, "propose_update")
 	assert.Contains(t, analysis, "Use the managed refinement guidance")
 	assert.Contains(t, analysis, "Use only the analysis tools")
-	assert.Contains(t, analysis, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
+	assert.Contains(t, analysis, "Do not call propose_plan, propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.Contains(t, analysis, "Do not paste the specification")
 	assert.Contains(t, analysis, "does not publish the specification or the scores")
 	assert.NotContains(t, analysis, "Do not leave a written plan unpublished")
@@ -451,9 +452,8 @@ func TestClaudeAnalysisRunRecordsTheAgentMessage(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "The plan is ready.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }
@@ -491,9 +491,8 @@ func TestClaudeAnalysisRunRecordsAgentMessageFromFailedTurn(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }

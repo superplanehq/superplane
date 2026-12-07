@@ -490,6 +490,8 @@ CREATE TABLE public.factories (
     public_badge_show_cost boolean DEFAULT false NOT NULL,
     public_badge_token text,
     url_id text NOT NULL,
+    assistant jsonb,
+    assistant_canvas_id uuid,
     CONSTRAINT factories_hosted_spend_budget_non_negative CHECK (((hosted_spend_budget_cents IS NULL) OR (hosted_spend_budget_cents >= 0))),
     CONSTRAINT factories_key_format_check CHECK (((key)::text ~ '^[A-Z]{2,5}$'::text)),
     CONSTRAINT factories_url_id_format_check CHECK ((url_id ~ '^[a-z0-9]{8}$'::text))
@@ -966,6 +968,21 @@ CREATE TABLE public.factory_velocity_syncs (
 
 
 --
+-- Name: factory_work_order_artifact_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_work_order_artifact_versions (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    artifact_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    version bigint NOT NULL,
+    run_id uuid,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: factory_work_order_artifacts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1123,7 +1140,8 @@ CREATE TABLE public.factory_work_order_line_dispatches (
     model text DEFAULT ''::text NOT NULL,
     thinking_level text DEFAULT ''::text NOT NULL,
     stages jsonb DEFAULT '[]'::jsonb NOT NULL,
-    current_stage_key text DEFAULT ''::text NOT NULL
+    current_stage_key text DEFAULT ''::text NOT NULL,
+    placement_step_index integer
 );
 
 
@@ -2148,6 +2166,83 @@ CREATE TABLE public.sso_logout_replays (
     connection_id uuid NOT NULL,
     jti text NOT NULL,
     expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: task_chat_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.task_chat_attachments (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    message_id uuid NOT NULL,
+    file_id uuid NOT NULL,
+    filename text DEFAULT ''::text NOT NULL,
+    content_type text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: task_chat_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.task_chat_messages (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    chat_id uuid NOT NULL,
+    sequence bigint NOT NULL,
+    kind text NOT NULL,
+    author_user_id uuid,
+    author_run_id uuid,
+    text text DEFAULT ''::text NOT NULL,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    delivered boolean DEFAULT false NOT NULL,
+    source_message_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: task_chat_run_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.task_chat_run_requests (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    chat_id uuid NOT NULL,
+    request_id text NOT NULL,
+    payload_hash text NOT NULL,
+    automation_id text DEFAULT ''::text NOT NULL,
+    canvas_id uuid,
+    run_id uuid,
+    instructions text DEFAULT ''::text NOT NULL,
+    revision jsonb,
+    acting_user_id uuid,
+    origin_message_id uuid,
+    action_message_id uuid,
+    status text DEFAULT ''::text NOT NULL,
+    result jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: task_chats; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.task_chats (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    organization_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    state text DEFAULT 'idle'::text NOT NULL,
+    canvas_id uuid,
+    canvas_run_id uuid,
+    wait_state text DEFAULT ''::text NOT NULL,
+    wait_kind text DEFAULT ''::text NOT NULL,
+    wait_message_id uuid,
+    heartbeat_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -3225,6 +3320,14 @@ ALTER TABLE ONLY public.factory_velocity_syncs
 
 
 --
+-- Name: factory_work_order_artifact_versions factory_work_order_artifact_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_artifact_versions
+    ADD CONSTRAINT factory_work_order_artifact_versions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: factory_work_order_artifacts factory_work_order_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3833,6 +3936,38 @@ ALTER TABLE ONLY public.sso_logout_replays
 
 
 --
+-- Name: task_chat_attachments task_chat_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_attachments
+    ADD CONSTRAINT task_chat_attachments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: task_chat_messages task_chat_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_messages
+    ADD CONSTRAINT task_chat_messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: task_chat_run_requests task_chat_run_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_run_requests
+    ADD CONSTRAINT task_chat_run_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: task_chats task_chats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: group_metadata uq_group_metadata_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4266,6 +4401,20 @@ CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.f
 --
 
 CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
+
+
+--
+-- Name: factory_work_order_artifact_versions_artifact_version_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX factory_work_order_artifact_versions_artifact_version_key ON public.factory_work_order_artifact_versions USING btree (artifact_id, version);
+
+
+--
+-- Name: factory_work_order_artifact_versions_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_work_order_artifact_versions_run_id_idx ON public.factory_work_order_artifact_versions USING btree (run_id) WHERE (run_id IS NOT NULL);
 
 
 --
@@ -5774,6 +5923,83 @@ CREATE INDEX sso_logout_replays_expires_at ON public.sso_logout_replays USING bt
 
 
 --
+-- Name: task_chat_attachments_message_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_attachments_message_id_idx ON public.task_chat_attachments USING btree (message_id);
+
+
+--
+-- Name: task_chat_messages_action_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_messages_action_run_idx ON public.task_chat_messages USING btree (((data ->> 'run_id'::text))) WHERE (kind = 'action'::text);
+
+
+--
+-- Name: task_chat_messages_author_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_messages_author_run_id_idx ON public.task_chat_messages USING btree (author_run_id) WHERE (author_run_id IS NOT NULL);
+
+
+--
+-- Name: task_chat_messages_chat_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_messages_chat_created_idx ON public.task_chat_messages USING btree (chat_id, created_at, id);
+
+
+--
+-- Name: task_chat_messages_chat_sequence_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX task_chat_messages_chat_sequence_key ON public.task_chat_messages USING btree (chat_id, sequence);
+
+
+--
+-- Name: task_chat_messages_source_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX task_chat_messages_source_key ON public.task_chat_messages USING btree (chat_id, source_message_id) WHERE ((source_message_id IS NOT NULL) AND ((data ->> 'source'::text) = 'planning_session'::text));
+
+
+--
+-- Name: task_chat_run_requests_chat_request_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX task_chat_run_requests_chat_request_key ON public.task_chat_run_requests USING btree (chat_id, request_id);
+
+
+--
+-- Name: task_chat_run_requests_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chat_run_requests_run_id_idx ON public.task_chat_run_requests USING btree (run_id) WHERE (run_id IS NOT NULL);
+
+
+--
+-- Name: task_chats_canvas_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chats_canvas_run_id_idx ON public.task_chats USING btree (canvas_run_id) WHERE (canvas_run_id IS NOT NULL);
+
+
+--
+-- Name: task_chats_factory_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX task_chats_factory_id_idx ON public.task_chats USING btree (factory_id);
+
+
+--
+-- Name: task_chats_work_order_id_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX task_chats_work_order_id_key ON public.task_chats USING btree (work_order_id);
+
+
+--
 -- Name: unique_api_key_in_organization; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6092,6 +6318,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 ALTER TABLE ONLY public.canvas_subscriptions
     ADD CONSTRAINT canvas_subscriptions_target_canvas_id_target_node_id_fkey FOREIGN KEY (target_canvas_id, target_node_id) REFERENCES public.workflow_nodes(workflow_id, node_id) ON DELETE CASCADE;
+
+
+--
+-- Name: factories factories_assistant_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factories
+    ADD CONSTRAINT factories_assistant_canvas_id_fkey FOREIGN KEY (assistant_canvas_id) REFERENCES public.workflows(id) ON DELETE SET NULL;
 
 
 --
@@ -6460,6 +6694,22 @@ ALTER TABLE ONLY public.factory_velocity_repository_merges
 
 ALTER TABLE ONLY public.factory_velocity_syncs
     ADD CONSTRAINT factory_velocity_syncs_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_artifact_versions factory_work_order_artifact_versions_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_artifact_versions
+    ADD CONSTRAINT factory_work_order_artifact_versions_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES public.factory_work_order_artifacts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_artifact_versions factory_work_order_artifact_versions_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_artifact_versions
+    ADD CONSTRAINT factory_work_order_artifact_versions_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
 
 
 --
@@ -7151,6 +7401,86 @@ ALTER TABLE ONLY public.sso_logout_replays
 
 
 --
+-- Name: task_chat_attachments task_chat_attachments_file_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_attachments
+    ADD CONSTRAINT task_chat_attachments_file_id_fkey FOREIGN KEY (file_id) REFERENCES public.files(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_attachments task_chat_attachments_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_attachments
+    ADD CONSTRAINT task_chat_attachments_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.task_chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_messages task_chat_messages_author_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_messages
+    ADD CONSTRAINT task_chat_messages_author_user_id_fkey FOREIGN KEY (author_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chat_messages task_chat_messages_chat_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_messages
+    ADD CONSTRAINT task_chat_messages_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.task_chats(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chat_run_requests task_chat_run_requests_chat_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chat_run_requests
+    ADD CONSTRAINT task_chat_run_requests_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.task_chats(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_canvas_id_fkey FOREIGN KEY (canvas_id) REFERENCES public.workflows(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chats task_chats_canvas_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_canvas_run_id_fkey FOREIGN KEY (canvas_run_id) REFERENCES public.workflow_runs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: task_chats task_chats_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: task_chats task_chats_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.task_chats
+    ADD CONSTRAINT task_chats_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
 -- Name: usage_price_book_rates usage_price_book_rates_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7622,7 +7952,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261204155918	f
+20261207134708	f
 \.
 
 

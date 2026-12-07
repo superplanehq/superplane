@@ -677,11 +677,17 @@ func intakeRunnerConfiguration(agent *intakeAgent, vcsName string) map[string]an
 	return configuration
 }
 
-// intakeRefinementPrompt supplies the task to the managed planning protocol.
-// Runners inject the planning and scoring rules separately. New and reset
-// Backlog templates use this prompt; saved canvases stay unchanged.
+// intakeRefinementPrompt is the finite planning run. It writes the plan and
+// the checks, asks in the task chat, and stops. New and reset Backlog
+// templates use this prompt. Saved canvases stay unchanged until reset.
 func intakeRefinementPrompt() string {
-	return "Review and score this task\n\n{{ root().data.workOrder }}"
+	return "Read this task. Write a plan. Do not implement the task. Do not wait for a reply.\n\n" +
+		"{{ root().data.workOrder }}\n\n" +
+		"Call get_task. Write the plan with add_artifact. The artifact key is spec: followed by the task id. Put the plan markdown in the body.\n" +
+		"Publish three checks with add_checks. The keys are clarity, complexity, and verifiability. Each score is 1, 2, or 3. Each check has a one-sentence summary.\n" +
+		"When the task has no owner, call assign_task_owner with only_if_unassigned set.\n" +
+		"Ask at most two questions with ask_user. One option can start an automation. Call list_automations and set that option action type to start_automation. Set automation to an id from that list. Do not invent an automation id.\n" +
+		"Then stop."
 }
 
 var intakeThresholdPattern = regexp.MustCompile(`>=\s*(\d+)`)
