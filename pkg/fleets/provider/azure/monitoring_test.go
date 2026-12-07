@@ -245,8 +245,9 @@ func TestAzureMonitorExtensionPreservesActiveInstall(t *testing.T) {
 			}
 			client := &sdkCompute{extensions: extensions}
 			ready, err := client.EnsureVMExtension(context.Background(), "group", "vm", armcompute.VirtualMachineExtension{Location: to.Ptr("eastus")})
-			if err != nil {
-				t.Fatal(err)
+			retrying := state == "Failed" || state == "Canceled"
+			if (err != nil) != retrying {
+				t.Fatalf("terminal provisioning failures must be reported for backoff: %v", err)
 			}
 			if ready != (state == "Succeeded") {
 				t.Fatalf("ready = %v for %s", ready, state)
@@ -323,6 +324,40 @@ func TestLoggingPollsWithoutRepeatingAssociation(t *testing.T) {
 			if len(client.monitoringCalls) != attempts+1 {
 				t.Fatal("polling must not rewrite a successful DCR association")
 			}
+		}
+	})
+}
+
+func TestLoggingKeepsBackoffAcrossPendingInstall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeCompute{extensionError: errors.New("extension failed")}
+		p := newTestProvider(t, client)
+		p.config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+		resource, err := p.Create(context.Background(), provider.CreateRequest{RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		client.extensionError, client.extensionPending = nil, true
+		time.Sleep(time.Minute)
+		if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		client.extensionError, client.extensionPending = errors.New("extension failed again"), false
+		time.Sleep(time.Minute)
+		if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		attempts := len(client.monitoringCalls)
+		time.Sleep(time.Minute)
+		if _, err := p.List(context.Background(), "fleet-a"); err != nil {
+			t.Fatal(err)
+		}
+		waitForLogging(t, p, resource.ID)
+		if len(client.monitoringCalls) != attempts {
+			t.Fatal("a pending installation must not reset accumulated failure backoff")
 		}
 	})
 }

@@ -71,7 +71,9 @@ func (p *Provider) ensureLogging(ctx context.Context, name, fleetID string) {
 		configured, err := p.configureLogging(ctx, name, setup)
 		setup.configured = configured
 		if err == nil {
-			setup.retryDelay = 0
+			if configured {
+				setup.retryDelay = 0
+			}
 			setup.nextAttempt = time.Now().Add(time.Minute)
 			return
 		}

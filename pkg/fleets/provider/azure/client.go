@@ -68,8 +68,8 @@ func (s *sdkCompute) EnsureVMExtension(ctx context.Context, resourceGroup, name 
 	if err != nil && !isNotFound(err) {
 		return false, err
 	}
+	state := ""
 	if err == nil {
-		state := ""
 		if existing.Properties != nil && existing.Properties.ProvisioningState != nil {
 			state = *existing.Properties.ProvisioningState
 		}
@@ -82,7 +82,13 @@ func (s *sdkCompute) EnsureVMExtension(ctx context.Context, resourceGroup, name 
 		}
 	}
 	_, err = s.extensions.BeginCreateOrUpdate(ctx, resourceGroup, name, "AzureMonitorLinuxAgent", extension, nil)
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	if state == "Failed" || state == "Canceled" {
+		return false, fmt.Errorf("Azure Monitor Agent extension was %s; retry submitted", state)
+	}
+	return false, nil
 }
 
 func (s *sdkCompute) AssociateDataCollectionRule(ctx context.Context, resourceID, ruleID string) error {
