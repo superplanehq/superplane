@@ -21,15 +21,16 @@ const (
 )
 
 type Config struct {
-	FleetManagerID string
-	Image          string
-	RunnerAPIURL   string
-	Network        string
-	Volumes        []string
-	ExtraHosts     []string
-	Init           bool
-	User           string
-	Entrypoint     []string
+	SkipLegacyDiscovery bool
+	FleetManagerID      string
+	Image               string
+	RunnerAPIURL        string
+	Network             string
+	Volumes             []string
+	ExtraHosts          []string
+	Init                bool
+	User                string
+	Entrypoint          []string
 }
 
 type commandRunner interface {
@@ -101,7 +102,7 @@ func (p *Provider) List(
 	if err != nil {
 		return nil, err
 	}
-	if p.config.Network == "" {
+	if p.config.Network == "" || p.config.SkipLegacyDiscovery {
 		return owned, nil
 	}
 	onNetwork, err := p.listRunnerContainers(
