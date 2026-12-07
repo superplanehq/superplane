@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -202,31 +203,20 @@ func (target *AutomationPullRequest) Merge(ctx context.Context, factory *models.
 	}
 	var sha string
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// Follow line admission's lock order: dispatch, task, then pull request.
-		dispatch, err := order.FindActiveLineDispatch(tx)
-		if err == nil {
-			if _, err := models.LockWorkOrderLineDispatch(tx, dispatch.ID); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
+		// Lock the task first, like rerun. Do not wait on rows that a
+		// finalizer may already hold while it updates the task.
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
 		}
 		if !order.IsOpen() {
 			return &AutomationPullRequestConflict{"The task is no longer open."}
 		}
-		if active, err := order.FindActiveLineDispatch(tx); err == nil {
-			if dispatch == nil || active.ID != dispatch.ID {
-				return &AutomationPullRequestConflict{mergeBlockedActiveRun}
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
+		if err := order.TryLockActiveLineDispatch(tx); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return automationMergeLockError(err)
 		}
 		lockedPR := *pr
-		if err := lockedPR.LockForUpdate(tx); err != nil {
-			return err
+		if err := lockedPR.TryLockForUpdate(tx); err != nil {
+			return automationMergeLockError(err)
 		}
 		if lockedPR.WorkOrderID != order.ID || lockedPR.FactoryID != factory.ID || lockedPR.OrganizationID != factory.OrganizationID ||
 			lockedPR.Provider != pr.Provider || lockedPR.Repository != pr.Repository || lockedPR.Number != pr.Number {
@@ -246,6 +236,14 @@ func (target *AutomationPullRequest) Merge(ctx context.Context, factory *models.
 		return nil
 	})
 	return sha, err
+}
+
+func automationMergeLockError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return &AutomationPullRequestConflict{mergeBlockedActiveRun}
+	}
+	return err
 }
 
 func githubRepositoryAllowsMergeMethod(repository *github.Repository, method string) bool {

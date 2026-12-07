@@ -1,10 +1,12 @@
 package factories
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -15,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
+	"gorm.io/gorm"
 )
 
 func TestCustomAutomationGitHubPullRequestMerge(t *testing.T) {
@@ -66,6 +69,8 @@ func TestCustomAutomationGitHubPullRequestMerge(t *testing.T) {
 		competing                                    bool
 		mutation                                     string
 		wantSHA                                      string
+		lock                                         func(*gorm.DB) error
+		replaceDispatch                              bool
 	}{
 		{name: "stale head", expectedHead: "old"},
 		{name: "failed status", combined: `{"state":"failure","statuses":[{"state":"failure"}]}`, checkRuns: checks},
@@ -74,9 +79,18 @@ func TestCustomAutomationGitHubPullRequestMerge(t *testing.T) {
 		{name: "method disabled", combined: passed, checkRuns: checks, repository: `{"allow_squash_merge":false}`},
 		{name: "competing execution in the same dispatch", competing: true},
 		{name: "competing pull request mutation", mutation: "other"},
+		{name: "line work holds the dispatch lock", combined: passed, checkRuns: checks, repository: method, lock: func(tx *gorm.DB) error {
+			_, err := models.LockWorkOrderLineDispatch(tx, dispatch.ID)
+			return err
+		}},
+		{name: "run finalization holds the pull request lock", combined: passed, checkRuns: checks, repository: method, lock: func(tx *gorm.DB) error {
+			lockedPR := *pr
+			return lockedPR.LockForUpdate(tx)
+		}},
 		{name: "provider refused merge", combined: passed, checkRuns: checks, repository: method, mergeResult: `{"merged":false,"sha":"not-merged"}`, mergeStatus: 200, wantMergeCalls: 1},
 		{name: "provider rules denied merge", combined: passed, checkRuns: checks, repository: method, mergeResult: `{"message":"repository rule failed"}`, mergeStatus: 405, wantMergeCalls: 1},
 		{name: "caller does not block its own activity or dispatch", mutation: "caller", combined: passed, checkRuns: checks, repository: method, mergeResult: `{"merged":true,"sha":"merge-commit"}`, mergeStatus: 200, wantMergeCalls: 1, wantSHA: "merge-commit"},
+		{name: "rerun can replace the dispatch while merge waits on the task", replaceDispatch: true, combined: passed, checkRuns: checks, repository: method},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.competing {
@@ -109,8 +123,50 @@ func TestCustomAutomationGitHubPullRequestMerge(t *testing.T) {
 			if head == "" {
 				head = "checked-head"
 			}
-			sha, err := target.Merge(t.Context(), factory, order, "squash", head)
-			if tc.wantSHA == "" {
+			if tc.lock != nil {
+				locked := db.Begin()
+				require.NoError(t, locked.Error)
+				t.Cleanup(func() { locked.Rollback() })
+				require.NoError(t, tc.lock(locked))
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var sha string
+			if tc.replaceDispatch {
+				locked := db.Begin()
+				require.NoError(t, locked.Error)
+				defer locked.Rollback()
+				require.NoError(t, locked.Exec("SET LOCAL lock_timeout = '500ms'").Error)
+				require.NoError(t, models.LockFactoryWorkOrder(locked, order.ID))
+				var pid int
+				require.NoError(t, locked.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					sha, err = target.Merge(ctx, factory, order, "squash", head)
+				}()
+				defer func() { cancel(); <-done }()
+				require.Eventually(t, func() bool {
+					var blocked bool
+					queryErr := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked).Error
+					return queryErr == nil && blocked
+				}, 2*time.Second, 10*time.Millisecond)
+				previous := *dispatch
+				require.NoError(t, previous.Finish(locked, models.CanvasRunResultCancelled), "the task lock holder must be able to update the dispatch")
+				replacement := *dispatch
+				replacement.ID = uuid.New()
+				require.NoError(t, locked.Create(&replacement).Error)
+				require.NoError(t, locked.Commit().Error)
+				<-done
+			} else {
+				sha, err = target.Merge(ctx, factory, order, "squash", head)
+			}
+			if tc.lock != nil || tc.replaceDispatch {
+				var conflict *AutomationPullRequestConflict
+				require.ErrorAs(t, err, &conflict)
+				assert.Equal(t, mergeBlockedActiveRun, conflict.Message)
+			} else if tc.wantSHA == "" {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
