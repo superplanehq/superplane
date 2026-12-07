@@ -478,35 +478,26 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 }
 
 func analysisConversationWindow(messages []PlanningSessionMessage, hardLimit int) analysisMessageWindow {
-	messages = filterPlanningRewindMessages(messages)
-	if len(messages) == 0 || hardLimit <= 0 {
-		return analysisMessageWindow{Omitted: len(messages)}
+	filtered := filterPlanningRewindMessages(messages)
+	turns := make([]ConversationTurn, len(filtered))
+	for index, message := range filtered {
+		turns[index] = ConversationTurn{Role: rewindMessageRole(message), Text: rewindMessageText(message)}
 	}
-	if analysisMessagesContextCharacters(messages) <= hardLimit {
-		return analysisMessageWindow{Messages: messages}
+	window := WindowConversation(turns, hardLimit, analysisRewindRetentionPercent)
+	if len(window.Messages) == 0 {
+		return analysisMessageWindow{Omitted: window.Omitted}
 	}
-
-	target := max(1, hardLimit*analysisRewindRetentionPercent/100)
-	selected := make([]PlanningSessionMessage, 0, len(messages))
-	used := 0
-	for index := len(messages) - 1; index >= 0; index-- {
-		message := messages[index]
-		cost := analysisMessageContextCharacters(message)
-		if used+cost <= target {
-			selected = append(selected, message)
-			used += cost
-			continue
-		}
-		if len(selected) == 0 {
-			message.Text = truncateAnalysisMessageForRewind(message.Text, target-analysisMessageEnvelopeCharacters(message))
-			selected = append(selected, message)
-			index--
-		}
-		reversePlanningMessages(selected)
-		return analysisMessageWindow{Messages: selected, Omitted: index + 1}
+	start := len(filtered) - len(window.Messages)
+	if start < 0 {
+		start = 0
 	}
-	reversePlanningMessages(selected)
-	return analysisMessageWindow{Messages: selected}
+	kept := make([]PlanningSessionMessage, len(window.Messages))
+	for index, turn := range window.Messages {
+		message := filtered[start+index]
+		message.Text = turn.Text
+		kept[index] = message
+	}
+	return analysisMessageWindow{Messages: kept, Omitted: window.Omitted}
 }
 
 func filterPlanningRewindMessages(messages []PlanningSessionMessage) []PlanningSessionMessage {
