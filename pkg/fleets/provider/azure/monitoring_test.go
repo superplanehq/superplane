@@ -3,6 +3,7 @@ package azureprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -14,7 +15,64 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/monitor/armmonitor"
+	"github.com/superplanehq/superplane/pkg/fleets/provider"
 )
+
+func TestLoggingRecoversDuringFleetChecks(t *testing.T) {
+	for _, stage := range []string{"association", "extension"} {
+		t.Run(stage, func(t *testing.T) {
+			client := &fakeCompute{}
+			config := newTestProvider(t, client).config
+			config.DataCollectionRuleID = "/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners"
+			p, err := New(client, config, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage == "association" {
+				client.monitoringError = errors.New("Azure unavailable")
+			} else {
+				client.extensionError = errors.New("Azure unavailable")
+			}
+			resource, err := p.Create(context.Background(), provider.CreateRequest{
+				RunnerID: "runner-1", FleetID: "fleet-a", Bootstrap: []byte("bootstrap"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listRunner := func() {
+				t.Helper()
+				resources, err := p.List(context.Background(), "fleet-a")
+				if err != nil || len(resources) != 1 || resources[0].ID != resource.ID {
+					t.Fatalf("monitoring must not hide the runner: %v, %v", resources, err)
+				}
+			}
+			attempts := len(client.monitoringCalls)
+			listRunner()
+			if len(client.monitoringCalls) <= attempts {
+				t.Fatal("fleet checks must retry logging while Azure is unavailable")
+			}
+			attempts = len(client.monitoringCalls)
+			client.monitoringError, client.extensionError = nil, nil
+			listRunner()
+			if len(client.monitoringCalls) != attempts+3 {
+				t.Fatal("logging must recover after Azure becomes available")
+			}
+			attempts = len(client.monitoringCalls)
+			listRunner()
+			if len(client.monitoringCalls) != attempts {
+				t.Fatal("successful logging setup must not repeat on every fleet check")
+			}
+			p, err = New(client, config, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listRunner()
+			if len(client.monitoringCalls) != attempts+3 {
+				t.Fatal("a restarted Fleet Manager must reconcile logging for existing VMs")
+			}
+		})
+	}
+}
 
 type monitorTransport func(*http.Request) (*http.Response, error)
 

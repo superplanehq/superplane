@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -66,6 +67,9 @@ type Provider struct {
 	config Config
 	image  galleryImageReference
 	log    *slog.Logger
+
+	loggingMu         sync.Mutex
+	configuredLogging map[string]string
 }
 
 func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) {
@@ -136,7 +140,10 @@ func New(client ComputeAPI, config Config, log *slog.Logger) (*Provider, error) 
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Provider{client: client, config: config, image: image, log: log}, nil
+	return &Provider{
+		client: client, config: config, image: image, log: log,
+		configuredLogging: make(map[string]string),
+	}, nil
 }
 
 func (p *Provider) Name() string {
@@ -188,6 +195,7 @@ func (p *Provider) List(ctx context.Context, fleetID string) ([]provider.Resourc
 		}
 		resources = append(resources, resource)
 	}
+	p.reconcileLogging(ctx, fleetID, vmNames)
 	return resources, nil
 }
 
@@ -275,11 +283,7 @@ func (p *Provider) Create(
 			p.vmParameters(request, name, *nic.ID, zone, sshKey, tags),
 		)
 		if err == nil {
-			if p.config.DataCollectionRuleID != "" {
-				if err := p.configureLogging(ctx, name); err != nil {
-					p.log.Warn("Azure runner log setup failed", slog.String("vm_name", name), slog.Any("error", err))
-				}
-			}
+			p.ensureLogging(ctx, name, request.FleetID)
 			resource := provider.Resource{
 				ID:        name,
 				RunnerID:  request.RunnerID,

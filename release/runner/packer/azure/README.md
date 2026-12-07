@@ -62,6 +62,7 @@ union Syslog, RunnerLogs_CL
 
 If export fails, check Fleet Manager logs, extension status, and
 `/var/opt/microsoft/azuremonitoragent/log/mdsd.err`.
+Fleet checks retry failed setup with a shared one-minute limit.
 Verify reboot and retained logs after deletion on a disposable VM.
 Agent startup can miss early events; final events and SIGTERM attribution
 are not guaranteed. Automatic alerts are not configured.

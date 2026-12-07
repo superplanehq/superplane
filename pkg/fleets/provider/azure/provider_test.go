@@ -34,12 +34,13 @@ type fakeCompute struct {
 	extension       *armcompute.VirtualMachineExtension
 	monitoringCalls []string
 	monitoringError error
+	extensionError  error
 }
 
 func (f *fakeCompute) CreateVMExtension(_ context.Context, _, _ string, extension armcompute.VirtualMachineExtension) error {
 	f.monitoringCalls = append(f.monitoringCalls, "extension")
 	f.extension = &extension
-	return f.monitoringError
+	return f.extensionError
 }
 
 func (f *fakeCompute) AssociateDataCollectionRule(_ context.Context, resourceID, ruleID string) error {
