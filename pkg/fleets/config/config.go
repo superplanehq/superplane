@@ -134,6 +134,7 @@ type Azure struct {
 	SubnetID               string            `json:"subnetId"`
 	NetworkSecurityGroupID string            `json:"networkSecurityGroupId"`
 	IdentityID             string            `json:"identityId"`
+	DataCollectionRuleID   string            `json:"dataCollectionRuleId"`
 	Zones                  []string          `json:"zones"`
 	DiskSizeGB             int32             `json:"diskSizeGb"`
 	EphemeralOSDisk        bool              `json:"ephemeralOSDisk"`
