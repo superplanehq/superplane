@@ -29,6 +29,15 @@ func TestPostRunMessageStopsAtTheLimit(t *testing.T) {
 	}
 	_, err = chat.PostRunMessage(db, runID, "One more")
 	assert.ErrorIs(t, err, models.ErrTaskChatPostLimit)
+
+	next, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Continue", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Update("wait_message_id", next.ID).Error)
+	chat.WaitMessageID = &next.ID
+	_, err = chat.PostRunMessage(db, runID, "Next turn")
+	require.NoError(t, err)
 }
 
 func TestStopRunningTaskChatActionMarksThatRun(t *testing.T) {

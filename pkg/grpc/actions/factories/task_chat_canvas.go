@@ -71,10 +71,16 @@ func ensureTaskChatCanvas(ctx context.Context, deps IntakeDependencies, tx *gorm
 func assistantAgent(tx *gorm.DB, factoryModel *models.Factory) *intakeAgent {
 	base := resolveIntakeAgent(tx, factoryModel)
 	component := assistantComponent(factoryModel.AssistantConfig().Agent)
+	model := strings.TrimSpace(factoryModel.AssistantConfig().Model)
 	if component == "" {
-		return base
+		if base == nil || model == "" {
+			return base
+		}
+		copied := *base
+		copied.Model = model
+		return &copied
 	}
-	agent := &intakeAgent{Component: component, Model: strings.TrimSpace(factoryModel.AssistantConfig().Model)}
+	agent := &intakeAgent{Component: component, Model: model}
 	if base != nil && base.Component == component {
 		agent.Credentials = base.Credentials
 		agent.LLMProvider = base.LLMProvider
@@ -227,7 +233,7 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
 	request, err := models.FindTaskChatRunRequestByRun(tx, runID)
 	if errors.Is(err, models.ErrTaskChatNotFound) || request == nil {
-		return nil, nil, nil, nil
+		return wakeIdleAssistantAfterItsRun(ctx, deps, tx, runID)
 	}
 	if err != nil {
 		return nil, nil, nil, err
@@ -255,6 +261,9 @@ func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx
 }
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
+	if err := assertTaskChatBilling(tx, factoryModel.OrganizationID); err != nil {
+		return nil, err
+	}
 	if chat.State == models.TaskChatStateRunning && chat.CanvasRunID != nil {
 		return nil, nil
 	}
@@ -283,5 +292,45 @@ func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gor
 	}
 	chat.CanvasRunID = &run.ID
 	chat.State = models.TaskChatStateRunning
+	// The message that started this run is the origin before the first tool call.
+	if _, err := chat.BeginWait(tx); err != nil {
+		return nil, err
+	}
 	return events, nil
+}
+
+// wakeIdleAssistantAfterItsRun starts another turn when the assistant run
+// finished and a message is still waiting.
+func wakeIdleAssistantAfterItsRun(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
+	var chat models.TaskChat
+	err := tx.Table("task_chats").
+		Joins("JOIN task_chat_messages ON task_chat_messages.chat_id = task_chats.id").
+		Where("task_chat_messages.author_run_id = ? AND task_chat_messages.kind = ? AND task_chats.state = ?", runID, models.TaskChatMessageRunEvent, models.TaskChatStateIdle).
+		Limit(1).
+		Scan(&chat).Error
+	if err != nil || chat.ID == uuid.Nil {
+		return nil, nil, nil, err
+	}
+	var pending int64
+	if err := tx.Model(&models.TaskChatMessage{}).
+		Where("chat_id = ? AND delivered = ? AND kind IN ?", chat.ID, false, []string{models.TaskChatMessageUser, models.TaskChatMessageAnswer, models.TaskChatMessageNotice}).
+		Count(&pending).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	if pending == 0 {
+		return nil, nil, nil, nil
+	}
+	order := &models.FactoryWorkOrder{}
+	if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	factoryModel := &models.Factory{}
+	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, &chat)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return events, factoryModel, order, nil
 }

@@ -107,9 +107,16 @@ func (c *TaskChat) OpenQuestionCount(tx *gorm.DB) (int64, error) {
 
 // CountRunPosts counts progress notes one run has already posted.
 func (c *TaskChat) CountRunPosts(tx *gorm.DB, runID uuid.UUID) (int64, error) {
+	since := int64(0)
+	if c.WaitMessageID != nil {
+		var origin TaskChatMessage
+		if err := tx.Select("sequence").First(&origin, "id = ?", *c.WaitMessageID).Error; err == nil {
+			since = origin.Sequence
+		}
+	}
 	var count int64
 	err := tx.Model(&TaskChatMessage{}).
-		Where("chat_id = ? AND author_run_id = ? AND kind = ?", c.ID, runID, TaskChatMessageAssistant).
+		Where("chat_id = ? AND author_run_id = ? AND kind = ? AND sequence > ?", c.ID, runID, TaskChatMessageAssistant, since).
 		Count(&count).Error
 	return count, err
 }

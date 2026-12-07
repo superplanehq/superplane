@@ -105,6 +105,25 @@ type TaskChatMessage struct {
 
 func (TaskChatMessage) TableName() string { return "task_chat_messages" }
 
+// ReleaseStaleRunningTaskChats returns chats whose assistant stopped reporting
+// a heartbeat, so a later message can start a new run.
+func ReleaseStaleRunningTaskChats(tx *gorm.DB, now time.Time, limit int) error {
+	if limit <= 0 {
+		limit = 50
+	}
+	cutoff := now.Add(-TaskChatHeartbeatStale)
+	return tx.Exec(
+		`UPDATE task_chats
+		 SET state = ?, canvas_run_id = NULL, updated_at = ?
+		 WHERE id IN (
+		   SELECT id FROM task_chats
+		   WHERE state = ? AND (heartbeat_at IS NULL OR heartbeat_at < ?)
+		   LIMIT ?
+		 )`,
+		TaskChatStateIdle, now, TaskChatStateRunning, cutoff, limit,
+	).Error
+}
+
 // StopRunningTaskChatAction records that the run for a running action card stopped.
 func StopRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID) error {
 	if tx == nil || runID == uuid.Nil {
@@ -469,11 +488,14 @@ func (c *TaskChat) saveWait(tx *gorm.DB, state, kind string, messageID *uuid.UUI
 	c.WaitState = state
 	c.WaitKind = kind
 	c.WaitMessageID = messageID
-	c.UpdatedAt = time.Now()
+	now := time.Now()
+	c.UpdatedAt = now
+	c.HeartbeatAt = &now
 	return tx.Model(c).Updates(map[string]any{
 		"wait_state":      c.WaitState,
 		"wait_kind":       c.WaitKind,
 		"wait_message_id": c.WaitMessageID,
+		"heartbeat_at":    c.HeartbeatAt,
 		"updated_at":      c.UpdatedAt,
 	}).Error
 }
