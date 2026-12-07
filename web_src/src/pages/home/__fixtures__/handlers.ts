@@ -51,6 +51,46 @@ interface Route {
   resolve: (match: RegExpExecArray, url: URL, method: string) => FixtureResult;
 }
 
+const STORYBOOK_EXPERIMENTAL_FEATURES = [
+  {
+    id: "organization_runners",
+    label: "Organization runners",
+    description: "Manage organization fleets and runners",
+  },
+  {
+    id: "factories",
+    label: "Factories",
+    description: "Software factories for tasks",
+  },
+  {
+    id: "organization_byok",
+    label: "Organization BYOK",
+    description: "Show the organization Models settings page",
+  },
+  {
+    id: "model_status",
+    label: "Model status",
+    description: "Show the hosted Model status page in organization settings",
+    released: false,
+  },
+  {
+    id: "organization_byok_custom_provider",
+    label: "Organization BYOK Custom Provider",
+    description: "Add a custom model provider with a URL, token, and API type",
+  },
+  {
+    id: "workspace_skills",
+    label: "Workspace Skills",
+    description: "Add skills for workspace agents",
+  },
+  {
+    id: "superplane_mcp_server",
+    label: "MCP Server",
+    description: "Allow Cursor and other MCP clients to connect to workspaces in this organization",
+    released: true,
+  },
+];
+
 function buildRoutes(fixture: HomePageFixture): Route[] {
   const orgId = fixture.organizationId;
   const meUser = buildStorybookMeUser(orgId);
@@ -145,45 +185,7 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
       pattern: re("/account/experimental-features"),
       resolve: () => ({
         json: {
-          features: [
-            {
-              id: "organization_runners",
-              label: "Organization runners",
-              description: "Manage organization fleets and runners",
-            },
-            {
-              id: "factories",
-              label: "Factories",
-              description: "Software factories for tasks",
-            },
-            {
-              id: "organization_byok",
-              label: "Organization BYOK",
-              description: "Show the organization Models settings page",
-            },
-            {
-              id: "model_status",
-              label: "Model status",
-              description: "Show the hosted Model status page in organization settings",
-              released: false,
-            },
-            {
-              id: "organization_byok_custom_provider",
-              label: "Organization BYOK Custom Provider",
-              description: "Add a custom model provider with a URL, token, and API type",
-            },
-            {
-              id: "workspace_skills",
-              label: "Workspace Skills",
-              description: "Add skills for workspace agents",
-            },
-            {
-              id: "superplane_mcp_server",
-              label: "MCP Server",
-              description: "Allow Cursor and other MCP clients to connect to workspaces in this organization",
-              released: true,
-            },
-          ],
+          features: STORYBOOK_EXPERIMENTAL_FEATURES,
         },
       }),
     },
