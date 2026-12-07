@@ -1,5 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
@@ -7,11 +7,7 @@ import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import type { SplitRunSource } from "./splitRunSource";
 import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 
-const stageRunDesign = { current: true };
-vi.mock("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
-beforeEach(() => {
-  stageRunDesign.current = true;
-});
+beforeEach(() => {});
 
 const AUTOMATION_SOURCE: SplitRunSource = {
   kind: "automation",
@@ -128,16 +124,6 @@ describe("WorkOrderSplitRunSource", () => {
     expect(row).toHaveTextContent("Source run");
     const link = within(row).getByRole("link", { name: "View run" });
     expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
-  });
-
-  it("keeps the inline run link to the automation page when stage runs are off", () => {
-    stageRunDesign.current = false;
-    renderInFactory(AUTOMATION_SOURCE);
-
-    expect(screen.queryByTestId("split-run-source-run-row")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
-      "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
-    );
   });
 
   it("leaves the run link out of the compact source header", () => {

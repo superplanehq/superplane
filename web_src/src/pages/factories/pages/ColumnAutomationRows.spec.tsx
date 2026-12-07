@@ -48,7 +48,7 @@ describe("ColumnAutomationRows", () => {
           testId="rows"
           onRowAction={vi.fn()}
           onRun={vi.fn()}
-          runPending={action === "pending-run"}
+          isRunPending={() => action === "pending-run"}
         />
       </AutomationRowContext.Provider>,
     );
@@ -168,9 +168,7 @@ describe("ColumnAutomationRows", () => {
     const idle = { ...GITHUB_INTAKE, id: "idle", name: "Idle", canvasId: "canvas-3", canRunNow: true };
     const pending = new Set(["canvas-1", "canvas-2"]);
     render(
-      <AutomationRowContext.Provider
-        value={{ onRun: vi.fn(), runningAutomationId: "canvas-1", isRunPending: (id) => pending.has(id) }}
-      >
+      <AutomationRowContext.Provider value={{ onRun: vi.fn(), isRunPending: (id) => pending.has(id) }}>
         <ColumnAutomationRows title="Backlog" automations={[first, second, idle]} rowCount={3} testId="rows" />
       </AutomationRowContext.Provider>,
     );

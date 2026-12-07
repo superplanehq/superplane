@@ -8,7 +8,6 @@ import {
   FileText,
   Hourglass,
   Loader2,
-  Play,
   RotateCcw,
   TriangleAlert,
 } from "lucide-react";
@@ -27,7 +26,6 @@ import { AutomationPlay } from "../stageRuns/StageRunSymbols";
 import type { SplitRunDecisionTone, SplitRunFooterAction, SplitRunFooterNote } from "./splitRunFooter";
 import { attentionToneClassName, noteActionClassName, noteActionDisabled } from "./splitRunNoteActionStyle";
 import { WaitingPullRequestReview } from "./SplitRunPullRequestReviewNote";
-import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 const TONE = {
   draft: {
@@ -138,7 +136,6 @@ export function SplitRunAttentionNote({
     actions,
     actionBusy,
     compact,
-    stacked,
     actionsOnly,
     ctaOnly,
     organizationId,
@@ -460,10 +457,8 @@ function NoteCta({ label, href, icon }: { label: string; href: string; icon?: "b
 }
 
 function ActionIcon({ kind, strip }: { kind?: SplitRunFooterAction["kind"]; strip?: boolean }) {
-  const stageBoard = useStageBoardLayout();
   if (!strip || kind !== "start") return null;
-  if (stageBoard) return <AutomationPlay className="size-3.5" strokeWidth={1.75} aria-hidden />;
-  return <Play className="size-3.5" aria-hidden />;
+  return <AutomationPlay className="size-3.5" strokeWidth={1.75} aria-hidden />;
 }
 
 function noteActionTestId(action: SplitRunFooterAction): string {
