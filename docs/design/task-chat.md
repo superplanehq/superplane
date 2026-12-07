@@ -54,8 +54,9 @@ the class. It cannot lower the class.
 action and its placement move. A cancellation, or an entry or leave
 automation that would start now, raises the class to `inferred`.
 
-A future auto-advance is shown on the card. It does not raise the class.
-An auto-advance into Done does raise the class to `always_confirm`.
+An auto-advance that starts another automation raises the class to
+`inferred`. An auto-advance into Done raises the class to
+`always_confirm`.
 
 These actions are always `always_confirm`:
 
@@ -88,8 +89,9 @@ Other entry automations of S do not start. Leave automations of C do
 not start. Open runs of the old stage are cancelled. Those
 cancellations are side effects, so the action is not `explicit`.
 
-After A finishes, the column settings apply. A later auto-advance is a
-side effect on the card.
+After A finishes, the column settings apply. A later auto-advance that
+starts another automation is a side effect, so the action is not
+`explicit`.
 
 An automation with no owner stage starts without a move.
 

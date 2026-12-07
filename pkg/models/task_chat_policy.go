@@ -58,10 +58,9 @@ type TaskChatActionProposal struct {
 }
 
 // ClassifyTaskChatAction returns the class for a proposal.
-// A placement move is part of the requested start. Cancellations and extra
-// automations that would start now raise an explicit action to inferred.
-// Auto-advance after the run finishes is shown on the card and does not
-// raise the class, except when that advance closes the task.
+// A placement move is part of the requested start. Cancellations, entry or
+// leave automations, and an auto-advance that would start more automations
+// raise an explicit action to inferred. An auto-advance into Done confirms.
 func ClassifyTaskChatAction(proposal TaskChatActionProposal) string {
 	if proposal.Type == TaskChatActionRead {
 		return TaskChatActionClassRead
@@ -104,7 +103,8 @@ func normalizeTaskChatConfirm(value string) string {
 }
 
 func taskChatImmediateExtraEffects(effects TaskChatSideEffects) bool {
-	return len(effects.CancelsRunIDs) > 0 || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0
+	return len(effects.CancelsRunIDs) > 0 || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0 ||
+		len(effects.AutoAdvanceAutomationIDs) > 0 || effects.AutoAdvanceStage != ""
 }
 
 func taskChatAlwaysConfirm(proposal TaskChatActionProposal) bool {

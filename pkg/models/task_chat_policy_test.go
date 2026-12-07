@@ -55,12 +55,12 @@ func TestClassifyTaskChatAction(t *testing.T) {
 			want: TaskChatActionClassInferred,
 		},
 		{
-			name: "auto-advance stays explicit and is shown",
+			name: "auto-advance that starts an automation raises explicit",
 			proposal: TaskChatActionProposal{
 				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentExplicit, NamedByUser: true,
 				SideEffects: TaskChatSideEffects{FromStage: "backlog", ToStage: "phase-0", AutoAdvanceStage: "verify", AutoAdvanceAutomationIDs: []string{"review"}},
 			},
-			want: TaskChatActionClassExplicit,
+			want: TaskChatActionClassInferred,
 		},
 		{
 			name: "auto-advance into done confirms",
