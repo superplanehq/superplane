@@ -226,7 +226,15 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if !confirm || choice == "cancel" {
 			card.State = models.TaskChatActionRejected
-			return saveTaskChatCard(tx, message, &card)
+			if err := saveTaskChatCard(tx, message, &card); err != nil {
+				return err
+			}
+			woke, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "The action was rejected.")
+			if err != nil {
+				return err
+			}
+			started = &TaskChatEffects{Events: woke}
+			return nil
 		}
 		if len(card.Choices) > 0 && choice == "" {
 			return errors.New("choose queue, stop and start, or cancel")
@@ -267,7 +275,18 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			AuthorUserID: &userID,
 			Delivered:    true,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		woke, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "The action was confirmed.")
+		if err != nil {
+			return err
+		}
+		if started == nil {
+			started = &TaskChatEffects{}
+		}
+		started.Events = append(started.Events, woke...)
+		return nil
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")

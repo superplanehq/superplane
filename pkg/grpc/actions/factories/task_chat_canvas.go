@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -145,6 +146,49 @@ func agentSettingsNode(agent *intakeAgent, configuration map[string]any) yaml.No
 		Configuration: configuration,
 		Position:      yaml.Position{X: 160, Y: 280},
 	}
+}
+
+func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, text string) ([]models.CanvasEvent, error) {
+	if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+		Kind:      models.TaskChatMessageNotice,
+		Text:      text,
+		Delivered: false,
+	}); err != nil {
+		return nil, err
+	}
+	return wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+}
+
+// WakeTaskChatForFinishedRun wakes the assistant when a run the chat started
+// finishes. The assistant's own run does not start another turn.
+func WakeTaskChatForFinishedRun(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
+	request, err := models.FindTaskChatRunRequestByRun(tx, runID)
+	if errors.Is(err, models.ErrTaskChatNotFound) || request == nil {
+		return nil, nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	chat, err := models.FindTaskChat(tx, request.ChatID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if chat.CanvasRunID != nil && *chat.CanvasRunID == runID {
+		return nil, nil, nil, nil
+	}
+	order := &models.FactoryWorkOrder{}
+	if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	factoryModel := &models.Factory{}
+	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	events, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "A run the chat started has finished.")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return events, factoryModel, order, nil
 }
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {

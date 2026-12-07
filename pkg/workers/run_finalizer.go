@@ -435,6 +435,11 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {
 		w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
 	}
+	if events, factoryModel, order, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); wakeErr != nil {
+		w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
+	} else {
+		factoryactions.PublishTaskChatEffects(factoryModel, order, &factoryactions.TaskChatEffects{Events: events})
+	}
 
 	if err := messages.NewCanvasRunMessage(workflowID.String(), runID.String()).Publish(); err != nil {
 		w.logger.WithError(err).Warnf("Failed to publish run state message for run %s", runID)
