@@ -1,6 +1,25 @@
 # Standalone Fleet Manager
 
-The Fleet Manager chart provisions runner VMs for one SuperPlane installation.
+The Fleet Manager chart provisions runner VMs for installation fleets or fleets
+in one organization. Omit `organization` for installation fleets. To select
+organization fleets, set the top-level fields:
+
+```yaml
+organization: acme
+apiToken: <ORGANIZATION_ADMINISTRATOR_TOKEN>
+```
+
+`organization` accepts a slug or UUID. Fleet Manager resolves it at startup.
+Display names are not accepted. Every entry in `fleets` belongs to this organization. Enable the organization's
+`organization_runners` feature before installation. Use a personal token for an
+administrator of that organization. The startup Job synchronizes fleets through
+the same organization API as the manager.
+
+`apiToken` accepts credentials for either scope. The existing
+`installationAdminToken` input remains supported. If both inputs are set,
+`apiToken` takes precedence. The runtime Secret retains the legacy
+`installationAdminToken` key for compatibility.
+
 Install the chart after Terraform creates the cluster, network, and workload
 identity resources. The SuperPlane setup wizard creates a normal personal token
 for the signed-in installation administrator. It puts the token in the generated
