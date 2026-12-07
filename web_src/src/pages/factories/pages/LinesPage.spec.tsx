@@ -281,6 +281,20 @@ vi.mock("./planningSessionClient", () => ({
   answerPlanningSessionSurvey: vi.fn(),
 }));
 
+vi.mock("./work-order-split-run/useTaskChat", () => ({
+  useTaskChat: () => ({
+    chat: { state: "idle", messages: [], actionsEnabled: true, readOnly: false },
+    isLoading: false,
+    errorMessage: "",
+    busy: false,
+    send: vi.fn(),
+    answer: vi.fn(),
+    confirm: vi.fn(),
+    reject: vi.fn(),
+    unpin: vi.fn(),
+  }),
+}));
+
 vi.mock("./useIntakeWebhookRetry", () => ({
   useIntakeWebhookRetry: () => ({ retryIntake: vi.fn(), retrying: false }),
 }));
