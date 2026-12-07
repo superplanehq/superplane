@@ -173,7 +173,7 @@ func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *
 	if err != nil {
 		return nil, err
 	}
-	if err := dispatch.skipUnstartedStageSteps(tx, o, plan.Index); err != nil {
+	if err := dispatch.markPlacementStep(tx, plan.Index); err != nil {
 		return nil, err
 	}
 	result.Started = started
@@ -467,48 +467,12 @@ func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUI
 	return dispatch, nil
 }
 
-func (l *FactoryWorkOrderLineDispatch) skipUnstartedStageSteps(tx *gorm.DB, order *FactoryWorkOrder, startedIndex int) error {
+func (l *FactoryWorkOrderLineDispatch) markPlacementStep(tx *gorm.DB, startedIndex int) error {
 	if l == nil || startedIndex < 0 {
 		return nil
 	}
-	start, end := l.StageStepRange(startedIndex)
-	now := time.Now()
-	for index := start; index < end; index++ {
-		if index == startedIndex {
-			continue
-		}
-		var count int64
-		if err := tx.Model(&FactoryWorkOrderExecution{}).Where("line_dispatch_id = ? AND step_index = ?", l.ID, index).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			continue
-		}
-		steps := []FactoryLineStep(l.Steps)
-		name := steps[index].StageName
-		if name == "" {
-			name = "Skipped"
-		}
-		execution := &FactoryWorkOrderExecution{
-			ID:             uuid.New(),
-			OrganizationID: l.OrganizationID,
-			FactoryID:      l.FactoryID,
-			WorkOrderID:    order.ID,
-			LineID:         l.LineID,
-			LineDispatchID: l.ID,
-			StepIndex:      index,
-			StepName:       name,
-			Status:         FactoryWorkOrderExecutionStatusFinished,
-			Result:         FactoryWorkOrderExecutionResultSkipped,
-			CreatedAt:      now,
-			UpdatedAt:      now,
-			FinishedAt:     &now,
-		}
-		if err := tx.Create(execution).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	l.PlacementStepIndex = &startedIndex
+	return tx.Model(l).Update("placement_step_index", startedIndex).Error
 }
 
 func createPlacementDispatch(tx *gorm.DB, line *FactoryLine, order *FactoryWorkOrder, steps []FactoryLineStep, stages []FactoryLineStage, stageKey string) (*FactoryWorkOrderLineDispatch, error) {

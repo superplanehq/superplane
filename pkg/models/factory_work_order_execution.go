@@ -18,10 +18,6 @@ const (
 	FactoryWorkOrderExecutionStatusPending  = "pending"
 	FactoryWorkOrderExecutionStatusRunning  = "running"
 	FactoryWorkOrderExecutionStatusFinished = "finished"
-
-	// FactoryWorkOrderExecutionResultSkipped is a stage step that a task
-	// chat placement did not start. It does not block stage completion.
-	FactoryWorkOrderExecutionResultSkipped = "skipped"
 )
 
 // Failure reasons stored on a factory step. The UI maps each code to copy

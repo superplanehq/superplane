@@ -1139,7 +1139,8 @@ CREATE TABLE public.factory_work_order_line_dispatches (
     model text DEFAULT ''::text NOT NULL,
     thinking_level text DEFAULT ''::text NOT NULL,
     stages jsonb DEFAULT '[]'::jsonb NOT NULL,
-    current_stage_key text DEFAULT ''::text NOT NULL
+    current_stage_key text DEFAULT ''::text NOT NULL,
+    placement_step_index integer
 );
 
 
@@ -7929,7 +7930,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207000151	f
+20261207134708	f
 \.
 
 

@@ -54,9 +54,12 @@ type FactoryWorkOrderLineDispatch struct {
 	// Auto: each runner keeps the thinking level stored on the live canvas.
 	ThinkingLevel   string
 	CurrentStageKey string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	FinishedAt      *time.Time
+	// PlacementStepIndex is the only step a task chat placement started
+	// in its stage. Other steps in that stage are not required to finish.
+	PlacementStepIndex *int
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	FinishedAt         *time.Time
 }
 
 func (l *FactoryWorkOrderLineDispatch) StagesValue() []FactoryLineStage {
@@ -1124,14 +1127,30 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 	}
 	for index := start; index < end; index++ {
 		execution, ok := latestByStep[index]
-		if !ok || execution.Status != FactoryWorkOrderExecutionStatusFinished {
+		if !ok {
+			if l.placementOmitsStep(index) {
+				continue
+			}
 			return "", nil
 		}
-		if execution.Result != CanvasRunResultPassed && execution.Result != FactoryWorkOrderExecutionResultSkipped {
+		if execution.Status != FactoryWorkOrderExecutionStatusFinished {
+			return "", nil
+		}
+		if execution.Result != CanvasRunResultPassed {
 			return execution.Result, nil
 		}
 	}
 	return CanvasRunResultPassed, nil
+}
+
+// placementOmitsStep is true for a stage step that this placement did
+// not start. Those steps have no execution and do not block the stage.
+func (l *FactoryWorkOrderLineDispatch) placementOmitsStep(index int) bool {
+	if l == nil || l.PlacementStepIndex == nil || *l.PlacementStepIndex == index {
+		return false
+	}
+	start, end := l.StageStepRange(*l.PlacementStepIndex)
+	return index >= start && index < end
 }
 
 func (l *FactoryWorkOrderLineDispatch) StepStageKey(stepIndex int) string {

@@ -89,9 +89,10 @@ Other entry automations of S do not start. Leave automations of C do
 not start. Open runs of the old stage are cancelled. Those
 cancellations are side effects, so the action is not `explicit`.
 
-After A finishes, the column settings apply. A placement counts the
-stage as complete when A passes. Automations in that stage that did
-not start do not block the later auto-advance. A later auto-advance
+After A finishes, the column settings apply. The dispatch records the
+step that the placement started. A placement counts the stage as
+complete when A passes. Automations in that stage that did not start
+do not get an execution, and they do not block the later auto-advance. A later auto-advance
 that starts another automation is a side effect, so the action is not
 `explicit`.
 

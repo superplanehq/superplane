@@ -63,7 +63,7 @@ func TestPlaceAutomationStartsOnlyTheRequestedStep(t *testing.T) {
 	assert.Equal(t, customStage.Key, dispatch.CurrentStageKey)
 
 	var executions []models.FactoryWorkOrderExecution
-	require.NoError(t, db.Where("work_order_id = ? AND result <> ?", order.ID, models.FactoryWorkOrderExecutionResultSkipped).Find(&executions).Error)
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
 	require.Len(t, executions, 1)
 	require.NotNil(t, executions[0].RunID)
 	run, err := models.FindUnscopedCanvasRun(db, *executions[0].RunID)
@@ -306,15 +306,18 @@ func TestPlacementCountsTheStageCompleteWhenTheStartedAutomationPasses(t *testin
 	require.NoError(t, db.Where("line_dispatch_id = ? AND status = ?", dispatch.ID, models.FactoryWorkOrderExecutionStatusPending).First(&started).Error)
 	require.NoError(t, started.MarkFinished(db, models.CanvasRunResultPassed))
 
+	dispatch, err = order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	require.NotNil(t, dispatch.PlacementStepIndex)
+	assert.Equal(t, started.StepIndex, *dispatch.PlacementStepIndex)
+
 	result, err := dispatch.StageResult(db, started.StepIndex)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunResultPassed, result)
 
-	var skipped int64
-	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).
-		Where("line_dispatch_id = ? AND result = ?", dispatch.ID, models.FactoryWorkOrderExecutionResultSkipped).
-		Count(&skipped).Error)
-	assert.Equal(t, int64(1), skipped)
+	var executions int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", dispatch.ID).Count(&executions).Error)
+	assert.Equal(t, int64(1), executions)
 }
 
 func TestPlaceAutomationRefusesAQueuedStep(t *testing.T) {
