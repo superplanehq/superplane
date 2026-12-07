@@ -96,11 +96,13 @@ func TestFactoryConfigurationMovesCustomAutomationWithoutReplacingIdentity(t *te
 	require.NoError(t, f.line.UpdateConfiguration(db, nil, nil, nil, stages))
 	bundle := f.export(t)
 	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
-		manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{ID: "audit", Uses: "automations/audit.yaml"})
+		manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
+			ID: "audit", Uses: "automations/audit.yaml", With: map[string]any{"target": "preview"},
+		})
 	})
 	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{
 		Path:    ".superplane/automations/audit.yaml",
-		Content: "apiVersion: v2\nkind: Automation\nname: Audit\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n",
+		Content: "apiVersion: v2\nkind: Automation\nname: Audit\ninputs:\n  target: {type: string}\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    prompt: Inspect {{ inputs.target }}.\n",
 	})
 	applyConfigurationBundle(t, f, bundle)
 	original := configurationCanvasByName(t, f, "Audit")
@@ -120,6 +122,7 @@ func TestFactoryConfigurationMovesCustomAutomationWithoutReplacingIdentity(t *te
 	movedMapping := configurationMapping(t, moved)
 	require.Equal(t, originalMapping.ManifestID, movedMapping.ManifestID)
 	require.Equal(t, originalMapping.Binding, movedMapping.Binding)
+	require.Equal(t, "preview", movedMapping.SuppliedInputs["target"])
 	require.Equal(t, "custom-"+second.String(), movedMapping.StageKey)
 	require.Equal(t, "custom-"+second.String(), *moved.ColumnKey)
 	plan = f.plan(t, bundle)
