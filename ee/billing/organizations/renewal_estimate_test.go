@@ -9,12 +9,56 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/ee/billing/polar"
 	"github.com/superplanehq/superplane/ee/billing/testsupport/polarfake"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 )
+
+func TestScheduledSeatPriceAppearsInTheRenewalEstimate(t *testing.T) {
+	state := newRenewalEstimateState(t, 5, 5, 0)
+	db := database.DB(t.Context())
+	state.polar.Update(state.sub.ID, func(sub *polarfake.Subscription) {
+		sub.SeatPriceCents = 5000
+		sub.PendingProductID = &sub.ProductID
+	})
+	require.NoError(t, db.Model(&billingmodels.BillingPlan{}).
+		Where("polar_product_id = ?", state.sub.ProductID).
+		Updates(map[string]any{"price_cents": 2000, "polar_price_id": "price_team_new"}).Error)
+
+	billing, err := DescribeOrganizationBilling(t.Context(), state.r.Organization.ID.String(), &pb.DescribeOrganizationBillingRequest{})
+	require.NoError(t, err)
+	require.EqualValues(t, 5000, billing.PlanPriceCents)
+	require.Equal(t, new(int64(25000)), billing.CurrentMonthlyTotalCents)
+	require.Equal(t, new(int64(2000)), billing.ExpectedRenewalSeatPriceCents)
+	require.Equal(t, new(int64(10000)), billing.ExpectedRenewalCents)
+	require.Empty(t, state.polar.Patches(), "describing a scheduled price must not send another subscription update")
+
+	state.polar.Update(state.sub.ID, func(sub *polarfake.Subscription) {
+		sub.PendingProductID = new("another_product")
+	})
+	billing, err = DescribeOrganizationBilling(t.Context(), state.r.Organization.ID.String(), &pb.DescribeOrganizationBillingRequest{})
+	require.NoError(t, err)
+	require.Nil(t, billing.ExpectedRenewalSeatPriceCents, "another product is not the current plan's renewal offer")
+	require.Nil(t, billing.ExpectedRenewalCents)
+
+	state.polar.Update(state.sub.ID, func(sub *polarfake.Subscription) {
+		sub.SeatPriceCents, sub.SeatPriceID = 2000, "price_team_new"
+		sub.PendingProductID = nil
+		sub.PeriodStart = sub.PeriodEnd
+		sub.PeriodEnd = sub.PeriodEnd.AddDate(0, 1, 0)
+	})
+	snapshot, err := polar.NewClientFromEnv().GetSubscription(t.Context(), state.sub.ID)
+	require.NoError(t, err)
+	require.NoError(t, polar.ApplyOrganizationSubscription(t.Context(), db, state.r.Organization.ID, *snapshot))
+	billing, err = DescribeOrganizationBilling(t.Context(), state.r.Organization.ID.String(), &pb.DescribeOrganizationBillingRequest{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2000, billing.PlanPriceCents)
+	require.Equal(t, new(int64(10000)), billing.CurrentMonthlyTotalCents)
+	require.Equal(t, new(int64(10000)), billing.ExpectedRenewalCents)
+}
 
 // Test__RenewalEstimateComesFromTheStoredPlan runs the billing API on the
 // stored plan. The estimate keeps its current formula until the billing
@@ -53,6 +97,8 @@ func Test__RenewalEstimateComesFromTheStoredPlan(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(payment.name+"/"+tt.name, func(t *testing.T) {
 				state := newRenewalEstimateState(t, tt.paidSeats, tt.members, tt.pendingInvitations)
+				require.NoError(t, database.Conn().Model(&billingmodels.BillingPlan{}).
+					Where("polar_product_id = ?", state.sub.ProductID).Update("price_cents", 6000).Error)
 				if payment.failedFor > 0 {
 					state.failRenewalPayment(t, time.Now().Add(-payment.failedFor))
 				}
@@ -75,8 +121,12 @@ func Test__RenewalEstimateComesFromTheStoredPlan(t *testing.T) {
 				require.NotNil(t, billing.ExpectedRenewalSeats)
 				assert.Equal(t, int32(*tt.expected), *billing.ExpectedRenewalSeats)
 				require.NotNil(t, billing.ExpectedRenewalCents)
-				assert.Equal(t, int64(*tt.expected)*state.paidSeatPriceCents(t), *billing.ExpectedRenewalCents,
-					"the estimate uses the paid seat price")
+				assert.Equal(t, int64(*tt.expected)*state.sub.SeatPriceCents, *billing.ExpectedRenewalCents,
+					"the estimate keeps the current rate until a price change is scheduled")
+				if payment.failedFor == 0 {
+					assert.Equal(t, state.sub.SeatPriceCents, billing.PlanPriceCents)
+					assert.Equal(t, new(int64(tt.paidSeats)*state.sub.SeatPriceCents), billing.CurrentMonthlyTotalCents)
+				}
 				if payment.fallback {
 					assert.NotEqual(t, int64(*tt.expected)*billing.PlanPriceCents, *billing.ExpectedRenewalCents,
 						"the estimate never uses the access plan price")
@@ -123,6 +173,21 @@ func Test__BlockedRenewalAmountIsUnavailableWhenPolarFails(t *testing.T) {
 	assert.Nil(t, billing.ExpectedRenewalCents, "an unverified price is not available")
 }
 
+func TestHistoricalSeatPriceFailurePausesPurchasesWithoutRemovingSeats(t *testing.T) {
+	state := newRenewalEstimateState(t, 5, 3, 0)
+	state.polar.FailNext(2, http.StatusServiceUnavailable, "unavailable")
+	orgID := state.r.Organization.ID.String()
+	billing, err := DescribeOrganizationBilling(t.Context(), orgID, &pb.DescribeOrganizationBillingRequest{})
+	require.NoError(t, err)
+	require.True(t, billing.SubscriptionPriceUnavailable)
+	require.Nil(t, billing.CurrentMonthlyTotalCents)
+	require.EqualValues(t, 5, billing.GetPurchasedSeats())
+	require.True(t, billing.HostedExecutionAllowed)
+	_, err = PreviewSeatPurchase(t.Context(), orgID, &pb.PreviewSeatPurchaseRequest{AdditionalSeats: 1})
+	require.ErrorContains(t, err, "subscription price is unavailable")
+	require.Empty(t, state.polar.Patches())
+}
+
 type renewalEstimateState struct {
 	r     *support.ResourceRegistry
 	polar *polarfake.Server
@@ -163,15 +228,6 @@ func (s renewalEstimateState) failRenewalPayment(t *testing.T, since time.Time) 
 			"past_due_since":            since.UTC(),
 		}).Error)
 	s.polar.Update(s.sub.ID, func(sub *polarfake.Subscription) { sub.Status = billingmodels.PolarSubscriptionStatusPastDue })
-}
-
-// paidSeatPriceCents is the catalog price of the paid product of the
-// subscription.
-func (s renewalEstimateState) paidSeatPriceCents(t *testing.T) int64 {
-	t.Helper()
-	catalog, err := billingmodels.FindBillingPlanByProduct(database.Conn(), s.sub.ProductID)
-	require.NoError(t, err)
-	return catalog.PriceCents
 }
 
 // storeInvalidPaidSeats stores paid seats that need repair. Polar answers

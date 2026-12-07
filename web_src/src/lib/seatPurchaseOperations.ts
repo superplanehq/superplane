@@ -26,6 +26,7 @@ export type SeatPurchaseBinding = {
   subscriptionId: string;
   periodStart: string;
   periodEnd: string;
+  seatPriceCents?: string;
 };
 
 export type SeatPurchaseOperation = SeatPurchaseRequest & {
@@ -46,9 +47,9 @@ type StoredSeatPurchaseOperation = SeatPurchaseOperation & { version: number };
 export function previewSeatPurchaseBinding(
   preview: OrganizationsPreviewSeatPurchaseResponse,
 ): SeatPurchaseBinding | undefined {
-  const { subscriptionId, billingPeriodStart, periodEnd } = preview;
+  const { subscriptionId, billingPeriodStart, periodEnd, seatPriceCents } = preview;
   if (!subscriptionId || !billingPeriodStart || !periodEnd) return undefined;
-  return { subscriptionId, periodStart: billingPeriodStart, periodEnd };
+  return { subscriptionId, periodStart: billingPeriodStart, periodEnd, seatPriceCents };
 }
 
 // The operations that this tab confirmed but could not save. Keys that other
@@ -70,7 +71,10 @@ function isBinding(value: unknown): value is SeatPurchaseBinding {
   if (!value || typeof value !== "object") return false;
   const record = value as StoredRecord;
   return (
-    nonEmptyString(record.subscriptionId) && nonEmptyString(record.periodStart) && nonEmptyString(record.periodEnd)
+    nonEmptyString(record.subscriptionId) &&
+    nonEmptyString(record.periodStart) &&
+    nonEmptyString(record.periodEnd) &&
+    (record.seatPriceCents === undefined || nonEmptyString(record.seatPriceCents))
   );
 }
 
@@ -102,8 +106,8 @@ function parseOperation(value: unknown, organizationId: string): SeatPurchaseOpe
     confirmedAt,
   };
   if (record.version === STORAGE_VERSION && isBinding(record.binding)) {
-    const { subscriptionId, periodStart, periodEnd } = record.binding;
-    return { ...operation, binding: { subscriptionId, periodStart, periodEnd } };
+    const { subscriptionId, periodStart, periodEnd, seatPriceCents } = record.binding;
+    return { ...operation, binding: { subscriptionId, periodStart, periodEnd, seatPriceCents } };
   }
   // A legacy period start is a coverage start, so it is not a binding.
   if (record.version === LEGACY_STORAGE_VERSION) return operation;

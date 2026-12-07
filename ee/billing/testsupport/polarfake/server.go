@@ -25,12 +25,16 @@ type Subscription struct {
 	ExternalCustomerID string
 	Status             string
 	Seats              int
+	SeatPriceCents     int64
+	SeatPriceID        string
 	// NoSeats sends seats as null, as Polar does for a product that is not
 	// per seat. Seats is then ignored.
 	NoSeats bool
 	// PendingSeats is the seat count scheduled for the next period.
 	PendingSeats      *int
+	PendingProductID  *string
 	CancelAtPeriodEnd bool
+	PauseAtPeriodEnd  bool
 	PeriodStart       time.Time
 	PeriodEnd         time.Time
 	// ModifiedAt is the modified_at of the snapshots. When it is nil, each
@@ -51,14 +55,14 @@ type failure struct {
 	code   string
 }
 
-// Server serves GET and PATCH /subscriptions/{id} like Polar. A next_period
-// seat update sets the pending seat count, and an update back to the current
-// seats clears it. Any other seat update applies at once and drops the
-// pending one. A cancel_at_period_end update changes only that flag.
+// Server serves product reads and subscription reads and writes. Next-period
+// product and seat changes share a pending update. Immediate seat changes
+// preserve the pending product and clear only its scheduled seat count.
 type Server struct {
 	t                    *testing.T
 	mu                   sync.Mutex
 	subs                 map[string]*Subscription
+	products             map[string]map[string]any
 	requests             []Request
 	failures             []failure
 	losePurchaseResponse bool
@@ -68,7 +72,7 @@ type Server struct {
 // NewServer starts the fake and points the Polar client at it.
 func NewServer(t *testing.T) *Server {
 	t.Helper()
-	s := &Server{t: t, subs: map[string]*Subscription{}}
+	s := &Server{t: t, subs: map[string]*Subscription{}, products: map[string]map[string]any{}}
 	s.server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.server.Close)
 	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
@@ -99,6 +103,16 @@ func (s *Server) Update(id string, change func(sub *Subscription)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change(s.subs[id])
+}
+
+func (s *Server) SetProductSeatPrice(productID, priceID string, cents int64, revision time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.products[productID] = map[string]any{
+		"id": productID, "modified_at": revision, "is_recurring": true,
+		"recurring_interval": "month", "recurring_interval_count": 1,
+		"prices": []any{SeatPrice(priceID, cents, false)},
+	}
 }
 
 // FailNext answers the next count requests with the status and Polar error code.
@@ -140,14 +154,18 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
 	defer s.mu.Unlock()
 	w.Header().Set("Polar-Version", req.Header.Get("Polar-Version"))
 
-	id, ok := strings.CutPrefix(req.URL.Path, "/subscriptions/")
-	sub := s.subs[id]
-	if !ok || sub == nil {
+	subID, isSubscription := strings.CutPrefix(req.URL.Path, "/subscriptions/")
+	productID, isProduct := strings.CutPrefix(req.URL.Path, "/products/")
+	sub, product := s.subs[subID], s.products[productID]
+	if !(isSubscription && sub != nil) && !(isProduct && product != nil && req.Method == http.MethodGet) {
 		s.t.Errorf("unexpected Polar request %s %s", req.Method, req.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	request := Request{Method: req.Method, SubscriptionID: id}
+	request := Request{Method: req.Method}
+	if isSubscription {
+		request.SubscriptionID = subID
+	}
 	if req.Method == http.MethodPatch {
 		require.NoError(s.t, json.NewDecoder(req.Body).Decode(&request.Body))
 	}
@@ -157,6 +175,10 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
 		next := s.failures[0]
 		s.failures = s.failures[1:]
 		s.writeJSON(w, next.status, map[string]any{"error": next.code, "detail": "details"})
+		return
+	}
+	if isProduct {
+		s.writeJSON(w, http.StatusOK, product)
 		return
 	}
 
@@ -184,6 +206,10 @@ func applyUpdate(sub *Subscription, body map[string]any) {
 		sub.CancelAtPeriodEnd = cancelAtPeriodEnd
 		return
 	}
+	if productID, ok := body["product_id"].(string); ok {
+		sub.PendingProductID = &productID
+		return
+	}
 	applySeatUpdate(sub, body)
 }
 
@@ -209,6 +235,7 @@ func (sub *Subscription) snapshot() map[string]any {
 	snapshot := map[string]any{
 		"id": sub.ID, "product_id": sub.ProductID, "status": sub.Status, "seats": sub.Seats,
 		"cancel_at_period_end": sub.CancelAtPeriodEnd, "modified_at": modifiedAt.UTC().Format(time.RFC3339Nano),
+		"pause_at_period_end":  sub.PauseAtPeriodEnd,
 		"current_period_start": sub.PeriodStart.UTC().Format(time.RFC3339),
 		"current_period_end":   sub.PeriodEnd.UTC().Format(time.RFC3339),
 		"external_customer_id": sub.ExternalCustomerID,
@@ -217,12 +244,27 @@ func (sub *Subscription) snapshot() map[string]any {
 	if sub.NoSeats {
 		snapshot["seats"] = nil
 	}
-	if sub.PendingSeats != nil {
+	if sub.SeatPriceCents > 0 {
+		priceID := sub.SeatPriceID
+		if priceID == "" {
+			priceID = "price_" + sub.ProductID
+		}
+		snapshot["recurring_interval"], snapshot["recurring_interval_count"] = "month", 1
+		snapshot["prices"] = []any{SeatPrice(priceID, sub.SeatPriceCents, true)}
+	}
+	if sub.PendingSeats != nil || sub.PendingProductID != nil {
 		snapshot["pending_update"] = map[string]any{
-			"seats": *sub.PendingSeats, "applies_at": sub.PeriodEnd.UTC().Format(time.RFC3339),
+			"seats": sub.PendingSeats, "product_id": sub.PendingProductID, "applies_at": sub.PeriodEnd.UTC().Format(time.RFC3339),
 		}
 	}
 	return snapshot
+}
+
+func SeatPrice(id string, cents int64, archived bool) map[string]any {
+	return map[string]any{
+		"id": id, "amount_type": "seat_based", "price_currency": "usd", "is_archived": archived,
+		"seat_tiers": map[string]any{"tiers": []any{map[string]any{"min_seats": 1, "max_seats": nil, "price_per_seat": cents}}},
+	}
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, body any) {
@@ -249,7 +291,7 @@ func (s *Server) AddSeatPlan(db *gorm.DB, orgID uuid.UUID, seats int, periodEnd 
 
 	sub := Subscription{
 		ID: "sub_" + uuid.NewString(), ProductID: product, ExternalCustomerID: orgID.String(),
-		Status: billingmodels.PolarSubscriptionStatusActive, Seats: seats,
+		Status: billingmodels.PolarSubscriptionStatusActive, Seats: seats, SeatPriceCents: 2000,
 		PeriodStart: periodEnd.AddDate(0, -1, 0), PeriodEnd: periodEnd,
 	}
 	require.NoError(s.t, db.Model(&billingmodels.OrganizationBillingPlan{}).Where("organization_id = ?", orgID).Updates(map[string]any{
@@ -259,5 +301,6 @@ func (s *Server) AddSeatPlan(db *gorm.DB, orgID uuid.UUID, seats int, periodEnd 
 		"cancel_at_period_end": false,
 	}).Error)
 	s.Add(sub)
+	s.SetProductSeatPrice(product, "price_"+product, sub.SeatPriceCents, time.Now())
 	return sub
 }

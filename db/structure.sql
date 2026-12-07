@@ -285,6 +285,9 @@ CREATE TABLE public.billing_plans (
     require_payment_method boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    polar_price_id text,
+    polar_product_revision timestamp with time zone,
+    polar_checkout_unavailable boolean DEFAULT false NOT NULL,
     CONSTRAINT billing_plans_category_check CHECK ((category = ANY (ARRAY['none'::text, 'trial'::text, 'paid'::text]))),
     CONSTRAINT billing_plans_check CHECK (((credit_expiration <> 'after_days'::text) OR (credit_validity_days > 0))),
     CONSTRAINT billing_plans_credit_amount_cents_check CHECK ((credit_amount_cents >= 0)),
@@ -1523,6 +1526,8 @@ CREATE TABLE public.organization_billing_checkouts (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     resolved_at timestamp with time zone,
+    confirmed_price_id text,
+    confirmed_price_cents bigint,
     CONSTRAINT organization_billing_checkouts_resolved_at CHECK (((state = ANY (ARRAY['creating'::text, 'ambiguous'::text, 'open'::text])) = (resolved_at IS NULL))),
     CONSTRAINT organization_billing_checkouts_seats_check CHECK ((seats >= 1)),
     CONSTRAINT organization_billing_checkouts_state CHECK ((state = ANY (ARRAY['creating'::text, 'ambiguous'::text, 'open'::text, 'succeeded'::text, 'expired'::text, 'failed'::text, 'released'::text])))
@@ -1552,6 +1557,8 @@ CREATE TABLE public.organization_billing_plans (
     over_capacity_since timestamp with time zone,
     renewal_seats_scheduled integer,
     renewal_seats_scheduled_at timestamp with time zone,
+    polar_price_id text,
+    polar_seat_price_cents bigint,
     CONSTRAINT organization_billing_plans_purchased_seats_check CHECK ((purchased_seats >= 0)),
     CONSTRAINT organization_billing_plans_renewal_seats_scheduled_check CHECK ((renewal_seats_scheduled >= 1)),
     CONSTRAINT organization_billing_plans_source CHECK ((plan_source = ANY (ARRAY[''::text, 'system'::text, 'polar'::text, 'admin'::text])))
@@ -7622,7 +7629,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261204155918	f
+20261207135139	f
 \.
 
 

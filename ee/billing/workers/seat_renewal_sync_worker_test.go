@@ -73,7 +73,7 @@ func (f *seatRenewalSyncFixture) entries(level log.Level, message string) []log.
 func (f *seatRenewalSyncFixture) gets() []string {
 	var ids []string
 	for _, request := range f.polar.Requests() {
-		if request.Method == http.MethodGet {
+		if request.Method == http.MethodGet && request.SubscriptionID != "" {
 			ids = append(ids, request.SubscriptionID)
 		}
 	}
@@ -108,7 +108,7 @@ func Test__SeatRenewalSyncResumesWhereARateLimitStopped(t *testing.T) {
 	assert.Equal(t, middleOrg, f.worker.resumeAfter)
 	assert.Equal(t, []string{soon.ID, middle.ID}, f.gets(), "the rate limit stops the run before later organizations")
 
-	requests := len(f.polar.Requests())
+	requests := len(f.gets())
 	f.worker.tick(context.Background())
 
 	// The next run continues where the rate limit stopped it, so the
@@ -116,7 +116,7 @@ func Test__SeatRenewalSyncResumesWhereARateLimitStopped(t *testing.T) {
 	assert.Equal(t, []string{middle.ID, later.ID}, f.gets()[requests:], "the resumed run does not spend its budget again on earlier organizations")
 	assert.Equal(t, uuid.Nil, f.worker.resumeAfter, "a completed run clears the position")
 
-	requests = len(f.polar.Requests())
+	requests = len(f.gets())
 	f.worker.tick(context.Background())
 
 	// After a completed run, the next run starts again with the
@@ -220,6 +220,29 @@ func Test__SeatRenewalSyncRepairsADroppedRenewalEvent(t *testing.T) {
 	assert.True(t, plan.CurrentPeriodEnd.Equal(renewedEnd))
 	_, err := f.invitations().Accept(context.Background(), invitee.ID.String(), token)
 	requireInvitationReason(t, err, "NO_SEAT_AVAILABLE")
+}
+
+func Test__SeatRenewalSyncRepairsADroppedProductUpdate(t *testing.T) {
+	f := newSeatRenewalSyncFixture(t)
+	sub := f.addSetupOrganization(3, 12*time.Hour)
+	oldPriceID, newPriceID := "price_"+sub.ProductID, "price_new"
+	f.polar.SetProductSeatPrice(sub.ProductID, oldPriceID, sub.SeatPriceCents, f.now)
+	f.worker.tick(t.Context())
+	require.Empty(t, f.polar.Patches())
+
+	// Polar changes the catalog price without delivering a product webhook.
+	f.polar.SetProductSeatPrice(sub.ProductID, newPriceID, 4500, f.now.Add(time.Second))
+	f.worker.tick(t.Context())
+
+	plan := f.plan()
+	assert.Equal(t, &newPriceID, plan.Catalog.PolarPriceID)
+	assert.EqualValues(t, 4500, plan.Catalog.PriceCents)
+	assert.Equal(t, &sub.SeatPriceCents, plan.PolarSeatPriceCents)
+	patches := f.polar.Patches()
+	require.Len(t, patches, 1)
+	assert.Equal(t, sub.ID, patches[0].SubscriptionID)
+	assert.Equal(t, "next_period", patches[0].Body["proration_behavior"])
+	assert.Equal(t, &sub.ProductID, f.polar.Subscription(sub.ID).PendingProductID)
 }
 
 func Test__SeatRenewalSyncRepairsDroppedFailureAndRecoveryEvents(t *testing.T) {

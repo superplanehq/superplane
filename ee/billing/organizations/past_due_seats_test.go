@@ -190,16 +190,16 @@ func TestPastDueGraceKeepsTeamOnButAdmitsNoMembers(t *testing.T) {
 	require.True(t, afterGrace.CurrentPeriodEnd.AsTime().Equal(f.periodEnd), "the renewal date stays visible")
 	requireNobodyJoins()
 
-	// A product that SuperPlane cannot match to a paid seat plan gives no
-	// verified price. The seat count stays, and the amount is not available.
+	// Unsupported subscription pricing removes the estimate without changing seats.
 	f.mu.Lock()
-	f.product = "prod_unknown_" + uuid.NewString()
+	f.polarPrice = 0
 	f.mu.Unlock()
+	f.replay(billingmodels.PolarSubscriptionStatusPastDue, 3)
 	unverified := describe()
 	requireRenewalEstimate(t, unverified, 2, nil)
 	requireNobodyJoins()
 	f.mu.Lock()
-	f.product = *f.catalog.PolarProductID
+	f.polarPrice = seatPriceCents
 	f.mu.Unlock()
 
 	f.replay(billingmodels.PolarSubscriptionStatusActive, 3)

@@ -80,6 +80,26 @@ it("activates a saved-card plan and finishes without opening Polar", async () =>
   expect(openCardSetup).not.toHaveBeenCalled();
 });
 
+it("confirms the displayed Team rate and blocks checkout while it is pending", async () => {
+  activateOnboardingPlan.mockResolvedValue(true);
+  const team = { key: "team", name: "Team", priceCents: "6000", perSeat: true, subscriptionRequired: true };
+  const step = cardStep({ plans: [...plans, team], occupiedSeats: 2 });
+  const { rerender, props } = renderHost(step);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("radio", { name: "Team" }));
+  expect(screen.getByRole("spinbutton", { name: "Team seats" })).toHaveValue(2);
+  await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
+  expect(activateOnboardingPlan).toHaveBeenCalledWith(
+    "org-1",
+    "team",
+    expect.objectContaining({ seats: 2, expectedPriceCents: "6000" }),
+  );
+  rerender(
+    <FirstRunCardScreenHost {...props} flow={{ ...props.flow, cardStep: { ...step, checkoutPending: true } }} />,
+  );
+  expect(screen.getByRole("button", { name: "Subscribe to Team" })).toBeDisabled();
+});
+
 it("automatically verifies the Polar return once before finishing", async () => {
   window.history.replaceState({}, "", "/org-1/setup?step=card&plan=pay_as_you_go&card_setup=1");
   let resolve!: (checkout: boolean) => void;
