@@ -607,12 +607,16 @@ func ResumeQueuedTaskChatCards(ctx context.Context, deps IntakeDependencies, db 
 	if err != nil || len(messages) == 0 {
 		return err
 	}
+	var resumeErr error
 	for i := range messages {
 		if err := resumeQueuedTaskChatCard(ctx, deps, db, messages[i].ID, finishedRunID); err != nil {
 			noticeQueuedResumeFailed(db, messages[i].ChatID, err)
+			if resumeErr == nil {
+				resumeErr = err
+			}
 		}
 	}
-	return nil
+	return resumeErr
 }
 
 func noticeQueuedResumeFailed(db *gorm.DB, chatID uuid.UUID, cause error) {

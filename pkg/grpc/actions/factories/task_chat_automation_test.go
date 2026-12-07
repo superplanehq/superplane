@@ -77,7 +77,11 @@ func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 	require.NoError(t, err)
 	order, err := factory.CreateWorkOrder(db, "Start once", "", &r.User, nil, nil)
 	require.NoError(t, err)
-	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
 	input := RunnerTaskChatStart{
 		Automation:   canvas.ID.String(),
 		Instructions: "Keep the helper",
@@ -118,6 +122,8 @@ func TestPostTaskChatRunMessageRefusesAnEndedChat(t *testing.T) {
 }
 
 func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")

@@ -195,9 +195,13 @@ func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat)
 	var body strings.Builder
 	fmt.Fprintf(&body, "Task: %s\n", order.Title)
 	fmt.Fprintf(&body, "State: %s\n", order.State)
-	_, stages, stageErr := placementPlan(tx, line, dispatch)
-	if stageErr != nil {
-		return "", stageErr
+	var stages []FactoryLineStage
+	if line != nil {
+		var stageErr error
+		_, stages, stageErr = placementPlan(tx, line, dispatch)
+		if stageErr != nil {
+			return "", stageErr
+		}
 	}
 	fmt.Fprintf(&body, "Stage: %s\n", placementCurrentStage(order, dispatch, stages))
 	if strings.TrimSpace(order.Description) != "" {

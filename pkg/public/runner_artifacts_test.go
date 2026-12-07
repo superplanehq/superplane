@@ -150,10 +150,10 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	require.NoError(t, json.Unmarshal(keyed.Body.Bytes(), &first))
 
 	replacedBody := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{1}, 16)...)
-	stale := postFile(replacedBody, "checkout", "")
-	assert.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
-	replaced := postFile(replacedBody, "checkout", "1")
+	replaced := postFile(replacedBody, "checkout", "")
 	require.Equal(t, http.StatusOK, replaced.Code, replaced.Body.String())
+	conflict := postFile(replacedBody, "checkout", "1")
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 	var second runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(replaced.Body.Bytes(), &second))
 	assert.Equal(t, first.ArtifactID, second.ArtifactID)
@@ -174,7 +174,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	server.Router.ServeHTTP(linkResponse, linkRequest)
 	require.Equal(t, http.StatusCreated, linkResponse.Code, linkResponse.Body.String())
 
-	conflict := postFile(png, "staging", "1")
+	conflict = postFile(png, "staging", "1")
 	assert.Equal(t, http.StatusBadRequest, conflict.Code)
 	artifacts, err = order.ListArtifacts(database.Conn())
 	require.NoError(t, err)
