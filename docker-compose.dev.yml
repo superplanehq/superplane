@@ -2,7 +2,7 @@ services:
   app:
     build:
       context: .
-      target: dev-base
+      target: dev
       cache_from:
         - ghcr.io/superplanehq/superplane-dev-base:app-latest
     tty: true
