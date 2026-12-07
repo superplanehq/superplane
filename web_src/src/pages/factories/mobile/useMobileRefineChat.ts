@@ -7,8 +7,8 @@ import { useBacklogPlanningRunRefresh } from "../pages/work-order-split-run/useB
 
 /**
  * Keeps Backlog run history fresh for a Planning draft. The phone page
- * reads the plan and failures from that history. It does not open a
- * planning session.
+ * reads the plan and failures from that history. Messages go through
+ * TaskChatPanel, which uses the task chat API.
  */
 export function useMobileRefineChat({
   organizationId,
