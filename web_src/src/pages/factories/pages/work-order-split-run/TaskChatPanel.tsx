@@ -34,7 +34,7 @@ export function TaskChatPanel({
   };
 
   return (
-    <section className="flex max-h-96 shrink-0 flex-col border-b" aria-label="Task chat" data-testid="task-chat-panel">
+    <section className="flex min-h-96 flex-1 flex-col" aria-label="Task chat" data-testid="task-chat-panel">
       <div className="min-h-0 flex-1 overflow-y-auto">
         {chat.isLoading && !chat.chat ? (
           <p className="px-3 py-6 text-sm text-muted-foreground">Loading the chat.</p>

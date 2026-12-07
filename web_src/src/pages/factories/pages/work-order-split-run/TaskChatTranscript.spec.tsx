@@ -52,6 +52,52 @@ describe("TaskChatTranscript", () => {
     expect(handlers.onStop).toHaveBeenCalledWith("action-1");
   });
 
+  it("shows every question and names the action it starts", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "q1",
+            kind: "question",
+            text: "Choose the next step",
+            dataJson: JSON.stringify({
+              state: "open",
+              automation_name: "Planning",
+              questions: [
+                { prompt: "Which copy?", options: [{ label: "Short" }, { label: "Long" }] },
+                {
+                  prompt: "Start implementation?",
+                  options: [{ label: "Implement", action: { type: "start_automation", automation: "implement" } }],
+                },
+              ],
+            }),
+          },
+          {
+            id: "action-3",
+            kind: "action",
+            text: "Start the automation",
+            dataJson: JSON.stringify({
+              state: "proposed",
+              type: "start_automation",
+              automation_name: "Lint",
+              side_effects: { to_stage_name: "Implement" },
+            }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("Planning: Which copy?")).toBeTruthy();
+    expect(screen.getByText("Planning: Start implementation?")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Start Implement" }));
+    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement");
+    await user.click(screen.getByRole("button", { name: "Start Lint" }));
+    expect(handlers.onConfirm).toHaveBeenCalledWith("action-3", undefined);
+  });
+
   it("shows a rejected action without a confirm button", () => {
     render(
       <TaskChatTranscript

@@ -5,6 +5,7 @@ import {
   groupTaskChatMessages,
   taskChatActionCard,
   taskChatQuestionCard,
+  taskChatRunFailed,
   type TaskChatTranscriptItem,
 } from "./taskChatModel";
 
@@ -32,12 +33,10 @@ export function TaskChatTranscript({
   onStopAssistant,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
-  if (messages.length === 0) {
-    return <p className="px-3 py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>;
-  }
   const items = groupTaskChatMessages(messages);
+  const openQuestions = chat?.openQuestions ?? [];
   return (
-    <div className="flex flex-col gap-3 px-3 py-3" data-testid="task-chat-transcript">
+    <div className="flex flex-col gap-3 px-3 py-3" role="log" aria-live="polite" data-testid="task-chat-transcript">
       {chat?.state === "running" ? (
         <div className="flex items-center gap-2" role="status">
           <p className="text-xs text-muted-foreground">The assistant is working.</p>
@@ -62,6 +61,25 @@ export function TaskChatTranscript({
             </button>
           ))}
         </div>
+      ) : null}
+      {openQuestions.length > 0 ? (
+        <section aria-label="Open questions" className="space-y-2">
+          {openQuestions.map((message) => (
+            <MessageRow
+              key={message.id}
+              message={message}
+              canAct={Boolean(canUpdate && chat?.actionsEnabled)}
+              busy={busy}
+              onAnswer={onAnswer}
+              onConfirm={onConfirm}
+              onReject={onReject}
+              onStop={onStop}
+            />
+          ))}
+        </section>
+      ) : null}
+      {messages.length === 0 ? (
+        <p className="py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>
       ) : null}
       {items.map((item) => (
         <TranscriptItem
@@ -100,7 +118,7 @@ function TranscriptItem({
   onStop?: (messageId: string) => void;
 }) {
   if (item.kind === "completed-runs") {
-    const failed = item.messages.some((message) => message.text?.includes("failed"));
+    const failed = item.messages.some((message) => taskChatRunFailed(message));
     return (
       <details className="rounded-md border px-3 py-2 text-sm">
         <summary>
@@ -150,23 +168,28 @@ function MessageRow({
   return (
     <article className="rounded-md border px-3 py-2 text-sm">
       <p className="whitespace-pre-wrap">{message.text}</p>
-      {question && question.state === "open" ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          <span className="w-full text-xs text-muted-foreground">{question.automationName || "Automation"}</span>
-          {question.options.map((option) => (
-            <Button
-              key={option}
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canAct || busy}
-              onClick={() => message.id && onAnswer(message.id, option)}
-            >
-              {option}
-            </Button>
-          ))}
-        </div>
-      ) : null}
+      {question && question.state === "open"
+        ? question.questions.map((item) => (
+            <div key={item.prompt} className="mt-2 flex flex-wrap gap-2">
+              <span className="w-full text-xs text-muted-foreground">
+                {question.automationName || "Automation"}
+                {item.prompt ? `: ${item.prompt}` : ""}
+              </span>
+              {item.options.map((option) => (
+                <Button
+                  key={option.label}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canAct || busy}
+                  onClick={() => message.id && onAnswer(message.id, option.label)}
+                >
+                  {option.startsWork ? `Start ${option.label}` : option.label}
+                </Button>
+              ))}
+            </div>
+          ))
+        : null}
       {action ? (
         <ActionCard
           messageId={message.id ?? ""}
@@ -243,7 +266,7 @@ function ActionCard({
             disabled={!canAct || busy}
             onClick={() => onConfirm(messageId, choice || undefined)}
           >
-            {choiceLabel(choice)}
+            {choiceLabel(choice, action.automationName || action.stageName)}
           </Button>
         ))}
         <Button
@@ -260,11 +283,11 @@ function ActionCard({
   );
 }
 
-function choiceLabel(choice: string): string {
-  if (choice === "queue") return "Queue";
-  if (choice === "stop_and_start") return "Stop and start";
+function choiceLabel(choice: string, name: string): string {
+  if (choice === "queue") return "Queue after the current run";
+  if (choice === "stop_and_start") return "Stop the run and start";
   if (choice === "cancel") return "Cancel";
-  return "Confirm";
+  return name ? `Start ${name}` : "Confirm";
 }
 
 function itemKey(item: TaskChatTranscriptItem): string {

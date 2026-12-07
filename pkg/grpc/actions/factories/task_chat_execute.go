@@ -18,6 +18,7 @@ type taskChatCard struct {
 	Class           string                     `json:"class"`
 	Type            string                     `json:"type"`
 	Automation      string                     `json:"automation,omitempty"`
+	AutomationName  string                     `json:"automation_name,omitempty"`
 	CanvasID        string                     `json:"canvas_id,omitempty"`
 	Stage           string                     `json:"stage,omitempty"`
 	RunID           string                     `json:"run_id,omitempty"`
@@ -147,6 +148,7 @@ func prepareTaskChatStart(
 		Class:           class,
 		Type:            models.TaskChatActionStartAutomation,
 		Automation:      manifestID,
+		AutomationName:  canvas.Name,
 		CanvasID:        canvas.ID.String(),
 		Instructions:    input.Instructions,
 		Intent:          input.Intent,

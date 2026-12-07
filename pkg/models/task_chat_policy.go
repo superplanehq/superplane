@@ -30,11 +30,14 @@ const (
 // The assistant does not decide this list.
 type TaskChatSideEffects struct {
 	FromStage                string   `json:"from_stage,omitempty"`
+	FromStageName            string   `json:"from_stage_name,omitempty"`
 	ToStage                  string   `json:"to_stage,omitempty"`
+	ToStageName              string   `json:"to_stage_name,omitempty"`
 	CancelsRunIDs            []string `json:"cancels_run_ids,omitempty"`
 	EntryAutomationIDs       []string `json:"entry_automation_ids,omitempty"`
 	LeaveAutomationIDs       []string `json:"leave_automation_ids,omitempty"`
 	AutoAdvanceStage         string   `json:"auto_advance_stage,omitempty"`
+	AutoAdvanceStageName     string   `json:"auto_advance_stage_name,omitempty"`
 	AutoAdvanceAutomationIDs []string `json:"auto_advance_automation_ids,omitempty"`
 	AutoAdvanceCloses        bool     `json:"auto_advance_closes,omitempty"`
 	PullRequest              string   `json:"pull_request,omitempty"`

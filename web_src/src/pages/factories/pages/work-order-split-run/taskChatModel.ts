@@ -4,15 +4,27 @@ export type TaskChatActionCard = {
   state: string;
   type: string;
   stage: string;
+  stageName: string;
+  automationName: string;
   runId: string;
   choices: string[];
   sideEffects: string[];
 };
 
+export type TaskChatQuestionOption = {
+  label: string;
+  startsWork: boolean;
+};
+
+export type TaskChatQuestion = {
+  prompt: string;
+  options: TaskChatQuestionOption[];
+};
+
 export type TaskChatQuestionCard = {
   state: string;
   automationName: string;
-  options: string[];
+  questions: TaskChatQuestion[];
 };
 
 export type TaskChatTranscriptItem =
@@ -39,6 +51,8 @@ export function taskChatActionCard(message: FactoriesTaskChatMessage): TaskChatA
     state: stringField(data.state),
     type: stringField(data.type),
     stage: stringField(data.stage),
+    stageName: stageName(data),
+    automationName: stringField(data.automation_name),
     runId: stringField(data.run_id),
     choices: stringList(data.choices),
     sideEffects: sideEffectLines(effects),
@@ -49,19 +63,29 @@ export function taskChatQuestionCard(message: FactoriesTaskChatMessage): TaskCha
   if (message.kind !== "question") return null;
   const data = parseTaskChatData(message.dataJson);
   const questions = Array.isArray(data.questions) ? data.questions : [];
-  const first = questions[0];
-  const options =
-    first && typeof first === "object" && Array.isArray((first as { options?: unknown }).options)
-      ? (first as { options: unknown[] }).options
-          .map((option) =>
-            option && typeof option === "object" ? stringField((option as { label?: unknown }).label) : "",
-          )
-          .filter(Boolean)
-      : [];
   return {
     state: stringField(data.state) || "open",
     automationName: stringField(data.automation_name),
-    options,
+    questions: questions.map(questionOptions).filter((question) => question.prompt || question.options.length > 0),
+  };
+}
+
+function questionOptions(value: unknown): TaskChatQuestion {
+  if (!value || typeof value !== "object") return { prompt: "", options: [] };
+  const question = value as { prompt?: unknown; options?: unknown };
+  const options = Array.isArray(question.options) ? question.options : [];
+  return {
+    prompt: stringField(question.prompt),
+    options: options
+      .map((option) => {
+        if (!option || typeof option !== "object") return null;
+        const item = option as { label?: unknown; action?: unknown };
+        const label = stringField(item.label);
+        if (!label) return null;
+        const action = item.action && typeof item.action === "object" ? (item.action as { type?: unknown }) : null;
+        return { label, startsWork: stringField(action?.type) === "start_automation" };
+      })
+      .filter((option): option is TaskChatQuestionOption => option !== null),
   };
 }
 
@@ -90,6 +114,11 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
   return items;
 }
 
+export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {
+  const data = parseTaskChatData(message.dataJson);
+  return stringField(data.result) === "failed" || stringField(data.state) === "failed";
+}
+
 function isFinishedRunEvent(message: FactoriesTaskChatMessage): boolean {
   if (message.kind !== "run_event") return false;
   return finishedRunStates.has(stringField(parseTaskChatData(message.dataJson).state));
@@ -99,8 +128,8 @@ function sideEffectLines(value: unknown): string[] {
   if (!value || typeof value !== "object") return [];
   const effects = value as Record<string, unknown>;
   const lines: string[] = [];
-  const from = stringField(effects.from_stage);
-  const to = stringField(effects.to_stage);
+  const from = stringField(effects.from_stage_name) || stringField(effects.from_stage);
+  const to = stringField(effects.to_stage_name) || stringField(effects.to_stage);
   if (from && to && from !== to) lines.push(`Move from ${from} to ${to}`);
   const cancels = stringList(effects.cancels_run_ids);
   if (cancels.length > 0) lines.push(`Stop ${cancels.length} open run${cancels.length === 1 ? "" : "s"}`);
@@ -110,14 +139,20 @@ function sideEffectLines(value: unknown): string[] {
   if (leave) lines.push(`Start ${leave} when the task leaves the stage`);
   const later = namedOrCount(effects, "auto_advance_automation_names", "auto_advance_automation_ids");
   if (later) lines.push(`Start ${later} after this run`);
-  if (stringField(effects.auto_advance_stage))
-    lines.push(`Advance to ${stringField(effects.auto_advance_stage)} after the run`);
+  const laterStage = stringField(effects.auto_advance_stage_name) || stringField(effects.auto_advance_stage);
+  if (laterStage) lines.push(`Advance to ${laterStage} after the run`);
   if (effects.auto_advance_closes === true) lines.push("Close the task after the run");
   const pullRequest = stringField(effects.pull_request);
   if (pullRequest) lines.push(`Update pull request ${pullRequest}`);
   const branch = stringField(effects.branch);
   if (branch) lines.push(`Update branch ${branch}`);
   return lines;
+}
+
+function stageName(data: Record<string, unknown>): string {
+  const effects = data.side_effects;
+  if (!effects || typeof effects !== "object") return "";
+  return stringField((effects as { to_stage_name?: unknown }).to_stage_name);
 }
 
 function namedOrCount(effects: Record<string, unknown>, namesKey: string, idsKey: string): string {

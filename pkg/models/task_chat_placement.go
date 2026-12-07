@@ -367,7 +367,12 @@ func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]string, 
 }
 
 func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, index int, cancels []string) TaskChatSideEffects {
-	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key}
+	effects := TaskChatSideEffects{
+		FromStage:     from,
+		FromStageName: stageNameByKey(stages, from),
+		ToStage:       stage.Key,
+		ToStageName:   stage.Name,
+	}
 	if from != "" && from != stage.Key {
 		effects.CancelsRunIDs = cancels
 	}
@@ -379,6 +384,7 @@ func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLin
 		return effects
 	}
 	effects.AutoAdvanceStage = next.Key
+	effects.AutoAdvanceStageName = next.Name
 	if next.Kind == FactoryLineStageDone {
 		effects.AutoAdvanceCloses = true
 	}
@@ -388,6 +394,15 @@ func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLin
 		}
 	}
 	return effects
+}
+
+func stageNameByKey(stages []FactoryLineStage, key string) string {
+	for _, stage := range stages {
+		if stage.Key == key {
+			return stage.Name
+		}
+	}
+	return ""
 }
 
 func nextStage(stages []FactoryLineStage, key string) (FactoryLineStage, bool) {
