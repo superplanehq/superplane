@@ -4,6 +4,24 @@ This process reconciles SuperPlane runner demand with configured infrastructure
 providers. A fleet can use AWS, Azure, GCP, or Docker. Fleet Manager only uses the
 installation admin HTTP API.
 
+## Download Fleet Manager
+
+Select a `fleet-manager/vX.Y.Z` release and download the archive for your
+operating system and processor. [GitHub Releases](https://github.com/superplanehq/superplane/releases)
+
+| Host | Archive |
+| --- | --- |
+| macOS with Apple Silicon | `fleet-manager-darwin-arm64.tar.gz` |
+| macOS with an Intel processor | `fleet-manager-darwin-amd64.tar.gz` |
+| Linux on ARM64 | `fleet-manager-linux-arm64.tar.gz` |
+| Linux on x86-64 | `fleet-manager-linux-amd64.tar.gz` |
+
+Use `checksums.txt` from the same release to verify the archive. Extract it to
+get the `fleet-manager` executable. If you use the Docker provider directly on
+macOS, Fleet Manager needs a working local Docker CLI and daemon.
+
+## Configure Fleet Manager
+
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set
 `FLEET_MANAGER_CONFIG_FILE` to a configuration path. `FLEET_MANAGER_CONFIG`
 takes precedence when both variables are set. File configuration accepts JSON

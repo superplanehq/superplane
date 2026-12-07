@@ -51,6 +51,7 @@ bash -n \
   release/fleet-manager/publish_image_test.sh \
   release/fleet-manager/skopeo_image_pin_test.sh \
   release/fleet-manager/run-skopeo.sh \
+  release/fleet-manager/verify-binary-archives.sh \
   release/fleet-manager/verify-oci-archive.sh \
   release/fleet-manager/verify-image.sh \
   release/fleet-manager/verify_image_test.sh \
