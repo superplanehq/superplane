@@ -502,8 +502,12 @@ func parseCustomAutomationSettings(
 			parsed.Type = runner.AgentStepBash
 			value := step.GetCommand()
 			parsed.Command = &value
+		case pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT:
+			parsed.Type = runner.AgentStepJavaScript
+			value := step.GetCommand()
+			parsed.Command = &value
 		default:
-			return nil, invalidArgument("step type must be prompt or bash")
+			return nil, invalidArgument("step type must be prompt, bash, or javascript")
 		}
 		steps = append(steps, parsed)
 	}
@@ -2100,12 +2104,16 @@ func customAutomationProtoSteps(raw any) ([]*pb.FactoryCustomAutomation_Step, er
 			Name:    step.Name,
 			Secrets: step.Secrets,
 		}
-		if runner.NormalizeAgentStepType(step.Type) == runner.AgentStepBash {
+		switch stepType := runner.NormalizeAgentStepType(step.Type); stepType {
+		case runner.AgentStepBash, runner.AgentStepJavaScript:
 			value.Type = pb.FactoryCustomAutomation_Step_TYPE_BASH
+			if stepType == runner.AgentStepJavaScript {
+				value.Type = pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT
+			}
 			if step.Command != nil {
 				value.Command = *step.Command
 			}
-		} else {
+		default:
 			value.Type = pb.FactoryCustomAutomation_Step_TYPE_PROMPT
 			if step.Prompt != nil {
 				value.Prompt = *step.Prompt

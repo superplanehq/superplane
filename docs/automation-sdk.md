@@ -1,0 +1,241 @@
+# JavaScript steps and SDK
+
+Custom automations support Bash, Prompt, and JavaScript steps. Steps run in the
+order that you define. JavaScript runs as a Node ES module. Imports, top-level
+`await`, and `fetch` are available. You do not need a `main()` function.
+
+SuperPlane supplies `@superplane/sdk` and the run credentials. Do not install the
+package or configure a token. The automation uses its existing workspace agent
+configuration.
+
+```yaml
+apiVersion: v2
+kind: Automation
+name: Record a test result
+triggers:
+  - uses: manual
+steps:
+  - name: Run tests
+    bash: npm --prefix repo test
+  - name: Record result
+    javascript: |
+      import { SuperPlane } from "@superplane/sdk";
+
+      const plane = new SuperPlane();
+      await plane.artifacts.add({
+        type: "markdown",
+        title: "Test result",
+        body: "All tests passed.",
+        key: "test-result",
+      });
+      console.log("Saved the test result.");
+  - name: Summarize
+    prompt: Summarize the test results.
+```
+
+Each step requires a name and exactly one of `bash`, `prompt`, or `javascript`.
+Bash and JavaScript steps accept `secrets`, a list of organization secret names.
+Selected secrets are available to the entire run. JavaScript sees the same
+environment variables as Bash, including available repository and PR values.
+Use `process.cwd()` and the existing repository checkout location for files.
+Custom automation steps do not support `working_directory`.
+
+Place automation input references inside JavaScript strings. SuperPlane escapes
+quotes, backslashes, newlines, and template expressions to preserve the input value.
+Single quotes, double quotes, and backticks are supported:
+
+```javascript
+const title = "{{ inputs.title }}";
+```
+
+```yaml
+apiVersion: v2
+kind: Automation
+name: Notify the team
+triggers:
+  - uses: manual
+steps:
+  - name: Send notification
+    secrets: [SLACK_WEBHOOK_URL]
+    javascript: |
+      const response = await fetch(process.env.SLACK_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Deploy finished" }),
+      });
+      if (!response.ok) throw new Error(`Notification failed: ${response.status}`);
+```
+
+`console.log` and `console.error` appear under the step name in live logs. An
+uncaught exception fails the step and stops subsequent steps. The existing run
+timeout and cancellation behavior apply.
+
+## Permissions
+
+The SDK uses the same tool handlers and backend permissions as runner MCP tools
+and the task CLI. A method does not grant permission to use its operation.
+
+- A task run can change its own task, owner, checks, artifacts, and PRs. It can
+  also find tasks and create new tasks.
+- A workspace run can find, create, and import tasks. It can attach to or move
+  eligible tasks that wait in the automation's stage after stage work passes.
+  Pass `task` when you attach or move a task from a workspace run.
+- Review candidates, reviewer requests, comments, PR closing, and PR merging
+  require explicit `github_pull_request_tools` grants in the published automation.
+  These operations apply to linked GitHub PRs. SuperPlane checks active grants
+  on every request.
+
+## SDK reference
+
+```javascript
+import { SuperPlane, SuperPlaneError } from "@superplane/sdk";
+
+const plane = new SuperPlane();
+```
+
+Methods return promises with the existing runner tool result objects. List
+methods return objects such as `{ tasks: [...] }`, not bare arrays. Input field
+names match the tool inputs, including `pull_request_id` and `expected_head_sha`.
+
+| Method                                                                            | Inputs and result                                                                                                                                                                         |
+| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `members.list()`                                                                  | Returns `{ members }` with user IDs, names, roles, GitHub logins, and open task counts.                                                                                                   |
+| `tasks.list({ state, limit })`                                                    | Optional state: `draft`, `open`, or `closed`, or a list of states. Limit: 1–100. Returns `{ tasks }`.                                                                                     |
+| `tasks.get(input)`                                                                | Pass one selector: `task`, `pull_request` URL, PR `number` with optional `repository`, `commit`, or `origin`. Returns task details and stage information.                                 |
+| `tasks.create({ title, description, origin })`                                    | Requires title. Description and HTTP(S) origin URL are optional. Returns task identity and `created`. An existing task with the same origin returns `created: false`.                     |
+| `tasks.importPullRequest({ pull_request_url, line_id, owner_from_pr })`           | Workspace runs only. Requires a PR URL and line ID. Optional owner assignment uses the GitHub author, then assignees. Imports into Verify; returns task identity and `created`.           |
+| `tasks.close({ result })`                                                         | Closes the run's task. Result: `completed` (default), `rejected`, or `failed`. Returns the task.                                                                                          |
+| `tasks.move({ task, stage, next, previous })`                                     | Choose exactly one of stage key/name, `next: true`, or `previous: true`. Task runs omit `task`; workspace runs supply it. Returns task identity, `from_stage`, `stage`, and `state`.      |
+| `tasks.attach({ task })`                                                          | Workspace runs only. Attaches the run to an eligible waiting task for its timeline. Attach before moving. Returns task details.                                                           |
+| `tasks.suggestOwner({ paths })`                                                   | Optional repository-relative paths, up to 10. Returns members, current owners, and ranked code owners.                                                                                    |
+| `tasks.assignOwner({ user, reason, only_if_unassigned })`                         | User ID or GitHub login is required. Optional reason and assignment guard. Returns assignment status and owners.                                                                          |
+| `checks.list({ task })`                                                           | Optional task selector; defaults to `SUPERPLANE_TASK_ID`. Returns `{ checks }`.                                                                                                           |
+| `checks.add({ checks })`                                                          | Adds up to 20 checks. Each requires `key`, `name`, `score`, `max_score`, `level`, and `reason`. Level: `positive`, `caution`, or `critical`. Returns `{ checks }`.                        |
+| `checks.remove({ keys })`                                                         | Removes checks created through the runner tools. Returns `{ removed }`.                                                                                                                   |
+| `artifacts.list({ type })`                                                        | Optional type: `link`, `markdown`, or `file`. Returns `{ artifacts }`.                                                                                                                    |
+| `artifacts.get({ key, id, path })`                                                | Pass exactly one selector. Key/ID returns stored artifact content. Path reads a local task file using the existing tool result format, including image content blocks.                    |
+| `artifacts.add(input)`                                                            | Requires type. Link: `url`; markdown: `body`; file: `path`, with optional video `posterPath`. Optional `title` and stable `key`. Returns the saved artifact result.                       |
+| `artifacts.remove({ key, title })`                                                | Pass a key or title. Removes the matching artifact from this run's task.                                                                                                                  |
+| `pullRequests.list()`                                                             | Returns `{ pull_requests }` linked to the run's task. Each PR includes its linked `id`.                                                                                                   |
+| `pullRequests.open({ title, body, base, draft, directory })`                      | Requires title. Commits remaining changes with sign-off, pushes the branch, then opens or updates the PR. Directory defaults to `repo`. Returns the linked PR.                            |
+| `pullRequests.listReviewCandidates({ pull_request_id })`                          | Returns `{ candidates, head_sha, state }`. Candidates are eligible human reviewers.                                                                                                       |
+| `pullRequests.ensureReviewers({ pull_request_id, reviewers, expected_head_sha })` | Reviewers require `{ id, login }`. Requests missing reviews. Optional expected head protects the selection. Returns status, head SHA, requested reviewers, and already-covered reviewers. |
+| `pullRequests.addComment({ pull_request_id, body })`                              | Adds a conversation comment. Returns `{ id, url }`.                                                                                                                                       |
+| `pullRequests.close({ pull_request_id })`                                         | Closes without merging. Returns `{ state, changed }`.                                                                                                                                     |
+| `pullRequests.merge({ pull_request_id, method, expected_head_sha })`              | Requires expected head and method: `merge`, `squash`, or `rebase`. Existing Factory checks and GitHub rules apply. Returns `{ merged, sha }`.                                             |
+
+For the last five PR methods, omit `pull_request_id` only when the run identifies
+the PR or the task has exactly one linked GitHub PR. For multiple linked PRs,
+pass the ID returned by `pullRequests.list()`.
+
+Artifact file paths start at `SUPERPLANE_TASK_DIR`, including relative paths.
+File uploads support PNG, JPEG, WebP, WebM, and MP4, up to 100 MiB. Screenshots
+and video posters retain the existing model inspection requirement. Reading an
+image through JavaScript does not count as model inspection.
+
+## Workspace task creation
+
+```yaml
+apiVersion: v2
+kind: Automation
+name: Nightly dependency check
+triggers:
+  - uses: schedule
+    config:
+      cron: "0 6 * * 1-5"
+steps:
+  - name: Open a task
+    javascript: |
+      import { SuperPlane } from "@superplane/sdk";
+
+      const plane = new SuperPlane();
+      const task = await plane.tasks.create({
+        title: "Update dependencies",
+        origin: "https://example.com/reports/dependencies",
+      });
+      console.log(task.created ? `Created ${task.key}` : `${task.key} is already open`);
+```
+
+Created and imported tasks remain associated with the run in stage run history.
+To import a PR, replace the SDK call with:
+
+```javascript
+const task = await plane.tasks.importPullRequest({
+  pull_request_url: "https://github.com/acme/api/pull/42",
+  line_id: "YOUR_WORKSPACE_LINE_ID",
+  owner_from_pr: true,
+});
+console.log(task.key);
+```
+
+## GitHub PR operations
+
+This task automation requests one eligible reviewer and comments on the PR.
+
+```yaml
+apiVersion: v2
+kind: Automation
+name: Request a reviewer
+github_pull_request_tools:
+  - list_pull_request_review_candidates
+  - ensure_pull_request_reviewers
+  - add_pull_request_comment
+triggers:
+  - uses: manual
+steps:
+  - name: Request review
+    javascript: |
+      import { SuperPlane } from "@superplane/sdk";
+
+      const plane = new SuperPlane();
+      const { candidates, head_sha } = await plane.pullRequests.listReviewCandidates();
+      if (candidates.length > 0) {
+        await plane.pullRequests.ensureReviewers({
+          reviewers: [{ id: candidates[0].id, login: candidates[0].login }],
+          expected_head_sha: head_sha,
+        });
+        await plane.pullRequests.addComment({ body: "Requested a reviewer." });
+      }
+```
+
+For a merge automation, grant `list_pull_request_review_candidates` and
+`merge_pull_request`, then use the current head:
+
+```javascript
+const { head_sha } = await plane.pullRequests.listReviewCandidates();
+await plane.pullRequests.merge({
+  method: "squash",
+  expected_head_sha: head_sha,
+});
+```
+
+To close instead, grant `close_pull_request` and call
+`await plane.pullRequests.close()`.
+
+## Errors
+
+Failed calls throw `SuperPlaneError`. The `code` is `invalid_input`,
+`unauthorized`, `forbidden`, `not_found`, `conflict`, `rate_limited`,
+`provider_error`, `unavailable`, or `timeout`. HTTP failures also expose `status`.
+
+`retryable` is true for rate limits, availability failures, and timeouts. The
+SDK does not retry automatically. Before retrying a mutation, check whether it
+already succeeded. This applies especially to comments and PR operations.
+
+```javascript
+import { SuperPlane, SuperPlaneError } from "@superplane/sdk";
+
+const plane = new SuperPlane();
+try {
+  await plane.tasks.move({ stage: "Done" });
+} catch (error) {
+  if (error instanceof SuperPlaneError && error.code === "conflict") {
+    console.log(error.message);
+  } else {
+    throw error;
+  }
+}
+```
+
+The SDK does not expose general integration calls or flow-specific planning,
+merge-confidence, and evidence-reporting methods in this release.

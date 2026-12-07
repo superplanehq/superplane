@@ -167,6 +167,8 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		item := automationspec.Step{Name: step.GetName(), Secrets: step.GetSecrets()}
 		if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_BASH {
 			item.Bash = step.GetCommand()
+		} else if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT {
+			item.JavaScript = step.GetCommand()
 		} else {
 			item.Prompt = step.GetPrompt()
 		}

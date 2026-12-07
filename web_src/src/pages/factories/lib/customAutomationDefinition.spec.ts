@@ -2,12 +2,14 @@ import { describe, expect, it } from "bun:test";
 import { dump } from "js-yaml";
 import {
   automationDefinitionCanvas,
+  automationDefinitionSteps,
   automationDefinitionTriggers,
   automationDefinitionYaml,
   parseAutomationForCanvas,
   newAutomationDefinition,
   type AutomationDefinition,
 } from "./customAutomationDefinition";
+import type { PlanningReviewStep } from "../pages/planningReviewMockup";
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
@@ -364,4 +366,41 @@ describe("per-trigger run contexts", () => {
       ).toThrow("triggers[0].uses");
     }
   });
+});
+
+describe("JavaScript steps", () => {
+  it("round trips scripts, secrets, and PR grants through the visual draft", () => {
+    const script =
+      'import { SuperPlane } from "@superplane/sdk";\nconst plane = new SuperPlane();\nawait plane.pullRequests.addComment({body: `Review ${process.env.PR_NUMBER}`});\n';
+    const source = dump({
+      ...newAutomationDefinition("verify"),
+      github_pull_request_tools: ["add_pull_request_comment"],
+      steps: [{ name: "Comment", javascript: script, secrets: ["TOKEN"] }],
+    });
+    const definition = parseAutomationForCanvas(source, "verify");
+    const visual = automationDefinitionCanvas(definition);
+    const steps = visual.draft.components[0]!.configuration.steps as PlanningReviewStep[];
+    expect(steps[0]).toEqual(expect.objectContaining({ type: "javascript", command: script, secrets: ["TOKEN"] }));
+    const saved = { ...definition, steps: automationDefinitionSteps(steps) };
+    expect(parseAutomationForCanvas(automationDefinitionYaml(saved), "verify")).toEqual(definition);
+  });
+
+  it.each([
+    { javascript: "" },
+    { javascript: "console.log(1)", bash: "pwd" },
+    { javascript: "console.log(1)", prompt: "Review" },
+    { javascript: "console.log(1)", working_directory: "repo" },
+  ])("rejects invalid JavaScript steps %j", (step) => {
+    const source = dump({ ...newAutomationDefinition("verify"), steps: [{ name: "Run", ...step }] });
+    expect(() => parseAutomationForCanvas(source, "verify")).toThrow("steps[0]");
+  });
+});
+
+it.each([
+  { tools: ["unknown"] },
+  { tools: ["merge_pull_request", "merge_pull_request"] },
+  { tools: "merge_pull_request" },
+])("rejects invalid PR grants $tools", ({ tools }) => {
+  const source = dump({ ...newAutomationDefinition("verify"), github_pull_request_tools: tools });
+  expect(() => parseAutomationForCanvas(source, "verify")).toThrow("github_pull_request_tools");
 });
