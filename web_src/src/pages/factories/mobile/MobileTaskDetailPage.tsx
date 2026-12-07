@@ -26,11 +26,8 @@ import {
 import { getWorkOrderDisplayStatus, getWorkOrderDisplayStatusMeta } from "../lib/workOrderProgress";
 import { formatWorkOrderIdentifier } from "../lib/workspaceKey";
 import { OwnerTimeCostRow } from "../pages/work-order-popup-redesign/popupShared";
-import { SPLIT_RUN_ANALYZING_NOTE } from "../pages/work-order-split-run/splitRunFooter";
 import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysisPlanningSession";
 import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
-import type { IntentAnalysisChat } from "../pages/work-order-split-run/intentAnalysisChat";
-import { WorkOrderSplitRunOverview } from "../pages/work-order-split-run/WorkOrderSplitRunOverview";
 import { useDraftStartDefaults, useDraftStartSelection } from "@/hooks/useDraftStartDefaults";
 import { factoryPlanningEnabled } from "../pages/planningSettingsModel";
 import {
@@ -256,7 +253,8 @@ function LoadedMobileTask({
     canUpdate: model.canUpdate,
     modelSelect: draftStart.modelSelect,
   });
-  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
+  const analysisFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
+  const planningFailure = refine.chat?.planningFailure ?? (refine.sessionMissing ? analysisFailure : undefined);
   const review = (withModelSelect: boolean) => (
     <PhoneTaskReview
       model={model}
@@ -273,40 +271,22 @@ function LoadedMobileTask({
       lineName: fixture.lineName,
       stepIndex: phase.stepIndex ?? undefined,
     });
-  if (refine.chat) {
-    return (
-      <MobileTaskFrame onBack={onBack} backDisabled={backDisabled} scroll={false}>
-        {model.columnAppRunQueries}
-        {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate)}
-        <MobileRefineBody
-          order={order}
-          orderId={orderId}
-          model={model}
-          chat={refine.chat}
-          loadFailed={refine.loadFailed}
-          review={review(false)}
-          summary={
-            <div className="mb-5" data-testid="mobile-task-detail">
-              <MobileTaskHeader order={order} model={model} />
-            </div>
-          }
-        />
-      </MobileTaskFrame>
-    );
-  }
-
   return (
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
       {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate)}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
         <MobileTaskHeader order={order} model={model} />
-        {refine.sessionMissing && planningFailure ? (
+        {planningFailure ? (
           <PlanningFailureAlert
             failure={planningFailure}
             organizationId={organizationId}
             canEditModel={model.canUpdate}
           />
+        ) : refine.loadFailed ? (
+          <p className="text-[13px] text-destructive" role="alert">
+            {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
+          </p>
         ) : refine.sessionMissing ? (
           <p className="text-[13px] text-muted-foreground" role="status">
             {MOBILE_TASK_COPY.noRefinementSession}
@@ -368,62 +348,6 @@ function useMobileDraftStart(model: MobileTaskModel, startLineKey: string) {
     />
   ) : undefined;
   return { onStart, modelSelect };
-}
-
-/**
- * Refine chat for a Planning draft. The task header scrolls above the
- * request in the chat log. Like the desktop popup, the chat shows the
- * agent's live work, not the automation phase list or its log. The
- * composer, the question form, and Start stay at the bottom of the frame,
- * above the bottom bar.
- */
-function MobileRefineBody({
-  order,
-  orderId,
-  model,
-  chat,
-  loadFailed,
-  review,
-  summary,
-}: {
-  order: FactoriesWorkOrder;
-  orderId: string;
-  model: MobileTaskModel;
-  chat: IntentAnalysisChat;
-  loadFailed: boolean;
-  review: ReactNode;
-  summary: ReactNode;
-}) {
-  const { organizationId, factoryId, routeSegment } = useFactoriesLayout();
-  const { fixture } = model;
-  return (
-    <>
-      {loadFailed ? (
-        <p className="shrink-0 px-4 pt-3 text-[13px] text-destructive" role="alert">
-          {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
-        </p>
-      ) : null}
-      <WorkOrderSplitRunOverview
-        title={fixture.title}
-        description={fixture.descriptionText ?? ""}
-        artifacts={model.artifacts}
-        artifactsLoading={model.artifactsLoading}
-        pullRequests={model.pullRequests}
-        checks={fixture.checks}
-        isAnalyzing={fixture.footer.note?.headline === SPLIT_RUN_ANALYZING_NOTE.headline}
-        organizationId={organizationId}
-        factoryId={factoryId}
-        factoryKey={routeSegment}
-        orderId={orderId}
-        orderNumber={order.number}
-        files={order.files}
-        expandFirstCheck
-        resultFooter={review}
-        analysis={{ ...chat, leading: summary }}
-        source={fixture.source}
-      />
-    </>
-  );
 }
 
 function showsPhoneDraftModelSelect(planningEnabled: boolean, footer: SplitRunFixture["footer"]): boolean {

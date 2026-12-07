@@ -16,7 +16,7 @@ type TaskChatPanelProps = {
 export function TaskChatPanel({ organizationId, factoryId, workOrderId, canUpdate }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const [text, setText] = useState("");
-  const readOnly = Boolean(chat.chat?.readOnly);
+  const readOnly = Boolean(chat.chat?.readOnly) || !canUpdate;
   const canSend = canUpdate && !readOnly && !chat.busy && text.trim() !== "";
   const submit = () => {
     const body = text.trim();
