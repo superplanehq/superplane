@@ -71,7 +71,7 @@ test("add_artifact keeps only the latest file of a keyed artifact in the evidenc
   call("get_artifact", { path: value.screenshot }, value.client);
 
   await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout" }, value.client);
-  await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout" }, value.client);
+  await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout", base_version: 1 }, value.client);
 
   assert.deepEqual(readManifest(value.client.env).artifacts, [{ artifact_id: "artifact-1", file_id: "file-2" }]);
 });
