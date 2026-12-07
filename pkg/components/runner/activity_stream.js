@@ -585,8 +585,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
   const baseURL = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
   const token = String(env.SUPERPLANE_RUN_TOKEN || "");
   const request = fetchImpl || globalThis.fetch;
-  // Planning session activity routes are gone. Keep the local activity log.
-  const enabled = false;
+  const enabled = Boolean(baseURL && token && typeof request === "function");
   let timer;
   let dirty = false;
   let pending = Promise.resolve();
@@ -596,7 +595,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
       return;
     }
     const response = await request(
-      `${baseURL}/api/v1/runner/planning-sessions/activities/${encodeURIComponent(activityId)}`,
+      `${baseURL}/api/v1/runner/task-chat/activities/${encodeURIComponent(activityId)}`,
       {
         method: "PUT",
         headers: {
@@ -609,7 +608,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
         signal: AbortSignal.timeout(10000),
       },
     );
-    if (!response.ok) {
+    if (!response.ok && response.status !== 404) {
       throw new Error(`activity snapshot request failed (${response.status})`);
     }
   }
