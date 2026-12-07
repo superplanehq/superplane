@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ const (
 var gcpLabelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
 
 type Config struct {
+	Organization           string               `json:"organization,omitempty"`
 	ID                     string               `json:"id"`
 	SuperPlaneURL          string               `json:"superplaneUrl"`
 	InstallationAdminToken string               `json:"installationAdminToken"`
@@ -248,6 +250,7 @@ func (c *Config) RequestTimeout() time.Duration {
 
 func (c *Config) applyDefaults() {
 	c.ID = strings.TrimSpace(c.ID)
+	c.Organization = strings.TrimSpace(c.Organization)
 	c.RunnerReleaseBaseURL = strings.TrimRight(
 		strings.TrimSpace(c.RunnerReleaseBaseURL),
 		"/",
@@ -315,6 +318,16 @@ func (c *Config) applyDefaults() {
 		fleet.Docker.ExtraHosts = nonEmpty(fleet.Docker.ExtraHosts)
 		fleet.Docker.User = strings.TrimSpace(fleet.Docker.User)
 	}
+}
+
+// ResourceOwnerID isolates provider discovery and runner ownership between organizations.
+// Pass the resolved organization UUID. Installation IDs stay unchanged.
+func (c *Config) ResourceOwnerID(organizationID string) string {
+	if organizationID == "" {
+		return c.ID
+	}
+	sum := sha256.Sum256([]byte(organizationID + "/" + c.ID))
+	return fmt.Sprintf("org-%x", sum[:16])
 }
 
 func (c *Config) validate() error {
