@@ -425,6 +425,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			translated.Type = runner.AgentStepBash
 			command := automationspec.BindInputText(step.Bash, inputs, automationInputLiteral)
 			translated.Command = &command
+		} else if step.JavaScript != "" {
+			translated.Type = runner.AgentStepJavaScript
+			command := automationspec.BindInputText(step.JavaScript, inputs, automationInputLiteral)
+			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
 			prompt := automationspec.BindInputText(step.Prompt, inputs, automationInputLiteral)

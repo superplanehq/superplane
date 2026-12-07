@@ -481,7 +481,10 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 				{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}},
 				{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL},
 			},
-			Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the e2e tests."}},
+			Steps: []*pb.FactoryCustomAutomation_Step{
+				{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the e2e tests."},
+				{Name: "Report", Type: pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT, Command: "console.log(`Reported ${process.env.REPO}`);\n"},
+			},
 		},
 	})
 	require.NoError(t, err)
@@ -496,6 +499,7 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	require.Equal(t, []string{"workspace"}, document.Triggers[0].ResolvedRunContext())
 	require.Equal(t, []string{"task"}, document.Triggers[1].ResolvedRunContext())
 	require.Len(t, document.Triggers, 2)
+	require.Equal(t, "console.log(`Reported ${process.env.REPO}`);\n", document.Steps[1].JavaScript)
 	current, err := models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	require.Equal(t, before.ID, current.ID, "opening must not publish a canvas")
@@ -504,6 +508,10 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	reopened, err := service.Read(ctx, r.Organization.ID, id)
 	require.NoError(t, err)
 	require.Contains(t, reopened.YAML, "Review the e2e tests.")
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+	require.NoError(t, err)
+	require.Equal(t, pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT, form.CustomAutomation.Settings.Steps[1].Type)
+	require.Equal(t, document.Steps[1].JavaScript, form.CustomAutomation.Settings.Steps[1].Command)
 	current, err = models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	require.Len(t, current.Nodes, 3)
