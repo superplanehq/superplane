@@ -1,0 +1,226 @@
+import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
+import { Button } from "@/components/ui/button";
+
+import {
+  groupTaskChatMessages,
+  taskChatActionCard,
+  taskChatQuestionCard,
+  type TaskChatTranscriptItem,
+} from "./taskChatModel";
+
+type TaskChatTranscriptProps = {
+  chat: FactoriesTaskChat | null;
+  canUpdate: boolean;
+  busy?: boolean;
+  onAnswer: (messageId: string, option: string) => void;
+  onConfirm: (messageId: string, choice?: string) => void;
+  onReject: (messageId: string) => void;
+  onUnpin: (messageId: string) => void;
+};
+
+export function TaskChatTranscript({
+  chat,
+  canUpdate,
+  busy = false,
+  onAnswer,
+  onConfirm,
+  onReject,
+  onUnpin,
+}: TaskChatTranscriptProps) {
+  const messages = chat?.messages ?? [];
+  if (messages.length === 0) {
+    return <p className="px-3 py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>;
+  }
+  const items = groupTaskChatMessages(messages);
+  return (
+    <div className="flex flex-col gap-3 px-3 py-3" data-testid="task-chat-transcript">
+      {chat?.decisions && chat.decisions.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {chat.decisions.map((decision) => (
+            <button
+              key={decision.id}
+              type="button"
+              className="rounded-full border px-2 py-1 text-xs"
+              disabled={!canUpdate || busy || !decision.id}
+              onClick={() => decision.id && onUnpin(decision.id)}
+            >
+              {decision.text} · Remove
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {items.map((item) => (
+        <TranscriptItem
+          key={itemKey(item)}
+          item={item}
+          canAct={Boolean(canUpdate && chat?.actionsEnabled)}
+          busy={busy}
+          onAnswer={onAnswer}
+          onConfirm={onConfirm}
+          onReject={onReject}
+        />
+      ))}
+      {chat?.readOnly ? (
+        <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function TranscriptItem({
+  item,
+  canAct,
+  busy,
+  onAnswer,
+  onConfirm,
+  onReject,
+}: {
+  item: TaskChatTranscriptItem;
+  canAct: boolean;
+  busy: boolean;
+  onAnswer: (messageId: string, option: string) => void;
+  onConfirm: (messageId: string, choice?: string) => void;
+  onReject: (messageId: string) => void;
+}) {
+  if (item.kind === "completed-runs") {
+    const failed = item.messages.some((message) => message.text?.includes("failed"));
+    return (
+      <details className="rounded-md border px-3 py-2 text-sm">
+        <summary>
+          {item.messages.length} run{item.messages.length === 1 ? "" : "s"} finished
+          {failed ? ", including a failure" : ""}
+        </summary>
+        <ul className="mt-2 space-y-1">
+          {item.messages.map((message) => (
+            <li key={message.id}>{message.text}</li>
+          ))}
+        </ul>
+      </details>
+    );
+  }
+  return (
+    <MessageRow
+      message={item.message}
+      canAct={canAct}
+      busy={busy}
+      onAnswer={onAnswer}
+      onConfirm={onConfirm}
+      onReject={onReject}
+    />
+  );
+}
+
+function MessageRow({
+  message,
+  canAct,
+  busy,
+  onAnswer,
+  onConfirm,
+  onReject,
+}: {
+  message: FactoriesTaskChatMessage;
+  canAct: boolean;
+  busy: boolean;
+  onAnswer: (messageId: string, option: string) => void;
+  onConfirm: (messageId: string, choice?: string) => void;
+  onReject: (messageId: string) => void;
+}) {
+  const question = taskChatQuestionCard(message);
+  const action = taskChatActionCard(message);
+  return (
+    <article className="rounded-md border px-3 py-2 text-sm">
+      <p className="whitespace-pre-wrap">{message.text}</p>
+      {question && question.state === "open" ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <span className="w-full text-xs text-muted-foreground">{question.automationName || "Automation"}</span>
+          {question.options.map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canAct || busy}
+              onClick={() => message.id && onAnswer(message.id, option)}
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      {action ? (
+        <ActionCard
+          messageId={message.id ?? ""}
+          action={action}
+          canAct={canAct}
+          busy={busy}
+          onConfirm={onConfirm}
+          onReject={onReject}
+        />
+      ) : null}
+    </article>
+  );
+}
+
+function ActionCard({
+  messageId,
+  action,
+  canAct,
+  busy,
+  onConfirm,
+  onReject,
+}: {
+  messageId: string;
+  action: NonNullable<ReturnType<typeof taskChatActionCard>>;
+  canAct: boolean;
+  busy: boolean;
+  onConfirm: (messageId: string, choice?: string) => void;
+  onReject: (messageId: string) => void;
+}) {
+  if (action.state === "expired")
+    return <p className="mt-2 text-xs text-muted-foreground">This action expired. Ask again.</p>;
+  if (action.state !== "proposed" && action.state !== "queued") return null;
+  const choices = action.choices.length > 0 ? action.choices : [""];
+  return (
+    <div className="mt-2 space-y-2">
+      {action.sideEffects.map((line) => (
+        <p key={line} className="text-xs text-muted-foreground">
+          {line}
+        </p>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        {choices.map((choice) => (
+          <Button
+            key={choice || "confirm"}
+            type="button"
+            size="sm"
+            disabled={!canAct || busy}
+            onClick={() => onConfirm(messageId, choice || undefined)}
+          >
+            {choiceLabel(choice)}
+          </Button>
+        ))}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!canAct || busy}
+          onClick={() => onReject(messageId)}
+        >
+          Reject
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function choiceLabel(choice: string): string {
+  if (choice === "queue") return "Queue";
+  if (choice === "stop_and_start") return "Stop and start";
+  if (choice === "cancel") return "Cancel";
+  return "Confirm";
+}
+
+function itemKey(item: TaskChatTranscriptItem): string {
+  if (item.kind === "message") return item.message.id ?? item.message.text ?? "message";
+  return item.messages.map((message) => message.id).join("-");
+}

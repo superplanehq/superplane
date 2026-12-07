@@ -20,6 +20,7 @@ import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
 import { consoleColumnList } from "./redesign/consoleColumns";
 import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
+import { TaskChatPanel } from "./TaskChatPanel";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
@@ -187,6 +188,7 @@ function SplitRunPopupTabsContent({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {lookupErrorNote}
           {historyErrorNote}
+          <TaskChatSlot organizationId={organizationId} factoryId={factoryId} orderId={orderId} canUpdate={canUpdate} />
           <TaskRunsLoadError />
           <SplitRunPopupOverview
             fixture={fixture}
@@ -227,6 +229,7 @@ function SplitRunPopupTabsContent({
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
         {lookupErrorNote}
         {historyErrorNote}
+        <TaskChatSlot organizationId={organizationId} factoryId={factoryId} orderId={orderId} canUpdate={canUpdate} />
         <TaskRunsLoadError />
         <AutomationsConsoleVariant
           fixture={consoleFixture}
@@ -264,6 +267,23 @@ function SplitRunPopupTabsContent({
         />
       </div>
     </>
+  );
+}
+
+function TaskChatSlot({
+  organizationId,
+  factoryId,
+  orderId,
+  canUpdate,
+}: {
+  organizationId?: string;
+  factoryId?: string;
+  orderId?: string;
+  canUpdate: boolean;
+}) {
+  if (!organizationId || !factoryId || !orderId) return null;
+  return (
+    <TaskChatPanel organizationId={organizationId} factoryId={factoryId} workOrderId={orderId} canUpdate={canUpdate} />
   );
 }
 

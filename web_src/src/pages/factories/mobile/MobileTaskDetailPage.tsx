@@ -48,6 +48,7 @@ import { MOBILE_TASK_COPY } from "./mobileCopy";
 import { MobileDraftStartModelSelect } from "./MobileDraftStartModelSelect";
 import { MobileTaskSections, PhoneTaskReview, Section } from "./MobileTaskSections";
 import { useMobileRefineChat } from "./useMobileRefineChat";
+import { mobileTaskChat } from "./mobileTaskChat";
 
 function taskBackLineId(
   search: string,
@@ -276,6 +277,7 @@ function LoadedMobileTask({
     return (
       <MobileTaskFrame onBack={onBack} backDisabled={backDisabled} scroll={false}>
         {model.columnAppRunQueries}
+        {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate)}
         <MobileRefineBody
           order={order}
           orderId={orderId}
@@ -296,6 +298,7 @@ function LoadedMobileTask({
   return (
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
+      {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate)}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
         <MobileTaskHeader order={order} model={model} />
         {refine.sessionMissing && planningFailure ? (
