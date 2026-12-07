@@ -49,7 +49,13 @@ func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
 	require.NoError(t, err)
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
-	assistantRun := uuid.New()
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "assistant", Name: "Assistant", Type: models.NodeTypeComponent,
+	}}, nil)
+	root := support.EmitCanvasEventForNode(t, canvas.ID, "assistant", "default", nil)
+	assistant, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, root)
+	require.NoError(t, err)
+	assistantRun := assistant.ID
 	require.NoError(t, db.Model(chat).Updates(map[string]any{
 		"state":         models.TaskChatStateRunning,
 		"canvas_run_id": assistantRun,
