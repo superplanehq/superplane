@@ -1,41 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { client } from "@/api-client/client.gen";
-import { useOrganizationBilling } from "./useOrganizationBilling";
-import { useSeatPurchase } from "./useSeatPurchase";
-import { DAY_MS, FakeBillingServer } from "./useSeatPurchase.transport.spec.fixtures";
+import { advance, DAY_MS, FakeBillingServer, loadPage } from "./useSeatPurchase.transport.spec.fixtures";
 
-// Each mount has its own query cache, like a page load.
-function mountPage(organizationId = "org-1") {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-  function Wrapper({ children }: { children: ReactNode }) {
-    return createElement(QueryClientProvider, { client: queryClient }, children);
-  }
-  return renderHook(
-    () => {
-      const billing = useOrganizationBilling(organizationId);
-      return useSeatPurchase({ organizationId, billing: billing.data, enabled: true });
-    },
-    { wrapper: Wrapper },
-  );
-}
-
-async function advance(milliseconds: number) {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(milliseconds);
-  });
-}
-
-async function loadPage(organizationId = "org-1") {
-  const page = mountPage(organizationId);
-  await advance(0);
-  return page;
-}
-
-async function previewAndConfirm(page: ReturnType<typeof mountPage>) {
+async function previewAndConfirm(page: Awaited<ReturnType<typeof loadPage>>) {
   if (page.result.current.isOpen) act(() => page.result.current.requestPreview());
   else act(() => page.result.current.setOpen(true));
   await advance(300);
@@ -108,6 +77,26 @@ describe("seat purchase HTTP recovery", () => {
     expect(page.result.current.preview?.purchasedSeats).toBe(7);
     expect(page.result.current.canConfirm).toBe(true);
     expect(server.purchaseRequests).toHaveLength(1);
+  });
+
+  it("refreshes cached billing and requires confirmation again when a preview shows a new seat price", async () => {
+    const page = await loadPage();
+    server.seatPriceCents = "3500";
+    act(() => page.result.current.setOpen(true));
+    await advance(300);
+    expect(page.result.current.preview?.seatPriceCents).toBe("3500");
+
+    await act(async () => page.result.current.confirm());
+    expect(server.purchaseRequests).toHaveLength(0);
+    expect(page.result.current.canConfirm).toBe(false);
+    expect(page.result.current.purchaseMessage).toContain("confirm again");
+
+    await advance(300);
+    expect(page.result.current.canConfirm).toBe(true);
+    expect(server.purchaseRequests).toHaveLength(0);
+    await act(async () => page.result.current.confirm());
+    expect(server.purchaseRequests).toEqual([expect.objectContaining({ confirmedSeatPriceCents: "3500" })]);
+    expect(server.charges).toBe(1);
   });
 
   it("sends the exact subscription and billing period of the confirmed preview", async () => {

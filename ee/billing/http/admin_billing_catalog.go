@@ -51,7 +51,7 @@ func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
 			writeBillingPlanError(w, r, err)
 			return
 		}
-		if !sameSeatPricingConfig(current, &plan) {
+		if !current.HasSamePolarSeatPricingConfig(&plan) {
 			if status, err := validateSeatPlanProduct(r.Context(), &plan); err != nil {
 				writeBillingPlanJSONError(w, status, err.Error())
 				return
@@ -62,7 +62,7 @@ func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := billingmodels.SaveBillingPlan(db, &plan, func(current *billingmodels.BillingPlan) error {
-		if !plan.UsesPolarSeatPrice() || sameSeatPricingConfig(current, &plan) {
+		if !plan.UsesPolarSeatPrice() || current.HasSamePolarSeatPricingConfig(&plan) {
 			return nil
 		}
 		if plan.PolarProductRevision == nil || (reflect.DeepEqual(current.PolarProductID, plan.PolarProductID) &&
@@ -75,11 +75,6 @@ func (s *Server) adminSaveBillingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, plan)
-}
-
-func sameSeatPricingConfig(current, next *billingmodels.BillingPlan) bool {
-	return current.UsesPolarSeatPrice() && next.UsesPolarSeatPrice() &&
-		reflect.DeepEqual(current.PolarProductID, next.PolarProductID) && reflect.DeepEqual(current.SeatLimit, next.SeatLimit)
 }
 
 func (s *Server) adminDeleteBillingPlan(w http.ResponseWriter, r *http.Request) {

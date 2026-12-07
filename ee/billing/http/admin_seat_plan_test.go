@@ -2,18 +2,20 @@ package billinghttp
 
 import (
 	"encoding/json"
-	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/ee/billing/polar"
 	"github.com/superplanehq/superplane/pkg/database"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 )
 
 const monthlySeatProduct = `{"id":"prod_team","created_at":"2026-01-01T00:00:00Z","is_archived":false,"is_recurring":true,"recurring_interval":"month","recurring_interval_count":1,"prices":[{"id":"price_team","amount_type":"seat_based","is_archived":false,"price_currency":"usd","seat_tiers":{"seat_tier_type":"volume","minimum_seats":1,"maximum_seats":1000,"tiers":[{"min_seats":1,"max_seats":1000,"price_per_seat":2900}]}}]}`
@@ -127,6 +129,63 @@ func TestAdminSeatPlanProductValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdminSeatLimitCorrectionRestoresPolarCheckout(t *testing.T) {
+	server, resources, token := setupAdminTestServer(t)
+	request := newAdminCatalogRequest(server, token)
+	db := database.Conn()
+	productID := "prod_" + uuid.NewString()
+	plan := billingmodels.BillingPlan{Key: "team_" + uuid.NewString()[:8], Name: "Team", Category: "paid", Visibility: "public", PriceCents: 2900, PerSeat: true, SeatLimit: new(50), PolarProductID: &productID, CreditFrequency: "none", CreditExpiration: "never"}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	t.Cleanup(func() { require.NoError(t, db.Delete(&plan).Error) })
+	_, err := billingmodels.ApplyPolarSubscription(db, resources.Organization.ID, billingmodels.PolarSubscriptionApply{
+		ProductID: productID, ID: "sub_" + uuid.NewString(), Status: billingmodels.PolarSubscriptionStatusActive,
+		PurchasedSeats: new(4), SeatPriceObserved: true, PriceID: new("price_original"), SeatPriceCents: new(int64(2900)),
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, db.Where("organization_id = ?", resources.Organization.ID).Delete(&billingmodels.OrganizationBillingPlan{}).Error)
+	})
+
+	revision := time.Now().UTC().Truncate(time.Second)
+	product := strings.NewReplacer("prod_team", productID, "1000", "25", "2900", "3500").Replace(monthlySeatProduct)
+	var serveOlderRevision atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/products/"+productID, r.URL.Path)
+		servedRevision := revision
+		if serveOlderRevision.Load() {
+			servedRevision = revision.Add(-time.Second)
+		}
+		w.Header().Set("Polar-Version", r.Header.Get("Polar-Version"))
+		_, _ = w.Write([]byte(strings.Replace(product, "2026-01-01T00:00:00Z", servedRevision.Format(time.RFC3339), 1)))
+	}))
+	t.Cleanup(provider.Close)
+	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
+	t.Setenv("POLAR_API_BASE_URL", provider.URL)
+	_, err = polar.ReconcileCatalogSeatPrice(t.Context(), db, &plan, nil)
+	require.ErrorIs(t, err, polar.ErrCatalogPriceUnavailable)
+
+	plan.SeatLimit = new(25)
+	body, err := json.Marshal(plan)
+	require.NoError(t, err)
+	path := "billing-plans/" + plan.ID.String()
+	serveOlderRevision.Store(true)
+	response := request(http.MethodPut, path, string(body))
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+
+	serveOlderRevision.Store(false)
+	response = request(http.MethodPut, path, string(body))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	stored, err := billingmodels.FindBillingPlanByID(db, plan.ID)
+	require.NoError(t, err)
+	price, err := polar.ReconcileCatalogSeatPrice(t.Context(), db, stored, new(25))
+	require.NoError(t, err)
+	require.EqualValues(t, 3500, price.Cents)
+	assigned, err := billingmodels.FindOrganizationBillingPlan(db, resources.Organization.ID)
+	require.NoError(t, err)
+	require.Equal(t, plan.ID, assigned.PlanID)
+	require.Equal(t, new(int64(2900)), assigned.PolarSeatPriceCents)
 }
 
 func TestAdminUnlinkedSeatPlansDoNotRequirePolar(t *testing.T) {
