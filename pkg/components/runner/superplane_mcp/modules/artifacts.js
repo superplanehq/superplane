@@ -130,7 +130,7 @@ async function uploadVideoWithPoster(file, poster, title, key, base, client) {
   }
   files.requireInspectedScreenshot(poster, poster.contentType, env);
 
-  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), base, client);
+  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), undefined, client);
   let videoResult;
   try {
     videoResult = await uploadFile(file, title, key, base, client);
@@ -281,7 +281,7 @@ const ADD_ARTIFACT = {
         posterPath: { type: "string", description: "Optional. For a video: a PNG, JPEG, or WebP image that you read with get_artifact." },
         title: { type: "string", maxLength: 1024, description: "Optional. The label that people see. For a file, the default is the filename." },
         key: { type: "string", description: "Optional. A stable id. An artifact with the same key is replaced." },
-        base_version: { type: "integer", description: "Required when key already exists. The version from get_artifact. A mismatch returns the current version and content." },
+        base_version: { type: "integer", description: "The version from get_artifact. Required when this run is a task chat revision of an existing key. A mismatch returns the current version and content." },
       },
       required: ["type"],
     },

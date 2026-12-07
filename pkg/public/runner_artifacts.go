@@ -191,7 +191,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		if lockErr := models.LockFactoryWorkOrder(tx, artifactContext.Order.ID); lockErr != nil {
 			return lockErr
 		}
-		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion)
+		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID)
 		if checkErr != nil {
 			conflictArtifact = found
 			conflictVersion = version
@@ -340,7 +340,7 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 		Automation: artifactAutomationRef(artifactContext),
 		Run:        &factory.RunRef{ID: scope.CanvasRunID},
 	}
-	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, params)
+	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
 	if err != nil {
 		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
 			writeArtifactVersionConflict(w, conflict, conflictVersion)
@@ -441,7 +441,7 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		Automation: artifactAutomationRef(artifactContext),
 		Run:        &factory.RunRef{ID: scope.CanvasRunID},
 	}
-	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, params)
+	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
 	if err != nil {
 		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
 			writeArtifactVersionConflict(w, conflict, conflictVersion)
@@ -487,20 +487,33 @@ func parseArtifactBaseVersion(raw string) (*int64, bool) {
 	return &value, true
 }
 
-func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64) (*models.FactoryWorkOrderArtifact, int64, error) {
+func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID) (*models.FactoryWorkOrderArtifact, int64, error) {
 	if strings.TrimSpace(storedKey) == "" {
 		return nil, 0, nil
+	}
+	if base == nil {
+		required, err := models.ChatRevisionRequiresArtifactBase(tx, runID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if required {
+			found, version, err := order.CheckArtifactBaseVersion(tx, storedKey, nil)
+			if err != nil || found == nil {
+				return found, version, err
+			}
+			return found, version, models.ErrArtifactBaseVersionNeeded
+		}
 	}
 	return order.CheckArtifactBaseVersion(tx, storedKey, base)
 }
 
-func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
+func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
 	var artifact *models.FactoryWorkOrderArtifact
 	var created bool
 	var conflict *models.FactoryWorkOrderArtifact
 	var version int64
 	err := db.Transaction(func(tx *gorm.DB) error {
-		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base)
+		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
 		if checkErr != nil {
 			conflict = found
 			version = current

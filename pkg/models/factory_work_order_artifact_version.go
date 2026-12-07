@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -90,10 +91,29 @@ func (o *FactoryWorkOrder) CheckArtifactBaseVersion(tx *gorm.DB, key string, bas
 		return nil, 0, err
 	}
 	if base == nil {
-		return existing, version, ErrArtifactBaseVersionNeeded
+		// Existing automations rewrite a key without a base. A chat revision
+		// still names the version it read. See ChatRevisionRequiresArtifactBase.
+		return existing, version, nil
 	}
 	if *base != version {
 		return existing, version, ErrArtifactVersionConflict
 	}
 	return existing, version, nil
+}
+
+// ChatRevisionRequiresArtifactBase is true when this run revises a task
+// through task chat. That write must name the version it read.
+func ChatRevisionRequiresArtifactBase(tx *gorm.DB, runID uuid.UUID) (bool, error) {
+	if runID == uuid.Nil {
+		return false, nil
+	}
+	request, err := FindTaskChatRunRequestByRun(tx, runID)
+	if err != nil {
+		if errors.Is(err, ErrTaskChatNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	raw := strings.TrimSpace(string(request.Revision))
+	return raw != "" && raw != "null" && raw != "{}", nil
 }
