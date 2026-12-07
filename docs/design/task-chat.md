@@ -161,8 +161,9 @@ conversation.
 The panel shows the latest plan artifact. Score chips come from the
 task checks. Start uses the dispatch controls. A failure comes from
 the latest Planning run in run history. That run also supplies the
-header spend while it is active. The artifact has no writer run id,
-so the panel does not name a writer run.
+header spend while it is active. A queued Planning run shows a queue
+notice. The artifact has no writer run id, so the panel does not name
+a writer run.
 
 Questions, live work, and messages are in task chat.
 

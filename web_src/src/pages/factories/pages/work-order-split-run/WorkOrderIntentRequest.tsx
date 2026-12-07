@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import type { FilesFile } from "@/api-client";
 
 import { AnalysisPlanControls } from "./AnalysisPlanControls";
+import { AnalysisLiveWork } from "./IntentAnalysisLiveWork";
 import { PlanningFailureAlert } from "./PlanningFailureAlert";
 import { PlanningImplementationControls } from "./PlanningImplementationControls";
 import type { IntentAnalysisChat } from "./intentAnalysisChat";
@@ -69,6 +70,13 @@ function PlanPanel({
           organizationId={analysis.organizationId}
           canEditModel={analysis.canEditPlanningModel}
         />
+        {analysis.view.machineStatus === "queued" ? (
+          <AnalysisLiveWork
+            machineStatus="queued"
+            runnerState={analysis.view.runnerState}
+            blockedByParallelismLimit={analysis.view.blockedByParallelismLimit}
+          />
+        ) : null}
         <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
       </div>
       <PlanningImplementationControls

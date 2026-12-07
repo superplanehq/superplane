@@ -57,7 +57,7 @@ describe("queued task planning", () => {
       rendered.rerender(<TooltipProvider>{document("running")}</TooltipProvider>);
 
       expect(screen.queryByRole("status", { name: "Queued for planning" })).not.toBeInTheDocument();
-      expect(screen.getByRole("status")).toBeVisible();
+      expect(screen.getByRole("status", { name: "Clarity. Analyzing" })).toBeVisible();
     },
   );
 });

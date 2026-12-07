@@ -777,7 +777,7 @@ describe("LinesPage board", () => {
 
       const dialog = screen.getByTestId("work-order-split-run");
       expect(within(dialog).queryByTestId("split-run-intent-decision-tip")).not.toBeInTheDocument();
-      expect(within(dialog).getByRole("status")).toBeInTheDocument();
+      expect(within(dialog).getByRole("status", { name: "Clarity. Analyzing" })).toBeInTheDocument();
       expect(within(dialog).queryByRole("tab", { name: "Task" })).not.toBeInTheDocument();
       expect(within(dialog).queryByRole("tab", { name: "Automations" })).not.toBeInTheDocument();
       expect(within(dialog).queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
