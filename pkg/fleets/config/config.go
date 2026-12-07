@@ -148,6 +148,7 @@ type GCP struct {
 	Architecture        string            `json:"architecture"`
 	Subnetwork          string            `json:"subnetwork"`
 	ServiceAccountEmail string            `json:"serviceAccountEmail"`
+	CloudLogging        bool              `json:"cloudLogging"`
 	NetworkTags         []string          `json:"networkTags"`
 	DiskSizeGB          int64             `json:"diskSizeGb"`
 	DiskType            string            `json:"diskType"`
@@ -510,6 +511,8 @@ func (f *Fleet) validateGCP(prefix string) error {
 		return fmt.Errorf("%s.gcp.architecture must be amd64 or arm64", prefix)
 	case f.GCP.Subnetwork == "":
 		return fmt.Errorf("%s.gcp.subnetwork is required", prefix)
+	case f.GCP.CloudLogging && f.GCP.ServiceAccountEmail == "":
+		return fmt.Errorf("%s.gcp.serviceAccountEmail is required when cloudLogging is enabled", prefix)
 	case f.GCP.DiskSizeGB < 1:
 		return fmt.Errorf("%s.gcp.diskSizeGb must be positive", prefix)
 	}

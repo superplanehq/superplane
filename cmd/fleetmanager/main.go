@@ -288,6 +288,7 @@ func buildProvider(
 			Architecture:        fleet.GCP.Architecture,
 			Subnetwork:          fleet.GCP.Subnetwork,
 			ServiceAccountEmail: fleet.GCP.ServiceAccountEmail,
+			CloudLogging:        fleet.GCP.CloudLogging,
 			NetworkTags:         fleet.GCP.NetworkTags,
 			DiskSizeGB:          fleet.GCP.DiskSizeGB,
 			DiskType:            fleet.GCP.DiskType,

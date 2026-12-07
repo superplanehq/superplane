@@ -147,6 +147,7 @@
         "architecture": {"enum": ["amd64", "arm64"]},
         "subnetwork": {"type": "string", "minLength": 1},
         "serviceAccountEmail": {"type": "string"},
+        "cloudLogging": {"type": "boolean"},
         "networkTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "diskSizeGb": {"type": "integer", "minimum": 1},
         "diskType": {"type": "string"},
