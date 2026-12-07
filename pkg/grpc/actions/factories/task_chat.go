@@ -1,0 +1,606 @@
+package factories
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+func GetTaskChat(ctx context.Context, organizationID string, req *pb.GetTaskChatRequest) (*pb.GetTaskChatResponse, error) {
+	_, factoryModel, order, _, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
+	if err != nil {
+		return nil, err
+	}
+	db := database.DB(ctx)
+	chat, err := models.EnsureTaskChat(db, order)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load task chat")
+	}
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load task chat")
+	}
+	return &pb.GetTaskChatResponse{Chat: body}, nil
+}
+
+func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.SendTaskChatMessageRequest) (*pb.SendTaskChatMessageResponse, error) {
+	orgID, factoryModel, order, userID, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
+	if err != nil {
+		return nil, err
+	}
+	if err := order.TaskChatDiscussionAllowed(); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to send task chat message")
+	}
+	text := strings.TrimSpace(req.GetText())
+	if text == "" && len(req.GetFileIds()) == 0 {
+		return nil, grpcerrors.InvalidArgument(nil, "Write a message or attach a file.")
+	}
+	db := database.DB(ctx)
+	if err := assertTaskChatBilling(db, orgID); err != nil {
+		return nil, err
+	}
+	var events []models.CanvasEvent
+	var chat *models.TaskChat
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var ensureErr error
+		chat, ensureErr = models.EnsureTaskChat(tx, order)
+		if ensureErr != nil {
+			return ensureErr
+		}
+		message, appendErr := chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind:         models.TaskChatMessageUser,
+			Text:         text,
+			AuthorUserID: &userID,
+		})
+		if appendErr != nil {
+			return appendErr
+		}
+		if err := attachTaskChatFiles(tx, chat, message.ID, orgID, req.GetFileIds()); err != nil {
+			return err
+		}
+		events, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to send task chat message")
+	}
+	publishTaskChatWake(factoryModel, order, events)
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to send task chat message")
+	}
+	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
+}
+
+func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.AnswerTaskChatQuestionRequest) (*pb.AnswerTaskChatQuestionResponse, error) {
+	orgID, factoryModel, order, userID, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
+	if err != nil {
+		return nil, err
+	}
+	if err := order.TaskChatDiscussionAllowed(); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
+	}
+	messageID, err := uuid.Parse(req.GetMessageId())
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "Invalid question.")
+	}
+	db := database.DB(ctx)
+	var events []models.CanvasEvent
+	var chat *models.TaskChat
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var ensureErr error
+		chat, ensureErr = models.EnsureTaskChat(tx, order)
+		if ensureErr != nil {
+			return ensureErr
+		}
+		message, findErr := chat.FindMessage(tx, messageID)
+		if findErr != nil {
+			return findErr
+		}
+		option, optionErr := models.ChosenQuestionOption(message, req.GetOption())
+		if optionErr != nil {
+			return optionErr
+		}
+		if err := markQuestionAnswered(tx, message, option.Label, userID); err != nil {
+			return err
+		}
+		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind:         models.TaskChatMessageAnswer,
+			Text:         option.Label,
+			AuthorUserID: &userID,
+			Delivered:    option.Action != nil,
+		}); err != nil {
+			return err
+		}
+		if option.Action == nil {
+			events, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+			return err
+		}
+		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
+			return err
+		}
+		instructions := "Question: " + message.Text + "\nAnswer: " + option.Label
+		card, effects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
+			Automation:   option.Action.Automation,
+			Instructions: instructions,
+			RequestID:    "question:" + message.ID.String() + ":" + option.Label,
+			Intent:       models.TaskChatActionIntentExplicit,
+			OriginID:     message.ID,
+			Actor:        userID,
+			NamedByUser:  true,
+		})
+		if startErr != nil {
+			return startErr
+		}
+		if _, err := storeTaskChatCard(tx, chat, card, userID); err != nil {
+			return err
+		}
+		if effects != nil {
+			events = effects.Events
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
+	}
+	publishTaskChatWake(factoryModel, order, events)
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
+	}
+	return &pb.AnswerTaskChatQuestionResponse{Chat: body}, nil
+}
+
+func ConfirmTaskChatAction(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ConfirmTaskChatActionRequest) (*pb.ConfirmTaskChatActionResponse, error) {
+	return decideTaskChatAction(ctx, deps, organizationID, req.GetFactoryId(), req.GetWorkOrderId(), req.GetMessageId(), req.GetChoice(), true)
+}
+
+func RejectTaskChatAction(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.RejectTaskChatActionRequest) (*pb.RejectTaskChatActionResponse, error) {
+	response, err := decideTaskChatAction(ctx, deps, organizationID, req.GetFactoryId(), req.GetWorkOrderId(), req.GetMessageId(), "", false)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.RejectTaskChatActionResponse{Chat: response.Chat}, nil
+}
+
+func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organizationID, factoryID, workOrderID, messageID, choice string, confirm bool) (*pb.ConfirmTaskChatActionResponse, error) {
+	orgID, factoryModel, order, userID, err := loadTaskChatOrder(ctx, organizationID, factoryID, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	resource, actionName := "work_orders", "update"
+	parsedID, err := uuid.Parse(messageID)
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "Invalid action.")
+	}
+	db := database.DB(ctx)
+	var chat *models.TaskChat
+	var events []models.CanvasEvent
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var ensureErr error
+		chat, ensureErr = models.EnsureTaskChat(tx, order)
+		if ensureErr != nil {
+			return ensureErr
+		}
+		message, findErr := chat.FindMessage(tx, parsedID)
+		if findErr != nil {
+			return findErr
+		}
+		var card taskChatCard
+		if err := json.Unmarshal(message.Data, &card); err != nil {
+			return err
+		}
+		if card.State != models.TaskChatActionProposed {
+			return models.ErrTaskChatActionClosed
+		}
+		if card.Type == models.TaskChatActionStopRun {
+			resource, actionName = "canvases", "update"
+		}
+		if err := requireTaskChatPermission(ctx, deps, userID, orgID, resource, actionName); err != nil {
+			return err
+		}
+		if !confirm || choice == "cancel" {
+			card.State = models.TaskChatActionRejected
+			return saveTaskChatCard(tx, message, &card)
+		}
+		if len(card.Choices) > 0 && choice == "" {
+			return errors.New("choose queue, stop and start, or cancel")
+		}
+		fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
+		if err != nil {
+			return err
+		}
+		if fresh != card.Fingerprint {
+			card.State = models.TaskChatActionExpired
+			if err := saveTaskChatCard(tx, message, &card); err != nil {
+				return err
+			}
+			return models.ErrTaskChatActionExpired
+		}
+		if choice == "queue" {
+			card.State = "queued"
+			return saveTaskChatCard(tx, message, &card)
+		}
+		effects, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
+		if err != nil {
+			return err
+		}
+		card.State = models.TaskChatActionRunning
+		card.ActingUserID = userID.String()
+		if err := saveTaskChatCard(tx, message, &card); err != nil {
+			return err
+		}
+		if effects != nil {
+			events = effects.Events
+		}
+		_, err = chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind:         models.TaskChatMessageDecision,
+			Text:         message.Text,
+			Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"card"}`)),
+			AuthorUserID: &userID,
+			Delivered:    true,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to update task chat action")
+	}
+	publishTaskChatWake(factoryModel, order, events)
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to update task chat action")
+	}
+	return &pb.ConfirmTaskChatActionResponse{Chat: body}, nil
+}
+
+func UnpinTaskChatDecision(ctx context.Context, organizationID string, req *pb.UnpinTaskChatDecisionRequest) (*pb.UnpinTaskChatDecisionResponse, error) {
+	_, factoryModel, order, _, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
+	if err != nil {
+		return nil, err
+	}
+	messageID, err := uuid.Parse(req.GetMessageId())
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "Invalid decision.")
+	}
+	db := database.DB(ctx)
+	var chat *models.TaskChat
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var ensureErr error
+		chat, ensureErr = models.EnsureTaskChat(tx, order)
+		if ensureErr != nil {
+			return ensureErr
+		}
+		message, findErr := chat.FindMessage(tx, messageID)
+		if findErr != nil {
+			return findErr
+		}
+		if message.Kind != models.TaskChatMessageDecision {
+			return models.ErrTaskChatActionClosed
+		}
+		return tx.Model(message).Update("data", datatypes.JSON([]byte(`{"state":"unpinned"}`))).Error
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to unpin decision")
+	}
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to unpin decision")
+	}
+	return &pb.UnpinTaskChatDecisionResponse{Chat: body}, nil
+}
+
+func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.StopTaskChatAssistantRequest) (*pb.StopTaskChatAssistantResponse, error) {
+	orgID, factoryModel, order, userID, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
+	if err != nil {
+		return nil, err
+	}
+	db := database.DB(ctx)
+	var chat *models.TaskChat
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
+			return err
+		}
+		var ensureErr error
+		chat, ensureErr = models.EnsureTaskChat(tx, order)
+		if ensureErr != nil {
+			return ensureErr
+		}
+		if chat.CanvasRunID == nil {
+			return nil
+		}
+		run, findErr := models.FindUnscopedCanvasRun(tx, *chat.CanvasRunID)
+		if findErr != nil {
+			return nil
+		}
+		if _, err := run.RequestCancellation(tx, &userID); err != nil {
+			return err
+		}
+		return tx.Model(chat).Update("state", models.TaskChatStateIdle).Error
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
+	}
+	body, err := taskChatResponse(db, factoryModel, order, chat)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
+	}
+	return &pb.StopTaskChatAssistantResponse{Chat: body}, nil
+}
+
+func loadTaskChatOrder(ctx context.Context, organizationID, factoryID, workOrderID string) (uuid.UUID, *models.Factory, *models.FactoryWorkOrder, uuid.UUID, error) {
+	orgID, parsedFactoryID, userID, err := planningSessionActor(ctx, organizationID, factoryID)
+	if err != nil {
+		return uuid.Nil, nil, nil, uuid.Nil, err
+	}
+	_ = parsedFactoryID
+	orderID, err := uuid.Parse(workOrderID)
+	if err != nil {
+		return uuid.Nil, nil, nil, uuid.Nil, grpcerrors.InvalidArgument(err, "Invalid task.")
+	}
+	db := database.DB(ctx)
+	factoryModel, err := findFactory(db, orgID, factoryID)
+	if err != nil {
+		return uuid.Nil, nil, nil, uuid.Nil, factoryErrorToStatus(err, "failed to load task chat")
+	}
+	order, err := factoryModel.FindWorkOrder(db, orderID)
+	if err != nil {
+		return uuid.Nil, nil, nil, uuid.Nil, factoryErrorToStatus(err, "failed to load task chat")
+	}
+	return orgID, factoryModel, order, userID, nil
+}
+
+func requireTaskChatPermission(ctx context.Context, deps IntakeDependencies, userID, orgID uuid.UUID, resource, action string) error {
+	if deps.AuthService == nil {
+		return grpcerrors.PermissionDenied(nil, "You cannot do that on this task.")
+	}
+	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, userID.String(), orgID.String(), resource, action)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return grpcerrors.PermissionDenied(nil, "You cannot do that on this task.")
+	}
+	return nil
+}
+
+func assertTaskChatBilling(db *gorm.DB, orgID uuid.UUID) error {
+	if err := billing.AssertOrganizationPaymentMethod(db, orgID); err != nil {
+		if errors.Is(err, billing.ErrPaymentMethodRequired) {
+			return grpcerrors.FailedPrecondition(err, err.Error())
+		}
+		return grpcerrors.Internal(err, "Could not verify the payment method.")
+	}
+	if err := billing.AssertOrganizationPlanAllowsRuns(db, orgID); err != nil {
+		if errors.Is(err, billing.ErrHostedSubscriptionRequired) {
+			return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerReadinessMessage(err))
+		}
+		return grpcerrors.Internal(err, "Could not verify the organization plan.")
+	}
+	return nil
+}
+
+func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uuid.UUID, fileIDs []string) error {
+	for _, raw := range fileIDs {
+		fileID, err := uuid.Parse(raw)
+		if err != nil {
+			return grpcerrors.InvalidArgument(err, "Invalid attachment.")
+		}
+		file, err := models.FindFile(tx, fileID)
+		if err != nil || file.OrganizationID == nil || *file.OrganizationID != orgID {
+			return grpcerrors.InvalidArgument(err, "Invalid attachment.")
+		}
+		if err := chat.AddAttachment(tx, messageID, file.ID, file.Filename, file.ContentType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func markQuestionAnswered(tx *gorm.DB, message *models.TaskChatMessage, label string, userID uuid.UUID) error {
+	var payload map[string]any
+	if err := json.Unmarshal(message.Data, &payload); err != nil {
+		return err
+	}
+	payload["state"] = models.TaskChatQuestionAnswered
+	payload["answer"] = label
+	payload["answered_by"] = userID.String()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(message).Update("data", datatypes.JSON(encoded)).Error
+}
+
+func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskChatCard) error {
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		return err
+	}
+	return tx.Model(message).Updates(map[string]any{"data": datatypes.JSON(encoded), "text": card.State}).Error
+}
+
+func recomputeTaskChatCard(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, card *taskChatCard) (string, error) {
+	if card.Type != models.TaskChatActionStartAutomation || card.CanvasID == "" {
+		return card.Fingerprint, nil
+	}
+	canvasID, err := uuid.Parse(card.CanvasID)
+	if err != nil {
+		return "", err
+	}
+	preview, err := order.PreviewTaskChatStart(tx, canvasID)
+	if err != nil {
+		return "", err
+	}
+	effects := models.TaskChatSideEffects{}
+	if preview != nil {
+		effects = preview.SideEffects
+	}
+	return models.TaskChatSideEffectFingerprint(effects), nil
+}
+
+func executeConfirmedCard(
+	ctx context.Context,
+	deps IntakeDependencies,
+	tx *gorm.DB,
+	factoryModel *models.Factory,
+	order *models.FactoryWorkOrder,
+	chat *models.TaskChat,
+	card *taskChatCard,
+	actor uuid.UUID,
+	choice string,
+) (*taskChatEffects, error) {
+	switch card.Type {
+	case models.TaskChatActionStartAutomation:
+		canvasID, err := uuid.Parse(card.CanvasID)
+		if err != nil {
+			return nil, err
+		}
+		canvas, err := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, canvasID)
+		if err != nil {
+			return nil, err
+		}
+		originID, _ := uuid.Parse(card.OriginMessageID)
+		writerRun, _ := uuid.Parse(card.RunID)
+		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
+			Automation:   card.Automation,
+			Instructions: card.Instructions,
+			RequestID:    card.RequestID,
+			Intent:       card.Intent,
+			OriginID:     originID,
+			Actor:        actor,
+			NamedByUser:  card.NamedByUser,
+			Choice:       choice,
+		}, writerRun, choice)
+		if err != nil {
+			return nil, err
+		}
+		if started.runID != uuid.Nil {
+			card.RunID = started.runID.String()
+		}
+		return &started.effects, nil
+	case models.TaskChatActionMoveTask:
+		moved, err := order.MoveToStage(tx, card.Stage)
+		if err != nil {
+			return nil, err
+		}
+		effects := &taskChatEffects{Cancellations: moved.Cancellations}
+		for _, step := range moved.Started {
+			if step != nil && step.Run != nil {
+				effects.Runs = append(effects.Runs, step.Run)
+			}
+		}
+		return effects, nil
+	case models.TaskChatActionStopRun:
+		runID, err := uuid.Parse(card.RunID)
+		if err != nil {
+			return nil, err
+		}
+		run, err := models.FindUnscopedCanvasRun(tx, runID)
+		if err != nil {
+			return nil, err
+		}
+		cancelled, err := run.RequestCancellation(tx, &actor)
+		if err != nil {
+			return nil, err
+		}
+		return &taskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, nil
+	default:
+		return nil, models.ErrTaskChatActionClosed
+	}
+}
+
+func publishTaskChatWake(factoryModel *models.Factory, order *models.FactoryWorkOrder, events []models.CanvasEvent) {
+	if factoryModel == nil || order == nil {
+		return
+	}
+	workersctx.PublishWorkOrderCreatedEvents(factoryModel.OrganizationID, events)
+	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), "task_chat")
+}
+
+func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) (*pb.TaskChat, error) {
+	messages, err := chat.ListMessages(db, 200)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(messages))
+	for _, message := range messages {
+		ids = append(ids, message.ID)
+	}
+	attachments, err := chat.AttachmentsForMessages(db, ids)
+	if err != nil {
+		return nil, err
+	}
+	byMessage := map[uuid.UUID][]*pb.TaskChatAttachment{}
+	for _, attachment := range attachments {
+		byMessage[attachment.MessageID] = append(byMessage[attachment.MessageID], &pb.TaskChatAttachment{
+			Id:          attachment.ID.String(),
+			FileId:      attachment.FileID.String(),
+			Filename:    attachment.Filename,
+			ContentType: attachment.ContentType,
+		})
+	}
+	body := &pb.TaskChat{
+		Id:             chat.ID.String(),
+		WorkOrderId:    chat.WorkOrderID.String(),
+		State:          chat.State,
+		WaitState:      chat.WaitState,
+		ActionsEnabled: order.TaskChatActionsAllowed() == nil,
+		ReadOnly:       order.TaskChatDiscussionAllowed() != nil,
+	}
+	if chat.CanvasRunID != nil {
+		body.CanvasRunId = chat.CanvasRunID.String()
+	}
+	for _, message := range messages {
+		item := taskChatMessageProto(message, byMessage[message.ID])
+		body.Messages = append(body.Messages, item)
+		if message.Kind == models.TaskChatMessageQuestion && messageState(message) == models.TaskChatQuestionOpen {
+			body.OpenQuestions = append(body.OpenQuestions, item)
+		}
+		if message.Kind == models.TaskChatMessageDecision && messageState(message) == "pinned" {
+			body.Decisions = append(body.Decisions, item)
+		}
+	}
+	_ = factoryModel
+	return body, nil
+}
+
+func taskChatMessageProto(message models.TaskChatMessage, attachments []*pb.TaskChatAttachment) *pb.TaskChatMessage {
+	item := &pb.TaskChatMessage{
+		Id:          message.ID.String(),
+		Sequence:    message.Sequence,
+		Kind:        message.Kind,
+		Text:        message.Text,
+		DataJson:    string(message.Data),
+		Delivered:   message.Delivered,
+		CreatedAt:   timestamppb.New(message.CreatedAt),
+		Attachments: attachments,
+	}
+	if message.AuthorUserID != nil {
+		item.AuthorUserId = message.AuthorUserID.String()
+	}
+	if message.AuthorRunID != nil {
+		item.AuthorRunId = message.AuthorRunID.String()
+	}
+	return item
+}
+
+func messageState(message models.TaskChatMessage) string {
+	var payload struct {
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(message.Data, &payload)
+	return payload.State
+}

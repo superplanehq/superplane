@@ -1,0 +1,410 @@
+package factories
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/models"
+	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+type taskChatCard struct {
+	State           string                     `json:"state"`
+	Class           string                     `json:"class"`
+	Type            string                     `json:"type"`
+	Automation      string                     `json:"automation,omitempty"`
+	CanvasID        string                     `json:"canvas_id,omitempty"`
+	Stage           string                     `json:"stage,omitempty"`
+	RunID           string                     `json:"run_id,omitempty"`
+	Instructions    string                     `json:"instructions,omitempty"`
+	Intent          string                     `json:"intent,omitempty"`
+	OriginMessageID string                     `json:"origin_message_id,omitempty"`
+	Fingerprint     string                     `json:"fingerprint"`
+	SideEffects     models.TaskChatSideEffects `json:"side_effects"`
+	ActingUserID    string                     `json:"acting_user_id"`
+	RequestID       string                     `json:"request_id,omitempty"`
+	Choices         []string                   `json:"choices,omitempty"`
+	NamedByUser     bool                       `json:"named_by_user"`
+}
+
+type taskChatEffects struct {
+	Events        []models.CanvasEvent
+	Cancellations []*models.RunCancellationResult
+	Runs          []*models.CanvasRun
+}
+
+type taskChatStartInput struct {
+	Automation   string
+	Instructions string
+	RequestID    string
+	Intent       string
+	OriginID     uuid.UUID
+	Revision     datatypes.JSON
+	Actor        uuid.UUID
+	NamedByUser  bool
+	Choice       string
+}
+
+// prepareTaskChatStart classifies a start and either runs it or stores a card.
+func prepareTaskChatStart(
+	ctx context.Context,
+	deps IntakeDependencies,
+	tx *gorm.DB,
+	factoryModel *models.Factory,
+	order *models.FactoryWorkOrder,
+	chat *models.TaskChat,
+	input taskChatStartInput,
+) (*taskChatCard, *taskChatEffects, error) {
+	if err := order.TaskChatActionsAllowed(); err != nil {
+		return nil, nil, err
+	}
+	if len(input.Instructions) > models.TaskChatInstructionLimit {
+		return nil, nil, models.ErrTaskChatRequestConflict
+	}
+	if strings.TrimSpace(input.RequestID) != "" {
+		revision := strings.TrimSpace(string(input.Revision))
+		request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
+			RequestID:       input.RequestID,
+			PayloadHash:     models.TaskChatRunRequestHash(input.Automation, input.Instructions, revision, input.Intent),
+			AutomationID:    input.Automation,
+			Instructions:    input.Instructions,
+			Revision:        input.Revision,
+			ActingUserID:    &input.Actor,
+			OriginMessageID: &input.OriginID,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if !created {
+			var stored taskChatCard
+			if len(request.Result) > 0 {
+				_ = json.Unmarshal(request.Result, &stored)
+			}
+			if stored.State == "" && request.RunID != nil {
+				stored.State = models.TaskChatActionRunning
+				stored.RunID = request.RunID.String()
+			}
+			if stored.State == "" {
+				stored.State = request.Status
+			}
+			return &stored, nil, nil
+		}
+	}
+	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if reason := automationRunBlock(tx, canvas); reason != "" {
+		return nil, nil, errors.New(reason)
+	}
+	preview, err := order.PreviewTaskChatStart(tx, canvas.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	active, err := order.TaskChatAutomationActive(tx, canvas.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	writerRun, writer := uuid.Nil, false
+	if canvasWritesPullRequest(tx, canvas.ID) {
+		writerRun, writer = activePullRequestWriter(tx, order.ID)
+	}
+	effects := models.TaskChatSideEffects{}
+	stageKind := ""
+	if preview != nil {
+		effects = preview.SideEffects
+		stageKind = preview.StageKind
+	}
+	proposal := models.TaskChatActionProposal{
+		Type:                 models.TaskChatActionStartAutomation,
+		Intent:               input.Intent,
+		Confirm:              factoryModel.AssistantConfirmMode(),
+		NamedByUser:          input.NamedByUser,
+		ClosesOrDone:         stageKind == models.FactoryLineStageDone,
+		Reopen:               order.State == models.FactoryWorkOrderStateClosed && stageKind != models.FactoryLineStageDone && stageKind != "",
+		SameAutomationActive: active,
+		WriterConflict:       writer,
+		SideEffects:          effects,
+	}
+	class := models.ClassifyTaskChatAction(proposal)
+	card := taskChatCard{
+		Class:           class,
+		Type:            models.TaskChatActionStartAutomation,
+		Automation:      manifestID,
+		CanvasID:        canvas.ID.String(),
+		Instructions:    input.Instructions,
+		Intent:          input.Intent,
+		OriginMessageID: input.OriginID.String(),
+		Fingerprint:     models.TaskChatSideEffectFingerprint(effects),
+		SideEffects:     effects,
+		ActingUserID:    input.Actor.String(),
+		RequestID:       input.RequestID,
+		NamedByUser:     input.NamedByUser,
+	}
+	if writer {
+		card.RunID = writerRun.String()
+		card.Choices = []string{"queue", "stop_and_start", "cancel"}
+	}
+	if !models.TaskChatActionRunsImmediately(class) {
+		card.State = models.TaskChatActionProposed
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+			return nil, nil, err
+		}
+		return &card, nil, nil
+	}
+	started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, input, writerRun, input.Choice)
+	if err != nil {
+		return nil, nil, err
+	}
+	card.State = models.TaskChatActionRunning
+	if started.runID != uuid.Nil {
+		card.RunID = started.runID.String()
+	}
+	return &card, &started.effects, nil
+}
+
+type taskChatStarted struct {
+	runID   uuid.UUID
+	effects taskChatEffects
+}
+
+func runTaskChatStart(
+	ctx context.Context,
+	deps IntakeDependencies,
+	tx *gorm.DB,
+	factoryModel *models.Factory,
+	order *models.FactoryWorkOrder,
+	chat *models.TaskChat,
+	canvas *models.Canvas,
+	input taskChatStartInput,
+	writerRun uuid.UUID,
+	choice string,
+) (*taskChatStarted, error) {
+	if choice == "cancel" {
+		return nil, models.ErrTaskChatActionClosed
+	}
+	if choice == "queue" {
+		return &taskChatStarted{}, nil
+	}
+	if choice == "stop_and_start" && writerRun != uuid.Nil {
+		run, err := models.FindUnscopedCanvasRun(tx, writerRun)
+		if err != nil {
+			return nil, err
+		}
+		cancelled, err := run.RequestCancellation(tx, &input.Actor)
+		if err != nil {
+			return nil, err
+		}
+		started := &taskChatStarted{}
+		started.effects.Cancellations = append(started.effects.Cancellations, cancelled)
+	}
+	if active, err := order.TaskChatAutomationActive(tx, canvas.ID); err != nil {
+		return nil, err
+	} else if active && choice != "stop_and_start" {
+		return nil, models.ErrTaskChatAutomationActive
+	}
+	if active, _ := order.TaskChatAutomationActive(tx, canvas.ID); active {
+		if err := cancelCanvasRuns(tx, order, canvas.ID, input.Actor); err != nil {
+			return nil, err
+		}
+	}
+	placement, err := order.PlaceAutomation(tx, canvas.ID, &input.Actor)
+	if err != nil {
+		return nil, err
+	}
+	started := &taskChatStarted{effects: taskChatEffects{Cancellations: placement.Cancellations}}
+	if placement.Started != nil && placement.Started.Run != nil {
+		started.runID = placement.Started.Run.ID
+		started.effects.Runs = append(started.effects.Runs, placement.Started.Run)
+	}
+	if placement.StartCanvas {
+		events, err := workersctx.CreateWorkOrderEventsOnCanvas(tx, factoryModel, order, canvas.ID)
+		if err != nil {
+			return nil, err
+		}
+		started.effects.Events = append(started.effects.Events, events...)
+		if len(events) > 0 {
+			run, err := models.FindCanvasRunByRootEventInTransaction(tx, events[len(events)-1].ID)
+			if err != nil {
+				return nil, err
+			}
+			started.runID = run.ID
+			started.effects.Runs = append(started.effects.Runs, run)
+		}
+	}
+	if started.runID != uuid.Nil {
+		if err := bindTaskChatRequest(tx, chat, input, started.runID); err != nil {
+			return nil, err
+		}
+	}
+	return started, nil
+}
+
+func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStartInput, runID uuid.UUID) error {
+	if chat == nil || strings.TrimSpace(input.RequestID) == "" {
+		return nil
+	}
+	request, err := findTaskChatRequest(tx, chat.ID, input.RequestID)
+	if err != nil {
+		return err
+	}
+	result, err := json.Marshal(map[string]string{"status": "accepted", "run_id": runID.String()})
+	if err != nil {
+		return err
+	}
+	return request.BindRun(tx, runID, "accepted", result)
+}
+
+func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID string, card *taskChatCard) error {
+	if chat == nil || strings.TrimSpace(requestID) == "" || card == nil {
+		return nil
+	}
+	request, err := findTaskChatRequest(tx, chat.ID, requestID)
+	if err != nil {
+		return err
+	}
+	result, err := json.Marshal(card)
+	if err != nil {
+		return err
+	}
+	request.Status = card.State
+	request.Result = result
+	return tx.Model(request).Updates(map[string]any{"status": request.Status, "result": request.Result}).Error
+}
+
+func findTaskChatRequest(tx *gorm.DB, chatID uuid.UUID, requestID string) (*models.TaskChatRunRequest, error) {
+	var request models.TaskChatRunRequest
+	err := tx.Where("chat_id = ? AND request_id = ?", chatID, strings.TrimSpace(requestID)).First(&request).Error
+	return &request, err
+}
+
+func cancelCanvasRuns(tx *gorm.DB, order *models.FactoryWorkOrder, canvasID uuid.UUID, actor uuid.UUID) error {
+	var executions []models.FactoryWorkOrderExecution
+	if err := tx.Where("work_order_id = ? AND status IN ?", order.ID, []string{models.FactoryWorkOrderExecutionStatusPending, models.FactoryWorkOrderExecutionStatusRunning}).Find(&executions).Error; err != nil {
+		return err
+	}
+	for _, execution := range executions {
+		if execution.RunID == nil {
+			continue
+		}
+		run, err := models.FindUnscopedCanvasRun(tx, *execution.RunID)
+		if err != nil || run.WorkflowID != canvasID {
+			continue
+		}
+		if _, err := run.RequestCancellation(tx, &actor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string) (*models.Canvas, string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, "", models.ErrTaskChatRequestConflict
+	}
+	var row models.FactoryConfigurationAutomation
+	err := tx.Where("factory_id = ? AND (manifest_id = ? OR canvas_id::text = ?)", factoryModel.ID, ref, ref).First(&row).Error
+	if err == nil {
+		canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, row.CanvasID)
+		if findErr != nil {
+			return nil, "", findErr
+		}
+		if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID {
+			return nil, "", models.ErrTaskChatRequestConflict
+		}
+		return canvas, row.ManifestID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", err
+	}
+	canvasID, parseErr := uuid.Parse(ref)
+	if parseErr != nil {
+		return nil, "", models.ErrTaskChatRequestConflict
+	}
+	canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, canvasID)
+	if findErr != nil {
+		return nil, "", findErr
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID {
+		return nil, "", models.ErrTaskChatRequestConflict
+	}
+	if factoryModel.AssistantCanvasID != nil && canvas.ID == *factoryModel.AssistantCanvasID {
+		return nil, "", errors.New("the task assistant cannot start itself")
+	}
+	return canvas, canvas.ID.String(), nil
+}
+
+func automationRunBlock(tx *gorm.DB, canvas *models.Canvas) string {
+	if canvas == nil || canvas.LiveVersionID == nil {
+		return "This automation is not ready to run."
+	}
+	var nodes []models.CanvasNode
+	if err := tx.Where("workflow_id = ?", canvas.ID).Find(&nodes).Error; err != nil {
+		return "This automation is not ready to run."
+	}
+	for _, node := range nodes {
+		raw, err := json.Marshal(node.Configuration.Data())
+		if err != nil {
+			continue
+		}
+		text := string(raw)
+		if strings.Contains(text, "run_context") && strings.Contains(text, "workspace") && !strings.Contains(text, "task") {
+			return "This automation runs in the workspace, not on a task."
+		}
+	}
+	return ""
+}
+
+func canvasWritesPullRequest(tx *gorm.DB, canvasID uuid.UUID) bool {
+	var nodes []models.CanvasNode
+	if err := tx.Where("workflow_id = ?", canvasID).Find(&nodes).Error; err != nil {
+		return false
+	}
+	for _, node := range nodes {
+		raw, err := json.Marshal(node.Configuration.Data())
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(raw), "open_pull_request") {
+			return true
+		}
+	}
+	return false
+}
+
+func activePullRequestWriter(tx *gorm.DB, orderID uuid.UUID) (uuid.UUID, bool) {
+	grouped, err := models.ListPullRequestsByWorkOrderIDs(tx, []uuid.UUID{orderID})
+	if err != nil {
+		return uuid.Nil, false
+	}
+	for _, pullRequest := range grouped[orderID] {
+		if pullRequest.ActiveMutationRunID != nil {
+			return *pullRequest.ActiveMutationRunID, true
+		}
+	}
+	return uuid.Nil, false
+}
+
+func storeTaskChatCard(tx *gorm.DB, chat *models.TaskChat, card *taskChatCard, actor uuid.UUID) (*models.TaskChatMessage, error) {
+	data, err := json.Marshal(card)
+	if err != nil {
+		return nil, err
+	}
+	text := "Proposed action"
+	if card.State == models.TaskChatActionRunning {
+		text = "Started"
+	}
+	return chat.AppendMessage(tx, models.TaskChatMessageInput{
+		Kind:         models.TaskChatMessageAction,
+		Text:         text,
+		Data:         data,
+		AuthorUserID: &actor,
+		Delivered:    true,
+	})
+}

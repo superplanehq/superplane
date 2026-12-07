@@ -425,6 +425,13 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	logger.Info("Run finalized")
+	if factoryID, orderID, eventErr := models.RecordFinishedTaskChatRun(database.Conn(), runID); eventErr != nil {
+		w.logger.WithError(eventErr).Warnf("failed to record task chat run event for run %s", runID)
+	} else if factoryID != uuid.Nil && orderID != uuid.Nil {
+		if err := messages.PublishFactoryWorkOrderUpdated(factoryID.String(), orderID.String(), "task_chat"); err != nil {
+			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", orderID)
+		}
+	}
 
 	if err := messages.NewCanvasRunMessage(workflowID.String(), runID.String()).Publish(); err != nil {
 		w.logger.WithError(err).Warnf("Failed to publish run state message for run %s", runID)

@@ -122,7 +122,26 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	resolved, err = b.applyTaskChatInstructions(resolved)
+	if err != nil {
+		return nil, err
+	}
 	return b.applyExecutionModelPolicy(resolved)
+}
+
+// applyTaskChatInstructions adds this run's chat instructions to the dispatch
+// copy. The saved automation does not change.
+func (b *NodeConfigurationBuilder) applyTaskChatInstructions(resolved map[string]any) (map[string]any, error) {
+	text, err := models.TaskChatDispatchInstructions(b.tx, b.runID)
+	if err != nil || strings.TrimSpace(text) == "" {
+		return resolved, err
+	}
+	existing, _ := resolved["additionalInstructions"].(string)
+	if strings.TrimSpace(existing) != "" {
+		text = existing + "\n\n" + text
+	}
+	resolved["additionalInstructions"] = text
+	return resolved, nil
 }
 
 func WithoutRunTitleConfiguration(configuration map[string]any) map[string]any {

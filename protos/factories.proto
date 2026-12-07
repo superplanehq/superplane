@@ -1183,6 +1183,54 @@ service Factories {
     };
   }
 
+  rpc GetTaskChat(GetTaskChatRequest) returns (GetTaskChatResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat"
+    };
+  }
+
+  rpc SendTaskChatMessage(SendTaskChatMessageRequest) returns (SendTaskChatMessageResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/messages"
+      body: "*"
+    };
+  }
+
+  rpc AnswerTaskChatQuestion(AnswerTaskChatQuestionRequest) returns (AnswerTaskChatQuestionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/questions/{message_id}/answer"
+      body: "*"
+    };
+  }
+
+  rpc ConfirmTaskChatAction(ConfirmTaskChatActionRequest) returns (ConfirmTaskChatActionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/actions/{message_id}/confirm"
+      body: "*"
+    };
+  }
+
+  rpc RejectTaskChatAction(RejectTaskChatActionRequest) returns (RejectTaskChatActionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/actions/{message_id}/reject"
+      body: "*"
+    };
+  }
+
+  rpc UnpinTaskChatDecision(UnpinTaskChatDecisionRequest) returns (UnpinTaskChatDecisionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/decisions/{message_id}/unpin"
+      body: "*"
+    };
+  }
+
+  rpc StopTaskChatAssistant(StopTaskChatAssistantRequest) returns (StopTaskChatAssistantResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/stop"
+      body: "*"
+    };
+  }
+
 }
 
 // Factories
@@ -4138,3 +4186,93 @@ message ListFactoryConfigurationSourceBranchesRequest {
 }
 
 message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }
+
+message TaskChatAttachment {
+  string id = 1;
+  string file_id = 2;
+  string filename = 3;
+  string content_type = 4;
+}
+
+message TaskChatMessage {
+  string id = 1;
+  int64 sequence = 2;
+  string kind = 3;
+  string text = 4;
+  string data_json = 5;
+  string author_user_id = 6;
+  string author_run_id = 7;
+  bool delivered = 8;
+  google.protobuf.Timestamp created_at = 9;
+  repeated TaskChatAttachment attachments = 10;
+}
+
+message TaskChat {
+  string id = 1;
+  string work_order_id = 2;
+  string state = 3;
+  string wait_state = 4;
+  string canvas_run_id = 5;
+  repeated TaskChatMessage messages = 6;
+  repeated TaskChatMessage open_questions = 7;
+  repeated TaskChatMessage decisions = 8;
+  bool actions_enabled = 9;
+  bool read_only = 10;
+}
+
+message GetTaskChatRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+}
+
+message GetTaskChatResponse { TaskChat chat = 1; }
+
+message SendTaskChatMessageRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+  string text = 3;
+  repeated string file_ids = 4;
+}
+
+message SendTaskChatMessageResponse { TaskChat chat = 1; }
+
+message AnswerTaskChatQuestionRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+  string message_id = 3;
+  string option = 4;
+}
+
+message AnswerTaskChatQuestionResponse { TaskChat chat = 1; }
+
+message ConfirmTaskChatActionRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+  string message_id = 3;
+  string choice = 4;
+}
+
+message ConfirmTaskChatActionResponse { TaskChat chat = 1; }
+
+message RejectTaskChatActionRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+  string message_id = 3;
+}
+
+message RejectTaskChatActionResponse { TaskChat chat = 1; }
+
+message UnpinTaskChatDecisionRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+  string message_id = 3;
+}
+
+message UnpinTaskChatDecisionResponse { TaskChat chat = 1; }
+
+message StopTaskChatAssistantRequest {
+  string factory_id = 1;
+  string work_order_id = 2;
+}
+
+message StopTaskChatAssistantResponse { TaskChat chat = 1; }
