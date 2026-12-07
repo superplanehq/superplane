@@ -14,16 +14,17 @@ import (
 
 // TaskChatAutomationView is one automation the assistant can see.
 type TaskChatAutomationView struct {
-	ManifestID  string `json:"manifest_id"`
-	CanvasID    string `json:"canvas_id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	StageID     string `json:"stage_id,omitempty"`
-	StageName   string `json:"stage_name,omitempty"`
-	RunContext  string `json:"run_context"`
-	CanRun      bool   `json:"can_run"`
-	Reason      string `json:"reason,omitempty"`
-	WritesPR    bool   `json:"writes_pr"`
+	ManifestID   string   `json:"manifest_id"`
+	CanvasID     string   `json:"canvas_id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description,omitempty"`
+	StageID      string   `json:"stage_id,omitempty"`
+	StageName    string   `json:"stage_name,omitempty"`
+	RunContext   string   `json:"run_context"`
+	TriggerModes []string `json:"trigger_modes,omitempty"`
+	CanRun       bool     `json:"can_run"`
+	Reason       string   `json:"reason,omitempty"`
+	WritesPR     bool     `json:"writes_pr"`
 }
 
 // ListTaskChatAutomations reads automations from the workspace configuration.
@@ -42,6 +43,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 		manifestByCanvas[row.CanvasID] = row.ManifestID
 		stageByCanvas[row.CanvasID] = row.StageKey
 	}
+	stageNames := taskChatStageNames(tx, factoryModel)
 	closed := order.TaskChatActionsAllowed() != nil
 	views := []TaskChatAutomationView{}
 	for i := range canvases {
@@ -52,26 +54,30 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 		if canvas.LiveVersionID == nil {
 			continue
 		}
+		onTask, triggers := canvasTaskRunContext(tx, canvas)
+		stageKey := stageByCanvas[canvas.ID]
+		if stageKey == "" && canvas.ColumnKey != nil {
+			stageKey = *canvas.ColumnKey
+		}
 		view := TaskChatAutomationView{
-			ManifestID:  manifestByCanvas[canvas.ID],
-			CanvasID:    canvas.ID.String(),
-			Name:        canvas.Name,
-			Description: canvas.Description,
-			StageID:     stageByCanvas[canvas.ID],
-			RunContext:  "task",
-			CanRun:      true,
-			WritesPR:    canvasWritesPullRequest(tx, canvas.ID),
+			ManifestID:   manifestByCanvas[canvas.ID],
+			CanvasID:     canvas.ID.String(),
+			Name:         canvas.Name,
+			Description:  canvas.Description,
+			StageID:      stageKey,
+			StageName:    stageNames[stageKey],
+			RunContext:   "task",
+			TriggerModes: triggers,
+			CanRun:       onTask,
+			WritesPR:     canvasWritesPullRequest(tx, canvas.ID),
 		}
 		if view.ManifestID == "" {
 			view.ManifestID = canvas.ID.String()
 		}
-		if canvas.ColumnKey != nil {
-			view.StageID = *canvas.ColumnKey
-		}
-		if reason := automationRunBlock(tx, canvas); reason != "" {
+		if !onTask {
 			view.CanRun = false
 			view.RunContext = "workspace"
-			view.Reason = reason
+			view.Reason = "This automation runs in the workspace, not on a task."
 		}
 		if closed {
 			view.CanRun = false

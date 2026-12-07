@@ -1,0 +1,91 @@
+package factories
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
+
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
+)
+
+func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "List automations", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Nightly", "nightly")
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ?", canvas.ID).Update("metadata", datatypes.NewJSONType(map[string]any{
+		models.FactoryAppTemplateMetadataKey: map[string]any{"runsOnTask": false, "startMode": "webhook"},
+	})).Error)
+
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	var found *TaskChatAutomationView
+	for i := range views {
+		if views[i].CanvasID == canvas.ID.String() {
+			found = &views[i]
+		}
+	}
+	require.NotNil(t, found)
+	assert.False(t, found.CanRun)
+	assert.Equal(t, "workspace", found.RunContext)
+	assert.Equal(t, []string{"webhook"}, found.TriggerModes)
+	assert.Contains(t, found.Reason, "workspace")
+}
+
+func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Wake", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	assistantRun := uuid.New()
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"state":         models.TaskChatStateRunning,
+		"canvas_run_id": assistantRun,
+	}).Error)
+	finished := uuid.New()
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-finished", PayloadHash: "hash", Status: "accepted",
+	})
+	require.NoError(t, err)
+	request, err := findTaskChatRequest(db, chat.ID, "req-finished")
+	require.NoError(t, err)
+	require.NoError(t, request.BindRun(db, finished, "accepted", nil))
+
+	events, _, _, err := WakeTaskChatForFinishedRun(t.Context(), IntakeDependencies{}, db, finished)
+	require.NoError(t, err)
+	assert.Empty(t, events)
+
+	var notices []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageNotice).Find(&notices).Error)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0].Text, "has finished")
+
+	reloaded, err := models.FindTaskChat(db, chat.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloaded.CanvasRunID)
+	assert.Equal(t, assistantRun, *reloaded.CanvasRunID)
+
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-assistant", PayloadHash: "hash-2", Status: "accepted",
+	})
+	require.NoError(t, err)
+	assistantRequest, err := findTaskChatRequest(db, chat.ID, "req-assistant")
+	require.NoError(t, err)
+	require.NoError(t, assistantRequest.BindRun(db, assistantRun, "accepted", nil))
+	_, _, _, err = WakeTaskChatForFinishedRun(t.Context(), IntakeDependencies{}, db, assistantRun)
+	require.NoError(t, err)
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageNotice).Find(&notices).Error)
+	assert.Len(t, notices, 1)
+}

@@ -392,21 +392,56 @@ func automationRunBlock(tx *gorm.DB, canvas *models.Canvas) string {
 	if canvas == nil || canvas.LiveVersionID == nil {
 		return "This automation is not ready to run."
 	}
-	var nodes []models.CanvasNode
-	if err := tx.Where("workflow_id = ?", canvas.ID).Find(&nodes).Error; err != nil {
-		return "This automation is not ready to run."
-	}
-	for _, node := range nodes {
-		raw, err := json.Marshal(node.Configuration.Data())
-		if err != nil {
-			continue
-		}
-		text := string(raw)
-		if strings.Contains(text, "run_context") && strings.Contains(text, "workspace") && !strings.Contains(text, "task") {
-			return "This automation runs in the workspace, not on a task."
-		}
+	onTask, _ := canvasTaskRunContext(tx, canvas)
+	if !onTask {
+		return "This automation runs in the workspace, not on a task."
 	}
 	return ""
+}
+
+func canvasTaskRunContext(tx *gorm.DB, canvas *models.Canvas) (bool, []string) {
+	if canvas == nil {
+		return false, nil
+	}
+	var nodes []models.CanvasNode
+	if err := tx.Where("workflow_id = ?", canvas.ID).Find(&nodes).Error; err != nil {
+		return true, nil
+	}
+	onTask := true
+	var triggers []string
+	for _, node := range nodes {
+		template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if value, ok := template["runsOnTask"].(bool); ok && !value {
+			onTask = false
+		}
+		if mode, ok := template["startMode"].(string); ok && strings.TrimSpace(mode) != "" {
+			triggers = append(triggers, mode)
+		}
+	}
+	return onTask, triggers
+}
+
+func taskChatStageNames(tx *gorm.DB, factoryModel *models.Factory) map[string]string {
+	names := map[string]string{}
+	if factoryModel == nil {
+		return names
+	}
+	lines, err := factoryModel.ListLines(tx)
+	if err != nil {
+		return names
+	}
+	for _, line := range lines {
+		for _, stage := range line.StagesValue() {
+			if stage.Name == "" {
+				continue
+			}
+			names[stage.Key] = stage.Name
+			if stage.ConfigurationID != "" {
+				names[stage.ConfigurationID] = stage.Name
+			}
+		}
+	}
+	return names
 }
 
 func canvasWritesPullRequest(tx *gorm.DB, canvasID uuid.UUID) bool {
@@ -430,8 +465,8 @@ func canvasWritesPullRequest(tx *gorm.DB, canvasID uuid.UUID) bool {
 	}
 	var count int64
 	err := tx.Model(&models.FactoryPullRequestRun{}).
-		Joins("JOIN canvas_runs ON canvas_runs.id = factory_pull_request_runs.run_id").
-		Where("canvas_runs.workflow_id = ? AND factory_pull_request_runs.access = ?", canvasID, models.FactoryPullRequestAccessExclusive).
+		Joins("JOIN workflow_runs ON workflow_runs.id = factory_pull_request_runs.run_id").
+		Where("workflow_runs.workflow_id = ? AND factory_pull_request_runs.access = ?", canvasID, models.FactoryPullRequestAccessExclusive).
 		Count(&count).Error
 	return err == nil && count > 0
 }
@@ -444,8 +479,8 @@ func activeExclusivePullRequestRun(tx *gorm.DB, orderID uuid.UUID) (uuid.UUID, b
 	err := tx.Model(&models.FactoryPullRequestRun{}).
 		Select("factory_pull_request_runs.run_id").
 		Joins("JOIN factory_pull_requests ON factory_pull_requests.id = factory_pull_request_runs.pull_request_id").
-		Joins("JOIN canvas_runs ON canvas_runs.id = factory_pull_request_runs.run_id").
-		Where("factory_pull_requests.work_order_id = ? AND factory_pull_request_runs.access = ? AND canvas_runs.state <> ?", orderID, models.FactoryPullRequestAccessExclusive, models.CanvasRunStateFinished).
+		Joins("JOIN workflow_runs ON workflow_runs.id = factory_pull_request_runs.run_id").
+		Where("factory_pull_requests.work_order_id = ? AND factory_pull_request_runs.access = ? AND workflow_runs.state <> ?", orderID, models.FactoryPullRequestAccessExclusive, models.CanvasRunStateFinished).
 		Order("factory_pull_request_runs.created_at ASC").
 		Limit(1).
 		Scan(&activity).Error
