@@ -78,9 +78,17 @@ async function safeWaitRequest(doFetch) {
   return interpretWaitResponse(response.status, parsed, text);
 }
 
+function conversationToken() {
+  const dedicated = String(process.env.SUPERPLANE_CONVERSATION_TOKEN || "").trim();
+  if (dedicated) {
+    return dedicated;
+  }
+  return readEnv("SUPERPLANE_RUN_TOKEN");
+}
+
 async function requestJSON(method, urlPath) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
-  const token = readEnv("SUPERPLANE_RUN_TOKEN");
+  const token = conversationToken();
   return safeWaitRequest(() =>
     fetch(`${baseURL}${urlPath}`, {
       method,
@@ -129,7 +137,8 @@ function interpretWaitResponse(status, parsed, text) {
 }
 
 async function waitOnce() {
-  return requestJSON("GET", `/api/v1/runner/planning-sessions/wait?hold_seconds=${HOLD_SECONDS}`);
+  const waitPath = String(process.env.SUPERPLANE_CONVERSATION_WAIT_PATH || "").trim() || "/api/v1/runner/planning-sessions/wait";
+  return requestJSON("GET", `${waitPath}?hold_seconds=${HOLD_SECONDS}`);
 }
 
 function parseUUID(value) {

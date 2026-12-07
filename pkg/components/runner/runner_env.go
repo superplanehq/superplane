@@ -22,7 +22,7 @@ func AttachRunnerEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVar
 	for _, name := range ctx.RunnerEnvironmentRemove {
 		environment = withoutEnvironmentName(environment, name)
 	}
-	if ctx.RunnerEnvironment != nil && !HasPlanningSessionToken(environment) {
+	if ctx.RunnerEnvironment != nil && !HasPlanningSessionToken(environment) && !HasTaskChatToken(environment) {
 		names := make([]string, 0, len(ctx.RunnerEnvironment))
 		for name := range ctx.RunnerEnvironment {
 			names = append(names, name)
@@ -101,6 +101,8 @@ func resolveRunnerScope(
 	switch {
 	case HasPlanningSessionToken(environment):
 		err = resolvePlanningRunnerScope(db, scope)
+	case HasTaskChatToken(environment):
+		err = resolveAssistantRunnerScope(db, scope)
 	case prepared != nil:
 		if prepared.OrganizationID != scope.OrganizationID || prepared.CanvasID != scope.CanvasID || prepared.CanvasRunID != scope.CanvasRunID || prepared.NodeExecutionID != scope.NodeExecutionID || prepared.NodeID != scope.NodeID {
 			return nil, nil, fmt.Errorf("runner scope does not match the execution")
@@ -128,6 +130,13 @@ func resolveRunnerScope(
 	}
 	if scope.Flow == RunnerFlowPlanning || scope.Flow == RunnerFlowSchedule {
 		return scope, nil, nil
+	}
+	if scope.Flow == RunnerFlowAssistant {
+		order, err := findAssistantTask(db, scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		return scope, order, nil
 	}
 	order, err := findOpenTask(db, scope)
 	if err != nil {
@@ -180,6 +189,25 @@ func resolveTaskRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 	scope.FactoryID = linked.FactoryID
 	scope.WorkOrderID = linked.WorkOrderID
 	return nil
+}
+
+func resolveAssistantRunnerScope(db *gorm.DB, scope *RunnerScope) error {
+	chat, err := models.FindTaskChatByRun(db, scope.CanvasRunID)
+	if err != nil {
+		return err
+	}
+	scope.Flow = RunnerFlowAssistant
+	scope.FactoryID = chat.FactoryID
+	scope.WorkOrderID = chat.WorkOrderID
+	return nil
+}
+
+func findAssistantTask(db *gorm.DB, scope *RunnerScope) (*models.FactoryWorkOrder, error) {
+	factory, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
+	if err != nil {
+		return nil, err
+	}
+	return factory.FindWorkOrder(db, scope.WorkOrderID)
 }
 
 func findOpenTask(db *gorm.DB, scope *RunnerScope) (*models.FactoryWorkOrder, error) {

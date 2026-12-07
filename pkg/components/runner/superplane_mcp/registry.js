@@ -16,6 +16,7 @@ const MODULES = [
   require("./modules/evidence"),
   require("./modules/merge"),
   require("./modules/pull_requests"),
+  require("./modules/task_chat"),
 ];
 
 function allTools(modules = MODULES) {

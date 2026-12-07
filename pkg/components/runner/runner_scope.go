@@ -46,6 +46,15 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates [
 			return fmt.Errorf("runner canvas does not match")
 		}
 		return nil
+	case RunnerFlowAssistant:
+		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
+			return fmt.Errorf("runner canvas does not match")
+		}
+		chat, err := models.FindTaskChatByRun(db, scope.CanvasRunID)
+		if err != nil || chat.OrganizationID != scope.OrganizationID || chat.FactoryID != scope.FactoryID || chat.WorkOrderID != scope.WorkOrderID {
+			return fmt.Errorf("runner task chat does not match")
+		}
+		return nil
 	case RunnerFlowTask:
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
 			return fmt.Errorf("runner canvas does not match")

@@ -13,6 +13,7 @@ const (
 	RunnerFlowTask            RunnerFlow = "task"
 	RunnerFlowMergeConfidence RunnerFlow = "merge_confidence"
 	RunnerFlowSchedule        RunnerFlow = "schedule"
+	RunnerFlowAssistant       RunnerFlow = "assistant"
 
 	ScopeMembersRead       RunnerToolScope = "members:read"
 	ScopeOwnerRead         RunnerToolScope = "owner:read"
@@ -31,6 +32,9 @@ const (
 	ScopeMergeChecksWrite  RunnerToolScope = "merge_checks:write"
 	ScopePullRequestsRead  RunnerToolScope = "pull_requests:read"
 	ScopePullRequestsWrite RunnerToolScope = "pull_requests:write"
+	ScopeChatAsk           RunnerToolScope = "chat:ask"
+	ScopeChatPost          RunnerToolScope = "chat:post"
+	ScopeChatAct           RunnerToolScope = "chat:act"
 )
 
 // RunnerTool is one tool of the global runner MCP server and the scope that
@@ -64,6 +68,16 @@ var runnerTools = []RunnerTool{
 	{Name: "list_pull_requests", Scope: ScopePullRequestsRead},
 	{Name: "move_task", Scope: ScopeTasksMove},
 	{Name: "attach_task", Scope: ScopeTasksAttach},
+	{Name: "ask_user", Scope: ScopeChatAsk},
+	{Name: "post_message", Scope: ScopeChatPost},
+	{Name: "list_automations", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "list_runs", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "get_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "start_automation", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "stop_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "move_task", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "record_decision", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "search_chat_history", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 }
 
 // Every flow receives these tools for now. Narrow the list here later.
@@ -78,6 +92,8 @@ var sharedRunnerScopes = []RunnerToolScope{
 	ScopeChecksWrite,
 	ScopeArtifactsRead,
 	ScopeArtifactsWrite,
+	ScopeChatAsk,
+	ScopeChatPost,
 }
 
 // Flow tools work only in their flow. Task runs get the evidence scope from
@@ -90,6 +106,17 @@ var runnerFlowScopes = map[RunnerFlow][]RunnerToolScope{
 	// tasks that wait in its own stage. It can attach its run to those
 	// tasks, so the task timeline shows the run.
 	RunnerFlowSchedule: {ScopeTasksRead, ScopeTasksCreate, ScopeTasksMove, ScopeTasksAttach},
+	// The assistant explains and directs work. It does not write artifacts,
+	// checks, or pull requests. Automations do that work.
+	RunnerFlowAssistant: {
+		ScopeTasksRead,
+		ScopeChecksRead,
+		ScopeArtifactsRead,
+		ScopePullRequestsRead,
+		ScopeChatAsk,
+		ScopeChatPost,
+		ScopeChatAct,
+	},
 }
 
 func withScopes(extra ...RunnerToolScope) []RunnerToolScope {
