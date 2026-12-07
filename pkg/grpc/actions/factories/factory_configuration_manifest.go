@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -55,6 +56,8 @@ type factoryConfigurationAutomation struct {
 	Uses              string                                `yaml:"uses"`
 	Binding           *factoryConfigurationBinding          `yaml:"binding,omitempty"`
 	With              map[string]any                        `yaml:"with,omitempty"`
+	document          *automationspec.Document
+	resolvedInputs    map[string]string
 	prepared          *preparedFactoryConfigurationBuiltIn
 	dependency        any
 	dependencyPresent bool
@@ -318,7 +321,11 @@ func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) fact
 		autoAdvance := stage.stage.AutoAdvanceEnabled()
 		entry := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Key: stage.key, Name: stage.stage.Name, Run: stage.run, AutoAdvance: &autoAdvance, Automations: []factoryConfigurationAutomation{}}
 		for _, automation := range stage.automations {
-			entry.Automations = append(entry.Automations, factoryConfigurationAutomation{ID: automation.id, Name: automation.canvas.Name, Uses: automation.uses, Binding: automation.exportedBinding, With: factoryConfigurationOverrides(automation.settings, automation.defaultSettings)})
+			with := factoryConfigurationOverrides(automation.settings, automation.defaultSettings)
+			if automation.templateID == "" {
+				with = automation.suppliedInputs
+			}
+			entry.Automations = append(entry.Automations, factoryConfigurationAutomation{ID: automation.id, Name: automation.canvas.Name, Uses: automation.uses, Binding: automation.exportedBinding, With: with})
 			if automation.templateID == "" {
 				filePath := path.Join(path.Dir(factoryConfigurationManifestPath), automation.uses)
 				manifest.Sources[filePath] = automation.source
@@ -473,10 +480,18 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				if automation.Binding != nil {
 					return configurationDiagnostic(automationPath+".binding", "Custom automation bindings belong in the referenced Automation file."), nil
 				}
-				if len(automation.With) != 0 {
-					return configurationDiagnostic(automationPath+".with", "Custom automation settings belong in the referenced Automation file."), nil
-				}
 				filePath := manifest.automationPath(automation.Uses)
+				for name, value := range automation.With {
+					// JSONB does not distinguish negative zero from zero.
+					if number, ok := value.(float64); ok && number == 0 {
+						automation.With[name] = 0
+					}
+				}
+				resolved, inputErr := manifest.Definitions[filePath].ResolveInputs(automation.With)
+				if inputErr != nil {
+					return manifest.inputDiagnostic(automationPath, i, j, inputErr), nil
+				}
+				automation.resolvedInputs = resolved
 				if previous, exists := sourceNames[filePath]; exists && previous != automation.Name {
 					return configurationDiagnostic(automationPath+".uses", "Use separate YAML files for automations with different names."), nil
 				}
@@ -490,7 +505,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				if current != nil {
 					placement = automation.placement
 				}
-				document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, current, placement, manifest.Sources[filePath])
+				document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, current, placement, source, automation.With, resolved)
 				if err != nil {
 					var diagnostic *automationspec.Diagnostic
 					if errors.As(err, &diagnostic) {
@@ -499,6 +514,7 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 					return nil, err
 				}
 				manifest.Definitions[filePath] = document.Definition
+				automation.document = document
 			}
 			if current == nil {
 				continue
@@ -564,30 +580,29 @@ func configurationRemovedFieldMessage(field string) string {
 	}
 }
 
+func (manifest *factoryConfigurationManifest) inputDiagnostic(automationPath string, stage, automation int, inputErr *automationspec.InputError) *pb.FactoryConfigurationDiagnostic {
+	field := automationPath + ".with." + inputErr.Name
+	if inputErr.Name == "" || strings.ContainsAny(inputErr.Name, ".[]") {
+		field = automationPath + ".with[" + strconv.Quote(inputErr.Name) + "]"
+	}
+	diagnostic := configurationDiagnostic(field, inputErr.Message)
+	diagnostic.Path = manifest.ManifestPath
+	locateConfigurationDiagnostic(diagnostic, manifest.root, []string{"stages", strconv.Itoa(stage), "automations", strconv.Itoa(automation), "with", inputErr.Name})
+	return diagnostic
+}
+
 func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagnostic, root *yaml.Node) {
+	segments := strings.FieldsFunc(diagnostic.Field, func(r rune) bool { return r == '.' || r == '[' || r == ']' })
+	locateConfigurationDiagnostic(diagnostic, root, segments)
+}
+
+func locateConfigurationDiagnostic(diagnostic *pb.FactoryConfigurationDiagnostic, root *yaml.Node, segments []string) {
 	if root == nil {
 		return
 	}
-	segments := strings.FieldsFunc(diagnostic.Field, func(r rune) bool { return r == '.' || r == '[' || r == ']' })
 	node := root
 	for _, segment := range segments {
-		var next *yaml.Node
-		if node.Kind == yaml.MappingNode {
-			for i := 0; i < len(node.Content); i += 2 {
-				if node.Content[i].Value == segment {
-					next = node.Content[i+1]
-					break
-				}
-			}
-		}
-		if node.Kind == yaml.SequenceNode {
-			for i, child := range node.Content {
-				if fmt.Sprint(i) == segment {
-					next = child
-					break
-				}
-			}
-		}
+		next := configurationYAMLChild(node, segment)
 		if next == nil {
 			break
 		}
@@ -596,4 +611,20 @@ func addConfigurationDiagnosticLocation(diagnostic *pb.FactoryConfigurationDiagn
 	diagnostic.Line = int32(node.Line)
 	diagnostic.Column = int32(node.Column)
 	diagnostic.Message += fmt.Sprintf(" (line %d, column %d)", node.Line, node.Column)
+}
+
+func configurationYAMLChild(node *yaml.Node, segment string) *yaml.Node {
+	switch node.Kind {
+	case yaml.MappingNode:
+		for i := 0; i < len(node.Content); i += 2 {
+			if node.Content[i].Value == segment {
+				return node.Content[i+1]
+			}
+		}
+	case yaml.SequenceNode:
+		if index, err := strconv.Atoi(segment); err == nil && index >= 0 && index < len(node.Content) {
+			return node.Content[index]
+		}
+	}
+	return nil
 }

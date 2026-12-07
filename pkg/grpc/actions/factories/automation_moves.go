@@ -339,7 +339,7 @@ func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *mo
 		if err := automationspec.ValidateStage(document, automationspec.Stage(target)); err != nil {
 			return nil, nil, invalidArgument(err.Error())
 		}
-		return b.compile(tx, automations.Placement{OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: target}, document, live, actor)
+		return b.compile(tx, automations.Placement{OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: target}, document, live, actor, nil)
 	}
 	contract := &automationspec.Document{Definition: automationspec.Definition{Triggers: triggers}}
 	if err := automationspec.ValidateStage(contract, automationspec.Stage(target)); err != nil {

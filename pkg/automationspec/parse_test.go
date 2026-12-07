@@ -23,6 +23,53 @@ const bashStep = `steps:
     bash: git status --short
 `
 
+func TestParseValidatesInputDeclarationsAndReferences(t *testing.T) {
+	for _, test := range []struct{ name, declaration, text, field string }{
+		{"missing type", "  branch: {}\n", bashStep, "inputs.branch.type"},
+		{"unknown property", "  branch: {type: string, required: true}\n", bashStep, "inputs.branch.required"},
+		{"invalid name", "  Branch: {type: string}\n", bashStep, "inputs"},
+		{"null default", "  branch: {type: string, default: null}\n", bashStep, "inputs.branch.default"},
+		{"wrong enum type", "  branch: {type: string, enum: [true]}\n", bashStep, "inputs.branch.enum[0]"},
+		{"empty enum", "  branch: {type: string, enum: []}\n", bashStep, "inputs.branch.enum"},
+		{"wrong format", "  branch: {type: number, format: uuid}\n", bashStep, "inputs.branch.format"},
+		{"invalid UUID", "  branch: {type: string, format: uuid, default: main}\n", bashStep, "inputs.branch.default"},
+		{"default outside enum", "  branch: {type: string, enum: [main], default: next}\n", bashStep, "inputs.branch.default"},
+		{"unknown reference", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", "echo {{ inputs.missing }}", 1), "steps[0].bash"},
+		{"input expression", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", `echo {{ inputs.branch + '-preview' }}`, 1), "steps[0].bash"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := automationspec.Parse(definitionHeader + "inputs:\n" + test.declaration + manualTrigger + test.text)
+			var diagnostic *automationspec.Diagnostic
+			if !errors.As(err, &diagnostic) || !strings.HasPrefix(diagnostic.Path, test.field) {
+				t.Fatalf("expected a diagnostic at %s, got %v", test.field, err)
+			}
+		})
+	}
+}
+
+func TestEncodePreservesEmptyAndZeroInputDefaults(t *testing.T) {
+	document, err := automationspec.Parse(definitionHeader + `inputs:
+  branch: {type: string, default: ''}
+  dry_run: {type: boolean, default: false}
+  retries: {type: number, default: 0}
+` + manualTrigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, inputErr := roundTrip.ResolveInputs(nil)
+	if inputErr != nil || !reflect.DeepEqual(values, map[string]string{"branch": "", "dry_run": "false", "retries": "0"}) {
+		t.Fatalf("unexpected defaults: %v (%v)", values, inputErr)
+	}
+}
+
 func TestParseKeepsStepOrderAndText(t *testing.T) {
 	source := definitionHeader + `# Comments are allowed in the source.
 triggers:

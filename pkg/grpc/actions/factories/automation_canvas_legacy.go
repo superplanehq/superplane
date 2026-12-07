@@ -201,7 +201,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if err != nil || agent == nil {
 		return "", unrepresentableAutomationCanvas()
 	}
-	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent)
+	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent, nil)
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
