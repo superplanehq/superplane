@@ -21,6 +21,10 @@ type Feature struct {
 // for a organization until the feature is generally available.
 const FeatureFactories = "factories"
 
+// FeatureCursor admits personal sign-in, workspace switches into Cursor, and
+// new Cursor runs. Status, cleanup, and switch-away remain available when off.
+const FeatureCursor = "cursor"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -84,6 +88,7 @@ func released() *bool {
 }
 
 var registry = []Feature{
+	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
