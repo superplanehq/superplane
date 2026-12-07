@@ -61,10 +61,13 @@ export function FirstRunCardScreenHost({
               : "add-card"
       }
       error={error || undefined}
+      checkoutPending={cardStep.checkoutPending}
+      occupiedSeats={cardStep.occupiedSeats}
+      pendingInvitationSeats={cardStep.pendingInvitationSeats}
       busy={flow.busy || !cardStep.ready}
       chrome={chrome}
       sphere={sphere}
-      onContinue={() => void continueSetup(false)}
+      onContinue={(seats) => void continueSetup(false, seats)}
       onRetryPlans={() => void cardStep.refetch()}
     />
   );

@@ -34,9 +34,8 @@ const (
 // SeatRenewalSyncWorker reconciles the stored plan of each seat-based
 // organization with its Polar subscription. The reconciliation repairs lost
 // subscription webhooks: a missed renewal, payment failure, or recovery. It
-// covers organizations whose subscription lapsed too. It only reads Polar and
-// never changes a seat count: paid seats renew unchanged until an Admin
-// changes them.
+// covers organizations whose subscription lapsed too. Catalog price changes
+// apply at the next renewal. Paid seats stay unchanged until an Admin changes them.
 type SeatRenewalSyncWorker struct {
 	reconciler *seatrenewal.Reconciler
 	now        func() time.Time

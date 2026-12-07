@@ -19,6 +19,8 @@ export type OnboardingCardStep = {
   activePlanKey?: string;
   hasPaymentMethod: boolean;
   occupiedSeats?: number;
+  pendingInvitationSeats?: number;
+  checkoutPending?: boolean;
   welcomeCreditCents?: number;
   refetch: () => Promise<unknown>;
 };
@@ -34,9 +36,12 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
   const { data: currentBilling = {} } = billing;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const plans = ["pay_as_you_go", "starter"].flatMap((key) => {
-    const plan = currentBilling.availablePlans?.find((candidate) => candidate.key === key && !candidate.perSeat);
+    const plan = currentBilling.availablePlans?.find((candidate) => candidate.key === key);
     return plan ? [plan] : [];
   });
+  for (const plan of currentBilling.availablePlans ?? []) {
+    if (plan.perSeat && !plans.some((candidate) => candidate.key === plan.key)) plans.push(plan);
+  }
   const canManageBilling = !permissionsLoading && canAct("org", "update");
   const available = Boolean(currentBilling.billingEnabled) && canManageBilling;
   const planActive = currentBilling.planCategory === "paid";
@@ -52,6 +57,8 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
     activePlanKey: currentBilling.catalogKey,
     hasPaymentMethod: Boolean(currentBilling.hasPaymentMethod),
     occupiedSeats: currentBilling.occupiedSeats,
+    pendingInvitationSeats: currentBilling.pendingInvitationSeats,
+    checkoutPending: currentBilling.subscriptionCheckoutPending,
     welcomeCreditCents: Number(currentBilling.welcomeRemainingCents ?? 0),
     refetch: billing.refetch,
   };

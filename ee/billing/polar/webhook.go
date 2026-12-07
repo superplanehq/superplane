@@ -143,23 +143,35 @@ type SubscriptionWebhookEvent struct {
 }
 
 type SubscriptionData struct {
-	ProductID          string        `json:"product_id"`
-	ID                 string        `json:"id"`
-	Status             string        `json:"status"`
-	Seats              *int          `json:"seats"`
-	CancelAtPeriodEnd  bool          `json:"cancel_at_period_end"`
-	CreatedAt          polarTime     `json:"created_at"`
-	ModifiedAt         polarTime     `json:"modified_at"`
-	CurrentPeriodStart polarTime     `json:"current_period_start"`
-	EndedAt            polarTime     `json:"ended_at"`
-	CurrentPeriodEnd   polarTime     `json:"current_period_end"`
-	PastDueAt          polarTime     `json:"past_due_at"`
-	CustomerID         string        `json:"customer_id"`
-	ExternalCustomerID string        `json:"external_customer_id"`
-	Customer           OrderCustomer `json:"customer"`
+	PendingUpdate          *PendingSubscriptionUpdate `json:"pending_update,omitempty"`
+	PauseAtPeriodEnd       bool                       `json:"pause_at_period_end"`
+	Prices                 []ProductPrice             `json:"prices,omitempty"`
+	RecurringInterval      string                     `json:"recurring_interval"`
+	RecurringIntervalCount *int                       `json:"recurring_interval_count"`
+	ProductID              string                     `json:"product_id"`
+	ID                     string                     `json:"id"`
+	Status                 string                     `json:"status"`
+	Seats                  *int                       `json:"seats"`
+	CancelAtPeriodEnd      bool                       `json:"cancel_at_period_end"`
+	CreatedAt              polarTime                  `json:"created_at"`
+	ModifiedAt             polarTime                  `json:"modified_at"`
+	CurrentPeriodStart     polarTime                  `json:"current_period_start"`
+	EndedAt                polarTime                  `json:"ended_at"`
+	CurrentPeriodEnd       polarTime                  `json:"current_period_end"`
+	PastDueAt              polarTime                  `json:"past_due_at"`
+	CustomerID             string                     `json:"customer_id"`
+	ExternalCustomerID     string                     `json:"external_customer_id"`
+	Customer               OrderCustomer              `json:"customer"`
 	// CheckoutID names the Polar checkout that created the subscription. It
 	// is empty for a subscription that no checkout created.
 	CheckoutID string `json:"checkout_id"`
+}
+
+type PendingSubscriptionUpdate struct {
+	ID        string    `json:"id"`
+	AppliesAt polarTime `json:"applies_at"`
+	ProductID *string   `json:"product_id"`
+	Seats     *int      `json:"seats"`
 }
 
 func (d SubscriptionData) organizationExternalID() string {
@@ -216,6 +228,7 @@ func (p polarTime) TimePtr() *time.Time {
 }
 
 type ParsedWebhook struct {
+	ProductID    string
 	Type         string
 	APIVersion   string
 	Order        *OrderWebhookEvent
@@ -257,6 +270,16 @@ func VerifyAndParseWebhook(headers http.Header, body []byte, secret string) (*Pa
 	}
 
 	switch {
+	case envelope.Type == "product.updated":
+		var event struct {
+			Data struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &event); err != nil || strings.TrimSpace(event.Data.ID) == "" {
+			return nil, fmt.Errorf("%w: product id is required", ErrUnusableWebhookPayload)
+		}
+		return &ParsedWebhook{Type: envelope.Type, APIVersion: apiVersion, ProductID: strings.TrimSpace(event.Data.ID)}, nil
 	case envelope.Type == orderPaidType || envelope.Type == orderRefundedType:
 		event, err := parseOrderEvent(body)
 		if err != nil {
