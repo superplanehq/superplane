@@ -455,3 +455,31 @@ func TestBindQueuedTaskChatRequestKeepsTheInstructions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, text, "Use the refund copy.")
 }
+
+func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Skip an empty stage", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Ship", "ship")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry, StageKey: "ship",
+	}})
+	require.NoError(t, err)
+	base := line.StagesValue()
+	require.GreaterOrEqual(t, len(base), 2)
+	gap := models.FactoryLineStage{ID: uuid.New(), Key: "gap", Name: "Gap", Kind: models.FactoryLineStagePhase}
+	ship := models.FactoryLineStage{ID: uuid.New(), Key: "ship", Name: "Ship", Kind: models.FactoryLineStagePhase}
+	stages := []models.FactoryLineStage{base[0], gap, ship}
+	stages = append(stages, base[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+
+	preview, err := order.PreviewTaskChatMove(db, "gap")
+	require.NoError(t, err)
+	require.NotNil(t, preview)
+	assert.NotEqual(t, "gap", preview.SideEffects.AutoAdvanceStage)
+	assert.NotEqual(t, "ship", preview.SideEffects.AutoAdvanceStage)
+	assert.Contains(t, preview.SideEffects.AutoAdvanceAutomationIDs, canvas.ID.String())
+}

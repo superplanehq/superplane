@@ -570,9 +570,17 @@ func storeTaskChatCard(tx *gorm.DB, chat *models.TaskChat, card *taskChatCard, a
 	if err != nil {
 		return nil, err
 	}
-	text := "Proposed action"
+	text := strings.TrimSpace(card.AutomationName)
+	if text == "" {
+		text = strings.TrimSpace(card.Stage)
+	}
+	if text == "" {
+		text = "the action"
+	}
 	if card.State == models.TaskChatActionRunning {
-		text = "Started"
+		text = "Started " + text
+	} else if card.State == models.TaskChatActionProposed {
+		text = "Proposed " + text
 	}
 	return chat.AppendMessage(tx, models.TaskChatMessageInput{
 		Kind:         models.TaskChatMessageAction,

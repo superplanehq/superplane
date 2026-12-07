@@ -138,6 +138,9 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			}); err != nil {
 				return err
 			}
+			if err := pinTaskChatAnswer(tx, chat, option.Label, userID); err != nil {
+				return err
+			}
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if wakeErr != nil {
 				return wakeErr
@@ -174,6 +177,9 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			AuthorUserID: &userID,
 			Delivered:    true,
 		}); err != nil {
+			return err
+		}
+		if err := pinTaskChatAnswer(tx, chat, option.Label, userID); err != nil {
 			return err
 		}
 		if _, _, err := storeTaskChatStartCard(tx, chat, card, userID, requestID); err != nil {
@@ -272,9 +278,10 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return nil
 		}
 		if choice == "queue" {
-			if _, writer := activePullRequestWriter(tx, order.ID); writer {
+			if writerRun, writer := activePullRequestWriter(tx, order.ID); writer {
 				card.State = models.TaskChatActionQueued
 				card.ActingUserID = userID.String()
+				card.RunID = writerRun.String()
 				return saveTaskChatCard(tx, &message, &card)
 			}
 		}
@@ -285,6 +292,11 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		effects, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
 		if err != nil {
 			return err
+		}
+		if card.Type == models.TaskChatActionMoveTask && strings.TrimSpace(card.AutomationName) == "" {
+			if preview, previewErr := order.PreviewTaskChatMove(tx, card.Stage); previewErr == nil && preview != nil {
+				card.AutomationName = preview.SideEffects.ToStageName
+			}
 		}
 		card.State = models.TaskChatActionRunning
 		card.ActingUserID = userID.String()
@@ -501,6 +513,17 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 		}
 	}
 	return nil
+}
+
+func pinTaskChatAnswer(tx *gorm.DB, chat *models.TaskChat, label string, userID uuid.UUID) error {
+	_, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+		Kind:         models.TaskChatMessageDecision,
+		Text:         "Answered: " + label,
+		Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"question"}`)),
+		AuthorUserID: &userID,
+		Delivered:    true,
+	})
+	return err
 }
 
 func confirmedDecisionText(card *taskChatCard) string {

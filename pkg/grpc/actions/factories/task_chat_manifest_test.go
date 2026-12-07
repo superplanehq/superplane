@@ -19,3 +19,20 @@ func TestValidateFactoryAssistantRejectsAnUnknownModel(t *testing.T) {
 	assert.Nil(t, validateFactoryAssistant(&factoryAssistantBlock{Agent: "claude", Model: known}))
 	assert.Nil(t, validateFactoryAssistant(&factoryAssistantBlock{Agent: "claude"}))
 }
+
+func TestCompareFactoryConfigurationShowsAnAssistantOnlyChange(t *testing.T) {
+	factory := &models.Factory{Name: "Ship"}
+	target := &factoryConfigurationTarget{factory: factory, reads: &factoryAutomationReadInputs{}}
+	manifest := &factoryConfigurationManifest{
+		Name:      "Ship",
+		Assistant: &factoryAssistantBlock{Agent: "claude", Instructions: "Be brief."},
+	}
+
+	changes := compareFactoryConfiguration(target, manifest)
+	require.Len(t, changes, 1)
+	assert.Equal(t, "assistant", changes[0].GetFieldPath())
+	assert.Contains(t, changes[0].GetRequestedValue(), "Be brief.")
+
+	fallback := loadFactoryAssistant(factory)
+	assert.Nil(t, fallback)
+}

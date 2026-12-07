@@ -73,7 +73,7 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 		return nil, ErrFactoryTaskMoveInvalid
 	}
 	from := placementCurrentStage(o, dispatch, stages)
-	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key}
+	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key, ToStageName: stage.Name}
 	if from != stage.Key {
 		cancels, err := openRunIDs(tx, dispatch)
 		if err != nil {
