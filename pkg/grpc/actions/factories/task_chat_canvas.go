@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/pkg/yaml"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -27,6 +28,9 @@ func ensureTaskChatCanvas(ctx context.Context, deps IntakeDependencies, tx *gorm
 	if factoryModel.AssistantCanvasID != nil {
 		canvas, err := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, *factoryModel.AssistantCanvasID)
 		if err == nil && canvas.LiveVersionID != nil {
+			if err := refreshTaskChatCanvas(tx, factoryModel, canvas); err != nil {
+				return uuid.Nil, err
+			}
 			return canvas.ID, nil
 		}
 	}
@@ -135,6 +139,65 @@ func buildTaskChatCanvas(agent *intakeAgent, instructions, vcsName string) *yaml
 			},
 		},
 	}
+}
+
+// refreshTaskChatCanvas writes a later assistant Apply onto the hidden canvas.
+// A saved canvas is not left on the configuration from the first run.
+func refreshTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas) error {
+	agent := assistantAgent(tx, factoryModel)
+	doc := buildTaskChatCanvas(agent, factoryModel.AssistantConfig().Instructions, resolveVCSInstallationName(tx, factoryModel))
+	desired := agentSettingsNode(agent, doc.Spec.Nodes[1].Configuration)
+	node := &models.CanvasNode{}
+	err := tx.Where("workflow_id = ? AND node_id = ?", canvas.ID, taskChatAgentNodeID).First(node).Error
+	if err != nil {
+		return err
+	}
+	if assistantNodeCurrent(node, desired) {
+		return nil
+	}
+	node.Configuration = datatypes.NewJSONType(desired.Configuration)
+	node.Ref = datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: desired.Component}})
+	if err := tx.Save(node).Error; err != nil {
+		return err
+	}
+	if canvas.LiveVersionID == nil {
+		return nil
+	}
+	version, err := models.FindCanvasVersionInTransaction(tx, canvas.ID, *canvas.LiveVersionID)
+	if err != nil {
+		return err
+	}
+	for i := range version.Nodes {
+		if version.Nodes[i].ID != taskChatAgentNodeID {
+			continue
+		}
+		version.Nodes[i].Configuration = desired.Configuration
+		version.Nodes[i].Ref.Component = &models.ComponentRef{Name: desired.Component}
+	}
+	return tx.Model(version).Update("nodes", version.Nodes).Error
+}
+
+func assistantNodeCurrent(node *models.CanvasNode, desired yaml.Node) bool {
+	if node.ComponentName() != desired.Component {
+		return false
+	}
+	current := node.Configuration.Data()
+	return assistantPrompt(current) == assistantPrompt(desired.Configuration) && assistantConfigString(current, "model") == assistantConfigString(desired.Configuration, "model")
+}
+
+func assistantPrompt(config map[string]any) string {
+	steps, _ := config["steps"].([]any)
+	if len(steps) == 0 {
+		return ""
+	}
+	step, _ := steps[0].(map[string]any)
+	prompt, _ := step["prompt"].(string)
+	return prompt
+}
+
+func assistantConfigString(config map[string]any, key string) string {
+	value, _ := config[key].(string)
+	return value
 }
 
 func agentSettingsNode(agent *intakeAgent, configuration map[string]any) yaml.Node {
