@@ -79,7 +79,7 @@ export function PlanningReviewStepBody({
     >
       <Editor
         height={editorHeight(value)}
-        language="shell"
+        language={kind === "javascript" ? "javascript" : "shell"}
         value={value}
         theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
         onChange={(next) => onChange(next ?? "")}
@@ -106,7 +106,7 @@ export function PlanningReviewStepBody({
       />
       {value === "" ? (
         <p className="pointer-events-none absolute top-2 left-3 text-[13px] text-muted-foreground">
-          Shell commands to run on the runner.
+          {kind === "javascript" ? "JavaScript to run on the runner." : "Shell commands to run on the runner."}
         </p>
       ) : null}
     </div>

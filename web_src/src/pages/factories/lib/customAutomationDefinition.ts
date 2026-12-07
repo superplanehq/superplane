@@ -1,3 +1,4 @@
+import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
 import { hostedModelForPicker, type AutomationHostedModels } from "./customAutomationHostedModels";
@@ -35,6 +36,7 @@ type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
 type AutomationStep = {
   name: string;
   bash?: string;
+  javascript?: string;
   prompt?: string;
   secrets?: string[];
 };
@@ -48,6 +50,7 @@ export type AutomationDefinition = {
   max_simultaneous_runs?: number;
   inputs?: Record<string, unknown>;
   agent?: AutomationAgent;
+  github_pull_request_tools?: string[];
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
 };
@@ -94,6 +97,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "max_simultaneous_runs",
     "inputs",
     "agent",
+    "github_pull_request_tools",
     "triggers",
     "steps",
   ]);
@@ -131,7 +135,8 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     fleet: optionalText(document.fleet, "fleet"),
     max_simultaneous_runs: limit,
     // Preserve declarations for YAML edits. The server validates their contract.
-    inputs: optionalMapping(document.inputs, "inputs"),
+    inputs: document.inputs === undefined ? undefined : mapping(document.inputs, "inputs"),
+    github_pull_request_tools: parseGitHubPullRequestTools(document.github_pull_request_tools),
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -340,23 +345,20 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "javascript", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
+  const javascript = optionalText(entry.javascript, `${path}.javascript`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
-  if ((bash === undefined) === (prompt === undefined)) {
-    problem(path, "Enter either bash or prompt.");
+  if ([bash, prompt, javascript].filter((action) => action !== undefined).length !== 1) {
+    problem(path, "Enter exactly one of bash, prompt, or javascript.");
   }
-  if (entry.secrets === undefined) return { name, bash, prompt };
-  if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
+  if (entry.secrets === undefined) return { name, bash, prompt, javascript };
+  if (prompt !== undefined) problem(`${path}.secrets`, "Only Bash and JavaScript steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets };
-}
-
-function optionalMapping(value: unknown, path: string) {
-  return value === undefined ? undefined : mapping(value, path);
+  return { name, bash, javascript, secrets };
 }
 
 function mapping(value: unknown, path: string, fields?: string[]): Record<string, unknown> {
@@ -431,8 +433,9 @@ export function automationDefinitionCanvas(
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,
         steps: definition.steps.map((step) => ({
           name: step.name,
-          type: step.bash !== undefined ? "TYPE_BASH" : "TYPE_PROMPT",
-          command: step.bash,
+          type:
+            step.bash !== undefined ? "TYPE_BASH" : step.javascript !== undefined ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
+          command: step.bash ?? step.javascript,
           prompt: step.prompt,
           secrets: step.secrets,
         })),
@@ -519,6 +522,7 @@ export function automationDefinitionSteps(steps: PlanningReviewStep[]): Automati
     name: step.name,
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    secrets: step.type === "bash" ? step.secrets : undefined,
+    javascript: step.type === "javascript" ? (step.command ?? "") : undefined,
+    secrets: step.type !== "prompt" ? step.secrets : undefined,
   }));
 }
