@@ -95,6 +95,42 @@ func TestBuildTaskChatTurnContextIncludesTheTaskSnapshot(t *testing.T) {
 	assert.Contains(t, text, "Pinned decisions:\n- Keep the helper.")
 }
 
+func TestTaskChatDispatchInstructionsLeaveTheAutomationUnchanged(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Do not edit the automation", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "agent", Name: "Agent", Type: models.NodeTypeComponent,
+		Configuration: datatypes.NewJSONType(map[string]any{"prompt": "Saved prompt"}),
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-same", PayloadHash: "hash", Status: "accepted", Instructions: "Use the refund copy.",
+	})
+	require.NoError(t, err)
+	runID := uuid.New()
+	require.NoError(t, request.BindRun(db, runID, "accepted", nil))
+	again, created, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-same", PayloadHash: "hash", Status: "accepted", Instructions: "Use the refund copy.",
+	})
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, request.ID, again.ID)
+
+	text, err := models.TaskChatDispatchInstructions(db, runID)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Use the refund copy.")
+
+	var node models.CanvasNode
+	require.NoError(t, db.Where("workflow_id = ? AND node_id = ?", canvas.ID, "agent").First(&node).Error)
+	assert.Equal(t, "Saved prompt", node.Configuration.Data()["prompt"])
+}
+
 func TestTaskChatDispatchInstructionsIncludeARevisionWithoutInstructions(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
