@@ -1,19 +1,14 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { MemoryRouter } from "react-router";
 import { InvitationCapacityNotice } from "./OrganizationInvitations";
 
-const queryClient = new QueryClient();
-queryClient.setQueryData(["organizations", "org-1", "billing"], {});
 const meta = {
   title: "Organization/Settings/Members/Invitation capacity notice",
   component: InvitationCapacityNotice,
   decorators: [
     (Story) => (
       <MemoryRouter>
-        <QueryClientProvider client={queryClient}>
-          <Story />
-        </QueryClientProvider>
+        <Story />
       </MemoryRouter>
     ),
   ],
@@ -82,17 +77,6 @@ export const OverCapacity: Story = {
       canManageBilling: true,
       canPurchaseSeats: true,
       capacity: { state: "overCapacity", members: 12, paidSeats: 10 },
-    },
-  },
-};
-
-export const MemberLimit: Story = {
-  args: {
-    manager: {
-      canInvite: true,
-      canManageBilling: true,
-      canPurchaseSeats: false,
-      capacity: { state: "memberLimit", seatsForInvitation: 11 },
     },
   },
 };
