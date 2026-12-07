@@ -22,4 +22,24 @@ describe("groupTaskChatMessages", () => {
     expect(items[0]?.kind === "completed-runs" ? items[0].messages : []).toHaveLength(2);
     expect(items[2]?.kind === "message" ? items[2].message.text : "").toBe("Why did it fail?");
   });
+
+  it("keeps the latest event for one run", () => {
+    const items = groupTaskChatMessages([
+      run("1", "finished"),
+      {
+        id: "2",
+        kind: "run_event",
+        text: "failed later",
+        dataJson: JSON.stringify({ state: "failed", run_id: "run-a" }),
+      },
+      {
+        id: "3",
+        kind: "run_event",
+        text: "finished later",
+        dataJson: JSON.stringify({ state: "finished", run_id: "run-a" }),
+      },
+    ]);
+    const folded = items[0]?.kind === "completed-runs" ? items[0].messages : [];
+    expect(folded.map((message) => message.id)).toEqual(["1", "3"]);
+  });
 });

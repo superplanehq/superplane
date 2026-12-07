@@ -16,6 +16,7 @@ type TaskChatTranscriptProps = {
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
   onUnpin: (messageId: string) => void;
+  onStop?: (messageId: string) => void;
 };
 
 export function TaskChatTranscript({
@@ -26,6 +27,7 @@ export function TaskChatTranscript({
   onConfirm,
   onReject,
   onUnpin,
+  onStop,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   if (messages.length === 0) {
@@ -34,6 +36,11 @@ export function TaskChatTranscript({
   const items = groupTaskChatMessages(messages);
   return (
     <div className="flex flex-col gap-3 px-3 py-3" data-testid="task-chat-transcript">
+      {chat?.state === "running" ? (
+        <p className="text-xs text-muted-foreground" role="status">
+          The assistant is working.
+        </p>
+      ) : null}
       {chat?.decisions && chat.decisions.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {chat.decisions.map((decision) => (
@@ -58,6 +65,7 @@ export function TaskChatTranscript({
           onAnswer={onAnswer}
           onConfirm={onConfirm}
           onReject={onReject}
+          onStop={onStop}
         />
       ))}
       {chat?.readOnly ? (
@@ -74,6 +82,7 @@ function TranscriptItem({
   onAnswer,
   onConfirm,
   onReject,
+  onStop,
 }: {
   item: TaskChatTranscriptItem;
   canAct: boolean;
@@ -81,6 +90,7 @@ function TranscriptItem({
   onAnswer: (messageId: string, option: string) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
+  onStop?: (messageId: string) => void;
 }) {
   if (item.kind === "completed-runs") {
     const failed = item.messages.some((message) => message.text?.includes("failed"));
@@ -106,6 +116,7 @@ function TranscriptItem({
       onAnswer={onAnswer}
       onConfirm={onConfirm}
       onReject={onReject}
+      onStop={onStop}
     />
   );
 }
@@ -117,6 +128,7 @@ function MessageRow({
   onAnswer,
   onConfirm,
   onReject,
+  onStop,
 }: {
   message: FactoriesTaskChatMessage;
   canAct: boolean;
@@ -124,6 +136,7 @@ function MessageRow({
   onAnswer: (messageId: string, option: string) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
+  onStop?: (messageId: string) => void;
 }) {
   const question = taskChatQuestionCard(message);
   const action = taskChatActionCard(message);
@@ -155,6 +168,7 @@ function MessageRow({
           busy={busy}
           onConfirm={onConfirm}
           onReject={onReject}
+          onStop={onStop}
         />
       ) : null}
     </article>
@@ -168,6 +182,7 @@ function ActionCard({
   busy,
   onConfirm,
   onReject,
+  onStop,
 }: {
   messageId: string;
   action: NonNullable<ReturnType<typeof taskChatActionCard>>;
@@ -175,9 +190,34 @@ function ActionCard({
   busy: boolean;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
+  onStop?: (messageId: string) => void;
 }) {
   if (action.state === "expired")
     return <p className="mt-2 text-xs text-muted-foreground">This action expired. Ask again.</p>;
+  if (action.state === "running") {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <p className="text-xs text-muted-foreground">This action is running.</p>
+        {onStop ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canAct || busy}
+            onClick={() => onStop(messageId)}
+          >
+            Stop
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  if (action.state === "done" || action.state === "confirmed") {
+    return <p className="mt-2 text-xs text-muted-foreground">This action is done.</p>;
+  }
+  if (action.state === "failed") return <p className="mt-2 text-xs text-muted-foreground">This action failed.</p>;
+  if (action.state === "rejected")
+    return <p className="mt-2 text-xs text-muted-foreground">This action was rejected.</p>;
   if (action.state !== "proposed" && action.state !== "queued") return null;
   const choices = action.choices.length > 0 ? action.choices : [""];
   return (

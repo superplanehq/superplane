@@ -1,0 +1,71 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import type { FactoriesTaskChat } from "@/api-client";
+
+import { TaskChatTranscript } from "./TaskChatTranscript";
+
+function chat(messages: FactoriesTaskChat["messages"], extra: Partial<FactoriesTaskChat> = {}): FactoriesTaskChat {
+  return { id: "chat-1", state: "idle", actionsEnabled: true, readOnly: false, messages, ...extra };
+}
+
+const handlers = {
+  onAnswer: vi.fn(),
+  onConfirm: vi.fn(),
+  onReject: vi.fn(),
+  onUnpin: vi.fn(),
+  onStop: vi.fn(),
+};
+
+describe("TaskChatTranscript", () => {
+  it("shows a running action and stops it", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat(
+          [
+            {
+              id: "action-1",
+              kind: "action",
+              text: "Start Implement",
+              dataJson: JSON.stringify({
+                state: "running",
+                type: "start_automation",
+                side_effects: { entry_automation_ids: ["lint"], pull_request: "https://github.com/acme/app/pull/4" },
+              }),
+            },
+          ],
+          { state: "running" },
+        )}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("The assistant is working.")).toBeTruthy();
+    expect(screen.getByText("This action is running.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(handlers.onStop).toHaveBeenCalledWith("action-1");
+  });
+
+  it("shows a rejected action without a confirm button", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "action-2",
+            kind: "action",
+            text: "Start Implement",
+            dataJson: JSON.stringify({ state: "rejected", type: "start_automation" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("This action was rejected.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+});

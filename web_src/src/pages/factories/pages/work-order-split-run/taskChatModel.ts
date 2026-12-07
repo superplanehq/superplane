@@ -75,7 +75,12 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
   };
   for (const message of messages) {
     if (isFinishedRunEvent(message)) {
-      completed.push(message);
+      const runID = stringField(parseTaskChatData(message.dataJson).run_id);
+      const previous = runID
+        ? completed.findIndex((item) => stringField(parseTaskChatData(item.dataJson).run_id) === runID)
+        : -1;
+      if (previous >= 0) completed[previous] = message;
+      else completed.push(message);
       continue;
     }
     flush();
@@ -99,10 +104,28 @@ function sideEffectLines(value: unknown): string[] {
   if (from && to && from !== to) lines.push(`Move from ${from} to ${to}`);
   const cancels = stringList(effects.cancels_run_ids);
   if (cancels.length > 0) lines.push(`Stop ${cancels.length} open run${cancels.length === 1 ? "" : "s"}`);
+  const entry = namedOrCount(effects, "entry_automation_names", "entry_automation_ids");
+  if (entry) lines.push(`Start ${entry} when the task enters the stage`);
+  const leave = namedOrCount(effects, "leave_automation_names", "leave_automation_ids");
+  if (leave) lines.push(`Start ${leave} when the task leaves the stage`);
+  const later = namedOrCount(effects, "auto_advance_automation_names", "auto_advance_automation_ids");
+  if (later) lines.push(`Start ${later} after this run`);
   if (stringField(effects.auto_advance_stage))
     lines.push(`Advance to ${stringField(effects.auto_advance_stage)} after the run`);
   if (effects.auto_advance_closes === true) lines.push("Close the task after the run");
+  const pullRequest = stringField(effects.pull_request);
+  if (pullRequest) lines.push(`Update pull request ${pullRequest}`);
+  const branch = stringField(effects.branch);
+  if (branch) lines.push(`Update branch ${branch}`);
   return lines;
+}
+
+function namedOrCount(effects: Record<string, unknown>, namesKey: string, idsKey: string): string {
+  const names = stringList(effects[namesKey]);
+  if (names.length > 0) return names.join(", ");
+  const ids = stringList(effects[idsKey]);
+  if (ids.length === 0) return "";
+  return `${ids.length} automation${ids.length === 1 ? "" : "s"}`;
 }
 
 function stringField(value: unknown): string {
