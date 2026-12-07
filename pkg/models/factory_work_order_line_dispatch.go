@@ -520,6 +520,9 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 			return nil, err
 		}
 	}
+	if err := RecordTaskChatRunEvent(tx, order, run, "started", canvas.Name, stageName); err != nil {
+		return nil, err
+	}
 
 	return &FactoryLineStepResult{
 		Run:       run,

@@ -65,6 +65,11 @@ type Factory struct {
 	PlanningConfidence      bool
 	PlanningSetupCompleted  bool
 	PlanningAutoStartLineID *uuid.UUID
+	// Assistant is the optional manifest assistant block. CanvasID is stored
+	// separately so export does not write the hidden canvas id.
+	Assistant datatypes.JSON `gorm:"column:assistant"`
+	// AssistantCanvasID is the hidden assistant automation for this workspace.
+	AssistantCanvasID *uuid.UUID
 	// Public lets anyone with the line URL view the board. They cannot open
 	// tasks, logs, or settings.
 	Public              bool

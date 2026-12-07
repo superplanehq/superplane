@@ -294,3 +294,106 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 	result.Changed = true
 	return nil
 }
+
+// MoveToStage moves the task to stageKey and starts that stage's work.
+// The lock order matches MoveFromRun. The caller is the task chat, not a run.
+func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string) (*FactoryTaskMoveResult, error) {
+	if err := o.TaskChatActionsAllowed(); err != nil {
+		return nil, err
+	}
+	line, dispatch, err := o.placementLine(tx)
+	if err != nil {
+		return nil, err
+	}
+	if line == nil {
+		return nil, fmt.Errorf("%w: destination stage not found", ErrFactoryTaskMoveInvalid)
+	}
+	_, stages, err := placementPlan(tx, line, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	stage, found := stageByKey(stages, stageKey)
+	if !found {
+		return nil, fmt.Errorf("%w: destination stage not found", ErrFactoryTaskMoveInvalid)
+	}
+	if dispatch == nil {
+		steps, planStages, err := placementPlan(tx, line, nil)
+		if err != nil {
+			return nil, err
+		}
+		from := placementCurrentStage(o, nil)
+		created, err := createPlacementDispatch(tx, line, o, steps, planStages, stage.Key)
+		if err != nil {
+			return nil, err
+		}
+		result := &FactoryTaskMoveResult{FromStage: from, Stage: stage.Key}
+		if err := o.enterMoveDestination(tx, created, stage, uuid.Nil, result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	return o.moveExistingDispatch(tx, dispatch, stage)
+}
+
+func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, stage FactoryLineStage) (*FactoryTaskMoveResult, error) {
+	runs, err := o.ListRuns(tx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	if len(ids) > 0 {
+		var locked []CanvasRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
+			return nil, err
+		}
+	}
+	if _, err := lockFactoryLineForStepAdmission(tx, dispatch.LineID); err != nil {
+		return nil, err
+	}
+	dispatch, err = LockWorkOrderLineDispatch(tx, dispatch.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id = ?", o.ID).First(o).Error; err != nil {
+		return nil, err
+	}
+	result := &FactoryTaskMoveResult{FromStage: dispatch.CurrentStageKey, Stage: stage.Key}
+	if stage.Key == dispatch.CurrentStageKey {
+		return result, nil
+	}
+	if stage.Kind != FactoryLineStageBacklog && stage.Kind != FactoryLineStageDone {
+		if err := o.RequireExecutionOwner(tx, true); err != nil {
+			return nil, err
+		}
+	}
+	var openExecutions []FactoryWorkOrderExecution
+	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&openExecutions).Error; err != nil {
+		return nil, err
+	}
+	for _, superseded := range openExecutions {
+		if superseded.RunID == nil {
+			continue
+		}
+		run, err := FindUnscopedCanvasRun(tx, *superseded.RunID)
+		if err != nil {
+			return nil, err
+		}
+		cancelled, err := run.RequestCancellation(tx, nil)
+		if err != nil {
+			return nil, err
+		}
+		result.Cancellations = append(result.Cancellations, cancelled)
+	}
+	released, err := dispatch.releaseOpenWorkFrom(tx, 0)
+	if err != nil {
+		return nil, err
+	}
+	result.Started = released
+	if err := o.enterMoveDestination(tx, dispatch, stage, uuid.Nil, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
