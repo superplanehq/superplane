@@ -29,7 +29,7 @@ func GetTaskChat(ctx context.Context, organizationID string, req *pb.GetTaskChat
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, req.GetBeforeSequence())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
@@ -82,7 +82,7 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
 	}
 	PublishTaskChatEffects(factoryModel, order, effects)
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
 	}
@@ -163,7 +163,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
 	PublishTaskChatEffects(factoryModel, order, effects)
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
@@ -263,7 +263,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
 	}
 	PublishTaskChatEffects(factoryModel, order, started)
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
 	}
@@ -299,7 +299,7 @@ func UnpinTaskChatDecision(ctx context.Context, organizationID string, req *pb.U
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to unpin decision")
 	}
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to unpin decision")
 	}
@@ -337,7 +337,7 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
 	}
-	body, err := taskChatResponse(db, factoryModel, order, chat)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")
 	}
@@ -564,13 +564,27 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), "task_chat")
 }
 
-func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) (*pb.TaskChat, error) {
-	messages, err := chat.ListMessages(db, 200)
+func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, beforeSequence int64) (*pb.TaskChat, error) {
+	messages, err := chat.ListMessagesBeforeSequence(db, beforeSequence, 200)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(messages))
+	questions, err := chat.ListMessagesByKind(db, models.TaskChatMessageQuestion)
+	if err != nil {
+		return nil, err
+	}
+	decisions, err := chat.ListMessagesByKind(db, models.TaskChatMessageDecision)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(messages)+len(questions)+len(decisions))
 	for _, message := range messages {
+		ids = append(ids, message.ID)
+	}
+	for _, message := range questions {
+		ids = append(ids, message.ID)
+	}
+	for _, message := range decisions {
 		ids = append(ids, message.ID)
 	}
 	attachments, err := chat.AttachmentsForMessages(db, ids)
@@ -598,13 +612,16 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		body.CanvasRunId = chat.CanvasRunID.String()
 	}
 	for _, message := range messages {
-		item := taskChatMessageProto(message, byMessage[message.ID])
-		body.Messages = append(body.Messages, item)
-		if message.Kind == models.TaskChatMessageQuestion && messageState(message) == models.TaskChatQuestionOpen {
-			body.OpenQuestions = append(body.OpenQuestions, item)
+		body.Messages = append(body.Messages, taskChatMessageProto(message, byMessage[message.ID]))
+	}
+	for _, message := range questions {
+		if messageState(message) == models.TaskChatQuestionOpen {
+			body.OpenQuestions = append(body.OpenQuestions, taskChatMessageProto(message, byMessage[message.ID]))
 		}
-		if message.Kind == models.TaskChatMessageDecision && messageState(message) == "pinned" {
-			body.Decisions = append(body.Decisions, item)
+	}
+	for _, message := range decisions {
+		if messageState(message) == "pinned" {
+			body.Decisions = append(body.Decisions, taskChatMessageProto(message, byMessage[message.ID]))
 		}
 	}
 	_ = factoryModel

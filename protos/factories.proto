@@ -4223,6 +4223,7 @@ message TaskChat {
 message GetTaskChatRequest {
   string factory_id = 1;
   string work_order_id = 2;
+  int64 before_sequence = 3;
 }
 
 message GetTaskChatResponse { TaskChat chat = 1; }

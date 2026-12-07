@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,7 @@ var (
 	ErrArtifactVersionConflict   = errors.New("artifact version conflict")
 	ErrArtifactBaseVersionNeeded = errors.New("base_version is required to update an existing artifact")
 	ErrTaskChatWaitIdle          = errors.New("task chat wait is idle")
+	ErrTaskChatOrigin            = errors.New("the origin message is not from this turn")
 )
 
 type TaskChat struct {
@@ -258,12 +260,47 @@ func (c *TaskChat) AppendMessage(tx *gorm.DB, input TaskChatMessageInput) (*Task
 }
 
 func (c *TaskChat) ListMessages(tx *gorm.DB, limit int) ([]TaskChatMessage, error) {
+	return c.ListMessagesBeforeSequence(tx, 0, limit)
+}
+
+// ListMessagesBeforeSequence returns the newest messages before a sequence,
+// oldest first. before <= 0 means the newest page.
+func (c *TaskChat) ListMessagesBeforeSequence(tx *gorm.DB, before int64, limit int) ([]TaskChatMessage, error) {
 	if limit <= 0 {
 		limit = 200
 	}
+	query := tx.Where("chat_id = ?", c.ID)
+	if before > 0 {
+		query = query.Where("sequence < ?", before)
+	}
 	var messages []TaskChatMessage
-	err := tx.Where("chat_id = ?", c.ID).Order("sequence ASC").Limit(limit).Find(&messages).Error
+	err := query.Order("sequence DESC").Limit(limit).Find(&messages).Error
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(messages)
+	return messages, nil
+}
+
+func (c *TaskChat) ListMessagesByKind(tx *gorm.DB, kind string) ([]TaskChatMessage, error) {
+	var messages []TaskChatMessage
+	err := tx.Where("chat_id = ? AND kind = ?", c.ID, kind).Order("sequence ASC").Find(&messages).Error
 	return messages, err
+}
+
+// ActingUserForOrigin is the author of the user message this assistant turn
+// received. An older message, or a message the assistant wrote, is refused.
+func (c *TaskChat) ActingUserForOrigin(message *TaskChatMessage) (uuid.UUID, error) {
+	if message == nil || message.AuthorUserID == nil {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	if message.Kind != TaskChatMessageUser && message.Kind != TaskChatMessageAnswer {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	if c.WaitState != TaskChatWaitResolved || c.WaitMessageID == nil || *c.WaitMessageID != message.ID {
+		return uuid.Nil, ErrTaskChatOrigin
+	}
+	return *message.AuthorUserID, nil
 }
 
 func (c *TaskChat) ListMessagesBefore(tx *gorm.DB, before time.Time, query string, limit int) ([]TaskChatMessage, error) {

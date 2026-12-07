@@ -116,6 +116,9 @@ func emitWorkOrderCreated(
 		if onlyCanvas != uuid.Nil && live[i].ID != onlyCanvas {
 			continue
 		}
+		if factoryModel.AssistantCanvasID != nil && live[i].ID == *factoryModel.AssistantCanvasID {
+			continue
+		}
 		spec, ok := specs[live[i].ID]
 		if !ok {
 			continue

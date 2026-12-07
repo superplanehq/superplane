@@ -345,16 +345,21 @@ func (s *Server) taskChatActingUser(w http.ResponseWriter, r *http.Request, db *
 		return nil, nil, uuid.Nil, uuid.Nil, false
 	}
 	message, err := chat.FindMessage(db, originID)
-	if err != nil || message.AuthorUserID == nil {
+	if err != nil {
 		http.Error(w, "The origin message has no user", http.StatusBadRequest)
 		return nil, nil, uuid.Nil, uuid.Nil, false
 	}
-	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), message.AuthorUserID.String(), scope.OrganizationID.String(), resource, action)
+	actor, err := chat.ActingUserForOrigin(message)
+	if err != nil {
+		http.Error(w, "The origin message is not from this turn", http.StatusBadRequest)
+		return nil, nil, uuid.Nil, uuid.Nil, false
+	}
+	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), actor.String(), scope.OrganizationID.String(), resource, action)
 	if err != nil || !allowed {
 		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
 		return nil, nil, uuid.Nil, uuid.Nil, false
 	}
-	return factoryModel, order, originID, *message.AuthorUserID, true
+	return factoryModel, order, originID, actor, true
 }
 
 func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Request) {
