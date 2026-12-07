@@ -21,10 +21,7 @@ import { parseTaskChatData } from "./taskChatModel";
 
 const TASK_CHAT_POLL_MS = 15_000;
 
-function mergeNewestPage(
-  current: FactoriesTaskChat | null | undefined,
-  newest: FactoriesTaskChat | null | undefined,
-) {
+function mergeNewestPage(current: FactoriesTaskChat | null | undefined, newest: FactoriesTaskChat | null | undefined) {
   if (!newest) return current ?? null;
   const fresh = newest.messages ?? [];
   if (!current?.messages?.length || fresh.length === 0) return newest;
@@ -80,7 +77,9 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
 
   const store = (chat?: FactoriesTaskChat) => {
     if (!chat) return;
-    queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) => mergeNewestPage(current, chat));
+    queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) =>
+      mergeNewestPage(current, chat),
+    );
   };
   const path = { factoryId, workOrderId };
   const [loadingOlder, setLoadingOlder] = useState(false);

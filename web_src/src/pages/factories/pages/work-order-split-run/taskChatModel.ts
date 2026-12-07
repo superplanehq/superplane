@@ -74,7 +74,7 @@ export function taskChatQuestionCard(message: FactoriesTaskChatMessage): TaskCha
 }
 
 function questionOptions(value: unknown): TaskChatQuestion {
-  if (!value || typeof value !== "object") return { prompt: "", options: [] };
+  if (!value || typeof value !== "object") return { prompt: "", answered: "", options: [] };
   const question = value as { prompt?: unknown; options?: unknown; answer?: unknown };
   const options = Array.isArray(question.options) ? question.options : [];
   return {
