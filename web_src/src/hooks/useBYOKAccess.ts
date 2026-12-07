@@ -17,6 +17,8 @@ export function useBYOKAccess(organizationId: string | undefined) {
   return {
     allowed,
     noHostedDefault,
+    planRestrictsKeys: ready && !allowed && product.upgradeAvailable,
+    planRestrictsCustom: product.upgradeAvailable && rollout.has(FEATURE_ORGANIZATION_BYOK_CUSTOM_PROVIDER),
     customProviderAllowed: product.allowed && rollout.has(FEATURE_ORGANIZATION_BYOK_CUSTOM_PROVIDER),
     isLoading: !ready && (usage.isPending || rollout.isLoading || billing.isPending),
     ready,
@@ -57,5 +59,7 @@ function productBYOKAccess(
     !billing.isError &&
     billing.data.productFeatures != null;
   const allowed = ready && rollout.has(FEATURE_ORGANIZATION_BYOK) && billing.data?.productFeatures?.byo_key === true;
-  return { ready, allowed };
+  const upgradeAvailable =
+    ready && rollout.has(FEATURE_ORGANIZATION_BYOK) && billing.data?.productFeatures?.byo_key === false;
+  return { ready, allowed, upgradeAvailable };
 }
