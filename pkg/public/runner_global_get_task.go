@@ -22,6 +22,41 @@ type runnerTaskDetailView struct {
 	NextStage     *runnerStageView              `json:"next_stage,omitempty"`
 	PreviousStage *runnerStageView              `json:"previous_stage,omitempty"`
 	PullRequests  []runnerTaskPullRequestDetail `json:"pull_requests"`
+	Relationships runnerTaskRelationships       `json:"relationships"`
+}
+
+type runnerRelatedTask struct {
+	ID     string `json:"id"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	Result string `json:"result,omitempty"`
+}
+
+type runnerTaskRelationships struct {
+	Parent    *runnerRelatedTask  `json:"parent"`
+	Children  []runnerRelatedTask `json:"children"`
+	BlockedBy []runnerRelatedTask `json:"blocked_by"`
+	Blocking  []runnerRelatedTask `json:"blocking"`
+}
+
+func runnerRelationshipsFrom(factory *models.Factory, links *models.WorkOrderRelationships) runnerTaskRelationships {
+	ref := func(order models.WorkOrderRelationshipRef) runnerRelatedTask {
+		return runnerRelatedTask{ID: order.ID.String(), Key: factory.WorkOrderKey(order.Number), Title: order.Title, State: order.State, Result: order.Result}
+	}
+	refs := func(orders []models.WorkOrderRelationshipRef) []runnerRelatedTask {
+		rows := make([]runnerRelatedTask, 0, len(orders))
+		for _, order := range orders {
+			rows = append(rows, ref(order))
+		}
+		return rows
+	}
+	result := runnerTaskRelationships{Children: refs(links.Children), BlockedBy: refs(links.BlockedBy), Blocking: refs(links.Blocking)}
+	if links.Parent != nil {
+		parent := ref(*links.Parent)
+		result.Parent = &parent
+	}
+	return result
 }
 
 type runnerStageView struct {
@@ -165,6 +200,11 @@ func runnerPullRequestTask(tx *gorm.DB, factoryModel *models.Factory, pullReques
 
 func (s *Server) runnerTaskDetail(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder) (runnerTaskDetailView, error) {
 	view := runnerTaskDetailView{runnerTaskView: runnerTaskViewFrom(s.BaseURL, factoryModel, order), Description: order.Description}
+	links, err := factoryModel.WorkOrderRelationships(tx, order.ID)
+	if err != nil {
+		return view, err
+	}
+	view.Relationships = runnerRelationshipsFrom(factoryModel, links)
 	boardStage, err := models.WorkOrderBoardColumn(tx, order)
 	if err != nil {
 		return view, err

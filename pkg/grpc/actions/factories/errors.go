@@ -111,6 +111,8 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.InvalidArgument(err, "provisioned app id is required to complete onboarding")
 	case errors.Is(err, models.ErrFactoryOnboardingLineIDRequired):
 		return grpcerrors.InvalidArgument(err, "provisioned line id is required to complete onboarding")
+	case errors.Is(err, models.ErrInvalidWorkOrderRelationship):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, models.ErrFactoryWorkOrderNotFound):
 		return grpcerrors.NotFound(err, "work order not found")
 	case errors.Is(err, models.ErrFactoryLineNotFound):

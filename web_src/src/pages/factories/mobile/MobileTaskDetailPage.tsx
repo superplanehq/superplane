@@ -1,3 +1,4 @@
+import { TaskRelationships } from "../workOrders/TaskRelationships";
 import { FactoryTaskScope } from "../FactoryTaskScope";
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -317,6 +318,12 @@ function LoadedMobileTask({
             <p className="text-[13px] text-muted-foreground">{MOBILE_TASK_COPY.noDescription}</p>
           )}
         </Section>
+        <TaskRelationships
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={routeSegment}
+          order={order}
+        />
         <MobileTaskSections
           order={order}
           orderId={orderId}
@@ -417,6 +424,14 @@ function MobileRefineBody({
         expandFirstCheck
         resultFooter={review}
         analysis={{ ...chat, leading: summary }}
+        relationships={
+          <TaskRelationships
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={routeSegment}
+            order={order}
+          />
+        }
         source={fixture.source}
       />
     </>

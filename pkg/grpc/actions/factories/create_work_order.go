@@ -22,6 +22,20 @@ import (
 )
 
 func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateWorkOrderRequest) (*pb.CreateWorkOrderResponse, error) {
+	if req.GetParentOrderId() != "" {
+		return nil, grpcerrors.InvalidArgument(nil, "Use the subtask endpoint to create a task with a parent.")
+	}
+	return createWorkOrder(ctx, organizationID, req)
+}
+
+func CreateWorkOrderSubtask(ctx context.Context, organizationID string, req *pb.CreateWorkOrderRequest) (*pb.CreateWorkOrderResponse, error) {
+	if strings.TrimSpace(req.GetParentOrderId()) == "" {
+		return nil, grpcerrors.InvalidArgument(nil, "A parent task is required.")
+	}
+	return createWorkOrder(ctx, organizationID, req)
+}
+
+func createWorkOrder(ctx context.Context, organizationID string, req *pb.CreateWorkOrderRequest) (*pb.CreateWorkOrderResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create work order")
@@ -48,7 +62,7 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 		return nil, factoryErrorToStatus(err, "failed to create work order")
 	}
 
-	var order *models.FactoryWorkOrder
+	var order, parent *models.FactoryWorkOrder
 	var bound storedfiles.BindResult
 	err = db.Transaction(func(tx *gorm.DB) error {
 		assigneeIDs, err := workOrderCreationOwners(tx, factory, createdByID, req)
@@ -65,6 +79,15 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 			return err
 		}
 		order = created
+		if req.GetParentOrderId() != "" {
+			parent, err = findWorkOrder(tx, factory, req.GetParentOrderId())
+			if err != nil {
+				return err
+			}
+			if err := factory.UpdateWorkOrderRelationship(tx, order.ID, parent.ID, models.WorkOrderRelationParent, false); err != nil {
+				return err
+			}
+		}
 		if err := order.SetRefinementModel(tx, strings.TrimSpace(req.GetModel())); err != nil {
 			return err
 		}
@@ -87,6 +110,9 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 		return nil, factoryErrorToStatus(err, "failed to create work order")
 	}
 
+	if parent != nil {
+		publishRelationshipUpdates(factory.ID, parent.ID)
+	}
 	workersctx.EmitWorkOrderCreated(db, factory, order)
 	creationSource := "manual"
 	if productanalytics.SourceFromContext(ctx, productanalytics.SourceAPI) == productanalytics.SourceMCP {

@@ -1,6 +1,7 @@
 import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { formatRelative } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
+import { CircleSlash, ListTree } from "lucide-react";
 import { Link } from "react-router";
 import {
   getWorkOrderAttentionReasons,
@@ -228,6 +229,7 @@ export function WorkOrderCard({
           showPullRequestMerge={showPullRequestMerge}
           mergeConfidenceChecks={mergeConfidenceChecks}
         />
+        <CardRelationships summary={entry.order.relationshipSummary} />
         <WorkOrderCardMetaRow
           entryId={entry.id}
           source={source}
@@ -244,6 +246,29 @@ export function WorkOrderCard({
         />
       </div>
     </article>
+  );
+}
+
+function CardRelationships({ summary }: { summary: WorkOrderListEntry["order"]["relationshipSummary"] }) {
+  const children = summary?.subtaskCount ?? 0;
+  const blockers = summary?.openBlockerCount ?? 0;
+  if (!children && !blockers) return null;
+  const progress = `${summary?.completedSubtaskCount ?? 0}/${children} subtasks`;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+      {children > 0 && (
+        <span className="inline-flex items-center gap-1">
+          <ListTree className="size-3.5" aria-hidden />
+          {progress}
+        </span>
+      )}
+      {blockers > 0 && (
+        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+          <CircleSlash className="size-3.5" aria-hidden />
+          Blocked by {blockers} {blockers === 1 ? "task" : "tasks"}
+        </span>
+      )}
+    </div>
   );
 }
 

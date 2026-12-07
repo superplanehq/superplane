@@ -62,6 +62,21 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	tasks := mcp.call("list_tasks", map[string]any{})["tasks"].([]any)
 	assert.Contains(t, fieldValues(tasks, "key"), created["key"])
 
+	// An approved breakdown can be retried after the runner loses its response.
+	childInput := map[string]any{"key": "api", "title": "Add the status endpoint"}
+	api := mcp.call("create_subtask", childInput)
+	retry := mcp.call("create_subtask", childInput)
+	assert.Equal(t, api["id"], retry["id"])
+	assert.Equal(t, false, retry["created"])
+	ui := mcp.call("create_subtask", map[string]any{"key": "ui", "title": "Display status"})
+	mcp.call("update_task_relationship", map[string]any{"task": ui["key"], "relationship": "blocked_by", "related_task": api["key"]})
+	detail := mcp.call("get_task", map[string]any{"task": ui["key"]})
+	links := detail["relationships"].(map[string]any)
+	assert.Equal(t, order.ID.String(), links["parent"].(map[string]any)["id"])
+	assert.Equal(t, []string{api["key"].(string)}, fieldValues(links["blocked_by"].([]any), "key"))
+	denied := mcp.callError("update_task_relationship", map[string]any{"task": created["key"], "relationship": "blocking", "related_task": api["key"]})
+	assert.Contains(t, denied, "this run's task or one of its subtasks")
+
 	added := mcp.call("add_checks", map[string]any{"checks": []map[string]any{{
 		"key": "api-latency", "name": "API latency", "score": 2, "max_score": 5, "level": "caution", "reason": "p99 grows by 40 ms.",
 	}}})

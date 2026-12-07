@@ -9,6 +9,8 @@ import {
 } from "@/pages/factories/lib/workOrderListPagination";
 
 import {
+  invalidateRelatedTaskViews,
+  invalidateTaskDetails,
   patchCachedWorkOrderList,
   patchCachedWorkOrderPages,
   removeWorkOrderFromListCaches,
@@ -44,6 +46,13 @@ describe("patchCachedWorkOrderList", () => {
     );
     expect(next?.[0]).toMatchObject({ id: "wo-1", title: "New" });
     expect(next?.[1]).toEqual({ id: "wo-2", title: "Other" });
+  });
+
+  it("clears a card's blocker count when the final blocker is removed", () => {
+    const next = patchCachedWorkOrderList([{ id: "ui", relationshipSummary: { openBlockerCount: 1 } }], "ui", {
+      id: "ui",
+    });
+    expect(next?.[0].relationshipSummary).toBeUndefined();
   });
 
   it("copies pull requests from the described task", () => {
@@ -324,5 +333,37 @@ describe("removeWorkOrderFromListCaches", () => {
 
     expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(pageKey)?.pages[0]?.totalCount).toBe(5);
     expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(false);
+  });
+});
+
+describe("task relationship updates", () => {
+  const board = ["factories", "org", "workspace", "work-orders"];
+  it("refreshes the parent and blocked task when their prerequisite completes", () => {
+    const client = new QueryClient();
+    const parent = { id: "parent" };
+    const frontend = { id: "frontend" };
+    client.setQueryData([...board, parent.id], parent);
+    client.setQueryData([...board, frontend.id], frontend);
+    client.setQueryData(board, [{ id: "api", state: "STATE_OPEN" }]);
+    invalidateRelatedTaskViews(client, "org", "workspace", {
+      id: "api",
+      state: "STATE_CLOSED",
+      result: "RESULT_COMPLETED",
+      relationships: { parent, blocking: [frontend] },
+    });
+    expect(client.getQueryState([...board, parent.id])?.isInvalidated).toBe(true);
+    expect(client.getQueryState([...board, frontend.id])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(board)?.isInvalidated).toBe(true);
+  });
+
+  it("refreshes cached relationship details without reloading unrelated workspaces", () => {
+    const client = new QueryClient();
+    const here = [...board, "task"];
+    const elsewhere = ["factories", "org", "elsewhere", "work-orders", "task"];
+    client.setQueryData(here, { id: "task" });
+    client.setQueryData(elsewhere, { id: "task" });
+    invalidateTaskDetails(client, "org", "workspace");
+    expect(client.getQueryState(here)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(elsewhere)?.isInvalidated).toBe(false);
   });
 });

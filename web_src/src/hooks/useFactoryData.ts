@@ -5,6 +5,7 @@ import {
   factoriesCreateFactory,
   factoriesCreateFactoryLine,
   factoriesCreateWorkOrder,
+  factoriesCreateWorkOrderSubtask,
   factoriesDeleteFactory,
   factoriesDescribeFactory,
   factoriesDescribeWorkOrder,
@@ -25,6 +26,7 @@ import {
   factoriesUpdateFactoryLine,
   factoriesUpdateWorkOrder,
   factoriesUpdateWorkOrderAssignees,
+  factoriesUpdateWorkOrderRelationship,
   factoriesUpdateWorkOrderStatus,
 } from "@/api-client";
 import type {
@@ -610,22 +612,22 @@ export function useCreateWorkOrder(organizationId: string, factoryId: string) {
       description: string;
       assigneeIds?: string[];
       unassigned?: boolean;
+      parentOrderId?: string;
       model?: string;
     }) => {
       return guardCodexAction(async () => {
-        const response = await factoriesCreateWorkOrder(
-          withOrganizationHeader({
-            organizationId,
-            path: { factoryId },
-            body: {
-              title: input.title,
-              description: input.description,
-              assigneeIds: input.assigneeIds,
-              ...(input.unassigned ? { unassigned: true } : {}),
-              ...(input.model ? { model: input.model } : {}),
-            },
-          }),
-        );
+        const { parentOrderId, model, unassigned, ...draft } = input;
+        const body = {
+          ...draft,
+          assigneeIds: input.assigneeIds,
+          ...(unassigned ? { unassigned } : {}),
+          ...(model ? { model } : {}),
+        };
+        const response = parentOrderId
+          ? await factoriesCreateWorkOrderSubtask(
+              withOrganizationHeader({ organizationId, path: { factoryId, parentOrderId }, body }),
+            )
+          : await factoriesCreateWorkOrder(withOrganizationHeader({ organizationId, path: { factoryId }, body }));
         if (!response.data?.order) {
           throw new Error("Failed to create task");
         }
@@ -650,6 +652,26 @@ export function useCreateWorkOrder(organizationId: string, factoryId: string) {
         });
       }
     },
+  });
+}
+
+export function useUpdateWorkOrderRelationship(organizationId: string, factoryId: string, orderId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: {
+      relatedOrderId: string;
+      relationship: "parent" | "child" | "blocked_by" | "blocking";
+      remove: boolean;
+    }) => {
+      await factoriesUpdateWorkOrderRelationship(
+        withOrganizationHeader({
+          organizationId,
+          path: { factoryId, orderId },
+          body: input,
+        }),
+      );
+    },
+    onSuccess: () => invalidateWorkOrderLists(queryClient, organizationId, factoryId),
   });
 }
 

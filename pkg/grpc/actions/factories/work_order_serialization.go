@@ -89,6 +89,13 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 		return err
 	})
 
+	var relationships *models.WorkOrderRelationships
+	g.Go(func() error {
+		var err error
+		relationships, err = factory.WorkOrderRelationships(db.WithContext(gctx), order.ID)
+		return err
+	})
+
 	var attachedRuns []models.FactoryWorkOrderAttachedRunRecord
 	g.Go(func() error {
 		var err error
@@ -141,6 +148,8 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	}
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
+	serialized.Relationships = serializeWorkOrderRelationships(factory, relationships)
+	serialized.RelationshipSummary = relationshipSummary(relationships)
 	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
 	return serialized, nil
 }
@@ -246,6 +255,13 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		return err
 	})
 
+	var relationships map[uuid.UUID]*models.WorkOrderRelationships
+	g.Go(func() error {
+		var err error
+		relationships, err = factory.ListWorkOrderRelationships(db.WithContext(gctx), workOrderIDs)
+		return err
+	})
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -265,6 +281,7 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		serialized.PullRequests = pullRequestsByOrder[orders[i].ID]
 		serialized.CheckScores = serializeCheckScores(checksByOrder[orders[i].ID])
 		serialized.PlanningSession = planningByOrder[orders[i].ID]
+		serialized.RelationshipSummary = relationshipSummary(relationships[orders[i].ID])
 		result[i] = serialized
 	}
 

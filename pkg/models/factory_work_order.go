@@ -554,7 +554,11 @@ func (o *FactoryWorkOrder) loadSourceRunRefs(tx *gorm.DB) (*factory.RunRef, *fac
 
 // shortcut: legacy rejected records may be archives; classify them before making them visible.
 func (o *FactoryWorkOrder) IsArchived() bool {
-	return o.State == FactoryWorkOrderStateClosed && (o.Result == FactoryWorkOrderResultArchived || o.Result == FactoryWorkOrderResultRejected)
+	return isArchivedWorkOrder(o.State, o.Result)
+}
+
+func isArchivedWorkOrder(state, result string) bool {
+	return state == FactoryWorkOrderStateClosed && (result == FactoryWorkOrderResultArchived || result == FactoryWorkOrderResultRejected)
 }
 
 // Close is kept for backwards compatibility with existing handlers. New code

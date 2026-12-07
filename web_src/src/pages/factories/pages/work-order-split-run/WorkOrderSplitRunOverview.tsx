@@ -20,6 +20,36 @@ const SOURCE_ONLY_PANE_CLASS =
  * the left pane shows source, artifacts, and pull requests. A Planning-off
  * draft uses that same source pane and the task description on the right.
  */
+type OverviewProps = {
+  title: string;
+  description: string;
+  artifacts: FactoriesWorkOrderArtifact[];
+  artifactsLoading?: boolean;
+  pullRequests?: FactoriesFactoryPullRequest[];
+  pullRequestsLoading?: boolean;
+  pullRequestsError?: Error | null;
+  checks: WorkOrderCheckPresentation[];
+  isAnalyzing?: boolean;
+  organizationId?: string;
+  factoryId?: string;
+  factoryKey?: string;
+  orderId?: string;
+  orderNumber?: string;
+  expandFirstCheck?: boolean;
+  files?: FilesFile[];
+  resultFooter?: ReactNode;
+  analysis?: IntentAnalysisChat;
+  source?: SplitRunSource;
+  showContextSidebar?: boolean;
+  sourceOnly?: boolean;
+  canEditDescription?: boolean;
+  descriptionBusy?: boolean;
+  onDescriptionSave?: (next: string) => void | Promise<void>;
+  sidebarNote?: ReactNode;
+  automationRuns?: ReactNode;
+  relationships?: ReactNode;
+};
+
 export function WorkOrderSplitRunOverview({
   title,
   description,
@@ -47,34 +77,8 @@ export function WorkOrderSplitRunOverview({
   onDescriptionSave,
   sidebarNote,
   automationRuns,
-}: {
-  title: string;
-  description: string;
-  artifacts: FactoriesWorkOrderArtifact[];
-  artifactsLoading?: boolean;
-  pullRequests?: FactoriesFactoryPullRequest[];
-  pullRequestsLoading?: boolean;
-  pullRequestsError?: Error | null;
-  checks: WorkOrderCheckPresentation[];
-  isAnalyzing?: boolean;
-  organizationId?: string;
-  factoryId?: string;
-  factoryKey?: string;
-  orderId?: string;
-  orderNumber?: string;
-  expandFirstCheck?: boolean;
-  files?: FilesFile[];
-  resultFooter?: ReactNode;
-  analysis?: IntentAnalysisChat;
-  source?: SplitRunSource;
-  showContextSidebar?: boolean;
-  sourceOnly?: boolean;
-  canEditDescription?: boolean;
-  descriptionBusy?: boolean;
-  onDescriptionSave?: (next: string) => void | Promise<void>;
-  sidebarNote?: ReactNode;
-  automationRuns?: ReactNode;
-}) {
+  relationships,
+}: OverviewProps) {
   if (sourceOnly) {
     return (
       <SourceOnlyOverview
@@ -93,6 +97,7 @@ export function WorkOrderSplitRunOverview({
         descriptionBusy={descriptionBusy}
         onDescriptionSave={onDescriptionSave}
         sidebarNote={sidebarNote}
+        relationships={relationships}
       />
     );
   }
@@ -121,7 +126,7 @@ export function WorkOrderSplitRunOverview({
           />
         }
         resultFooter={resultFooter}
-        analysis={analysisWithWorkspace(analysis, organizationId, factoryId)}
+        analysis={analysisWithWorkspace(analysis, organizationId, factoryId, relationships)}
         source={source}
         contextSidebar={overviewContextSidebar({
           showContextSidebar,
@@ -151,12 +156,18 @@ function overviewScores(checks: WorkOrderCheckPresentation[]) {
   };
 }
 
-function analysisWithWorkspace(analysis: IntentAnalysisChat | undefined, organizationId?: string, factoryId?: string) {
+function analysisWithWorkspace(
+  analysis: IntentAnalysisChat | undefined,
+  organizationId?: string,
+  factoryId?: string,
+  relationships?: ReactNode,
+) {
   if (!analysis) {
     return analysis;
   }
   return {
     ...analysis,
+    relationships,
     ...(organizationId ? { organizationId } : {}),
     ...(factoryId ? { factoryId } : {}),
   };
@@ -250,6 +261,7 @@ function SourceOnlyOverview({
   descriptionBusy,
   onDescriptionSave,
   sidebarNote,
+  relationships,
 }: {
   description: string;
   artifacts: FactoriesWorkOrderArtifact[];
@@ -266,6 +278,7 @@ function SourceOnlyOverview({
   descriptionBusy: boolean;
   onDescriptionSave?: (next: string) => void | Promise<void>;
   sidebarNote?: ReactNode;
+  relationships?: ReactNode;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="split-run-work-order-tab">
@@ -294,6 +307,7 @@ function SourceOnlyOverview({
                 factoryId={factoryId}
                 orderId={orderId}
               />
+              {relationships}
             </div>
           </div>
         </div>

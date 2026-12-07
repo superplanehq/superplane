@@ -1157,6 +1157,30 @@ CREATE TABLE public.factory_work_order_refinement_runs (
 
 
 --
+-- Name: factory_work_order_relationships; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_work_order_relationships (
+    source_id uuid NOT NULL,
+    target_id uuid NOT NULL,
+    kind text NOT NULL,
+    CONSTRAINT factory_work_order_relationships_check CHECK ((source_id <> target_id)),
+    CONSTRAINT factory_work_order_relationships_kind_check CHECK ((kind = ANY (ARRAY['parent'::text, 'blocked_by'::text])))
+);
+
+
+--
+-- Name: factory_work_order_subtask_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_work_order_subtask_requests (
+    parent_order_id uuid NOT NULL,
+    request_key text NOT NULL,
+    child_order_id uuid NOT NULL
+);
+
+
+--
 -- Name: factory_work_orders; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3328,6 +3352,22 @@ ALTER TABLE ONLY public.factory_work_order_refinement_runs
 
 
 --
+-- Name: factory_work_order_relationships factory_work_order_relationships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_relationships
+    ADD CONSTRAINT factory_work_order_relationships_pkey PRIMARY KEY (source_id, kind, target_id);
+
+
+--
+-- Name: factory_work_order_subtask_requests factory_work_order_subtask_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_subtask_requests
+    ADD CONSTRAINT factory_work_order_subtask_requests_pkey PRIMARY KEY (parent_order_id, request_key);
+
+
+--
 -- Name: factory_work_orders factory_work_orders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4265,6 +4305,27 @@ CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.f
 --
 
 CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
+
+
+--
+-- Name: factory_work_order_relationships_one_parent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX factory_work_order_relationships_one_parent ON public.factory_work_order_relationships USING btree (source_id) WHERE (kind = 'parent'::text);
+
+
+--
+-- Name: factory_work_order_relationships_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_work_order_relationships_target ON public.factory_work_order_relationships USING btree (target_id, kind);
+
+
+--
+-- Name: factory_work_order_subtask_requests_child; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_work_order_subtask_requests_child ON public.factory_work_order_subtask_requests USING btree (child_order_id);
 
 
 --
@@ -6694,6 +6755,38 @@ ALTER TABLE ONLY public.factory_work_order_refinement_runs
 
 
 --
+-- Name: factory_work_order_relationships factory_work_order_relationships_source_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_relationships
+    ADD CONSTRAINT factory_work_order_relationships_source_id_fkey FOREIGN KEY (source_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_relationships factory_work_order_relationships_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_relationships
+    ADD CONSTRAINT factory_work_order_relationships_target_id_fkey FOREIGN KEY (target_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_subtask_requests factory_work_order_subtask_requests_child_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_subtask_requests
+    ADD CONSTRAINT factory_work_order_subtask_requests_child_order_id_fkey FOREIGN KEY (child_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_subtask_requests factory_work_order_subtask_requests_parent_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_subtask_requests
+    ADD CONSTRAINT factory_work_order_subtask_requests_parent_order_id_fkey FOREIGN KEY (parent_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_work_orders factory_work_orders_auto_start_line_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7621,7 +7714,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261203162014	f
+20261207075450	f
 \.
 
 

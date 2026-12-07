@@ -55,6 +55,22 @@ const COMMANDS = [
     tool: "create_task",
   },
   {
+    words: ["task", "subtask", "create"],
+    usage: "superplane task subtask create --key KEY --title TITLE [--parent TASK] [--description TEXT]",
+    flags: ["key", "title", "parent", "description"],
+    required: ["key", "title"],
+    tool: "create_subtask",
+  },
+  {
+    words: ["task", "relationship"],
+    usage: "superplane task relationship --relationship parent|child|blocked_by|blocking --related-task TASK [--task TASK] [--remove]",
+    flags: ["task", "related-task", "relationship", "remove"],
+    alias: { "related-task": "related_task" },
+    boolean: ["remove"],
+    required: ["related_task", "relationship"],
+    tool: "update_task_relationship",
+  },
+  {
     words: ["task", "close"],
     usage: "superplane task close [--result completed|rejected|failed]",
     flags: ["result"],

@@ -162,6 +162,7 @@ function AnalysisRequestChat({
               hasSession={analysis.planningSessionExists}
             />
             <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
+            {analysis.relationships}
             <ChatTaskRuns placement={runPlacement} slot="trailing" />
             {surveyPinned ? null : <ChatSurvey analysis={analysis} show={state.showSurvey} />}
           </div>

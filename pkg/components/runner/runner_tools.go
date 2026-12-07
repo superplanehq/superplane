@@ -14,23 +14,24 @@ const (
 	RunnerFlowMergeConfidence RunnerFlow = "merge_confidence"
 	RunnerFlowSchedule        RunnerFlow = "schedule"
 
-	ScopeMembersRead       RunnerToolScope = "members:read"
-	ScopeOwnerRead         RunnerToolScope = "owner:read"
-	ScopeOwnerWrite        RunnerToolScope = "owner:write"
-	ScopeTasksRead         RunnerToolScope = "tasks:read"
-	ScopeTasksCreate       RunnerToolScope = "tasks:create"
-	ScopeTasksClose        RunnerToolScope = "tasks:close"
-	ScopeTasksMove         RunnerToolScope = "tasks:move"
-	ScopeTasksAttach       RunnerToolScope = "tasks:attach"
-	ScopeChecksRead        RunnerToolScope = "checks:read"
-	ScopeChecksWrite       RunnerToolScope = "checks:write"
-	ScopeArtifactsRead     RunnerToolScope = "artifacts:read"
-	ScopeArtifactsWrite    RunnerToolScope = "artifacts:write"
-	ScopePlanWrite         RunnerToolScope = "plan:write"
-	ScopeEvidenceWrite     RunnerToolScope = "evidence:write"
-	ScopeMergeChecksWrite  RunnerToolScope = "merge_checks:write"
-	ScopePullRequestsRead  RunnerToolScope = "pull_requests:read"
-	ScopePullRequestsWrite RunnerToolScope = "pull_requests:write"
+	ScopeMembersRead            RunnerToolScope = "members:read"
+	ScopeOwnerRead              RunnerToolScope = "owner:read"
+	ScopeOwnerWrite             RunnerToolScope = "owner:write"
+	ScopeTasksRead              RunnerToolScope = "tasks:read"
+	ScopeTasksCreate            RunnerToolScope = "tasks:create"
+	ScopeTasksClose             RunnerToolScope = "tasks:close"
+	ScopeTasksMove              RunnerToolScope = "tasks:move"
+	ScopeTasksAttach            RunnerToolScope = "tasks:attach"
+	ScopeTaskRelationshipsWrite RunnerToolScope = "task_relationships:write"
+	ScopeChecksRead             RunnerToolScope = "checks:read"
+	ScopeChecksWrite            RunnerToolScope = "checks:write"
+	ScopeArtifactsRead          RunnerToolScope = "artifacts:read"
+	ScopeArtifactsWrite         RunnerToolScope = "artifacts:write"
+	ScopePlanWrite              RunnerToolScope = "plan:write"
+	ScopeEvidenceWrite          RunnerToolScope = "evidence:write"
+	ScopeMergeChecksWrite       RunnerToolScope = "merge_checks:write"
+	ScopePullRequestsRead       RunnerToolScope = "pull_requests:read"
+	ScopePullRequestsWrite      RunnerToolScope = "pull_requests:write"
 )
 
 // RunnerTool is one tool of the global runner MCP server and the scope that
@@ -48,6 +49,8 @@ var runnerTools = []RunnerTool{
 	{Name: "get_task", Scope: ScopeTasksRead},
 	{Name: "create_task", Scope: ScopeTasksCreate},
 	{Name: "close_task", Scope: ScopeTasksClose},
+	{Name: "create_subtask", Scope: ScopeTaskRelationshipsWrite},
+	{Name: "update_task_relationship", Scope: ScopeTaskRelationshipsWrite},
 	{Name: "list_checks", Scope: ScopeChecksRead},
 	{Name: "add_checks", Scope: ScopeChecksWrite},
 	{Name: "remove_checks", Scope: ScopeChecksWrite},
@@ -72,6 +75,7 @@ var sharedRunnerScopes = []RunnerToolScope{
 	ScopeTasksRead,
 	ScopeTasksCreate,
 	ScopeTasksClose,
+	ScopeTaskRelationshipsWrite,
 	ScopeChecksRead,
 	ScopeChecksWrite,
 	ScopeArtifactsRead,

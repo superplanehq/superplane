@@ -1,7 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 
-import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
+import type { FactoriesFactoryStageRun, FactoriesWorkOrder, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
+import { TaskRelationships } from "../../workOrders/TaskRelationships";
 import { useWorkOrder } from "@/hooks/useFactoryData";
 import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 
@@ -63,6 +64,7 @@ function SplitRunPopupOverview({
   analysis,
   sourceOnly,
   automationRuns,
+  relationships,
 }: Pick<
   SplitRunPopupTabsProps,
   | "fixture"
@@ -77,7 +79,7 @@ function SplitRunPopupOverview({
   | "sidebarNote"
   | "analysis"
   | "sourceOnly"
-> & { files?: FilesFile[]; automationRuns?: ReactNode }) {
+> & { files?: FilesFile[]; automationRuns?: ReactNode; relationships?: ReactNode }) {
   return (
     <WorkOrderSplitRunOverview
       title={edits.title}
@@ -106,6 +108,7 @@ function SplitRunPopupOverview({
       onDescriptionSave={sourceOnly ? edits.saveDescription : undefined}
       sidebarNote={sidebarNote}
       automationRuns={automationRuns}
+      relationships={relationships}
     />
   );
 }
@@ -178,6 +181,7 @@ function SplitRunPopupTabsContent({
   taskRuns,
 }: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
+  const relationships = popupRelationships({ organizationId, factoryId, factoryKey, orderId }, liveWorkOrder.data);
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
   const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
@@ -201,6 +205,7 @@ function SplitRunPopupTabsContent({
             orderId={orderId}
             orderNumber={orderNumber}
             files={files}
+            relationships={relationships}
             resultFooter={resultFooter}
             sidebarNote={sidebarNote}
             analysis={analysis}
@@ -253,6 +258,7 @@ function SplitRunPopupTabsContent({
           pullRequests={popupData.pullRequests}
           artifacts={popupData.artifacts}
           panelReview={panelReview}
+          relationships={relationships}
           canStopRun={Boolean(canUpdate && organizationId && factoryId && orderId)}
           manualCustomAutomations={manualCustomAutomations}
           actionBusy={footerActions.busy}
@@ -267,6 +273,27 @@ function SplitRunPopupTabsContent({
         />
       </div>
     </>
+  );
+}
+
+function popupRelationships(
+  {
+    organizationId,
+    factoryId,
+    factoryKey,
+    orderId,
+  }: Pick<SplitRunPopupTabsProps, "organizationId" | "factoryId" | "factoryKey" | "orderId">,
+  order: FactoriesWorkOrder | undefined,
+) {
+  if (!organizationId || !factoryId || !factoryKey || !order) return null;
+  return (
+    <TaskRelationships
+      key={orderId}
+      organizationId={organizationId}
+      factoryId={factoryId}
+      factoryKey={factoryKey}
+      order={order}
+    />
   );
 }
 

@@ -8,7 +8,7 @@ import type {
   FactoriesWorkOrderState,
 } from "@/api-client";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { factoryHomePath } from "./lib/factoryPagePaths";
 import { getWorkOrderDisplayKey, type WorkOrderDisplayStatus } from "./lib/workOrderProgress";
 import { factoryContentBodyClassName } from "./pages/factoryPageLayoutStyles";
@@ -16,6 +16,7 @@ import { WorkOrderActivityTimeline } from "./WorkOrderActivityTimeline";
 import type { WorkOrderCheckPresentation } from "./lib/workOrderChecks";
 import { WorkOrderChecksSection } from "./WorkOrderChecksSection";
 import { WorkOrderCommentComposer } from "./WorkOrderCommentComposer";
+import { TaskRelationships } from "./workOrders/TaskRelationships";
 import { WorkOrderDescription } from "./WorkOrderDescription";
 import { WorkOrderDetailHeader } from "./WorkOrderDetailHeader";
 import { WorkOrderDetailSidebar } from "./WorkOrderDetailSidebar";
@@ -126,7 +127,16 @@ function WorkOrderDetailBody(props: WorkOrderDetailLoadedViewProps) {
   return (
     <div className={cn(isDialog ? "px-6 pb-6 pt-2" : cn(factoryContentBodyClassName, "pt-2"))}>
       <div className="grid gap-x-[var(--workspace-column-gap)] gap-y-0 lg:grid-cols-[minmax(0,1fr)_var(--workspace-detail-sidebar-width)]">
-        <WorkOrderDetailMainColumn {...props} />
+        <WorkOrderDetailMainColumn {...props}>
+          {props.factoryId && (
+            <TaskRelationships
+              organizationId={props.organizationId}
+              factoryId={props.factoryId}
+              factoryKey={props.factoryKey}
+              order={props.order}
+            />
+          )}
+        </WorkOrderDetailMainColumn>
         <WorkOrderDetailBodyAside {...props} />
       </div>
     </div>
@@ -134,6 +144,7 @@ function WorkOrderDetailBody(props: WorkOrderDetailLoadedViewProps) {
 }
 
 function WorkOrderDetailMainColumn({
+  children,
   organizationId,
   factoryId,
   factoryKey,
@@ -166,7 +177,7 @@ function WorkOrderDetailMainColumn({
   isAddingComment,
   onAddComment,
   onSendToBacklog,
-}: WorkOrderDetailLoadedViewProps) {
+}: WorkOrderDetailLoadedViewProps & { children: ReactNode }) {
   const hasChecksSection = Boolean(checks?.length) || Boolean(isChecksLoading) || Boolean(checksError);
   const notesToShow = statusNotes ?? [];
   const showStatusNotes = notesToShow.length > 0;
@@ -174,6 +185,8 @@ function WorkOrderDetailMainColumn({
   return (
     <div className="min-w-0">
       {order.description ? <WorkOrderDescription description={order.description} files={order.files} /> : null}
+
+      {children}
 
       {showStatusNotes ? (
         <div className={order.description ? "mt-10" : undefined}>

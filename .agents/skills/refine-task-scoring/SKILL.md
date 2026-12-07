@@ -49,7 +49,7 @@ Start at 3 for a bounded change that has a pattern in the repository. Move down 
 
 Be direct when the task is too big for one run. Say so in the Complexity summary. Then name the narrower scope for this task. Do not soften a 1 to spare the user; a wrong 3 costs them a failed run.
 
-Keep this task as one task. Do not create another task. Do not tell the user to split the work. If the work is too large, name the narrower scope for this task and ask the user to confirm it. Keep the original scope in the plan until the user confirms.
+If the work is too large, name the part that fits one run. When the user requests a breakdown, propose subtasks and their dependencies in chat. Create or link tasks when the user asks you to apply the proposal. Preserve the parent task’s shared goal.
 
 ## 5. Score Verifiability
 

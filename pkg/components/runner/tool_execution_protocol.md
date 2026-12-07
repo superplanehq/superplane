@@ -6,6 +6,12 @@
 - If discovery or invocation fails, report the server, attempted tool, and concrete access or authentication error.
 - Do not print credentials or include them in artifacts.
 
+## Task relationships
+
+When a task involves related work, read its relationships with get_task. The parent contains the shared goal. The blocked_by and blocking links identify prerequisites and dependent tasks. Use these links to understand scope and order.
+
+For an explicit request to organize work, link existing tasks with update_task_relationship. Use create_subtask for new work under a parent. Reuse the same creation key when retrying a child. After edits, read the relationships back and report the resulting tasks.
+
 ## Browser navigation
 
 - When a task needs UI navigation or inspection, use the installed browser tools.

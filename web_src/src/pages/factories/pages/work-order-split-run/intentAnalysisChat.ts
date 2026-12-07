@@ -41,4 +41,5 @@ export type IntentAnalysisChat = {
   modelSelect?: ReactNode;
   /** Content above the request in the chat log. The phone task page puts the task header and activity here. */
   leading?: ReactNode;
+  relationships?: ReactNode;
 };

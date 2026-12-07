@@ -63,6 +63,7 @@ export function patchedWorkOrder(
     ...summaryFromDescribedOrder(described),
     planningSession: described.planningSession,
     pendingHandoff: described.pendingHandoff,
+    relationshipSummary: described.relationshipSummary,
   };
 }
 
@@ -375,4 +376,51 @@ export function cachedWorkOrderIdsFromLists(
     }
   }
   return [...ids];
+}
+
+function relatedTaskIds(relationships: NonNullable<FactoriesWorkOrder["relationships"]>) {
+  const { parent, children = [], blockedBy = [], blocking = [] } = relationships;
+  const ids = new Set<string>();
+  for (const task of [parent, ...children, ...blockedBy, ...blocking]) {
+    if (task?.id) ids.add(task.id);
+  }
+  return ids;
+}
+
+// A child closing changes its parent's progress and the blocker count on each dependent task.
+export function invalidateRelatedTaskViews(
+  queryClient: QueryClient,
+  organizationId: string,
+  factoryId: string,
+  order: FactoriesWorkOrder,
+) {
+  if (!order.id || !order.relationships) return;
+  const ids = relatedTaskIds(order.relationships);
+  if (!ids.size) return;
+  const key = workOrdersListKey(organizationId, factoryId);
+  const previous =
+    queryClient.getQueryData<FactoriesWorkOrder>([...key, order.id]) ??
+    cachedWorkOrderFromLists(queryClient, organizationId, factoryId, order.id) ??
+    {};
+  const stateChanged = order.state !== previous.state || order.result !== previous.result;
+  if (!stateChanged && order.title === previous.title) return;
+  for (const id of ids) void queryClient.invalidateQueries({ queryKey: [...key, id], exact: true });
+  if (stateChanged) invalidateOrdersList(queryClient, organizationId, factoryId);
+}
+
+export function invalidateOrdersList(queryClient: QueryClient, organizationId: string, factoryId: string) {
+  // The detail, events, and artifacts keys extend this prefix.
+  const key = workOrdersListKey(organizationId, factoryId);
+  void queryClient.invalidateQueries({ queryKey: key, exact: true });
+  void queryClient.invalidateQueries({ queryKey: [...key, "including-archived"], exact: true });
+  void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+}
+
+// When a task is archived, describe no longer returns the links that identify its neighbors.
+export function invalidateTaskDetails(queryClient: QueryClient, organizationId: string, factoryId: string) {
+  const prefix = workOrdersListKey(organizationId, factoryId);
+  void queryClient.invalidateQueries({
+    queryKey: prefix,
+    predicate: ({ queryKey }) => queryKey.length === prefix.length + 1 && queryKey.at(-1) !== "including-archived",
+  });
 }

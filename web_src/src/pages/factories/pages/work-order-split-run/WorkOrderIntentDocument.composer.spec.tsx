@@ -77,6 +77,7 @@ describe("WorkOrderIntentDocument composer", () => {
         confidence={HIGH_CONFIDENCE}
         resultFooter={<div data-testid="split-run-review">Ready</div>}
         analysis={analysisChat({
+          relationships: <section aria-label="Task relationships" />,
           view: {
             machineStatus: "waiting",
             canvasId: "canvas-1",
@@ -92,9 +93,10 @@ describe("WorkOrderIntentDocument composer", () => {
     );
 
     const implementation = screen.getByRole("region", { name: "Implementation" });
-    expect(screen.getByTestId("split-run-intent-chat-log")).toContainElement(
-      screen.getByRole("region", { name: "Plan" }),
-    );
+    const log = within(screen.getByTestId("split-run-intent-chat-log"));
+    const plan = log.getByRole("region", { name: "Plan" });
+    const relationships = log.getByRole("region", { name: "Task relationships" });
+    expect(plan.compareDocumentPosition(relationships) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
       within(screen.getByTestId("split-run-intent-transcript")).queryByTestId("split-run-intent-plan-updated"),
     ).toBeNull();

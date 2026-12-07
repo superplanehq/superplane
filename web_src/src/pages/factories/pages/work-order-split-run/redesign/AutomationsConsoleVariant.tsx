@@ -82,6 +82,7 @@ type AutomationsConsoleVariantProps = {
   artifacts?: FactoriesWorkOrderArtifact[];
   /** Decision note and actions for the summary panel. */
   panelReview?: ReactNode;
+  relationships?: ReactNode;
   /** True when this person can cancel a live canvas run. */
   canStopRun?: boolean;
   manualCustomAutomations?: readonly ManualCustomAutomation[];
@@ -112,6 +113,7 @@ export function AutomationsConsoleVariant({
   pullRequests,
   artifacts,
   panelReview,
+  relationships,
   canStopRun = false,
   manualCustomAutomations = [],
   actionBusy = false,
@@ -129,7 +131,7 @@ export function AutomationsConsoleVariant({
   const expandIdleCards = !anyLive && (fixture.lineStatus === "pending" || fixture.footerTone === "draft");
   const liveRun = liveRunTarget(fixture);
   const stopLiveRun = liveRunStop(canStopRun, onStopRun, liveRun);
-  const showIntake = Boolean(source) || Boolean(taskDescription?.trim()) || canEditDescription;
+  const showIntake = [source, taskDescription?.trim(), canEditDescription, relationships].some(Boolean);
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]" data-testid="redesign-console-variant">
@@ -140,6 +142,7 @@ export function AutomationsConsoleVariant({
         currentColumn={currentColumn}
         expandIdleCards={expandIdleCards}
         showIntake={showIntake}
+        relationships={relationships}
         source={source}
         taskDescription={taskDescription}
         canEditDescription={canEditDescription}
@@ -231,6 +234,7 @@ function ConsoleTimeline({
   currentColumn,
   expandIdleCards,
   showIntake,
+  relationships,
   source,
   taskDescription,
   canEditDescription,
@@ -254,6 +258,7 @@ function ConsoleTimeline({
   currentColumn: number;
   expandIdleCards: boolean;
   showIntake: boolean;
+  relationships?: ReactNode;
   source?: SplitRunSource;
   taskDescription?: string;
   canEditDescription: boolean;
@@ -288,6 +293,7 @@ function ConsoleTimeline({
             factoryId={factoryId}
             orderId={orderId}
             timing={timings.intake}
+            relationships={relationships}
           />
         ) : null}
         {columns.map((column, index) => (

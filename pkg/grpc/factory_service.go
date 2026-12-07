@@ -311,6 +311,11 @@ func (s *FactoryService) CreateWorkOrder(ctx context.Context, req *pb.CreateWork
 	return actions.CreateWorkOrder(ctx, organizationID, req)
 }
 
+func (s *FactoryService) CreateWorkOrderSubtask(ctx context.Context, req *pb.CreateWorkOrderRequest) (*pb.CreateWorkOrderResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.CreateWorkOrderSubtask(ctx, organizationID, req)
+}
+
 func (s *FactoryService) DescribeWorkOrder(ctx context.Context, req *pb.DescribeWorkOrderRequest) (*pb.DescribeWorkOrderResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.DescribeWorkOrder(ctx, organizationID, req)
@@ -319,6 +324,11 @@ func (s *FactoryService) DescribeWorkOrder(ctx context.Context, req *pb.Describe
 func (s *FactoryService) ListWorkOrderEvents(ctx context.Context, req *pb.ListWorkOrderEventsRequest) (*pb.ListWorkOrderEventsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListWorkOrderEvents(ctx, organizationID, req)
+}
+
+func (s *FactoryService) UpdateWorkOrderRelationship(ctx context.Context, req *pb.UpdateWorkOrderRelationshipRequest) (*pb.UpdateWorkOrderRelationshipResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.UpdateWorkOrderRelationship(ctx, organizationID, req)
 }
 
 func (s *FactoryService) UpdateWorkOrderAssignees(

@@ -623,6 +623,17 @@ service Factories {
     };
   }
 
+  rpc CreateWorkOrderSubtask(CreateWorkOrderRequest) returns (CreateWorkOrderResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/orders/{parent_order_id}/subtasks"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a subtask";
+      tags: "Factory";
+    };
+  }
+
   rpc DescribeWorkOrder(DescribeWorkOrderRequest) returns (DescribeWorkOrderResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/orders/{order_id}"
@@ -641,6 +652,17 @@ service Factories {
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "List factory work order events";
       description: "Returns a list of events for a work order";
+      tags: "Factory";
+    };
+  }
+
+  rpc UpdateWorkOrderRelationship(UpdateWorkOrderRelationshipRequest) returns (UpdateWorkOrderRelationshipResponse) {
+    option (google.api.http) = {
+      patch: "/api/v1/factories/{factory_id}/orders/{order_id}/relationships"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Add or remove a task relationship";
       tags: "Factory";
     };
   }
@@ -2307,6 +2329,7 @@ message CreateWorkOrderRequest {
   // In subscription workspaces, explicitly leave the task without an owner.
   // Otherwise, omitted assignee_ids defaults to the eligible creator.
   bool unassigned = 6;
+  string parent_order_id = 7;
 }
 
 message CreateWorkOrderResponse {
@@ -2408,6 +2431,8 @@ message WorkOrder {
   // Runs with no task, such as webhook runs, that attached to this task
   // while it waited in a stage.
   repeated WorkOrderExecution attached_runs = 32;
+  WorkOrderRelationships relationships = 33;
+  WorkOrderRelationshipSummary relationship_summary = 34;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2444,6 +2469,7 @@ message WorkOrderSummary {
   string source_run_id = 22;
   string refinement_model = 23;
   PendingHandOff pending_handoff = 24;
+  WorkOrderRelationshipSummary relationship_summary = 25;
 }
 
 // WorkOrderCheckScore is the board-card view of a check.
@@ -2644,6 +2670,41 @@ message DescribeWorkOrderRequest {
 
 message DescribeWorkOrderResponse {
   WorkOrder order = 1;
+}
+
+message WorkOrderRelationshipRef {
+  string id = 1;
+  int64 number = 2;
+  string key = 3;
+  string title = 4;
+  WorkOrder.State state = 5;
+  WorkOrder.Result result = 6;
+}
+
+message WorkOrderRelationships {
+  WorkOrderRelationshipRef parent = 1;
+  repeated WorkOrderRelationshipRef children = 2;
+  repeated WorkOrderRelationshipRef blocked_by = 3;
+  repeated WorkOrderRelationshipRef blocking = 4;
+}
+
+message WorkOrderRelationshipSummary {
+  uint32 subtask_count = 1;
+  uint32 completed_subtask_count = 2;
+  uint32 open_blocker_count = 3;
+}
+
+message UpdateWorkOrderRelationshipRequest {
+  string factory_id = 1;
+  string order_id = 2;
+  string related_order_id = 3;
+  // Relative to order_id: parent, child, blocked_by, or blocking.
+  string relationship = 4;
+  bool remove = 5;
+}
+
+message UpdateWorkOrderRelationshipResponse {
+  WorkOrderRelationships relationships = 1;
 }
 
 message UpdateWorkOrderAssigneesRequest {

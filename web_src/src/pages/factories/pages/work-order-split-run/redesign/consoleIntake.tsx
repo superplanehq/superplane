@@ -85,6 +85,7 @@ export function IntakeTimelineEvent({
   factoryId,
   orderId,
   timing,
+  relationships,
 }: {
   source?: SplitRunSource;
   description?: string;
@@ -96,6 +97,7 @@ export function IntakeTimelineEvent({
   factoryId?: string;
   orderId?: string;
   timing?: ColumnTiming;
+  relationships?: ReactNode;
 }) {
   const inlineRuns = useStageBoardLayout();
   const layout = inlineRuns ? STAGE_COLUMN_LAYOUT : CLASSIC_COLUMN_LAYOUT;
@@ -119,6 +121,7 @@ export function IntakeTimelineEvent({
           factoryId={factoryId}
           orderId={orderId}
         />
+        {relationships}
       </TimelineContent>
     </TimelineItem>
   );

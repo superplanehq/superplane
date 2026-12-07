@@ -3,7 +3,6 @@ import { factoriesDescribeWorkOrder } from "@/api-client";
 import { useWebSocket } from "@/lib/reactUseWebsocket";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { isNotFoundError } from "@/pages/app/workflowPageHelpers";
-import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
@@ -12,6 +11,9 @@ import { invalidateSubscriptionState, invalidateWorkspaceModelQueries } from "./
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderIdsFromLists,
+  invalidateRelatedTaskViews,
+  invalidateTaskDetails,
+  invalidateOrdersList,
   pageKeysWithUnknownWorkOrderMembership,
   patchCachedWorkOrderList,
   removeWorkOrderFromListCaches,
@@ -80,21 +82,6 @@ function cachedWorkOrdersForInvalidation(
     factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId),
   );
   return [...list.filter((order) => order.id === orderId), ...(detail && detail.id === orderId ? [detail] : [])];
-}
-
-function invalidateOrdersList(queryClient: WorkOrderQueryClient, organizationId: string, factoryId: string) {
-  // exact: the detail, events, and artifacts keys extend this prefix.
-  void queryClient.invalidateQueries({
-    queryKey: factoryQueryKeys.workOrders(organizationId, factoryId),
-    exact: true,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
-    exact: true,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
-  });
 }
 
 function invalidateCachedCanvasRuns(
@@ -176,6 +163,7 @@ function dropMissingWorkOrder(
     queryKey: factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId),
     exact: true,
   });
+  invalidateTaskDetails(queryClient, organizationId, factoryId);
   clearOpenRunTaskLabels(queryClient, orderId);
 }
 
@@ -191,6 +179,7 @@ async function refreshUpdatedWorkOrder(
   if (!isCurrent()) {
     return;
   }
+  invalidateRelatedTaskViews(queryClient, organizationId, factoryId, order);
   const unknownMembershipKeys = pageKeysWithUnknownWorkOrderMembership(
     queryClient,
     organizationId,
@@ -393,6 +382,7 @@ function invalidateFactoryWorkOrdersOnReconnect(
   void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId), exact: true });
   invalidateSubscriptionState(queryClient, organizationId, factoryId);
   invalidateOrdersList(queryClient, organizationId, factoryId);
+  invalidateTaskDetails(queryClient, organizationId, factoryId);
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId),
   });

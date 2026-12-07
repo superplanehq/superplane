@@ -11,6 +11,7 @@ import { THIRTY_DAYS_AGO } from "./factoryPageIds";
 import { DEFAULT_ORG_SPENDING_REPORT } from "./spendingReportFixtures";
 import { EMPTY_FACTORY_VELOCITY, paginateVelocityPeople } from "./velocityReportFixtures";
 import { factoryIntakeRoutes } from "./factoryIntakeHandlers";
+import { fixtureTaskWithRelationships, updateFixtureTaskRelationship } from "./factoryTaskRelationshipHandlers";
 import { factoryPlanningSessionRoutes } from "./factoryPlanningSessionHandlers";
 import { factoryPRFeedbackRoutes } from "./factoryPRFeedbackHandlers";
 import {
@@ -1254,7 +1255,9 @@ function listWorkOrdersFixture(
     });
   }
   return {
-    orders: filtered.slice(0, limit).map((order) => orderWithListChecks(fixture, order)),
+    orders: filtered
+      .slice(0, limit)
+      .map((order) => orderWithListChecks(fixture, fixtureTaskWithRelationships(orders, order))),
     hasNextPage: filtered.length > limit,
     totalCount,
   };
@@ -1287,7 +1290,48 @@ function workOrderRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
           }
           order.updatedAt = new Date().toISOString();
         }
-        return { json: { order: orderWithChecks(fixture, order) } };
+        return {
+          json: {
+            order: orderWithChecks(
+              fixture,
+              fixtureTaskWithRelationships(ensureFactoryWorkOrders(fixture, match[1]), order),
+            ),
+          },
+        };
+      },
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/subtasks"),
+      resolve: (match, method, body) => {
+        if (method !== "POST") return null;
+        const parent = findOrder(fixture, match[1], match[2]);
+        if (!parent) return { status: 404, json: { message: "Parent task not found." } };
+        if (!stringOrEmpty(body?.title).trim()) return { status: 400, json: { message: "Enter a task title." } };
+        const orders = ensureFactoryWorkOrders(fixture, match[1]);
+        const child = createWorkOrderFromRequest(body ?? {}, orders.length);
+        child.number = String(Math.max(0, ...orders.map((order) => Number(order.number) || 0)) + 1);
+        const workspaceKey = fixture.factories.find((factory) => factory.id === match[1])?.key;
+        if (workspaceKey) child.key = `${workspaceKey}-${child.number}`;
+        child.state = "STATE_DRAFT";
+        child.relationships = { parent: { id: parent.id } };
+        orders.unshift(child);
+        return { json: { order: fixtureTaskWithRelationships(orders, child) } };
+      },
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/relationships"),
+      resolve: (match, method, body) => {
+        if (method !== "PATCH") return null;
+        const order = findOrder(fixture, match[1], match[2]);
+        const other = findOrder(fixture, match[1], stringOrEmpty(body?.relatedOrderId));
+        if (!order || !other) return { status: 404, json: { message: "Task not found." } };
+        return updateFixtureTaskRelationship(
+          ensureFactoryWorkOrders(fixture, match[1]),
+          order,
+          other,
+          body?.relationship,
+          body?.remove === true,
+        );
       },
     },
     {

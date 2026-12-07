@@ -270,7 +270,7 @@ const GET_TASK = {
   definition: {
     name: "get_task",
     description:
-      "Find one task in this workspace. Pass exactly one selector: task (id, number, or key such as SP-42), pull_request (the pull request URL), number with an optional repository (owner/name), commit (a commit SHA of a pull request of the task), or origin (the link passed to create_task, such as an alert URL). origin returns the newest task with that link and prefers a task that is not closed. Returns id, key, title, description, state, url, origin, stage (the current stage key and name), next_stage and previous_stage on the recorded line when the task is open, and pull_requests with repository, number, url, state, and head_sha. A selector that matches more than one task fails and lists the task keys. Pass repository, or use a more exact selector.",
+      "Find one task in this workspace. Pass exactly one selector: task (id, number, or key such as SP-42), pull_request (the pull request URL), number with an optional repository (owner/name), commit (a commit SHA of a pull request of the task), or origin (the link passed to create_task, such as an alert URL). origin returns the newest task with that link and prefers a task that is not closed. Returns relationships with parent, children, blocked_by, and blocking. Each related task has its id, key, title, state, and result. Follow the parent for the shared goal and blocked_by links for prerequisite results. Also returns id, key, title, description, state, url, origin, stage (the current stage key and name), next_stage and previous_stage on the recorded line when the task is open, and pull_requests with repository, number, url, state, and head_sha. A selector that matches more than one task fails and lists the task keys. Pass repository, or use a more exact selector.",
     inputSchema: {
       type: "object",
       properties: {
@@ -309,6 +309,48 @@ const CREATE_TASK = {
   handler: createTask,
 };
 
+const taskReference = { type: "string", minLength: 1, description: "Task id, number, or key, for example SP-42." };
+
+const CREATE_SUBTASK = {
+  definition: {
+    name: "create_subtask",
+    description:
+      "Create one draft child of this run's task, or of a direct child specified by parent. Discuss a proposed breakdown before creating it. For an approved breakdown, use a stable key per child. Reusing the same key on the same parent returns the original task and created=false. To link an existing task, use update_task_relationship. Record execution order separately with blocked_by.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        parent: taskReference,
+        key: { type: "string", minLength: 1, maxLength: 128, description: "Stable identifier for this child in the approved proposal, for example status-api." },
+        title: { type: "string", minLength: 1, maxLength: MAX_TITLE_LENGTH },
+        description: { type: "string", maxLength: MAX_DESCRIPTION_LENGTH, description: "Scope and expected result for this child." },
+      },
+      required: ["key", "title"],
+      additionalProperties: false,
+    },
+  },
+  handler: (input, client) => client.request("POST", "/api/v1/runner/task/subtasks", input),
+};
+
+const UPDATE_TASK_RELATIONSHIP = {
+  definition: {
+    name: "update_task_relationship",
+    description:
+      "Add or remove a link between existing tasks in this workspace. task defaults to the current task and may also name one of its direct children. relationship describes related_task from task's perspective: child adds a subtask; parent links to its parent; blocked_by means task needs related_task's result; blocking means related_task needs task's result. Repeating the same edit is safe. get_task shows links on both ends. Linking does not start or move either task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: taskReference,
+        related_task: taskReference,
+        relationship: { type: "string", enum: ["parent", "child", "blocked_by", "blocking"] },
+        remove: { type: "boolean", description: "Pass true to remove this specific link. Defaults to false." },
+      },
+      required: ["related_task", "relationship"],
+      additionalProperties: false,
+    },
+  },
+  handler: (input, client) => client.request("POST", "/api/v1/runner/task/relationships", input),
+};
+
 const CLOSE_TASK = {
   definition: {
     name: "close_task",
@@ -329,5 +371,5 @@ const CLOSE_TASK = {
 };
 
 module.exports = {
-  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
+  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, CREATE_SUBTASK, UPDATE_TASK_RELATIONSHIP, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
 };

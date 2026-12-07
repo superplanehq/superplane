@@ -114,18 +114,9 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 	if err := decodeRunnerJSON(w, r, &request, runnerTaskCreateBodyMaxBytes); err != nil {
 		return
 	}
-	title := strings.TrimSpace(request.Title)
-	if title == "" {
-		http.Error(w, "title is required", http.StatusBadRequest)
-		return
-	}
-	if utf8.RuneCountInString(title) > runnerTaskTitleMaxRunes {
-		http.Error(w, fmt.Sprintf("title must be at most %d characters", runnerTaskTitleMaxRunes), http.StatusBadRequest)
-		return
-	}
-	description := strings.TrimSpace(request.Description)
-	if utf8.RuneCountInString(description) > runnerTaskDescriptionMaxRunes {
-		http.Error(w, fmt.Sprintf("description must be at most %d characters", runnerTaskDescriptionMaxRunes), http.StatusBadRequest)
+	title, description, err := runnerTaskText(request.Title, request.Description)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -164,24 +155,9 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 				return nil
 			}
 		}
-		var assignees []uuid.UUID
-		config := factoryModel.OnboardingConfigValue()
-		if config.CodexSubscription {
-			ownerID, err := factoryModel.SubscriptionAssigneeForCreatedTask(tx, sourceRunID, false)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				owner := strings.TrimSpace(config.CodexDefaultOwnerID)
-				if owner == "" {
-					return models.ErrSubscriptionOwnerRequired
-				}
-				ownerID, err = uuid.Parse(owner)
-				if err != nil || ownerID == uuid.Nil {
-					return models.ErrSubscriptionOwnerInvalid
-				}
-			}
-			if err != nil {
-				return err
-			}
-			assignees = []uuid.UUID{ownerID}
+		assignees, err := runnerCreatedTaskAssignees(tx, factoryModel, sourceRunID)
+		if err != nil {
+			return err
 		}
 		var created *models.FactoryWorkOrder
 		var createErr error
@@ -208,6 +184,43 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 	workersctx.EmitWorkOrderCreated(db, factoryModel, order)
 	publishRunnerTaskUpdate(factoryModel, order, factoryevents.EventTypeOrderStatusUpdated)
 	_ = writeJSON(w, http.StatusCreated, runnerCreateTaskView{runnerTaskViewFrom(s.BaseURL, factoryModel, order), true})
+}
+
+func runnerTaskText(title, description string) (string, string, error) {
+	title = strings.TrimSpace(title)
+	description = strings.TrimSpace(description)
+	switch {
+	case title == "":
+		return "", "", errors.New("title is required")
+	case utf8.RuneCountInString(title) > runnerTaskTitleMaxRunes:
+		return "", "", fmt.Errorf("title must be at most %d characters", runnerTaskTitleMaxRunes)
+	case utf8.RuneCountInString(description) > runnerTaskDescriptionMaxRunes:
+		return "", "", fmt.Errorf("description must be at most %d characters", runnerTaskDescriptionMaxRunes)
+	default:
+		return title, description, nil
+	}
+}
+
+func runnerCreatedTaskAssignees(tx *gorm.DB, factory *models.Factory, runID uuid.UUID) ([]uuid.UUID, error) {
+	config := factory.OnboardingConfigValue()
+	if !config.CodexSubscription {
+		return nil, nil
+	}
+	ownerID, err := factory.SubscriptionAssigneeForCreatedTask(tx, runID, false)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		owner := strings.TrimSpace(config.CodexDefaultOwnerID)
+		if owner == "" {
+			return nil, models.ErrSubscriptionOwnerRequired
+		}
+		ownerID, err = uuid.Parse(owner)
+		if err != nil || ownerID == uuid.Nil {
+			return nil, models.ErrSubscriptionOwnerInvalid
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []uuid.UUID{ownerID}, nil
 }
 
 // Created is false when a task that is not closed already had the origin.
@@ -430,6 +443,12 @@ func publishRunnerTaskUpdate(factoryModel *models.Factory, order *models.Factory
 
 func writeRunnerTaskError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, models.ErrFactoryWorkOrderNotFound):
+		http.Error(w, "Task not found", http.StatusNotFound)
+	case errors.Is(err, errRunnerRelationshipScope):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.Is(err, models.ErrInvalidWorkOrderRelationship):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound):
 		http.Error(w, "Artifact not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired):
