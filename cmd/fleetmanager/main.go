@@ -272,6 +272,7 @@ func buildProvider(
 			SubnetID:               fleet.Azure.SubnetID,
 			NetworkSecurityGroupID: fleet.Azure.NetworkSecurityGroupID,
 			IdentityID:             fleet.Azure.IdentityID,
+			DataCollectionRuleID:   fleet.Azure.DataCollectionRuleID,
 			Zones:                  fleet.Azure.Zones,
 			DiskSizeGB:             fleet.Azure.DiskSizeGB,
 			EphemeralOSDisk:        fleet.Azure.EphemeralOSDisk,
