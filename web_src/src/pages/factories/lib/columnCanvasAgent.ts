@@ -3,6 +3,7 @@ import { AGENT_HARNESS_COMPONENTS, isAgentHarnessComponent } from "@/lib/agentRu
 import { materializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
 
 import type { PlanningReviewComponent, PlanningReviewDraft } from "../pages/planningReviewMockup";
+import { updateRequestedAutomationModel } from "./customAutomationHostedModels";
 
 export { AGENT_HARNESS_COMPONENTS };
 
@@ -63,6 +64,7 @@ export function planningReviewDraftFromCanvas(canvas: CanvasesCanvas, agentNodeI
 export function applyPlanningReviewComponentToNode(
   node: CanvasSpecNode,
   component: PlanningReviewComponent,
+  canvas?: CanvasesCanvas,
 ): CanvasSpecNode {
   const parsedMax = Number.parseInt(component.concurrency.max, 10);
   const max = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 1;
@@ -70,7 +72,7 @@ export function applyPlanningReviewComponentToNode(
   return {
     ...node,
     name: component.title,
-    configuration: component.configuration,
+    configuration: updateRequestedAutomationModel(node.configuration, component.configuration, canvas),
     concurrency: key ? { max, key } : { max },
   };
 }
@@ -86,7 +88,7 @@ export function applyPlanningReviewDraftToCanvas(
     return canvas;
   }
   const nodes = (canvas.spec?.nodes ?? []).map((node) =>
-    node.id === agentNodeId ? applyPlanningReviewComponentToNode(node, component) : node,
+    node.id === agentNodeId ? applyPlanningReviewComponentToNode(node, component, canvas) : node,
   );
   return {
     ...canvas,
@@ -106,7 +108,7 @@ export function applyPlanningReviewDraftToCanvasNodes(
   }
   const targetNodeIds = new Set(agentNodeIds);
   const nodes = (canvas.spec?.nodes ?? []).map((node) =>
-    node.id && targetNodeIds.has(node.id) ? applyPlanningReviewComponentToNode(node, component) : node,
+    node.id && targetNodeIds.has(node.id) ? applyPlanningReviewComponentToNode(node, component, canvas) : node,
   );
   return {
     ...canvas,

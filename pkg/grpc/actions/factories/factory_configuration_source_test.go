@@ -43,6 +43,64 @@ func grantCloudConfigurationSourceAccess(t *testing.T, f configurationFixture) {
 	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 42, ProviderLogin: "writer"}}))
 }
 
+func TestFactoryConfigurationSyncPreservesPortableSubscriptionModel(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	owner := &models.User{ID: uuid.New(), OrganizationID: f.r.Organization.ID, Type: models.UserTypeHuman, Name: "Subscription owner"}
+	require.NoError(t, db.Create(owner).Error)
+	connection, err := models.CreateCodexConnection(db, f.r.Organization.ID, owner.ID, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle"),
+		"available_models": datatypes.NewJSONSlice([]models.CodexModel{{Model: "gpt-6.2-sol"}}),
+	}).Error)
+	_, _, err = SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, f.r.Organization.ID.String(), f.factory.ID.String(), modelSourceSubscription, "", "", "", owner.ID.String())
+	require.NoError(t, err)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "codex-audit", "Codex audit")
+	file := bundle.Files[len(bundle.Files)-1]
+	file.Content += "agent: {model: hosted::openrouter::openai/gpt-6.2-sol}\n"
+	// Interactive editors still validate against their own subscription catalog.
+	humanPlan := f.plan(t, bundle)
+	require.NotEmpty(t, humanPlan.Diagnostics)
+	source, claim := claimConfigurationFixture(t, f)
+	_, err = models.FindCodexConnection(db, f.r.Organization.ID, source.ServiceActorID)
+	require.ErrorIs(t, err, models.ErrCodexConnectionNotFound)
+	actorContext := authentication.SetUserIdInMetadata(f.ctx, source.ServiceActorID.String())
+	deps := testIntakeDependencies(f.r)
+	for _, commit := range []string{"create-codex-automation", "update-codex-automation"} {
+		plan, err := PlanFactoryConfiguration(actorContext, deps, f.r.Organization.ID.String(), &pb.PlanFactoryConfigurationRequest{
+			FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(), Bundle: bundle,
+		})
+		require.NoError(t, err)
+		require.Empty(t, plan.Diagnostics)
+		applied, err := ApplyFactoryConfigurationSync(f.ctx, deps, claim, bundle, plan.BaseStateToken, commit)
+		require.NoError(t, err)
+		require.True(t, applied.Changed)
+		canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, "Codex audit")
+		require.NoError(t, err)
+		live := resetTestLiveVersion(t, canvas)
+		require.Equal(t, &source.ServiceActorID, live.OwnerID)
+		agent := selectCustomAutomationAgent(live.Nodes)
+		require.NotNil(t, agent)
+		require.Equal(t, "runnerCodex", agent.ComponentName())
+		require.Equal(t, "gpt-6.2-sol", agent.Configuration["model"])
+		require.Equal(t, "gpt-6.2-sol", agent.Configuration[models.AutomationRequestedModelKey])
+		require.Equal(t, map[string]any{"source": "subscription"}, agent.Configuration["credentials"])
+		if commit == "update-codex-automation" {
+			continue
+		}
+		source, err = models.FindFactoryConfigurationSource(db, f.r.Organization.ID, f.factory.ID)
+		require.NoError(t, err)
+		require.NoError(t, source.Enqueue(db, models.FactoryConfigurationSyncTriggerPush, nil, time.Now()))
+		claim, err = models.ClaimFactoryConfigurationSync(db, time.Now(), 5*time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		file.Content = strings.ReplaceAll(file.Content, "hosted::openrouter::openai/gpt-6.2-sol", "gpt-6.2-sol")
+		file.Content = strings.ReplaceAll(file.Content, "Inspect the task.", "Review the task.")
+	}
+}
+
 func TestFactoryConfigurationSourceControls(t *testing.T) {
 	f := newConfigurationFixture(t)
 	req := configurationSourceRequest(t, f)
