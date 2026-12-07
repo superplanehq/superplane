@@ -66,11 +66,12 @@ func New(baseURL, apiToken string, httpClient *http.Client) (*Client, error) {
 // NewOrganization resolves a slug or UUID before restricting all fleet operations.
 func NewOrganization(ctx context.Context, baseURL, token, organization string, httpClient *http.Client) (*Client, error) {
 	organization = strings.TrimSpace(organization)
-	if id, err := uuid.Parse(organization); err == nil {
-		if id == uuid.Nil {
+	requestedID, parseErr := uuid.Parse(organization)
+	if parseErr == nil {
+		if requestedID == uuid.Nil {
 			return nil, fmt.Errorf("organization must be a slug or nonzero UUID")
 		}
-		organization = id.String()
+		organization = requestedID.String()
 	} else if !organizationSlugPattern.MatchString(organization) {
 		return nil, fmt.Errorf("organization must be a slug or UUID")
 	}
@@ -94,7 +95,11 @@ func NewOrganization(ctx context.Context, baseURL, token, organization string, h
 	if err != nil || id == uuid.Nil {
 		return nil, fmt.Errorf("organization response must include a nonzero UUID")
 	}
-	if organization != id.String() && organization != response.Organization.Metadata.Slug {
+	matches := organization == response.Organization.Metadata.Slug
+	if parseErr == nil {
+		matches = requestedID == id
+	}
+	if !matches {
 		return nil, fmt.Errorf("configured organization %q does not match the token's organization", organization)
 	}
 	client.organizationID = id.String()

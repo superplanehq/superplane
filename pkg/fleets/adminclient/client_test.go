@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -388,5 +389,21 @@ func TestOrganizationResolutionRejectsInvalidOrMismatchedIdentity(t *testing.T) 
 				t.Fatal("accepted an organization response without a valid UUID")
 			}
 		})
+	}
+}
+
+func TestOrganizationUUIDDoesNotFallBackToMatchingSlug(t *testing.T) {
+	const requestedID = "16cdb689-0b81-4b91-a417-cc0aa11eaa72"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/organizations/"+requestedID {
+			t.Errorf("organization request = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"organization":{"metadata":{"id":"26cdb689-0b81-4b91-a417-cc0aa11eaa72","slug":"` + requestedID + `"}}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewOrganization(t.Context(), server.URL, "token", requestedID, server.Client())
+	if err == nil || !strings.Contains(err.Error(), "does not match") || client != nil {
+		t.Fatalf("expected organization ID mismatch, got client=%v, error=%v", client, err)
 	}
 }

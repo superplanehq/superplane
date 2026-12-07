@@ -31,7 +31,9 @@ The container entrypoint runs `sync-fleets` first. That command also requires
 `runnerVersion` and `spec` on each fleet. See
 [`config.organization.example.yaml`](config.organization.example.yaml) for a
 complete container configuration. The sync command creates or updates fleets
-only within the selected scope.
+only within the selected scope. Automatic synchronization failures are logged
+and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
+command still returns a failure status when synchronization fails.
 
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set
 `FLEET_MANAGER_CONFIG_FILE` to a configuration path. `FLEET_MANAGER_CONFIG`
