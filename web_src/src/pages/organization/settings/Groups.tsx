@@ -3,6 +3,7 @@ import { Timestamp } from "@/components/Timestamp";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { AccessControlPlanGate } from "./AccessControlPlanGate";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { Icon } from "../../../components/Icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -82,6 +83,15 @@ export function Groups({ organizationId }: GroupsProps) {
     if (!canCreateGroups) return;
     navigate(`/${organizationId}/settings/create-group`);
   };
+
+  const createGroupButton = (
+    <AccessControlPlanGate organizationId={organizationId} feature="groups">
+      <Button className="flex items-center" onClick={handleCreateGroup} disabled={!canCreateGroups}>
+        <Icon name="plus" />
+        Create New Group
+      </Button>
+    </AccessControlPlanGate>
+  );
 
   const getGroupMembersPath = (groupName: string) =>
     `/${organizationId}/settings/groups/${encodeURIComponent(groupName)}/members`;
@@ -165,10 +175,7 @@ export function Groups({ organizationId }: GroupsProps) {
               allowed={canCreateGroups || permissionsLoading}
               message="You don't have permission to create groups."
             >
-              <Button className="flex items-center" onClick={handleCreateGroup} disabled={!canCreateGroups}>
-                <Icon name="plus" />
-                Create New Group
-              </Button>
+              {createGroupButton}
             </PermissionTooltip>
           </div>
         )}
@@ -187,10 +194,7 @@ export function Groups({ organizationId }: GroupsProps) {
                 allowed={canCreateGroups || permissionsLoading}
                 message="You don't have permission to create groups."
               >
-                <Button className="mt-4 flex items-center" onClick={handleCreateGroup} disabled={!canCreateGroups}>
-                  <Icon name="plus" />
-                  Create New Group
-                </Button>
+                <div className="mt-4">{createGroupButton}</div>
               </PermissionTooltip>
             </div>
           ) : (
@@ -269,37 +273,44 @@ export function Groups({ organizationId }: GroupsProps) {
                         allowed={canUpdateGroups || permissionsLoading}
                         message="You don't have permission to update groups."
                       >
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              className={cn(
-                                "flex items-center justify-between gap-2 text-sm",
-                                settingsRowMenuClassName,
-                              )}
-                              disabled={updateGroupMutation.isPending || !canUpdateGroups}
-                            >
-                              {updateGroupMutation.isPending
-                                ? "Updating..."
-                                : roles.find((r) => r?.metadata?.name === group.spec?.role)?.spec?.displayName ||
-                                  "Select Role"}
-                              <Icon name="chevron-down" />
-                            </button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent>
-                            {roles.map((role) => (
-                              <DropdownMenuItem
-                                key={role.metadata?.name}
-                                onClick={() => handleRoleUpdate(group.metadata!.name!, role.metadata!.name!)}
-                                className="flex flex-col items-start gap-1"
-                                disabled={!canUpdateGroups}
+                        <AccessControlPlanGate
+                          organizationId={organizationId}
+                          feature="groups"
+                          action="update"
+                          label="Change group role"
+                        >
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                className={cn(
+                                  "flex items-center justify-between gap-2 text-sm",
+                                  settingsRowMenuClassName,
+                                )}
+                                disabled={updateGroupMutation.isPending || !canUpdateGroups}
                               >
-                                <span className="text-sm font-medium text-gray-800 dark:text-gray-100">
-                                  {role.spec?.displayName || role.metadata!.name}
-                                </span>
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                                {updateGroupMutation.isPending
+                                  ? "Updating..."
+                                  : roles.find((r) => r?.metadata?.name === group.spec?.role)?.spec?.displayName ||
+                                    "Select Role"}
+                                <Icon name="chevron-down" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent>
+                              {roles.map((role) => (
+                                <DropdownMenuItem
+                                  key={role.metadata?.name}
+                                  onClick={() => handleRoleUpdate(group.metadata!.name!, role.metadata!.name!)}
+                                  className="flex flex-col items-start gap-1"
+                                  disabled={!canUpdateGroups}
+                                >
+                                  <span className="text-sm font-medium text-gray-800 dark:text-gray-100">
+                                    {role.spec?.displayName || role.metadata!.name}
+                                  </span>
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </AccessControlPlanGate>
                       </PermissionTooltip>
                     </TableCell>
                     <TableCell>

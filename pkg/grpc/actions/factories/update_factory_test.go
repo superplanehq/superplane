@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -14,6 +16,34 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 )
+
+func TestWorkspaceBudgetPlanRestriction(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	_, err := billingmodels.ActivateOrganizationBillingPlan(db, org, "pay_as_you_go")
+	require.NoError(t, err)
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	req := &pb.UpdateFactoryRequest{Id: factory.ID.String(), Name: new("Updated"), HostedSpendBudgetCents: new(int64(2500))}
+	_, err = UpdateFactory(t.Context(), org.String(), req)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	stored, err := models.FindFactory(db, org, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, factory.Name, stored.Name)
+
+	grant := billingmodels.OrganizationFeatureGrant{OrganizationID: org, FeatureKey: billing.FeatureWorkspaceBudgets, Enabled: true}
+	require.NoError(t, billingmodels.SetOrganizationFeatureGrant(db, grant))
+	updated, err := UpdateFactory(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Equal(t, int64(2500), updated.Factory.GetHostedSpendBudgetCents())
+	grant.Enabled = false
+	require.NoError(t, billingmodels.SetOrganizationFeatureGrant(db, grant))
+	cleared, err := UpdateFactory(t.Context(), org.String(), &pb.UpdateFactoryRequest{Id: req.Id, ClearHostedSpendBudget: true})
+	require.NoError(t, err)
+	require.Nil(t, cleared.Factory.HostedSpendBudgetCents)
+}
 
 func Test__UpdateFactory(t *testing.T) {
 	r := support.Setup(t)

@@ -36,7 +36,7 @@ const (
 	initialPlanTrialCreditNote = "Initial billing plan trial credit"
 
 	// SignupCreditCents is the one-time signup credit for an account.
-	SignupCreditCents int64 = 1000
+	SignupCreditCents = billing.SignupCreditCents
 	// SignupCreditDays is how long that signup credit stays usable.
 	SignupCreditDays = 365
 )
