@@ -37,7 +37,7 @@ type mergeRunnerStartup struct {
 func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
-	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
+	server, session, _, planningToken := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
 	token := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
 	// Planning credentials keep priority when the owner also prepares assessment access.
@@ -59,7 +59,8 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 		{Name: runner.EnvSuperplaneRunToken, Value: planningToken},
 	}, 60))
 
-	assert.ElementsMatch(t, globalRunnerToolsWith("propose_plan"), listRunnerTools(t, server, token))
+	assert.ElementsMatch(t, globalRunnerToolsWith(), listRunnerTools(t, server, token))
+	assert.NotContains(t, listRunnerTools(t, server, token), "propose_plan")
 
 	rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{
 		"scores": {
@@ -69,19 +70,7 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 		},
 		"spec": "# Retry refunds\n\nStop double charges.\n"
 	}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"status":"shown"}`, rec.Body.String())
-
-	require.NotNil(t, session.DraftWorkOrderID)
-	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
-	require.NoError(t, err)
-	checks, err := order.ListChecks(db)
-	require.NoError(t, err)
-	assert.Len(t, checks, 3)
-	artifacts, err := order.ListArtifacts(db)
-	require.NoError(t, err)
-	require.NotEmpty(t, artifacts)
-	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
 	taskToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))

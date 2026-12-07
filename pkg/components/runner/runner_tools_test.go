@@ -23,7 +23,7 @@ func TestFlowTools(t *testing.T) {
 		"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 	}
 	for flow, extra := range map[RunnerFlow][]string{
-		RunnerFlowPlanning:        {"propose_plan"},
+		RunnerFlowPlanning:        {},
 		RunnerFlowTask:            {"move_task"},
 		RunnerFlowMergeConfidence: {"report_merge_check", "move_task"},
 	} {

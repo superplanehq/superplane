@@ -61,7 +61,6 @@ var runnerTools = []RunnerTool{
 	{Name: "get_artifact", Scope: ScopeArtifactsRead},
 	{Name: "add_artifact", Scope: ScopeArtifactsWrite},
 	{Name: "remove_artifact", Scope: ScopeArtifactsWrite},
-	{Name: "propose_plan", Scope: ScopePlanWrite},
 	{Name: "report_visual_evidence_unavailable", Scope: ScopeEvidenceWrite},
 	{Name: "report_merge_check", Scope: ScopeMergeChecksWrite},
 	{Name: "open_pull_request", Scope: ScopePullRequestsWrite},
@@ -99,7 +98,9 @@ var sharedRunnerScopes = []RunnerToolScope{
 // Flow tools work only in their flow. Task runs get the evidence scope from
 // the run settings, see TaskCapabilityScopes.
 var runnerFlowScopes = map[RunnerFlow][]RunnerToolScope{
-	RunnerFlowPlanning:        withScopes(ScopePlanWrite),
+	// Planning is a finite task run. It writes the plan with add_artifact.
+	// It does not receive propose_plan.
+	RunnerFlowPlanning:        withScopes(),
 	RunnerFlowTask:            withScopes(ScopeTasksMove),
 	RunnerFlowMergeConfidence: withScopes(ScopeMergeChecksWrite, ScopeTasksMove),
 	// A schedule run has no task. It can find and create tasks, and move
