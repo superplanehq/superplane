@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/superplanehq/superplane/pkg/billing"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -61,34 +62,17 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
-	originID, err := uuid.Parse(strings.TrimSpace(body.OriginMessageID))
-	if err != nil {
-		http.Error(w, "origin_message_id is required", http.StatusBadRequest)
-		return
-	}
 	db := database.DB(r.Context())
-	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
+	factoryModel, order, originID, actor, ok := s.taskChatActingUser(w, r, db, scope, body.OriginMessageID, "work_orders", "update")
 	if !ok {
 		return
 	}
-	chat, err := models.EnsureTaskChat(db, order)
-	if err != nil {
-		http.Error(w, "Could not load the task chat", http.StatusInternalServerError)
-		return
-	}
-	message, err := chat.FindMessage(db, originID)
-	if err != nil || message.AuthorUserID == nil {
-		http.Error(w, "The origin message has no user", http.StatusBadRequest)
-		return
-	}
-	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), message.AuthorUserID.String(), scope.OrganizationID.String(), "work_orders", "update")
-	if err != nil || !allowed {
-		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
+	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
 		return
 	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var startErr error
 		result, effects, startErr = factoryactions.StartTaskChatAutomationFromRunner(r.Context(), s.taskChatDeps(), tx, factoryModel, order, factoryactions.RunnerTaskChatStart{
 			Automation:   body.Automation,
@@ -97,7 +81,7 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 			Intent:       body.Intent,
 			OriginID:     originID,
 			Revision:     datatypes.JSON(body.Revision),
-			Actor:        *message.AuthorUserID,
+			Actor:        actor,
 		})
 		return startErr
 	})
@@ -272,6 +256,9 @@ func (s *Server) handleRunnerTaskChatStop(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
+		return
+	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -314,9 +301,17 @@ func (s *Server) handleRunnerTaskChatMove(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), actor.String(), scope.OrganizationID.String(), "canvases", "update")
+	if err != nil || !allowed {
+		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
+		return
+	}
+	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
+		return
+	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var moveErr error
 		result, effects, moveErr = factoryactions.MoveTaskChatFromRunner(tx, factoryModel, order, body.Stage, originID, actor, body.Intent)
 		return moveErr
@@ -360,6 +355,18 @@ func (s *Server) taskChatActingUser(w http.ResponseWriter, r *http.Request, db *
 		return nil, nil, uuid.Nil, uuid.Nil, false
 	}
 	return factoryModel, order, originID, actor, true
+}
+
+func writeTaskChatBilling(w http.ResponseWriter, db *gorm.DB, orgID uuid.UUID) bool {
+	if err := billing.AssertOrganizationPaymentMethod(db, orgID); err != nil {
+		http.Error(w, "A payment method is required", http.StatusPaymentRequired)
+		return false
+	}
+	if err := billing.AssertOrganizationPlanAllowsRuns(db, orgID); err != nil {
+		http.Error(w, "The plan does not allow runs", http.StatusPaymentRequired)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Request) {

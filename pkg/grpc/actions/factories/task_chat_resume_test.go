@@ -8,13 +8,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 
+	eebilling "github.com/superplanehq/superplane/ee/billing"
+	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 )
 
 func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -57,7 +63,7 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{}, db, writerRun))
+	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun))
 
 	var executions []models.FactoryWorkOrderExecution
 	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
@@ -73,4 +79,86 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stored.Data, &updated))
 	assert.Equal(t, models.TaskChatActionRunning, updated.State)
 	assert.Equal(t, run.ID.String(), updated.RunID)
+}
+
+func TestResumeQueuedTaskChatCardRefusesAClosedTask(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Closed task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(order).Update("state", models.FactoryWorkOrderStateClosed).Error)
+	writerRun := uuid.New()
+	queueTaskChatCard(t, db, order, r.User, writerRun)
+
+	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun)
+	require.ErrorIs(t, err, models.ErrTaskChatActionsDisabled)
+
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
+	assert.Empty(t, executions)
+}
+
+func TestResumeQueuedTaskChatCardRefusesWithoutPermission(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "No permission", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	writerRun := uuid.New()
+	queueTaskChatCard(t, db, order, r.User, writerRun)
+
+	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{}, db, writerRun)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "You cannot do that on this task.")
+
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
+	assert.Empty(t, executions)
+}
+
+func TestResumeQueuedTaskChatCardRefusesWithoutAPlan(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "No plan", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	writerRun := uuid.New()
+	queueTaskChatCard(t, db, order, r.User, writerRun)
+
+	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Subscribe to a plan")
+
+	var executions []models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
+	assert.Empty(t, executions)
+}
+
+func queueTaskChatCard(t *testing.T, db *gorm.DB, order *models.FactoryWorkOrder, user, writerRun uuid.UUID) {
+	t.Helper()
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	card := taskChatCard{
+		State:        models.TaskChatActionQueued,
+		Type:         models.TaskChatActionStartAutomation,
+		Automation:   uuid.New().String(),
+		ActingUserID: user.String(),
+		RunID:        writerRun.String(),
+	}
+	encoded, err := json.Marshal(card)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind:         models.TaskChatMessageAction,
+		Text:         "Queued",
+		Data:         datatypes.JSON(encoded),
+		AuthorUserID: &user,
+		Delivered:    true,
+	})
+	require.NoError(t, err)
 }

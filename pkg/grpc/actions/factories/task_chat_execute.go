@@ -191,6 +191,9 @@ func runTaskChatStart(
 	if choice == "queue" {
 		return &taskChatStarted{}, nil
 	}
+	if err := requireTaskChatPermission(ctx, deps, input.Actor, order.OrganizationID, "canvases", "update"); err != nil {
+		return nil, err
+	}
 	if choice == "stop_and_start" && writerRun != uuid.Nil {
 		run, err := models.FindUnscopedCanvasRun(tx, writerRun)
 		if err != nil {
@@ -466,6 +469,9 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		}
 		actor, err := uuid.Parse(card.ActingUserID)
 		if err != nil {
+			return err
+		}
+		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, true); err != nil {
 			return err
 		}
 		canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, firstNonEmpty(card.CanvasID, card.Automation))

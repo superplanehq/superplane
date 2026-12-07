@@ -240,6 +240,10 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			card.State = models.TaskChatActionQueued
 			return saveTaskChatCard(tx, message, &card)
 		}
+		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
+		if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
+			return err
+		}
 		effects, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
 		if err != nil {
 			return err
@@ -364,6 +368,21 @@ func loadTaskChatOrder(ctx context.Context, organizationID, factoryID, workOrder
 		return uuid.Nil, nil, nil, uuid.Nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
 	return orgID, factoryModel, order, userID, nil
+}
+
+func authorizeTaskChatExecution(ctx context.Context, deps IntakeDependencies, db *gorm.DB, order *models.FactoryWorkOrder, orgID, actor uuid.UUID, cancels bool) error {
+	if err := order.TaskChatActionsAllowed(); err != nil {
+		return err
+	}
+	if err := requireTaskChatPermission(ctx, deps, actor, orgID, "work_orders", "update"); err != nil {
+		return err
+	}
+	if cancels {
+		if err := requireTaskChatPermission(ctx, deps, actor, orgID, "canvases", "update"); err != nil {
+			return err
+		}
+	}
+	return assertTaskChatBilling(db, orgID)
 }
 
 func requireTaskChatPermission(ctx context.Context, deps IntakeDependencies, userID, orgID uuid.UUID, resource, action string) error {
