@@ -51,6 +51,8 @@ stages:
       - id: import-pull-requests
         name: Import new pull requests into Verify
         uses: automations/import-pull-requests.yaml
+        with:
+          line_id: de5e8713-2638-426f-9a94-dd4299e13ce4
       - id: address-pr-feedback
         name: Address PR feedback
         uses: '@superplane/pr-discussion'
