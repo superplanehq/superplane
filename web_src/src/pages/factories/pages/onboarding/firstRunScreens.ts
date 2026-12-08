@@ -1,7 +1,12 @@
+import type { FactoriesFactory } from "@/api-client";
+import type { OnboardingCardStep } from "./useOnboardingCardStep";
 import type { VcsHostId, WizardStepId } from "./onboardingFixtures";
 
 export type FirstRunScreen =
   | "welcome"
+  | "credits"
+  | "credit-card"
+  | "credit-packs"
   | "host"
   | "connect"
   | "ghe-host"
@@ -13,12 +18,22 @@ export type FirstRunScreen =
 
 export const URL_ONLY_SCREENS: ReadonlySet<string> = new Set<FirstRunScreen>([
   "welcome",
+  "credits",
+  "credit-card",
+  "credit-packs",
   "host",
   "ghe-host",
   "card",
   "complete",
 ]);
-export const FINAL_SCREENS: ReadonlySet<FirstRunScreen> = new Set<FirstRunScreen>(["card", "agent", "complete"]);
+export const FINAL_SCREENS: ReadonlySet<FirstRunScreen> = new Set([
+  "credits",
+  "credit-packs",
+  "credit-card",
+  "card",
+  "agent",
+  "complete",
+]);
 export const VCS_SCREENS: ReadonlySet<FirstRunScreen> = new Set(["host", "connect", "ghe-host", "choose"]);
 
 export function isFirstRunVcsScreen(screen: FirstRunScreen): screen is "host" | "connect" | "ghe-host" | "choose" {
@@ -117,4 +132,23 @@ export function screenWithVcsConnection(
   if (githubEnterprise) return screenWithGitHubEnterprise(screen, github);
   if (screen !== "connect" && screen !== "choose") return screen;
   return screenWithGitHubConnection(screen, github);
+}
+
+export function showStartingCredits(screen: FirstRunScreen, initialWorkspace: boolean, card: OnboardingCardStep) {
+  if (isStartingCreditScreen(screen)) return true;
+  if (!initialWorkspace || screen !== "card") return false;
+  if (!card.ready) return true;
+  return allowsStartingCredits(card);
+}
+
+export function isInitialWorkspace(factory: FactoriesFactory | null) {
+  return factory?.onboarding?.initial === true;
+}
+
+export function allowsStartingCredits(card: OnboardingCardStep) {
+  return card.available && (card.planActive ? card.activePlanKey === "pay_as_you_go" : Boolean(card.payAsYouGo));
+}
+
+export function isStartingCreditScreen(screen: FirstRunScreen) {
+  return screen === "credits" || screen === "credit-card" || screen === "credit-packs";
 }

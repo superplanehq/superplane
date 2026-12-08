@@ -25,6 +25,8 @@ import {
   URL_ONLY_SCREENS,
   githubScreenState,
   screenWithVcsConnection,
+  isInitialWorkspace,
+  isStartingCreditScreen,
   type FirstRunScreen,
 } from "./firstRunScreens";
 import {
@@ -35,7 +37,13 @@ import {
 import { useFirstRunGitHubEnterprise } from "./useFirstRunGitHubEnterprise";
 import { isWizardStepId } from "./onboardingStatus";
 import { chooseFirstRunVcsHost } from "./chooseFirstRunVcsHost";
-import { onboardingStepPath } from "./onboardingStepPath";
+import {
+  onboardingAttemptParams,
+  onboardingStepPath,
+  setOnboardingCreditPurchase,
+  type OnboardingCreditPurchase,
+} from "./onboardingStepPath";
+import { useOnboardingEntryPath } from "./useOnboardingEntryPath";
 import {
   clearGitHubInstallStarted,
   githubAccessKeys,
@@ -76,8 +84,10 @@ function resumeFirstRunScreen(args: {
   githubPending: boolean;
   githubReturned: boolean;
   installationAppReady: boolean;
+  initialWorkspace: boolean;
 }): FirstRunScreen {
   if (args.savedStep !== "vcs") return SCREEN_FOR_STEP[args.savedStep];
+  if (args.initialWorkspace && !args.githubReturned) return "welcome";
   if (args.githubPending) return "connect";
   if (args.githubReturned || args.installationAppReady) return "choose";
   return "welcome";
@@ -89,13 +99,15 @@ function useFirstRunNavigation(
   github: { ready: boolean; returned: boolean; enterpriseReady: boolean },
   githubEnterprise: boolean,
 ) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const entryPath = useOnboardingEntryPath();
+  const [searchParams, setSearchParams] = useSearchParams(onboardingAttemptParams(entryPath));
   const { factory } = useFactoriesLayout();
   // Back from repository selection must not forward to it again.
   const [stayOnConnect, setStayOnConnect] = useState(false);
   const openedScreen =
     initialFirstRunScreen(searchParams) ??
     resumeFirstRunScreen({
+      initialWorkspace: isInitialWorkspace(factory),
       savedStep: model.openSection,
       githubPending: connection.onboarding.isPending,
       githubReturned: github.returned,
@@ -118,8 +130,12 @@ function useFirstRunNavigation(
     githubEnterprise,
   );
 
-  const goToScreen = (next: FirstRunScreen) => {
+  const goToScreen = (next: FirstRunScreen, purchase?: OnboardingCreditPurchase) => {
     const updated = new URLSearchParams(searchParams);
+    if (next !== "card" && next !== "credit-card") {
+      for (const param of ["card_setup", "subscribed", "checkout_id", "plan", "credit"]) updated.delete(param);
+    }
+    setOnboardingCreditPurchase(updated, isStartingCreditScreen(next) ? purchase : undefined);
     updated.set("step", urlStepFor(next));
     setSearchParams(updated);
     const step = STEP_FOR_SCREEN[next];
@@ -195,6 +211,7 @@ function intakeLookupPending(model: OnboardingPageModel) {
 }
 
 function intakePrerequisitesSatisfied(model: OnboardingPageModel) {
+  if (!model.setup.issuesChoice) return false;
   if (model.setup.issuesChoice === "skip") return true;
   return selectedIssuesChoice(model) != null;
 }
@@ -217,6 +234,7 @@ function continueFromTicketSource(args: {
 type FirstRunCommandsArgs = {
   model: OnboardingPageModel;
   afterTickets: () => Promise<void>;
+  afterAgent: () => Promise<void>;
   connection: GitHubConnectionState;
   navigation: ReturnType<typeof useFirstRunNavigation>;
   blocking: FirstRunBlocking;
@@ -324,7 +342,7 @@ function useFirstRunCommands(args: FirstRunCommandsArgs) {
     });
   const continueFromAgent = () =>
     blocking.run("finishing-setup", async () => {
-      await model.finish();
+      await args.afterAgent();
     });
   const selectTicketSource = (source: FirstRunTicketSource) => {
     const issuesChoice = issuesChoiceForTicketSource(source);
@@ -351,7 +369,8 @@ function useFirstRunCommands(args: FirstRunCommandsArgs) {
 }
 
 export function useFirstRunSetupFlow(model: OnboardingPageModel) {
-  const { organizationId, factoryId, routeSegment } = useFactoriesLayout();
+  const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
+  const { pathname } = useLocation();
   const enterprise = useGitHubEnterpriseChoice(factoryId, model.githubIntegrationId, model.githubHost);
   const {
     githubEnterprise,
@@ -388,10 +407,16 @@ export function useFirstRunSetupFlow(model: OnboardingPageModel) {
     },
     githubEnterprise,
   );
-  const modelTransition = useOnboardingModelTransition(model, navigation, organizationId);
+  const modelTransition = useOnboardingModelTransition(
+    model,
+    navigation,
+    organizationId,
+    isInitialWorkspace(factory) || pathname === "/onboarding",
+  );
   const commands = useFirstRunCommands({
     model,
     afterTickets: modelTransition.afterTickets,
+    afterAgent: modelTransition.afterAgent,
     connection,
     navigation,
     blocking,
