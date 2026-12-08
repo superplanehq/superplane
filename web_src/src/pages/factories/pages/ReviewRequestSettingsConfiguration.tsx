@@ -59,6 +59,36 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
   }
   return (
     <>
+      <ReviewChecksField {...props} disabled={disabled} />
+      <ImplementSettingRow
+        label="Minimum severity for review"
+        htmlFor="review-request-threshold"
+        description={
+          editor.supportsReviewThreshold
+            ? "Review is required when any selected check meets or exceeds this threshold. Incomplete reports and missing selected checks also require review."
+            : "An administrator must reset this automation to enable this setting."
+        }
+      >
+        <Select
+          disabled={disabled || !editor.supportsReviewThreshold}
+          value={editor.reviewThreshold}
+          onValueChange={editor.updateReviewThreshold}
+        >
+          <SelectTrigger
+            id="review-request-threshold"
+            aria-label="Minimum severity for review"
+            aria-describedby="review-request-threshold-help"
+            className="h-8 w-full shadow-none"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="critical">Critical</SelectItem>
+            <SelectItem value="caution">Caution</SelectItem>
+            <SelectItem value="positive">Positive (any level)</SelectItem>
+          </SelectContent>
+        </Select>
+      </ImplementSettingRow>
       <ReviewRequestFallbackField
         disabled={disabled}
         value={editor.fallbackReviewer}
@@ -109,6 +139,53 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
         placeholder="For example: Prefer the security owner for authentication changes. Explain the ownership evidence for each reviewer."
       />
     </>
+  );
+}
+
+function ReviewChecksField({
+  editor,
+  mergeChecks,
+  mergeChecksUnavailable,
+  disabled,
+}: ConfigurationProps & { disabled: boolean }) {
+  const options = new Map(mergeChecks?.map(({ id, label }) => [id, label]));
+  for (const id of editor.reviewChecks) {
+    if (!options.has(id)) options.set(id, id);
+  }
+  const selectedChecks = editor.reviewChecks.length > 0 ? editor.reviewChecks : [...options.keys()];
+  return (
+    <fieldset disabled={disabled || !editor.supportsReviewChecks} aria-describedby="review-request-checks-help">
+      <legend className="text-base font-medium sm:text-sm">Merge confidence checks</legend>
+      <p id="review-request-checks-help" className="mt-1 text-xs text-muted-foreground">
+        {editor.supportsReviewChecks
+          ? "SuperPlane uses only the selected Merge confidence checks to decide whether to request a review. Keep at least one check selected."
+          : "An administrator must reset this automation to enable check selection."}
+      </p>
+      {editor.supportsReviewChecks && (
+        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+          {Array.from(options, ([id, label]) => {
+            const checked = selectedChecks.includes(id);
+            return (
+              <Label key={id} className="flex items-center gap-2 text-sm font-normal">
+                <Checkbox
+                  checked={checked}
+                  disabled={checked && selectedChecks.length === 1}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                    editor.updateReviewChecks(
+                      event.target.checked ? [...selectedChecks, id] : selectedChecks.filter((check) => check !== id),
+                    )
+                  }
+                />
+                {label}
+              </Label>
+            );
+          })}
+          {mergeChecksUnavailable && (
+            <p className="text-xs text-muted-foreground">Could not load checks from Merge confidence.</p>
+          )}
+        </div>
+      )}
+    </fieldset>
   );
 }
 

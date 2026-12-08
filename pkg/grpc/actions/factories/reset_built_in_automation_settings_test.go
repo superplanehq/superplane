@@ -220,6 +220,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				trigger.Configuration["enabled"] = false
 				agent := findYAMLNode(t, doc, reviewRequestAgentNodeID)
 				agent.Configuration["fallbackReviewer"] = fallback
+				agent.Configuration["reviewThreshold"] = "critical"
+				agent.Configuration["reviewChecks"] = []any{"security"}
 				agent.Configuration["publishPRCheck"] = fallback != ""
 				agent.Configuration["prCheckActivationGeneration"] = 7
 				// One case saves publication with only a comment; the other saves it
@@ -269,6 +271,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				require.NotContains(t, prompt, instructions, "saved user instructions stay separate from the managed prompt")
 			}
 			require.Equal(t, fallback, agent.Configuration["fallbackReviewer"])
+			require.Equal(t, "critical", agent.Configuration["reviewThreshold"])
+			require.Equal(t, []any{"security"}, agent.Configuration["reviewChecks"])
 			require.Equal(t, fallback != "", agent.Configuration["publishPRCheck"])
 			require.EqualValues(t, 7, agent.Configuration["prCheckActivationGeneration"])
 			check := findIntakeNode(version.Nodes, "pr-check-pending")

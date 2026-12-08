@@ -68,13 +68,13 @@ export function useReviewRequestSettingsDraft({
       setSaving(false);
     }
   };
-  const updateFallbackReviewer = (fallbackReviewer: string) => {
+  const updateAgentConfiguration = (patch: Record<string, unknown>) => {
     if (!draft) return;
     setEdited({
       ...draft,
       components: draft.components.map((component) => ({
         ...component,
-        configuration: { ...component.configuration, fallbackReviewer },
+        configuration: { ...component.configuration, ...patch },
       })),
     });
   };
@@ -88,8 +88,14 @@ export function useReviewRequestSettingsDraft({
     unavailable,
     save,
     setEnabled,
-    updateFallbackReviewer,
+    updateFallbackReviewer: (fallbackReviewer: string) => updateAgentConfiguration({ fallbackReviewer }),
     fallbackReviewer: draft ? fallbackReviewer(draft) : "",
+    supportsReviewThreshold: agent?.configuration?.reviewThreshold !== undefined,
+    supportsReviewChecks: agent?.configuration?.reviewChecks !== undefined,
+    reviewThreshold: readReviewThreshold(draft?.components[0]?.configuration.reviewThreshold),
+    updateReviewThreshold: (reviewThreshold: string) => updateAgentConfiguration({ reviewThreshold }),
+    reviewChecks: readReviewChecks(draft?.components[0]?.configuration.reviewChecks),
+    updateReviewChecks: (reviewChecks: string[]) => updateAgentConfiguration({ reviewChecks }),
     findings,
     findingsMissingDestination,
     updateFindings: (patch: Partial<ReviewFindingsSettings>) => {
@@ -103,17 +109,21 @@ export function useReviewRequestSettingsDraft({
       });
     },
     publishPRCheck: draft?.components[0]?.configuration.publishPRCheck === true,
-    updatePublishPRCheck: (publishPRCheck: boolean) => {
-      if (!draft) return;
-      setEdited({
-        ...draft,
-        components: draft.components.map((component) => ({
-          ...component,
-          configuration: { ...component.configuration, publishPRCheck },
-        })),
-      });
-    },
+    updatePublishPRCheck: (publishPRCheck: boolean) => updateAgentConfiguration({ publishPRCheck }),
   };
+}
+
+function readReviewChecks(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter((id): id is string => typeof id === "string").map((id) => (id === "correctness" ? "drift" : id)),
+    ),
+  ];
+}
+
+function readReviewThreshold(value: unknown): string {
+  return value === "critical" || value === "positive" ? value : "caution";
 }
 
 function agentDraft(agent: SuperplaneComponentsNode | undefined): PlanningReviewDraft | undefined {
