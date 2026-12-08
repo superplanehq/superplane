@@ -2,8 +2,10 @@ package contexts
 
 import (
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -49,6 +51,17 @@ func (c *PublicationContext) List(prefix string) ([]core.OrderedPublication, err
 }
 func (c *PublicationContext) Update(key string, apply func(*core.OrderedPublication) error) error {
 	return models.UpdateOrderedPublication(c.tx, c.integrationID, key, apply)
+}
+
+func (c *PublicationContext) SyncPullRequestActivity(key string, revision int64, verification core.PullRequestVerification) error {
+	pr, err := models.SyncPublicationPullRequestActivity(c.tx, c.organizationID, c.integrationID, key, revision, verification)
+	if err != nil || pr == nil {
+		return err
+	}
+	if err := messages.PublishFactoryWorkOrderUpdated(pr.FactoryID.String(), pr.WorkOrderID.String(), "pullRequest.activityUpdated"); err != nil {
+		log.WithError(err).Warn("Failed to publish pull request activity update")
+	}
+	return nil
 }
 func (c *PublicationContext) AttemptFinished(id uuid.UUID) (bool, error) {
 	return models.PublicationAttemptFinished(c.tx, c.organizationID, id)
