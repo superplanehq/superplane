@@ -16,6 +16,7 @@ interface SettingsOptions {
   failReviewers?: boolean;
   failRetry?: boolean;
   initialPath?: string;
+  mergeCheckSteps?: { name: string; type: "prompt"; prompt: string }[];
 }
 const canvasPath = "/api/v1/canvases/review-request-app";
 const model = (id: string) => ({
@@ -88,7 +89,7 @@ class SettingsServer {
                   {
                     id: "assess-risk",
                     configuration: {
-                      steps: [
+                      steps: options.mergeCheckSteps ?? [
                         { name: "Security", type: "prompt", prompt: "Merge check: security." },
                         { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
                       ],

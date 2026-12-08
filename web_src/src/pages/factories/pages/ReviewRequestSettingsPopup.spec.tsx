@@ -171,25 +171,56 @@ describe("Review request production settings", () => {
     }
   });
 
-  it("saves all checks, including future checks, separately from selecting every current check", async () => {
+  it("selects the five checks by default and keeps individual choices after saving", async () => {
     const user = userEvent.setup();
-    const settings = renderSettings();
-    const security = await screen.findByRole("checkbox", { name: "Security" });
-    await user.click(security);
-    await user.click(security);
+    const checks = [
+      { name: "Blast radius", id: "risk" },
+      { name: "Performance", id: "performance" },
+      { name: "Security", id: "security" },
+      { name: "Drift from Specification", id: "drift" },
+      { name: "Reversibility", id: "reversibility" },
+    ];
+    const settings = renderSettings({
+      mergeCheckSteps: checks.map(({ name, id }) => ({ name, type: "prompt", prompt: `Merge check: ${id}.` })),
+    });
+    async function expectSelectedChecks(reversibilitySelected: boolean) {
+      const field = within(await screen.findByRole("group", { name: "Merge confidence checks" }));
+      for (const { name } of checks) {
+        const checkbox = await field.findByRole("checkbox", { name });
+        if (name === "Reversibility" && !reversibilitySelected) {
+          expect(checkbox).not.toBeChecked();
+        } else {
+          expect(checkbox).toBeChecked();
+        }
+      }
+    }
+
+    await expectSelectedChecks(true);
+    expect(screen.queryByRole("checkbox", { name: "All checks" })).not.toBeInTheDocument();
     await user.click(screen.getByTestId("review-request-settings-save"));
     await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
-
-    settings.reload();
-    const allChecks = await screen.findByRole("checkbox", { name: "All checks" });
-    expect(allChecks).not.toBeChecked();
-    await user.click(allChecks);
-    await user.click(screen.getByTestId("review-request-settings-save"));
-    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(2));
     expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
 
     settings.reload();
-    expect(await screen.findByRole("checkbox", { name: "All checks" })).toBeChecked();
+    await user.click(await screen.findByRole("checkbox", { name: "Reversibility" }));
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(2));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([
+      "risk",
+      "performance",
+      "security",
+      "drift",
+    ]);
+
+    settings.reload();
+    await expectSelectedChecks(false);
+    await user.click(screen.getByRole("checkbox", { name: "Reversibility" }));
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(3));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual(checks.map(({ id }) => id));
+
+    settings.reload();
+    await expectSelectedChecks(true);
   });
 
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {
