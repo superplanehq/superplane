@@ -22,7 +22,7 @@ FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=build /runner /usr/local/bin/runner
 ENTRYPOINT ["/usr/local/bin/runner"]
 
-FROM node:22-bookworm-slim AS local
+FROM node:22.23.5-bookworm-slim AS local
 
 ARG CLAUDE_CODE_VERSION=2.1.282
 ARG OPENCODE_VERSION=1.18.31
@@ -80,6 +80,13 @@ RUN apt-get update \
 
 ENV WHISPER_MODEL=/usr/local/share/whisper/ggml-tiny.bin
 
+# Share the API login lockfile, but include the native execution dependencies.
+COPY release/cursor-login/package.json release/cursor-login/package-lock.json /opt/cursor-sdk/
+RUN npm ci --prefix /opt/cursor-sdk --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
+    --cache /tmp/cursor-npm-cache \
+  && rm -rf /tmp/cursor-npm-cache
+COPY scripts/check-cursor-sdk.cjs /usr/local/bin/check-cursor-sdk
+
 COPY --from=build /runner /usr/local/bin/runner
 
 ARG RUNNER_VERSION=dev
@@ -91,5 +98,7 @@ LABEL org.opencontainers.image.source="https://github.com/superplanehq/superplan
 ENV HOME=/home/node
 WORKDIR /home/node
 USER node
+
+RUN --network=none check-cursor-sdk
 
 ENTRYPOINT ["/usr/local/bin/runner"]
