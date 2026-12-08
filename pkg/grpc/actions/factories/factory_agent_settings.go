@@ -22,7 +22,7 @@ var factoryAgentSettingFields = []string{
 	"includeVisualEvidence", "disabledAgentResourceIds", "disabledAgentResourceTools",
 	"enabledAgentResourceTools", "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
 	"additionalInstructions", "mergeConfidenceRiskRules",
-	"fallbackReviewer", "publishPRCheck", "prCheckActivationGeneration",
+	"fallbackReviewer", "reviewThreshold", "reviewChecks", "publishPRCheck", "prCheckActivationGeneration",
 	"publishReviewFindings", "reviewFindingsBody", "reviewFindingsComment",
 	"reviewFindingsBodyActivationGeneration", "reviewFindingsCommentActivationGeneration",
 	"publishResults", "resultsBody", "resultsComment",
