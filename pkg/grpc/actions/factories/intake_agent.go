@@ -71,11 +71,11 @@ func (a *intakeAgent) model() string {
 	if a != nil && a.subscription() {
 		return ""
 	}
+	if a != nil && strings.TrimSpace(a.Model) != "" {
+		return strings.TrimSpace(a.Model)
+	}
 	if a != nil && a.Component == models.SuperPlaneRunnerComponent {
 		return ""
-	}
-	if a != nil && a.Model != "" {
-		return a.Model
 	}
 	if a != nil && a.LLMProvider == models.UsageProviderCustom {
 		return ""

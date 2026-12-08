@@ -147,63 +147,6 @@ func analysisSessionMatchesWorkOrder(session *FactoryPlanningSession, workOrderI
 	return session.IsAnalysisSession() && session.DraftWorkOrderID != nil && *session.DraftWorkOrderID == workOrderID
 }
 
-// CompletePlanningForStart stops the draft's planning run and requests
-// cancellation of its runner tasks in the caller's dispatch transaction.
-func (o *FactoryWorkOrder) CompletePlanningForStart(tx *gorm.DB, actor *uuid.UUID) (*RunCancellationResult, error) {
-	if o.State != FactoryWorkOrderStateDraft {
-		return nil, nil
-	}
-	session, err := FindPlanningSessionByDraftWorkOrder(tx, o.OrganizationID, o.FactoryID, o.ID)
-	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := session.End(tx); err != nil {
-		return nil, err
-	}
-	if session.CanvasRunID == nil {
-		return nil, nil
-	}
-	run, err := FindUnscopedCanvasRun(tx, *session.CanvasRunID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	completion, err := run.RequestCompletion(tx, actor)
-	if err != nil {
-		return nil, err
-	}
-	descendants, err := listDescendantRuns(tx, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	runIDs := []uuid.UUID{run.ID}
-	for _, child := range descendants {
-		runIDs = append(runIDs, child.ID)
-	}
-	var tasks []RunnerTask
-	err = tx.Model(&RunnerTask{}).
-		Select("DISTINCT runner_tasks.*").
-		Joins("JOIN workflow_node_execution_kvs kv ON kv.key = 'task_id' AND kv.value = runner_tasks.id::text").
-		Joins("JOIN workflow_node_executions e ON e.id = kv.execution_id AND e.workflow_id = kv.workflow_id AND e.node_id = kv.node_id").
-		Where("e.run_id IN ? AND runner_tasks.organization_id = ?", runIDs, o.OrganizationID).
-		Order("runner_tasks.id").
-		Find(&tasks).Error
-	if err != nil {
-		return nil, err
-	}
-	// A planning task can finish after the read above. Lock and reload each
-	// task so a finished task does not fail and roll back Start.
-	if _, err := RequestCancelRunnerTasks(tx, tasks, time.Now()); err != nil {
-		return nil, err
-	}
-	return completion, nil
-}
-
 func (s *FactoryPlanningSession) ProposeSpec(tx *gorm.DB, body string) error {
 	markdown := unwrapPlanningMarkdown(body)
 	if markdown == "" {
@@ -423,7 +366,7 @@ func planningScoreCallSentence() string {
 	const updateCue = "End an answer, and the first plan, with how to update the plan or the scores. "
 	const reviewStartCue = "When every required score is 3, publish each required score on that plan turn. "
 	const missingCue = "If no score is published yet, this turn is a plan turn. Publish the required scores before you ask or stop. "
-	return missingCue + "Call propose_plan with scores and any updated spec in one call. Include survey only when you ask a necessary question. Publish the specification only when this turn updates the plan. Publish the scores when the plan changes, a score would change, or the user asks to update a score. " + reviewStartCue + updateCue
+	return missingCue + "Call add_artifact with the plan and add_checks with the scores. Ask with ask_user only when you need a decision. Publish the specification only when this turn updates the plan. Publish the scores when the plan changes, a score would change, or the user asks to update a score. " + reviewStartCue + updateCue
 }
 
 func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (string, error) {
@@ -450,7 +393,7 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 	var b strings.Builder
 	b.WriteString("Continue this SuperPlane analysis session. Do not greet as if the session is new. Follow the task prompt for tone, Clarity and Confidence rules, and specification shape. ")
 	b.WriteString(planningScoreCallSentence())
-	b.WriteString("If you write or update a specification this turn, include spec on propose_plan before you stop. Do not leave a written plan unpublished. Omit survey when you do not ask a necessary question. You may update a score without rewriting the specification. Apply the latest user message.\n")
+	b.WriteString("If you write or update a specification this turn, include the plan body on add_artifact before you stop. Do not leave a written plan unpublished. Ask with ask_user only when you need a decision. You may update a score without rewriting the specification. Apply the latest user message.\n")
 	if artifacts.spec != "" {
 		b.WriteString("\nCurrent specification:\n\n")
 		b.WriteString(artifacts.spec)
@@ -478,35 +421,26 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 }
 
 func analysisConversationWindow(messages []PlanningSessionMessage, hardLimit int) analysisMessageWindow {
-	messages = filterPlanningRewindMessages(messages)
-	if len(messages) == 0 || hardLimit <= 0 {
-		return analysisMessageWindow{Omitted: len(messages)}
+	filtered := filterPlanningRewindMessages(messages)
+	turns := make([]ConversationTurn, len(filtered))
+	for index, message := range filtered {
+		turns[index] = ConversationTurn{Role: rewindMessageRole(message), Text: rewindMessageText(message)}
 	}
-	if analysisMessagesContextCharacters(messages) <= hardLimit {
-		return analysisMessageWindow{Messages: messages}
+	window := WindowConversation(turns, hardLimit, analysisRewindRetentionPercent)
+	if len(window.Messages) == 0 {
+		return analysisMessageWindow{Omitted: window.Omitted}
 	}
-
-	target := max(1, hardLimit*analysisRewindRetentionPercent/100)
-	selected := make([]PlanningSessionMessage, 0, len(messages))
-	used := 0
-	for index := len(messages) - 1; index >= 0; index-- {
-		message := messages[index]
-		cost := analysisMessageContextCharacters(message)
-		if used+cost <= target {
-			selected = append(selected, message)
-			used += cost
-			continue
-		}
-		if len(selected) == 0 {
-			message.Text = truncateAnalysisMessageForRewind(message.Text, target-analysisMessageEnvelopeCharacters(message))
-			selected = append(selected, message)
-			index--
-		}
-		reversePlanningMessages(selected)
-		return analysisMessageWindow{Messages: selected, Omitted: index + 1}
+	start := len(filtered) - len(window.Messages)
+	if start < 0 {
+		start = 0
 	}
-	reversePlanningMessages(selected)
-	return analysisMessageWindow{Messages: selected}
+	kept := make([]PlanningSessionMessage, len(window.Messages))
+	for index, turn := range window.Messages {
+		message := filtered[start+index]
+		message.Text = turn.Text
+		kept[index] = message
+	}
+	return analysisMessageWindow{Messages: kept, Omitted: window.Omitted}
 }
 
 func filterPlanningRewindMessages(messages []PlanningSessionMessage) []PlanningSessionMessage {
@@ -898,20 +832,19 @@ func MaybeAttachAnalysisSession(tx *gorm.DB, canvas *Canvas, event *CanvasEvent,
 	if order.State != FactoryWorkOrderStateDraft {
 		return nil
 	}
-	repository := created.Repository
-	if repository == "" && order.Repository != nil {
-		repository = strings.TrimSpace(*order.Repository)
+	// A planning run is finite. It writes the plan and asks in the task chat.
+	// It does not open a planning session or wait for the next message.
+	if err := order.RequireExecutionOwner(tx, true); err != nil {
+		return err
 	}
-	if repository == "" {
-		repository = strings.TrimSpace(factoryModel.OnboardingConfigValue().AppRepository)
+	if err := order.RecordRefinementRun(tx, run.ID); err != nil {
+		return err
 	}
-	_, err = factoryModel.AttachAnalysisSession(tx, AttachAnalysisSessionParams{
-		Repository:  repository,
-		CanvasID:    canvas.ID,
-		CanvasRunID: run.ID,
-		WorkOrderID: order.ID,
-	})
-	return err
+	override := ""
+	if order.RefinementModel != nil {
+		override = *order.RefinementModel
+	}
+	return order.ValidateSubscriptionCanvasModels(tx, canvas.ID, override)
 }
 
 type analysisWorkOrderCreatedPayload struct {

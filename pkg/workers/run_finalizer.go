@@ -99,8 +99,29 @@ func (w *RunFinalizer) Start(ctx context.Context) {
 				w.sweepCancellingRuns()
 			}()
 			wg.Wait()
+			w.sweepTaskChatFollowUps()
 
 			telemetry.RecordRunFinalizerTickDuration(context.Background(), time.Since(tickStart))
+		}
+	}
+}
+
+func (w *RunFinalizer) sweepTaskChatFollowUps() {
+	db := database.Conn()
+	if err := models.FinishTaskChatCardsForFinishedRuns(db); err != nil {
+		w.logger.WithError(err).Warn("failed to finish task chat cards")
+	}
+	if err := factoryactions.RetryIdleTaskChatWakes(context.Background(), w.factoryIntakeDeps(), db); err != nil {
+		w.logger.WithError(err).Warn("failed to wake idle task chats")
+	}
+	runs, err := models.FinishedRunsWithQueuedTaskChatCards(db, startedRunsSweepLimit)
+	if err != nil {
+		w.logger.WithError(err).Warn("failed to list queued task chat cards")
+		return
+	}
+	for _, runID := range runs {
+		if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), db, runID); resumeErr != nil {
+			w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
 		}
 	}
 }
@@ -425,6 +446,21 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	logger.Info("Run finalized")
+	if factoryID, orderID, eventErr := models.RecordFinishedTaskChatRun(database.Conn(), runID); eventErr != nil {
+		w.logger.WithError(eventErr).Warnf("failed to record task chat run event for run %s", runID)
+	} else if factoryID != uuid.Nil && orderID != uuid.Nil {
+		if err := messages.PublishFactoryWorkOrderUpdated(factoryID.String(), orderID.String(), "task_chat"); err != nil {
+			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", orderID)
+		}
+	}
+	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {
+		w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
+	}
+	if events, factoryModel, order, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); wakeErr != nil {
+		w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
+	} else {
+		factoryactions.PublishTaskChatEffects(factoryModel, order, &factoryactions.TaskChatEffects{Events: events})
+	}
 
 	if err := messages.NewCanvasRunMessage(workflowID.String(), runID.String()).Publish(); err != nil {
 		w.logger.WithError(err).Warnf("Failed to publish run state message for run %s", runID)

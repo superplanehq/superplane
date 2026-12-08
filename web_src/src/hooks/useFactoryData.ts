@@ -100,6 +100,8 @@ export const factoryQueryKeys = {
     ["planning-session-by-work-order", organizationId, factoryId] as const,
   planningSession: (organizationId: string, factoryId: string, workOrderId: string) =>
     [...factoryQueryKeys.planningSessions(organizationId, factoryId), workOrderId] as const,
+  taskChat: (organizationId: string, factoryId: string, workOrderId: string) =>
+    ["task-chat", organizationId, factoryId, workOrderId] as const,
   pullRequestMergeability: (organizationId: string, factoryId: string, pullRequestId: string) =>
     ["factories", organizationId, factoryId, "pull-requests", pullRequestId, "mergeability"] as const,
   apps: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId, "apps"] as const,
