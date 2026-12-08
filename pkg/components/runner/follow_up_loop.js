@@ -42,8 +42,17 @@ function nextAction(result) {
   }
   if (status === "message") {
     const text = String((result && result.text) || "").trim();
-    if (text) {
-      return { type: "prompt", text, files: Array.isArray(result.files) ? result.files : [] };
+    const continuation = String((result && result.continuation) || "").trim();
+    if (text || continuation) {
+      const action = {
+        type: "prompt",
+        text,
+        files: Array.isArray(result.files) ? result.files : [],
+      };
+      if (continuation) {
+        action.continuation = continuation;
+      }
+      return action;
     }
     return { type: "wait" };
   }
@@ -78,9 +87,17 @@ async function safeWaitRequest(doFetch) {
   return interpretWaitResponse(response.status, parsed, text);
 }
 
+function conversationToken() {
+  const dedicated = String(process.env.SUPERPLANE_CONVERSATION_TOKEN || "").trim();
+  if (dedicated) {
+    return dedicated;
+  }
+  return readEnv("SUPERPLANE_RUN_TOKEN");
+}
+
 async function requestJSON(method, urlPath) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
-  const token = readEnv("SUPERPLANE_RUN_TOKEN");
+  const token = conversationToken();
   return safeWaitRequest(() =>
     fetch(`${baseURL}${urlPath}`, {
       method,
@@ -129,7 +146,8 @@ function interpretWaitResponse(status, parsed, text) {
 }
 
 async function waitOnce() {
-  return requestJSON("GET", `/api/v1/runner/planning-sessions/wait?hold_seconds=${HOLD_SECONDS}`);
+  const waitPath = String(process.env.SUPERPLANE_CONVERSATION_WAIT_PATH || "").trim() || "/api/v1/runner/task-chats/wait";
+  return requestJSON("GET", `${waitPath}?hold_seconds=${HOLD_SECONDS}`);
 }
 
 function parseUUID(value) {
@@ -596,8 +614,17 @@ function emitFollowUpCommandEnd(index, code, startedAt, now, writeRecord) {
   });
 }
 
+function followUpPromptText(action) {
+  const text = String((action && action.text) || "").trim();
+  const continuation = String((action && action.continuation) || "").trim();
+  if (continuation && text) {
+    return `${continuation}\n\n${text}`;
+  }
+  return continuation || text;
+}
+
 async function runFollowUpPrompt(action, helpers, followUpIndex) {
-  const text = action.text;
+  const text = followUpPromptText(action);
   const writeRecord = helpers.writeLiveLogRecord || writeLiveLogRecord;
   const now = helpers.now || Date.now;
   const index = FOLLOW_UP_CMD_INDEX_BASE + followUpIndex;
@@ -825,6 +852,7 @@ module.exports = {
   isAllowedSignedDownloadURL,
   materializeFollowUpAttachments,
   nextAction,
+  followUpPromptText,
   prepareIncomingAttachments,
   persistAnalysisContinuation,
   runLoop,

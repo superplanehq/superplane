@@ -319,9 +319,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	runtime := &mcpserver.Runtime{
 		Auth: s.authService,
 		Intake: factoryactions.IntakeDependencies{
-			Registry:    s.registry,
-			Encryptor:   s.encryptor,
-			AuthService: s.authService,
+			Registry:       s.registry,
+			Encryptor:      s.encryptor,
+			AuthService:    s.authService,
+			WebhookBaseURL: s.WebhooksBaseURL,
 		},
 		BaseURL: s.BaseURL,
 	}

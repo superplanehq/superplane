@@ -2020,6 +2020,7 @@ func writeTaskHelpers(t *testing.T, dir string) {
 	t.Helper()
 	copyScript(t, dir, "../llm_usage.js", "llm_usage.js")
 	copyScript(t, dir, "../turn_telemetry.js", "turn_telemetry.js")
+	copyScript(t, dir, "../task_chat_final_reply.js", "task_chat_final_reply.js")
 }
 
 func copyScript(t *testing.T, dir, src, dest string) {

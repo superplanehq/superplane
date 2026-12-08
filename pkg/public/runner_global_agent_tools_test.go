@@ -145,6 +145,42 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderArtifactTypeMarkdown, artifacts[0].Type)
 }
 
+func TestClosedTaskListsArtifactsUntilItIsArchived(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	_, err := order.Close(db, models.FactoryWorkOrderResultManualRejected, &r.User)
+	require.NoError(t, err)
+
+	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts", "")
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+
+	require.NoError(t, db.Model(order).Update("result", models.FactoryWorkOrderResultArchived).Error)
+	archived := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts", "")
+	assert.Equal(t, http.StatusConflict, archived.Code, archived.Body.String())
+	assert.Contains(t, archived.Body.String(), "Task is archived")
+}
+
+func TestRunnerMarkdownSpecKeyStoresPlanName(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan","key":"spec:build"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+	assert.Contains(t, stored.Body.String(), `"title":"plan.md"`)
+
+	artifacts, err := order.ListArtifacts(database.DB(t.Context()))
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Contains(t, string(artifacts[0].Data), "plan.md")
+}
+
 func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
