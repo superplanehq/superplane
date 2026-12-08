@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,27 +36,30 @@ const (
 var systemBillingPlanKeys = []string{"none", "trial", "business_legacy", BillingPlanBusinessManual}
 
 type BillingPlan struct {
-	ID                   uuid.UUID `json:"id" gorm:"primaryKey"`
-	Key                  string    `json:"key"`
-	Name                 string    `json:"name"`
-	Category             string    `json:"category"`
-	RequirePaymentMethod bool      `json:"require_payment_method"`
-	Visibility           string    `json:"visibility"`
-	PriceCents           int64     `json:"price_cents"`
-	PerSeat              bool      `json:"per_seat"`
-	PolarProductID       *string   `json:"polar_product_id"`
-	SeatLimit            *int      `json:"seat_limit"`
-	ParallelTaskLimit    *int      `json:"parallel_task_limit"`
-	CreditAmountCents    int64     `json:"credit_amount_cents"`
-	CreditFrequency      string    `json:"credit_frequency"`
-	CreditExpiration     string    `json:"credit_expiration"`
-	CreditValidityDays   *int      `json:"credit_validity_days"`
-	TrialCreditCents     int64     `json:"trial_credit_cents"`
-	TrialLengthDays      int       `json:"trial_length_days"`
-	MarkupBPS            *int      `json:"markup_bps"`
-	Features             []string  `json:"features" gorm:"serializer:json;type:jsonb"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ID                       uuid.UUID  `json:"id" gorm:"primaryKey"`
+	Key                      string     `json:"key"`
+	Name                     string     `json:"name"`
+	Category                 string     `json:"category"`
+	RequirePaymentMethod     bool       `json:"require_payment_method"`
+	Visibility               string     `json:"visibility"`
+	PriceCents               int64      `json:"price_cents"`
+	PerSeat                  bool       `json:"per_seat"`
+	PolarProductID           *string    `json:"polar_product_id"`
+	PolarPriceID             *string    `json:"-"`
+	PolarProductRevision     *time.Time `json:"-"`
+	PolarCheckoutUnavailable bool       `json:"-"`
+	SeatLimit                *int       `json:"seat_limit"`
+	ParallelTaskLimit        *int       `json:"parallel_task_limit"`
+	CreditAmountCents        int64      `json:"credit_amount_cents"`
+	CreditFrequency          string     `json:"credit_frequency"`
+	CreditExpiration         string     `json:"credit_expiration"`
+	CreditValidityDays       *int       `json:"credit_validity_days"`
+	TrialCreditCents         int64      `json:"trial_credit_cents"`
+	TrialLengthDays          int        `json:"trial_length_days"`
+	MarkupBPS                *int       `json:"markup_bps"`
+	Features                 []string   `json:"features" gorm:"serializer:json;type:jsonb"`
+	CreatedAt                time.Time  `json:"created_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
 type OrganizationFeatureGrant struct {
@@ -115,22 +119,34 @@ func FindBillingPlanByProduct(tx *gorm.DB, productID string) (*BillingPlan, erro
 	return &plan, err
 }
 
+func FindBillingPlanByID(tx *gorm.DB, id uuid.UUID) (*BillingPlan, error) {
+	var plan BillingPlan
+	err := tx.First(&plan, "id = ?", id).Error
+	return &plan, err
+}
+
 func (p BillingPlan) UsesPolarSeatPrice() bool {
 	return p.Category == "paid" && p.PerSeat && p.PolarProductID != nil && strings.TrimSpace(*p.PolarProductID) != ""
 }
 
-// UpdatePolarPrice requires the plan row lock and retains the assigned-plan guard.
-func (p *BillingPlan) UpdatePolarPrice(tx *gorm.DB, cents int64) error {
-	next := *p
-	next.PriceCents = cents
-	if err := checkLinkedPlanChange(tx, p, &next); err != nil {
-		return err
+func (p BillingPlan) HasSamePolarSeatPricingConfig(next *BillingPlan) bool {
+	return p.hasSamePolarSeatProduct(next) && reflect.DeepEqual(p.SeatLimit, next.SeatLimit)
+}
+
+func (p BillingPlan) hasSamePolarSeatProduct(next *BillingPlan) bool {
+	return p.UsesPolarSeatPrice() && next.UsesPolarSeatPrice() && *p.PolarProductID == *next.PolarProductID
+}
+
+// UpdatePolarPrice requires the plan row lock. An invalid revision retains the last offer.
+func (p *BillingPlan) UpdatePolarPrice(tx *gorm.DB, revision time.Time, priceID *string, cents int64) error {
+	p.PolarProductRevision = &revision
+	p.PolarCheckoutUnavailable = priceID == nil
+	columns := []string{"PolarProductRevision", "PolarCheckoutUnavailable", "UpdatedAt"}
+	if priceID != nil {
+		p.PolarPriceID, p.PriceCents = priceID, cents
+		columns = append(columns, "PolarPriceID", "PriceCents")
 	}
-	// Advance the marker even when the price is unchanged so older reads must retry.
-	return tx.Model(p).Updates(map[string]any{
-		"price_cents": cents,
-		"updated_at":  gorm.Expr("GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')"),
-	}).Error
+	return tx.Select(columns).Updates(p).Error
 }
 
 // LockBillingPlanByProduct finds the plan for a Polar product and locks the
@@ -152,15 +168,15 @@ func ListBillingPlans(tx *gorm.DB) ([]BillingPlan, error) {
 	return plans, err
 }
 
-func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan) error {
-	if err := validateBillingPlan(plan); err != nil {
-		return err
-	}
+func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan, checkPricing ...func(*BillingPlan) error) error {
 	err := tx.Transaction(func(inner *gorm.DB) error {
 		if err := lockPlanFeatureReferences(inner, plan.Features); err != nil {
 			return err
 		}
 		if plan.ID == uuid.Nil {
+			if err := validateBillingPlan(plan); err != nil {
+				return err
+			}
 			plan.ID = uuid.New()
 			return inner.Create(plan).Error
 		}
@@ -168,14 +184,30 @@ func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan) error {
 		if err := inner.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", plan.ID).Error; err != nil {
 			return err
 		}
-		if current.UsesPolarSeatPrice() && plan.UsesPolarSeatPrice() && *current.PolarProductID == *plan.PolarProductID {
-			// The webhook owns the price; a stale admin form must not replace it.
+		if len(checkPricing) > 0 {
+			if err := checkPricing[0](&current); err != nil {
+				return err
+			}
+		}
+		sameSeatProduct := current.hasSamePolarSeatProduct(plan)
+		// A verified revision applies to the seat limit it was checked against.
+		verifiedSameProductPrice := sameSeatProduct && len(checkPricing) > 0 && plan.PolarProductRevision != nil && !reflect.DeepEqual(current.SeatLimit, plan.SeatLimit)
+		if sameSeatProduct && !verifiedSameProductPrice && (current.PolarProductRevision != nil || len(checkPricing) > 0) {
 			plan.PriceCents = current.PriceCents
+			plan.PolarPriceID = current.PolarPriceID
+			plan.PolarProductRevision = current.PolarProductRevision
+			plan.PolarCheckoutUnavailable = current.PolarCheckoutUnavailable
+		}
+		if !plan.UsesPolarSeatPrice() || (!sameSeatProduct && len(checkPricing) == 0) {
+			plan.PolarPriceID, plan.PolarProductRevision, plan.PolarCheckoutUnavailable = nil, nil, false
+		}
+		if err := validateBillingPlan(plan); err != nil {
+			return err
 		}
 		if current.Key != plan.Key {
 			return fmt.Errorf("%w: plan keys cannot change", ErrCatalogPlan)
 		}
-		if err := checkLinkedPlanChange(inner, &current, plan); err != nil {
+		if err := checkLinkedPlanChange(inner, &current, plan, verifiedSameProductPrice); err != nil {
 			return err
 		}
 		if current.IsSystem() && current.Category != plan.Category {
@@ -267,19 +299,19 @@ func SetOrganizationFeatureGrant(tx *gorm.DB, grant OrganizationFeatureGrant) er
 	})
 }
 
-// checkLinkedPlanChange rejects product, price, or seat changes on a
-// Polar-linked plan that an organization uses. The caller holds a FOR UPDATE
-// lock on the plan row. That lock conflicts with the KEY SHARE lock that the
-// organization_billing_plans.plan_id foreign key takes, so a concurrent
-// assignment waits until the save finishes.
-func checkLinkedPlanChange(tx *gorm.DB, current, next *BillingPlan) error {
+// checkLinkedPlanChange rejects changes to an assigned plan's product or
+// pricing, except a verified offer for the same Polar seat product. The caller
+// holds a FOR UPDATE lock on the plan row. It conflicts with the KEY SHARE
+// lock that the organization_billing_plans.plan_id foreign key takes, so a
+// concurrent assignment waits until the save finishes.
+func checkLinkedPlanChange(tx *gorm.DB, current, next *BillingPlan, verifiedSameProductPrice bool) error {
 	if current.PolarProductID == nil {
 		return nil
 	}
 	changed := next.PolarProductID == nil ||
 		*current.PolarProductID != *next.PolarProductID ||
-		current.PriceCents != next.PriceCents ||
-		current.PerSeat != next.PerSeat
+		(current.PriceCents != next.PriceCents && !verifiedSameProductPrice) ||
+		current.PerSeat != next.PerSeat || current.UsesPolarSeatPrice() != next.UsesPolarSeatPrice()
 	if !changed {
 		return nil
 	}

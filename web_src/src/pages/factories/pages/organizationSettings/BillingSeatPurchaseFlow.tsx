@@ -87,6 +87,7 @@ function seatPurchasesAllowed(
     canManage &&
       billing?.billingEnabled &&
       billing.planPerSeat &&
+      !billing.subscriptionPriceUnavailable &&
       billing.planSource === "polar" &&
       billing.polarSubscriptionStatus === "active" &&
       billing.creditPurchaseAllowed,

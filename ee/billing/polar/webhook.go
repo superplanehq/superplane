@@ -143,20 +143,23 @@ type SubscriptionWebhookEvent struct {
 }
 
 type SubscriptionData struct {
-	ProductID          string        `json:"product_id"`
-	ID                 string        `json:"id"`
-	Status             string        `json:"status"`
-	Seats              *int          `json:"seats"`
-	CancelAtPeriodEnd  bool          `json:"cancel_at_period_end"`
-	CreatedAt          polarTime     `json:"created_at"`
-	ModifiedAt         polarTime     `json:"modified_at"`
-	CurrentPeriodStart polarTime     `json:"current_period_start"`
-	EndedAt            polarTime     `json:"ended_at"`
-	CurrentPeriodEnd   polarTime     `json:"current_period_end"`
-	PastDueAt          polarTime     `json:"past_due_at"`
-	CustomerID         string        `json:"customer_id"`
-	ExternalCustomerID string        `json:"external_customer_id"`
-	Customer           OrderCustomer `json:"customer"`
+	Prices                 []ProductPrice `json:"prices,omitempty"`
+	RecurringInterval      string         `json:"recurring_interval"`
+	RecurringIntervalCount *int           `json:"recurring_interval_count"`
+	ProductID              string         `json:"product_id"`
+	ID                     string         `json:"id"`
+	Status                 string         `json:"status"`
+	Seats                  *int           `json:"seats"`
+	CancelAtPeriodEnd      bool           `json:"cancel_at_period_end"`
+	CreatedAt              polarTime      `json:"created_at"`
+	ModifiedAt             polarTime      `json:"modified_at"`
+	CurrentPeriodStart     polarTime      `json:"current_period_start"`
+	EndedAt                polarTime      `json:"ended_at"`
+	CurrentPeriodEnd       polarTime      `json:"current_period_end"`
+	PastDueAt              polarTime      `json:"past_due_at"`
+	CustomerID             string         `json:"customer_id"`
+	ExternalCustomerID     string         `json:"external_customer_id"`
+	Customer               OrderCustomer  `json:"customer"`
 	// CheckoutID names the Polar checkout that created the subscription. It
 	// is empty for a subscription that no checkout created.
 	CheckoutID string `json:"checkout_id"`

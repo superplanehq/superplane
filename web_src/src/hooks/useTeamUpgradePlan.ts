@@ -8,14 +8,19 @@ export function useTeamUpgradePlan(
   feature: TeamUpgradeFeature,
   seatsForInvitation = 0,
 ) {
-  const { data: billing } = useOrganizationBilling(organizationId);
+  const { data: billing, refetch } = useOrganizationBilling(organizationId);
   const occupied = billing?.occupiedSeats ?? 0;
   // Billing and invitations refresh separately. Honor the higher reservation count.
   const minimumSeats =
     feature === "members"
       ? Math.max(seatsForInvitation, occupied + (billing?.pendingInvitationSeats ?? 0) + 1)
       : Math.max(1, occupied);
-  return { billing, minimumSeats, plan: organizationId ? teamOffer(billing, feature, minimumSeats) : undefined };
+  return {
+    billing,
+    minimumSeats,
+    refetch,
+    plan: organizationId ? teamOffer(billing, feature, minimumSeats) : undefined,
+  };
 }
 
 function teamOffer(

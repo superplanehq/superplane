@@ -16,7 +16,7 @@ it("keeps entered values and shows failed saves inside the editor", async () => 
       }
       if (init?.method === "POST") {
         saves.push(JSON.parse(String(init.body)));
-        return new Response("Polar seat price must match the catalog price.", { status: 400 });
+        return new Response("Polar price tier must cover seats 1 through the catalog maximum", { status: 400 });
       }
       return new Response("[]");
     }),
@@ -50,7 +50,9 @@ it("keeps entered values and shows failed saves inside the editor", async () => 
   fireEvent.change(maximum, { target: { value: "80" } });
   await user.click(screen.getByRole("button", { name: "Save plan" }));
   const dialog = within(screen.getByRole("dialog"));
-  expect(await dialog.findByRole("alert")).toHaveTextContent("Polar seat price must match the catalog price.");
+  expect(await dialog.findByRole("alert")).toHaveTextContent(
+    "Polar price tier must cover seats 1 through the catalog maximum",
+  );
   expect(dialog.getByLabelText("Name", { exact: true })).toHaveValue("Team");
   expect(dialog.getByLabelText("Key", { exact: true })).toHaveValue("team");
   expect(dialog.getByRole("combobox", { name: "Polar product" })).toHaveTextContent("Team subscription");

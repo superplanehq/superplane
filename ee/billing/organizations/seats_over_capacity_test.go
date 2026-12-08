@@ -143,7 +143,7 @@ func TestSeatsOverCapacityAfterActivationAlertsOncePerTransition(t *testing.T) {
 
 	// The checkout covers the current member only. While it can still be
 	// paid, nobody else can join, and the invitation stays pending.
-	_, err := SelectBillingPlan(context.Background(), orgID.String(), &pb.SelectBillingPlanRequest{PlanKey: f.catalog.Key, Seats: new(int32(1))}, f.r.Account.ID.String(), "http://localhost")
+	_, err := SelectBillingPlan(context.Background(), orgID.String(), &pb.SelectBillingPlanRequest{PlanKey: f.catalog.Key, Seats: new(int32(1)), ExpectedPriceCents: &f.catalog.PriceCents}, f.r.Account.ID.String(), "http://localhost")
 	require.NoError(t, err)
 	waiting, err := models.CreateAccount("Waiting", uuid.NewString()+"@example.com")
 	require.NoError(t, err)
