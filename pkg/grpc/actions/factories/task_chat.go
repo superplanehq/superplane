@@ -272,7 +272,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return nil
 		}
 		if len(card.Choices) > 0 && choice == "" {
-			return errors.New("choose queue, stop and start, or cancel")
+			return models.ErrTaskChatChoiceRequired
 		}
 		fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
 		if err != nil {
@@ -427,6 +427,11 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
 		if ensureErr != nil {
 			return ensureErr
+		}
+		if chat.CanvasRunID != nil {
+			if err := order.LockOpenTaskChatRuns(tx); err != nil {
+				return err
+			}
 		}
 		if err := chat.LockForUpdate(tx); err != nil {
 			return err

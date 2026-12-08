@@ -390,7 +390,11 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 			}
 		}
 	}
-	return chat.AskQuestions(tx, runID, "", automationName, questions)
+	automationID := ""
+	if run, err := models.FindUnscopedCanvasRun(tx, runID); err == nil {
+		automationID = run.WorkflowID.String()
+	}
+	return chat.AskQuestions(tx, runID, automationID, automationName, questions)
 }
 
 // PostTaskChatRunMessage records a progress note from a run.

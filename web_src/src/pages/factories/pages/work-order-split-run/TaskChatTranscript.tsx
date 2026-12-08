@@ -74,6 +74,7 @@ export function TaskChatTranscript({
               key={message.id}
               message={message}
               canAct={Boolean(canUpdate && chat?.actionsEnabled)}
+              canAnswer={Boolean(canUpdate && !chat?.readOnly)}
               busy={busy}
               onAnswer={onAnswer}
               onConfirm={onConfirm}
@@ -91,6 +92,7 @@ export function TaskChatTranscript({
           key={itemKey(item)}
           item={item}
           canAct={Boolean(canUpdate && chat?.actionsEnabled)}
+          canAnswer={Boolean(canUpdate && !chat?.readOnly)}
           busy={busy}
           onAnswer={onAnswer}
           onConfirm={onConfirm}
@@ -109,6 +111,7 @@ export function TaskChatTranscript({
 function TranscriptItem({
   item,
   canAct,
+  canAnswer,
   busy,
   onAnswer,
   onConfirm,
@@ -118,6 +121,7 @@ function TranscriptItem({
 }: {
   item: TaskChatTranscriptItem;
   canAct: boolean;
+  canAnswer: boolean;
   busy: boolean;
   onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
@@ -132,6 +136,7 @@ function TranscriptItem({
     <MessageRow
       message={item.message}
       canAct={canAct}
+      canAnswer={canAnswer}
       busy={busy}
       onAnswer={onAnswer}
       onConfirm={onConfirm}
@@ -144,6 +149,7 @@ function TranscriptItem({
 function MessageRow({
   message,
   canAct,
+  canAnswer,
   busy,
   onAnswer,
   onConfirm,
@@ -152,6 +158,7 @@ function MessageRow({
 }: {
   message: FactoriesTaskChatMessage;
   canAct: boolean;
+  canAnswer: boolean;
   busy: boolean;
   onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
@@ -188,7 +195,7 @@ function MessageRow({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={!canAct || busy}
+                    disabled={!(option.startsWork ? canAct : canAnswer) || busy}
                     onClick={() => message.id && onAnswer(message.id, option.label, index)}
                   >
                     {optionButtonLabel(option)}

@@ -5216,6 +5216,13 @@ CREATE INDEX idx_sentry_webhook_receipts_received_at ON public.sentry_webhook_re
 
 
 --
+-- Name: idx_task_chat_messages_action_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_task_chat_messages_action_run ON public.task_chat_messages USING btree ((((data ->> 'run_id'::text))::uuid)) WHERE ((kind = 'action'::text) AND ((data ->> 'state'::text) = ANY (ARRAY['running'::text, 'queued'::text])) AND ((data ->> 'run_id'::text) ~ '^[0-9a-fA-F-]{36}$'::text));
+
+
+--
 -- Name: idx_user_api_tokens_token_hash; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7952,7 +7959,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261208001250	f
+20261208013135	f
 \.
 
 

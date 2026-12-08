@@ -1377,6 +1377,15 @@ async function runPrompt(promptFile, model, helpers = {}) {
   if (planning) {
     await recordAgentMessage(safePayload.result);
   }
+  if (!failed) {
+    const reply = require("../task_chat_final_reply");
+    await reply.postFinalChatReply({
+      text: typeof safePayload.result === "string" ? safePayload.result : "",
+      lastPostedText: formatter.lastPostedText(),
+      env,
+      writeError: writeStderr,
+    });
+  }
   formatTurnResult({
     is_error: failed,
     num_turns:
@@ -2175,6 +2184,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
   let resultFailed = false;
   let errorText = "";
   let lastText = "";
+  let lastPostedText = "";
   let lastEvent = {};
   let usage = emptyUsage();
   let cost = 0;
@@ -2291,12 +2301,16 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           }
           break;
         }
-        case "tool_use":
+        case "tool_use": {
+          const reply = require("../task_chat_final_reply");
+          const state = part.state && typeof part.state === "object" ? part.state : {};
+          lastPostedText = reply.notePostMessage(lastPostedText, part.tool || part.name, state.input || part.input);
           if (!roundOpen) {
             beginRound(undefined, { hasTools: true });
           }
           formatToolUse(part, tools, activity, toolOutputText);
           break;
+        }
         case "step_finish":
         case "step-finish": {
           const stepUsage = usageFromStepFinish(part);
@@ -2351,6 +2365,9 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
     },
     lastText() {
       return lastText;
+    },
+    lastPostedText() {
+      return lastPostedText;
     },
     resultFailed() {
       return resultFailed;

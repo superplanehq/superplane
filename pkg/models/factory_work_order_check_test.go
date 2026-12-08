@@ -446,30 +446,6 @@ func TestFactoryWorkOrder_RemoveAgentChecks(t *testing.T) {
 	assert.Equal(t, "coverage", checks[0].Key)
 }
 
-func TestFactoryWorkOrder_ReportAgentChecksSavesPlanningScores(t *testing.T) {
-	require.NoError(t, database.TruncateTables())
-	db := database.DB(t.Context())
-	_, userID, factoryModel := setupFactoryWithUser(t, "planning-scores")
-	order, err := factoryModel.CreateWorkOrder(db, "Scored", "", &userID, nil, nil)
-	require.NoError(t, err)
-
-	score := func(key string) FactoryWorkOrderCheckParams {
-		return FactoryWorkOrderCheckParams{Key: key, Name: key, Score: 2, MaxScore: 3}
-	}
-	_, err = order.ReportAgentChecks(db, []FactoryWorkOrderCheckParams{
-		score(PlanningClarityCheckKey),
-		score(PlanningComplexityCheckKey),
-		score(PlanningVerifiabilityCheckKey),
-	})
-	require.NoError(t, err)
-	checks, err := order.ListChecks(db)
-	require.NoError(t, err)
-	require.Len(t, checks, 3)
-
-	_, err = order.ReportAgentChecks(db, []FactoryWorkOrderCheckParams{score(PlanningClarityCheckKey)})
-	require.ErrorIs(t, err, ErrFactoryWorkOrderCheckOwned)
-}
-
 func findCheck(t *testing.T, checks []FactoryWorkOrderCheck, key string) FactoryWorkOrderCheck {
 	t.Helper()
 	for _, check := range checks {

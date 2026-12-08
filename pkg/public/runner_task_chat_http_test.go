@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
@@ -77,6 +78,23 @@ func TestWriteTaskChatActionErrorMapsGRPCStatus(t *testing.T) {
 		writeTaskChatActionError(response, item.err)
 		assert.Equal(t, item.code, response.Code)
 	}
+}
+
+func TestWriteTaskChatActionErrorMapsClosedAndBusy(t *testing.T) {
+	response := httptest.NewRecorder()
+	writeTaskChatActionError(response, models.ErrTaskChatActionClosed)
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.NotContains(t, response.Body.String(), "SQLSTATE")
+
+	response = httptest.NewRecorder()
+	writeTaskChatActionError(response, models.ErrTaskChatChoiceRequired)
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+
+	response = httptest.NewRecorder()
+	writeTaskChatActionError(response, &pgconn.PgError{Code: "55P03", Message: "could not obtain lock SQLSTATE 55P03"})
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.Contains(t, response.Body.String(), "The task is busy. Try again.")
+	assert.NotContains(t, response.Body.String(), "SQLSTATE")
 }
 
 func TestRequireAssistantFlowRejectsATaskRun(t *testing.T) {

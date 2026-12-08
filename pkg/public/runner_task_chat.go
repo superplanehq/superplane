@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -276,9 +277,6 @@ func (s *Server) handleRunnerTaskChatStop(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
-		return
-	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -418,6 +416,13 @@ func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Reque
 	_ = writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
 }
 
+func (s *Server) handleRunnerTaskChatActivity(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticateRunner(w, r, runneraction.ScopeChatPost); !ok {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request) {
 	token := bearerToken(r.Header.Get("Authorization"))
 	scope, err := runneraction.ParseTaskChatToken(s.jwt, token)
@@ -519,6 +524,8 @@ func writeTaskChatActionError(w http.ResponseWriter, err error) {
 			http.Error(w, statusError.Message(), http.StatusNotFound)
 		case codes.PermissionDenied:
 			http.Error(w, statusError.Message(), http.StatusForbidden)
+		case codes.Aborted:
+			http.Error(w, statusError.Message(), http.StatusConflict)
 		default:
 			http.Error(w, statusError.Message(), http.StatusInternalServerError)
 		}
@@ -537,9 +544,16 @@ func writeTaskChatActionError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatActionsDisabled), errors.Is(err, models.ErrTaskChatReadOnly):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, models.ErrTaskChatPostLimit), errors.Is(err, models.ErrTaskChatQuestionInvalid):
+	case errors.Is(err, models.ErrTaskChatPostLimit), errors.Is(err, models.ErrTaskChatQuestionInvalid), errors.Is(err, models.ErrTaskChatChoiceRequired):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, models.ErrTaskChatActionClosed), errors.Is(err, models.ErrTaskChatActionExpired), errors.Is(err, models.ErrTaskChatQuestionClosed):
+		http.Error(w, err.Error(), http.StatusConflict)
 	default:
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01") {
+			http.Error(w, "The task is busy. Try again.", http.StatusConflict)
+			return
+		}
 		http.Error(w, "Could not update the task chat", http.StatusInternalServerError)
 	}
 }

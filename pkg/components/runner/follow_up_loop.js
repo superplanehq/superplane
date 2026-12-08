@@ -42,8 +42,17 @@ function nextAction(result) {
   }
   if (status === "message") {
     const text = String((result && result.text) || "").trim();
-    if (text) {
-      return { type: "prompt", text, files: Array.isArray(result.files) ? result.files : [] };
+    const continuation = String((result && result.continuation) || "").trim();
+    if (text || continuation) {
+      const action = {
+        type: "prompt",
+        text,
+        files: Array.isArray(result.files) ? result.files : [],
+      };
+      if (continuation) {
+        action.continuation = continuation;
+      }
+      return action;
     }
     return { type: "wait" };
   }
@@ -605,8 +614,17 @@ function emitFollowUpCommandEnd(index, code, startedAt, now, writeRecord) {
   });
 }
 
+function followUpPromptText(action) {
+  const text = String((action && action.text) || "").trim();
+  const continuation = String((action && action.continuation) || "").trim();
+  if (continuation && text) {
+    return `${continuation}\n\n${text}`;
+  }
+  return continuation || text;
+}
+
 async function runFollowUpPrompt(action, helpers, followUpIndex) {
-  const text = action.text;
+  const text = followUpPromptText(action);
   const writeRecord = helpers.writeLiveLogRecord || writeLiveLogRecord;
   const now = helpers.now || Date.now;
   const index = FOLLOW_UP_CMD_INDEX_BASE + followUpIndex;
@@ -834,6 +852,7 @@ module.exports = {
   isAllowedSignedDownloadURL,
   materializeFollowUpAttachments,
   nextAction,
+  followUpPromptText,
   prepareIncomingAttachments,
   persistAnalysisContinuation,
   runLoop,

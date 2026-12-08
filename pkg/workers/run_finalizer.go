@@ -123,9 +123,6 @@ func (w *RunFinalizer) sweepTaskChatFollowUps() {
 		if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), db, runID); resumeErr != nil {
 			w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
 		}
-		if _, _, _, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), db, runID); wakeErr != nil {
-			w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
-		}
 	}
 }
 

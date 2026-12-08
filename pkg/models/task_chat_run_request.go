@@ -113,36 +113,6 @@ func FindTaskChatRunRequestByRun(tx *gorm.DB, runID uuid.UUID) (*TaskChatRunRequ
 	return &request, nil
 }
 
-// BindQueuedTaskChatRequest attaches the oldest queued request for this
-// automation to the run that admission just started. Instructions stay on
-// the request, so the dispatch can read them.
-func BindQueuedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID uuid.UUID) error {
-	if workOrderID == uuid.Nil || canvasID == uuid.Nil || runID == uuid.Nil {
-		return nil
-	}
-	chat, err := FindTaskChatByWorkOrder(tx, workOrderID)
-	if errors.Is(err, ErrTaskChatNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var request TaskChatRunRequest
-	err = tx.Where("chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ? AND COALESCE(result->>'queue_item_id', '') = ''", chat.ID, canvasID, "queued").
-		Order("created_at ASC").
-		First(&request).Error
-	if errorsIsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := request.BindRun(tx, runID, "accepted", nil); err != nil {
-		return err
-	}
-	return markAdmittedTaskChatCard(tx, chat.ID, request.ActionMessageID, canvasID, runID)
-}
-
 // BindAdmittedTaskChatRequest binds the request queued for this placement
 // item. A request that only waits for a pull request writer has no queue
 // item id, so another admission of the same canvas does not take it.

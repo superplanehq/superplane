@@ -261,6 +261,36 @@ func TestQueueAfterTheWriterFinishedStartsTheBuild(t *testing.T) {
 	assert.NotEmpty(t, stored.RunID)
 }
 
+func TestAskTaskChatUserExpiresThePreviousQuestionFromTheSameAutomation(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Ask again")
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "plan", Type: models.NodeTypeComponent,
+	}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	questions := []models.TaskChatQuestionInput{{
+		Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
+	}}
+	first, err := AskTaskChatUser(db, order, run.ID, "Planning", questions)
+	require.NoError(t, err)
+	again, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	_, err = AskTaskChatUser(db, order, again.ID, "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Which scope?", Options: []models.TaskChatQuestionOption{{Label: "API"}},
+	}})
+	require.NoError(t, err)
+	reloaded, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	stored, err := reloaded.FindMessage(db, first.ID)
+	require.NoError(t, err)
+	assert.Contains(t, string(stored.Data), "expired")
+	_ = factory
+}
+
 func TestRejectTaskChatActionAllowsAMissingPaymentMethod(t *testing.T) {
 	r, factory, order := taskChatWithoutPaymentMethod(t)
 	db := database.DB(t.Context())

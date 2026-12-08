@@ -508,6 +508,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/task-chat/runs/{run_id}", s.handleRunnerTaskChatRun).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task-chat/stop", s.handleRunnerTaskChatStop).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task-chat/move", s.handleRunnerTaskChatMove).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task-chat/activities/{id}", s.handleRunnerTaskChatActivity).Methods(http.MethodPut)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerListTasks).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerCreateTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/tasks/import-pull-request", s.handleRunnerImportPullRequest).Methods(http.MethodPost)

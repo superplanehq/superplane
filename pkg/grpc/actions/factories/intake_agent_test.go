@@ -382,3 +382,10 @@ func integrationRefName(t *testing.T, agent *intakeAgent) string {
 
 	return name
 }
+
+func TestIntakeAgentModelKeepsARequestedHostedModel(t *testing.T) {
+	agent := &intakeAgent{Component: models.SuperPlaneRunnerComponent, Model: "openai/gpt-4.1"}
+	assert.Equal(t, "openai/gpt-4.1", agent.model())
+	configuration := intakeRunnerConfiguration(agent, "")
+	assert.Equal(t, "openai/gpt-4.1", configuration["model"])
+}

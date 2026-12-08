@@ -211,9 +211,16 @@ func TestBeginWaitUsesTheUserMessageAsTheOrigin(t *testing.T) {
 	message, err := chat.BeginWait(db)
 	require.NoError(t, err)
 	require.NotNil(t, message)
-	assert.Equal(t, "Why did it fail?", message.Text)
-	assert.True(t, message.Delivered)
+	assert.Contains(t, message.Text, "Older notice")
+	assert.Contains(t, message.Text, "Why did it fail?")
+	assert.False(t, message.Delivered)
 
+	again, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, again)
+	assert.Equal(t, message.ID, again.ID)
+
+	require.NoError(t, chat.AcknowledgeWait(db, message.ID))
 	next, err := chat.BeginWait(db)
 	require.NoError(t, err)
 	assert.Nil(t, next)
@@ -236,13 +243,39 @@ func TestBeginWaitDeliversTwoPendingMessagesInOneTurn(t *testing.T) {
 	message, err := chat.BeginWait(db)
 	require.NoError(t, err)
 	require.NotNil(t, message)
-	assert.Equal(t, "Second", message.Text)
+	assert.Contains(t, message.Text, "First")
+	assert.Contains(t, message.Text, "Second")
 	var waiting int64
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND delivered = ?", chat.ID, false).Count(&waiting).Error)
-	assert.Zero(t, waiting)
+	assert.Equal(t, int64(2), waiting)
+	require.NoError(t, chat.AcknowledgeWait(db, message.ID))
 	next, err := chat.BeginWait(db)
 	require.NoError(t, err)
 	assert.Nil(t, next)
+}
+
+func TestBeginWaitReturnsAFinishNoticeWhileTheAssistantWaits(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Notice", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	waiting, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	assert.Nil(t, waiting)
+
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageNotice, Text: "Planning finished.",
+	})
+	require.NoError(t, err)
+	message, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	assert.Equal(t, "Planning finished.", message.Text)
+	assert.False(t, message.Delivered)
 }
 
 func TestFinishRunningTaskChatActionMarksTheCard(t *testing.T) {

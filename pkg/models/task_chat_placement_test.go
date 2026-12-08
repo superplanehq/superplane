@@ -10,10 +10,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -454,12 +456,6 @@ func TestBindAdmittedTaskChatRequestLeavesAWriterWait(t *testing.T) {
 	var request models.TaskChatRunRequest
 	require.NoError(t, db.Where("chat_id = ?", chat.ID).First(&request).Error)
 	assert.Nil(t, request.RunID)
-
-	runID := uuid.New()
-	require.NoError(t, models.BindQueuedTaskChatRequest(db, order.ID, canvasID, runID))
-	text, err := models.TaskChatDispatchInstructions(db, runID)
-	require.NoError(t, err)
-	assert.Contains(t, text, "Wait for the writer.")
 }
 
 func TestBindAdmittedTaskChatRequestShowsTheNewRun(t *testing.T) {
@@ -510,17 +506,65 @@ func TestBindQueuedTaskChatRequestKeepsTheInstructions(t *testing.T) {
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
 	canvasID := uuid.New()
+	itemID := uuid.New()
+	encoded, err := json.Marshal(map[string]string{"queue_item_id": itemID.String()})
+	require.NoError(t, err)
 	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
 		RequestID: "req-queue", PayloadHash: "hash", AutomationID: "implement", CanvasID: &canvasID,
-		Instructions: "Use the refund copy.", Status: "queued",
+		Instructions: "Use the refund copy.", Status: "queued", Result: encoded,
 	})
 	require.NoError(t, err)
 	runID := uuid.New()
-	require.NoError(t, models.BindQueuedTaskChatRequest(db, order.ID, canvasID, runID))
+	require.NoError(t, models.BindAdmittedTaskChatRequest(db, order.ID, canvasID, runID, itemID))
 
 	text, err := models.TaskChatDispatchInstructions(db, runID)
 	require.NoError(t, err)
 	assert.Contains(t, text, "Use the refund copy.")
+}
+
+func TestReportAgentChecksSavesPlanningScoresOnlyForPlanning(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Scored", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "refine", Name: "Refine", Type: models.NodeTypeComponent,
+	}}, nil)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	nodes := version.Nodes
+	require.NotEmpty(t, nodes)
+	nodes[0].Configuration = map[string]any{"steps": []any{map[string]any{"name": "Refine Task"}}}
+	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "refine", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	other, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "build", Name: "Build", Type: models.NodeTypeComponent,
+	}}, nil)
+	otherRun, err := models.CreateCanvasRunInTransaction(db, other.ID, "build", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+
+	score := func(key string, runID uuid.UUID) models.FactoryWorkOrderCheckParams {
+		return models.FactoryWorkOrderCheckParams{Key: key, Name: key, Score: 2, MaxScore: 3, Run: &factoryevents.RunRef{ID: runID}}
+	}
+	_, err = order.ReportAgentChecks(db, []models.FactoryWorkOrderCheckParams{
+		score(models.PlanningClarityCheckKey, otherRun.ID),
+		score(models.PlanningComplexityCheckKey, otherRun.ID),
+		score(models.PlanningVerifiabilityCheckKey, otherRun.ID),
+	})
+	require.ErrorIs(t, err, models.ErrFactoryWorkOrderCheckOwned)
+
+	_, err = order.ReportAgentChecks(db, []models.FactoryWorkOrderCheckParams{
+		score(models.PlanningClarityCheckKey, run.ID),
+		score(models.PlanningComplexityCheckKey, run.ID),
+		score(models.PlanningVerifiabilityCheckKey, run.ID),
+	})
+	require.NoError(t, err)
+	checks, err := order.ListChecks(db)
+	require.NoError(t, err)
+	require.Len(t, checks, 3)
 }
 
 func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
@@ -549,4 +593,44 @@ func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
 	assert.NotEqual(t, "gap", preview.SideEffects.AutoAdvanceStage)
 	assert.NotEqual(t, "ship", preview.SideEffects.AutoAdvanceStage)
 	assert.Contains(t, preview.SideEffects.AutoAdvanceAutomationIDs, canvas.ID.String())
+
+	result, err := order.MoveToStage(db, "gap", &r.User)
+	require.NoError(t, err)
+	assert.Equal(t, preview.SideEffects.AutoAdvanceStage, result.Stage)
+}
+
+func TestMoveToStageReactivatesAFinishedTraversal(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Finished traversal", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Ship", "ship")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry, StageKey: "ship",
+	}})
+	require.NoError(t, err)
+	base := line.StagesValue()
+	require.GreaterOrEqual(t, len(base), 2)
+	ship := models.FactoryLineStage{ID: uuid.New(), Key: "ship", Name: "Ship", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{base[0], ship}, base[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	var dispatch *models.FactoryWorkOrderLineDispatch
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var dispatchErr error
+		dispatch, _, dispatchErr = line.Dispatch(tx, order)
+		return dispatchErr
+	}))
+	require.NoError(t, dispatch.Finish(db, models.CanvasRunResultPassed))
+
+	_, err = order.MoveToStage(db, "ship", &r.User)
+	require.NoError(t, err)
+
+	reloaded, err := models.FindWorkOrderLineDispatch(db, dispatch.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryWorkOrderLineDispatchStateActive, reloaded.State)
+	var count int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderLineDispatch{}).Where("work_order_id = ?", order.ID).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
 }

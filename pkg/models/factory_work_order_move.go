@@ -413,6 +413,9 @@ func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWo
 	if err := o.promoteDraftForWorkingStage(tx, stage, actor); err != nil {
 		return nil, err
 	}
+	if err := dispatch.Reactivate(tx); err != nil {
+		return nil, err
+	}
 	if err := o.enterMoveDestination(tx, dispatch, stage, uuid.Nil, actor, result); err != nil {
 		return nil, err
 	}

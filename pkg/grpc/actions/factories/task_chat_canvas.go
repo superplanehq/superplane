@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -95,8 +96,35 @@ func assistantAgent(tx *gorm.DB, factoryModel *models.Factory) *intakeAgent {
 		if agent.Model == "" {
 			agent.Model = base.Model
 		}
+		return agent
 	}
+	credentials, provider := credentialsForAssistantComponent(tx, factoryModel, component)
+	agent.Credentials = credentials
+	agent.LLMProvider = provider
 	return agent
+}
+
+func credentialsForAssistantComponent(tx *gorm.DB, factoryModel *models.Factory, component string) (map[string]any, string) {
+	integrations, err := factoryAutomationIntegrations(tx, factoryModel.OrganizationID)
+	if err != nil {
+		return nil, ""
+	}
+	for _, spec := range intakeAgentSpecs {
+		if spec.component != component {
+			continue
+		}
+		for i := range integrations {
+			if integrations[i].AppName != spec.integrationApp {
+				continue
+			}
+			agent := intakeAgentFromIntegration(&integrations[i])
+			if agent == nil {
+				continue
+			}
+			return agent.Credentials, agent.LLMProvider
+		}
+	}
+	return nil, ""
 }
 
 func assistantComponent(agent string) string {
@@ -296,7 +324,7 @@ func finishTaskChatRunWake(ctx context.Context, deps IntakeDependencies, tx *gor
 		if err := chat.LockForUpdate(tx); err != nil {
 			return nil, nil, nil, err
 		}
-		if err := tx.Model(chat).Updates(map[string]any{
+		if err := tx.Model(chat).Where("canvas_run_id = ?", runID).Updates(map[string]any{
 			"state":         models.TaskChatStateIdle,
 			"canvas_run_id": nil,
 		}).Error; err != nil {
@@ -338,28 +366,34 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 		return err
 	}
 	for _, id := range ids {
+		var events []models.CanvasEvent
+		var factoryModel *models.Factory
+		var order *models.FactoryWorkOrder
 		err := db.Transaction(func(tx *gorm.DB) error {
 			chat, err := models.FindTaskChat(tx, id)
 			if err != nil {
 				return err
 			}
-			order := &models.FactoryWorkOrder{}
+			order = &models.FactoryWorkOrder{}
 			if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
 				return err
 			}
-			factoryModel := &models.Factory{}
+			factoryModel = &models.Factory{}
 			if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
 				return err
 			}
-			_, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+			woke, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if err != nil && taskChatBillingBlocked(err) {
 				return nil
 			}
+			events = woke
 			return err
 		})
 		if err != nil {
-			return err
+			log.WithError(err).Warnf("failed to wake idle task chat %s", id)
+			continue
 		}
+		PublishTaskChatEffects(factoryModel, order, &TaskChatEffects{Events: events})
 	}
 	return nil
 }
@@ -388,6 +422,7 @@ func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gor
 		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind: models.TaskChatMessageNotice, Text: reason, Delivered: true,
 		})
+		_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
 		return nil, nil
 	}
 	run, err := models.FindCanvasRunByRootEventInTransaction(tx, events[len(events)-1].ID)

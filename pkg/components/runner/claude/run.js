@@ -441,41 +441,27 @@ async function runPrompt(promptFile, model, thinking) {
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
-  await postFinalChatReply({
+  const reply = require("../task_chat_final_reply");
+  await reply.postFinalChatReply({
     text: formatter.finalReply(),
-    posted: formatter.postedChat(),
+    lastPostedText: formatter.lastPostedText(),
+    writeError: writeStderr,
   });
   return exitCode;
 }
 
-function messageUsesTool(event, name) {
+function lastPostMessageText(event) {
+  const reply = require("../task_chat_final_reply");
   const message = event && event.message;
   const content = message && Array.isArray(message.content) ? message.content : [];
-  return content.some((block) => block && block.type === "tool_use" && block.name === name);
-}
-
-// postFinalChatReply saves the assistant's last reply when the turn did
-// not call post_message. The runner token is the same credential the
-// post_message tool uses.
-async function postFinalChatReply(options) {
-  const env = (options && options.env) || process.env;
-  const chatID = String(env.SUPERPLANE_TASK_CHAT_ID || "").trim();
-  const text = String((options && options.text) || "").trim();
-  if (!chatID || (options && options.posted) || !text) {
-    return false;
+  let last = "";
+  for (const block of content) {
+    if (!block || block.type !== "tool_use") {
+      continue;
+    }
+    last = reply.notePostMessage(last, block.name, block.input);
   }
-  if (options && options.request) {
-    await options.request("POST", "/api/v1/runner/task-chat/messages", { text });
-    return true;
-  }
-  const client = require("../superplane_mcp/client").createClient(env);
-  try {
-    await client.request("POST", "/api/v1/runner/task-chat/messages", { text });
-  } catch (err) {
-    writeStderr(`task chat final reply was not saved: ${err.message}\n`);
-    return false;
-  }
-  return true;
+  return last;
 }
 
 function commandExists(name) {
@@ -548,7 +534,7 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
   let resultLine = "";
   let streamMessageId = "";
   let resultFailed = false;
-  let postedChat = false;
+  let lastPostedText = "";
   let finalReply = "";
   let apiRetryCount = 0;
   let sawRateLimit = false;
@@ -618,8 +604,9 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           break;
         }
         case "assistant": {
-          if (messageUsesTool(event, "post_message")) {
-            postedChat = true;
+          const posted = lastPostMessageText(event);
+          if (posted) {
+            lastPostedText = posted;
           }
           const ended = endTextStream(inText, textBuf);
           inText = ended.inText;
@@ -752,8 +739,8 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
     resultFailed() {
       return resultFailed;
     },
-    postedChat() {
-      return postedChat;
+    lastPostedText() {
+      return lastPostedText;
     },
     finalReply() {
       return finalReply;
@@ -1447,6 +1434,21 @@ function truncateText(text) {
   return text;
 }
 
+function chatReplyFromClaudeLines(rawLines) {
+  const reply = require("../task_chat_final_reply");
+  const formatter = createFormatter();
+  for (const line of rawLines) {
+    formatter.handleLine(typeof line === "string" ? line : JSON.stringify(line));
+  }
+  const finalText = formatter.finalReply();
+  const lastPostedText = formatter.lastPostedText();
+  return {
+    finalText,
+    lastPostedText,
+    shouldPost: reply.shouldPostFinalReply(finalText, lastPostedText),
+  };
+}
+
 function formatStreamJsonLines(rawLines, options) {
   const formatter = createFormatter(
     undefined,
@@ -1485,7 +1487,8 @@ module.exports = {
   claudeSessionIDFromEvent,
   claudeModelCallOutcomes,
   formatStreamJsonLines,
-  postFinalChatReply,
+  chatReplyFromClaudeLines,
+  postFinalChatReply: require("../task_chat_final_reply").postFinalChatReply,
   planningSystemPrompt,
   thinkingArgs,
   workspaceMCPServers,

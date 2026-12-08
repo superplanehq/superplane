@@ -19,39 +19,65 @@ func TestPostFinalChatReplyPostsWhenTheTurnDidNot(t *testing.T) {
 	script, err := filepath.Abs("run.js")
 	require.NoError(t, err)
 	cmd := exec.Command("node", "-e", `
-const { postFinalChatReply } = require(process.argv[1]);
+const { postFinalChatReply, chatReplyFromClaudeLines } = require(process.argv[1]);
+const { codexReplyFromLines } = require(process.argv[2]);
 (async () => {
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = () => true;
   const calls = [];
   const request = async (method, path, body) => { calls.push({ method, path, body }); };
   const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
-  const posted = await postFinalChatReply({ env, text: "Done.", request });
-  const skipped = await postFinalChatReply({ env, text: "Done.", posted: true, request });
-  const quiet = await postFinalChatReply({ env: {}, text: "Done.", request });
-  process.stdout.write(JSON.stringify({ posted, skipped, quiet, calls }));
+  const tool = (text) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__superplane_global__post_message", input: { text } }] } });
+  const result = (text) => ({ type: "result", result: text });
+  const same = chatReplyFromClaudeLines([tool("Done."), result("Done.")]);
+  const different = chatReplyFromClaudeLines([tool("Working on it."), result("The build passed.")]);
+  const none = chatReplyFromClaudeLines([result("The build passed.")]);
+  const posted = await postFinalChatReply({ env, text: none.finalText, lastPostedText: none.lastPostedText, request });
+  const skipped = await postFinalChatReply({ env, text: same.finalText, lastPostedText: same.lastPostedText, request });
+  const both = await postFinalChatReply({ env, text: different.finalText, lastPostedText: different.lastPostedText, request });
+  const codex = codexReplyFromLines([
+    { type: "item.completed", item: { id: "call-1", type: "mcp_tool_call", server: "superplane_global", tool: "post_message", arguments: { text: "Working on it." } } },
+  ], "The build passed.");
+  originalWrite(JSON.stringify({ same, different, none, posted, skipped, both, codex, calls }));
 })().catch((err) => { console.error(err); process.exit(1); });
-`, script)
+`, script, filepath.Join(filepath.Dir(script), "..", "codex", "run.js"))
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	var got struct {
+		Same struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"same"`
+		Different struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"different"`
+		None struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"none"`
 		Posted  bool `json:"posted"`
 		Skipped bool `json:"skipped"`
-		Quiet   bool `json:"quiet"`
-		Calls   []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-			Body   struct {
+		Both    bool `json:"both"`
+		Codex   struct {
+			ShouldPost     bool   `json:"shouldPost"`
+			LastPostedText string `json:"lastPostedText"`
+		} `json:"codex"`
+		Calls []struct {
+			Body struct {
 				Text string `json:"text"`
 			} `json:"body"`
 		} `json:"calls"`
 	}
 	require.NoError(t, json.Unmarshal(out, &got))
+	assert.False(t, got.Same.ShouldPost)
+	assert.True(t, got.Different.ShouldPost)
+	assert.True(t, got.None.ShouldPost)
 	assert.True(t, got.Posted)
 	assert.False(t, got.Skipped)
-	assert.False(t, got.Quiet)
-	require.Len(t, got.Calls, 1)
-	assert.Equal(t, "POST", got.Calls[0].Method)
-	assert.Equal(t, "/api/v1/runner/task-chat/messages", got.Calls[0].Path)
-	assert.Equal(t, "Done.", got.Calls[0].Body.Text)
+	assert.True(t, got.Both)
+	assert.True(t, got.Codex.ShouldPost)
+	assert.Equal(t, "Working on it.", got.Codex.LastPostedText)
+	require.Len(t, got.Calls, 2)
+	assert.Equal(t, "The build passed.", got.Calls[0].Body.Text)
+	assert.Equal(t, "The build passed.", got.Calls[1].Body.Text)
 }
 
 func TestThinkingArgsMapsEffortFlags(t *testing.T) {

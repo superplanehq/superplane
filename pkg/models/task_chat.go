@@ -63,6 +63,7 @@ var (
 	ErrTaskChatQuestionClosed    = errors.New("this question is not open")
 	ErrTaskChatActionClosed      = errors.New("this action is not waiting for confirmation")
 	ErrTaskChatActionExpired     = errors.New("this action expired because the task changed")
+	ErrTaskChatChoiceRequired    = errors.New("choose queue, stop and start, or cancel")
 	ErrTaskChatPostLimit         = errors.New("this run posted too many chat messages")
 	ErrArtifactVersionConflict   = errors.New("artifact version conflict")
 	ErrArtifactBaseVersionNeeded = errors.New("base_version is required to update an existing artifact")
@@ -113,10 +114,10 @@ func ReleaseStaleRunningTaskChats(tx *gorm.DB, now time.Time, limit int) error {
 		limit = 50
 	}
 	return tx.Exec(
-		`UPDATE task_chats
+		`UPDATE task_chats AS chat
 		 SET state = ?, canvas_run_id = NULL, updated_at = ?
-		 WHERE id IN (
-		   SELECT task_chats.id
+		 FROM (
+		   SELECT task_chats.id, task_chats.canvas_run_id
 		   FROM task_chats
 		   LEFT JOIN workflow_runs ON workflow_runs.id = task_chats.canvas_run_id
 		   WHERE task_chats.state = ?
@@ -126,7 +127,9 @@ func ReleaseStaleRunningTaskChats(tx *gorm.DB, now time.Time, limit int) error {
 		       OR workflow_runs.state = ?
 		     )
 		   LIMIT ?
-		 )`,
+		 ) AS stale
+		 WHERE chat.id = stale.id
+		   AND chat.canvas_run_id IS NOT DISTINCT FROM stale.canvas_run_id`,
 		TaskChatStateIdle, now, TaskChatStateRunning, CanvasRunStateFinished, limit,
 	).Error
 }
@@ -157,7 +160,8 @@ func FinishTaskChatCardsForFinishedRuns(tx *gorm.DB) error {
 		 FROM workflow_runs
 		 WHERE message.kind = ?
 		   AND message.data->>'state' = ?
-		   AND message.data->>'run_id' = workflow_runs.id::text
+		   AND message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
+		   AND (message.data->>'run_id')::uuid = workflow_runs.id
 		   AND workflow_runs.state = ?`,
 		TaskChatMessageAction,
 		TaskChatActionRunning,
@@ -175,7 +179,8 @@ func FinishedRunsWithQueuedTaskChatCards(tx *gorm.DB, limit int) ([]uuid.UUID, e
 	err := tx.Raw(
 		`SELECT DISTINCT message.data->>'run_id'
 		 FROM task_chat_messages AS message
-		 JOIN workflow_runs ON workflow_runs.id::text = message.data->>'run_id'
+		 JOIN workflow_runs ON message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
+		   AND (message.data->>'run_id')::uuid = workflow_runs.id
 		 WHERE message.kind = ?
 		   AND message.data->>'state' = ?
 		   AND workflow_runs.state = ?
@@ -207,12 +212,17 @@ func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, erro
 	}
 	var ids []uuid.UUID
 	err := tx.Raw(
-		`SELECT DISTINCT chat.id
+		`SELECT chat.id
 		 FROM task_chats AS chat
-		 JOIN task_chat_messages AS message ON message.chat_id = chat.id
 		 WHERE chat.state = ?
-		   AND message.delivered = false
-		   AND message.kind IN (?, ?)
+		   AND EXISTS (
+		     SELECT 1 FROM task_chat_messages AS message
+		     WHERE message.chat_id = chat.id
+		       AND message.delivered = false
+		       AND message.kind IN (?, ?)
+		       AND COALESCE(message.data->>'wake_failed', '') <> 'true'
+		   )
+		 ORDER BY chat.updated_at ASC
 		 LIMIT ?`,
 		TaskChatStateIdle,
 		TaskChatMessageUser,
@@ -220,6 +230,24 @@ func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, erro
 		limit,
 	).Scan(&ids).Error
 	return ids, err
+}
+
+// MarkTaskChatWakeFailed records that the assistant could not start for the
+// pending messages. A later message is tried again.
+func MarkTaskChatWakeFailed(tx *gorm.DB, chatID uuid.UUID) error {
+	if tx == nil || chatID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = COALESCE(data, '{}'::jsonb) || '{"wake_failed":true}'::jsonb
+		 WHERE chat_id = ?
+		   AND delivered = false
+		   AND kind IN (?, ?)`,
+		chatID,
+		TaskChatMessageUser,
+		TaskChatMessageAnswer,
+	).Error
 }
 
 // FinishRunningTaskChatAction sets the action card for a finished run.
@@ -576,67 +604,91 @@ func FindTaskChatByRun(tx *gorm.DB, runID uuid.UUID) (*TaskChat, error) {
 	return &chat, nil
 }
 
-// BeginWait delivers the next user message or marks the assistant as waiting.
-// A delivered message is the text the follow-up loop should run next.
+// BeginWait returns the next turn and leaves it undelivered. The caller marks
+// the batch delivered with AcknowledgeWait after the response is written. A
+// failed write therefore returns the same origin on the next call.
+// Pending notices are a turn when no user message or answer is waiting.
 func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 	var message *TaskChatMessage
 	err := tx.Transaction(func(inner *gorm.DB) error {
 		if err := c.lock(inner); err != nil {
 			return err
 		}
-		var pending TaskChatMessage
+		var pending []TaskChatMessage
 		err := inner.Where(
 			"chat_id = ? AND delivered = ? AND kind IN ?",
 			c.ID,
 			false,
-			[]string{TaskChatMessageUser, TaskChatMessageAnswer},
-		).Order("sequence DESC").First(&pending).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			if err := c.deliverPending(inner, uuid.Nil); err != nil {
-				return err
-			}
-			return c.saveWait(inner, TaskChatWaitPending, "", nil)
-		}
+			[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+		).Order("sequence ASC").Find(&pending).Error
 		if err != nil {
 			return err
 		}
-		if err := c.deliverPending(inner, pending.ID); err != nil {
-			return err
+		origin := taskChatWaitOrigin(pending)
+		if origin == nil {
+			return c.saveWait(inner, TaskChatWaitPending, "", nil)
 		}
-		pending.Delivered = true
-		message = &pending
-		return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &pending.ID)
+		composed := *origin
+		composed.Text = taskChatWaitBatchText(pending, origin.Sequence)
+		composed.Delivered = false
+		message = &composed
+		return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &origin.ID)
 	})
 	return message, err
 }
 
-// deliverPending marks every undelivered user, answer, and notice delivered.
-// keep stays undelivered until the caller marks it. An empty keep marks all.
-func (c *TaskChat) deliverPending(tx *gorm.DB, keep uuid.UUID) error {
-	query := tx.Model(&TaskChatMessage{}).Where(
-		"chat_id = ? AND delivered = ? AND kind IN ?",
-		c.ID,
-		false,
-		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
-	)
-	if keep != uuid.Nil {
-		query = query.Where("id <> ?", keep)
+func taskChatWaitOrigin(pending []TaskChatMessage) *TaskChatMessage {
+	var user *TaskChatMessage
+	var notice *TaskChatMessage
+	for i := range pending {
+		switch pending[i].Kind {
+		case TaskChatMessageUser, TaskChatMessageAnswer:
+			user = &pending[i]
+		case TaskChatMessageNotice:
+			notice = &pending[i]
+		}
 	}
-	if err := query.Update("delivered", true).Error; err != nil {
-		return err
+	if user != nil {
+		return user
 	}
-	if keep == uuid.Nil {
-		return nil
-	}
-	return tx.Model(&TaskChatMessage{}).Where("id = ? AND chat_id = ?", keep, c.ID).Update("delivered", true).Error
+	return notice
 }
 
-// AcknowledgeWait marks a message delivered after the runner received it.
+func taskChatWaitBatchText(pending []TaskChatMessage, originSequence int64) string {
+	parts := make([]string, 0, len(pending))
+	for i := range pending {
+		if pending[i].Sequence > originSequence {
+			continue
+		}
+		text := strings.TrimSpace(pending[i].Text)
+		if text == "" {
+			continue
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// AcknowledgeWait marks the origin and the earlier pending rows delivered.
 func (c *TaskChat) AcknowledgeWait(tx *gorm.DB, messageID uuid.UUID) error {
 	if c == nil || messageID == uuid.Nil {
 		return nil
 	}
-	return tx.Model(&TaskChatMessage{}).Where("id = ? AND chat_id = ?", messageID, c.ID).Update("delivered", true).Error
+	var origin TaskChatMessage
+	err := tx.Where("id = ? AND chat_id = ?", messageID, c.ID).First(&origin).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Model(&TaskChatMessage{}).Where(
+		"chat_id = ? AND delivered = ? AND sequence <= ? AND kind IN ?",
+		c.ID,
+		false,
+		origin.Sequence,
+		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+	).Update("delivered", true).Error
 }
 
 func (c *TaskChat) saveWait(tx *gorm.DB, state, kind string, messageID *uuid.UUID) error {

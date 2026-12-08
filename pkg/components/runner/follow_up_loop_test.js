@@ -429,6 +429,36 @@ test("runLoop writes wait continuation before the follow-up prompt", async () =>
   );
 });
 
+test("runLoop puts each turn context in the follow-up prompt", async () => {
+  const prompts = [];
+  const results = [
+    {
+      status: "message",
+      text: "First",
+      continuation: "Use origin_message_id origin-1 for actions in this turn.",
+    },
+    {
+      status: "message",
+      text: "Start the build",
+      continuation: "Use origin_message_id origin-2 for actions in this turn.",
+    },
+    { status: "ended" },
+  ];
+  await runLoop({
+    waitOnce: async () => results.shift(),
+    taskDir: fs.mkdtempSync(path.join(os.tmpdir(), "follow-up-origin-")),
+    runPrompt: async (text) => {
+      prompts.push(text);
+      return 0;
+    },
+    sleep: async () => {},
+    writeLiveLogRecord: () => {},
+  });
+  assert.match(prompts[0], /origin-1/);
+  assert.match(prompts[1], /origin-2/);
+  assert.match(prompts[1], /Start the build/);
+});
+
 test("interpretWaitResponse treats a Cloudflare 502 as idle pending", () => {
   const got = interpretWaitResponse(502, CLOUDFLARE_502);
   assert.deepEqual(got, { status: "pending" });

@@ -135,6 +135,41 @@ describe("TaskChatTranscript", () => {
     expect(handlers.onConfirm).toHaveBeenCalledWith("action-3", undefined);
   });
 
+  it("answers a discussion question when actions are disabled", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat(
+          [
+            {
+              id: "q1",
+              kind: "question",
+              text: "Choose the next step",
+              dataJson: JSON.stringify({
+                state: "open",
+                automation_name: "Planning",
+                questions: [
+                  { prompt: "Which copy?", options: [{ label: "Short" }] },
+                  {
+                    prompt: "Start implementation?",
+                    options: [{ label: "Implement", action: { type: "start_automation", automation: "implement" } }],
+                  },
+                ],
+              }),
+            },
+          ],
+          { actionsEnabled: false },
+        )}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Short" }));
+    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Short", 0);
+    expect(screen.getByRole("button", { name: "Start Implement" })).toBeDisabled();
+  });
+
   it("shows a rejected action without a confirm button", () => {
     render(
       <TaskChatTranscript

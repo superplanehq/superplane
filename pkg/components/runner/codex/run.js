@@ -699,6 +699,14 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${redactSubscription(JSON.stringify(safePayload))}\n`);
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
+  if (exitCode === 0) {
+    const reply = require("../task_chat_final_reply");
+    await reply.postFinalChatReply({
+      text: typeof safePayload.result === "string" ? safePayload.result : "",
+      lastPostedText: formatter.lastPostedText(),
+      writeError: writeStderr,
+    });
+  }
   formatTurnResult({
     is_error: exitCode !== 0,
     num_turns:
@@ -919,6 +927,20 @@ function codexModelCallOutcomes({ failed, errorText, model, occurredAt }) {
   return [];
 }
 
+function codexReplyFromLines(rawLines, finalText) {
+  const reply = require("../task_chat_final_reply");
+  const formatter = createCodexFormatter();
+  for (const line of rawLines) {
+    const event = typeof line === "string" ? JSON.parse(line) : line;
+    formatter.handleEvent(event);
+  }
+  const lastPostedText = formatter.lastPostedText();
+  return {
+    lastPostedText,
+    shouldPost: reply.shouldPostFinalReply(finalText, lastPostedText),
+  };
+}
+
 function createCodexFormatter(telemetry, activityOverride) {
   const tracker = telemetry || loadTurnTelemetry();
   const activity =
@@ -933,6 +955,7 @@ function createCodexFormatter(telemetry, activityOverride) {
   let roundOpen = false;
   let roundHasMessage = false;
   let lastText = "";
+  let lastPostedText = "";
   let lastError = "";
   let lastRecordedMessageId = "";
   const modelCallTimes = [];
@@ -1006,6 +1029,18 @@ function createCodexFormatter(telemetry, activityOverride) {
   }
 
   function rememberTool(item) {
+    const reply = require("../task_chat_final_reply");
+    const name = String((item && (item.tool || item.name)) || "");
+    const input = item && (item.arguments || item.input || (item.state && item.state.input));
+    let parsed = input;
+    if (typeof input === "string") {
+      try {
+        parsed = JSON.parse(input);
+      } catch (_err) {
+        parsed = {};
+      }
+    }
+    lastPostedText = reply.notePostMessage(lastPostedText, name, parsed);
     const id = itemID(item, true);
     if (open.has(id)) {
       return id;
@@ -1198,6 +1233,9 @@ function createCodexFormatter(telemetry, activityOverride) {
     lastText() {
       return lastText;
     },
+    lastPostedText() {
+      return lastPostedText;
+    },
     modelCallTimes() {
       return modelCallTimes.slice();
     },
@@ -1377,6 +1415,7 @@ if (require.main === module) {
 
 module.exports = {
   formatCodexJsonLines,
+  codexReplyFromLines,
   formatTurnResult,
   createCodexFormatter,
   normalizeCodexToolKind,

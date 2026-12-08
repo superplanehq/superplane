@@ -181,6 +181,37 @@ func (o *FactoryWorkOrder) ReportCheck(
 	return check, nil
 }
 
+func planningAutomationRun(tx *gorm.DB, params []FactoryWorkOrderCheckParams) bool {
+	var runID uuid.UUID
+	for _, param := range params {
+		if param.Run != nil && param.Run.ID != uuid.Nil {
+			runID = param.Run.ID
+			break
+		}
+	}
+	if runID == uuid.Nil {
+		return false
+	}
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if err != nil {
+		return false
+	}
+	version, err := FindLiveCanvasVersionInTransaction(tx, run.WorkflowID)
+	if err != nil || version == nil {
+		return false
+	}
+	for _, node := range version.Nodes {
+		steps, _ := node.Configuration["steps"].([]any)
+		for _, step := range steps {
+			record, _ := step.(map[string]any)
+			if record["name"] == "Refine Task" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {
 	if len(params) != 3 {
 		return false
@@ -207,7 +238,7 @@ func (o *FactoryWorkOrder) ReportAgentChecks(
 ) ([]FactoryWorkOrderCheck, error) {
 	checks := make([]FactoryWorkOrderCheck, 0, len(params))
 	err := db.Transaction(func(tx *gorm.DB) error {
-		planningScores := isPlanningScoreBatch(params)
+		planningScores := isPlanningScoreBatch(params) && planningAutomationRun(tx, params)
 		for _, param := range params {
 			if planningScores {
 				param.Source = FactoryWorkOrderCheckSourceAutomation

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
@@ -681,7 +682,11 @@ func ResumeQueuedTaskChatCards(ctx context.Context, deps IntakeDependencies, db 
 		}
 		nextRun, err := resumeQueuedTaskChatCard(ctx, deps, db, messages[i].ID, finishedRunID)
 		if err != nil {
-			noticeQueuedResumeFailed(db, messages[i].ChatID, err)
+			if taskChatLockError(err) {
+				continue
+			}
+			failQueuedTaskChatCard(db, messages[i].ID)
+			noticeQueuedResumeFailed(db, messages[i].ChatID)
 			continue
 		}
 		if nextRun != "" {
@@ -691,13 +696,82 @@ func ResumeQueuedTaskChatCards(ctx context.Context, deps IntakeDependencies, db 
 	return nil
 }
 
-func noticeQueuedResumeFailed(db *gorm.DB, chatID uuid.UUID, cause error) {
+func noticeQueuedResumeFailed(db *gorm.DB, chatID uuid.UUID) {
 	chat := &models.TaskChat{ID: chatID}
 	_, _ = chat.AppendMessage(db, models.TaskChatMessageInput{
 		Kind:      models.TaskChatMessageNotice,
-		Text:      "The queued action did not start. " + cause.Error(),
+		Text:      "The queued action did not start.",
 		Delivered: true,
 	})
+}
+
+func failQueuedTaskChatCard(db *gorm.DB, messageID uuid.UUID) {
+	var message models.TaskChatMessage
+	if err := db.First(&message, "id = ?", messageID).Error; err != nil {
+		return
+	}
+	var card taskChatCard
+	if json.Unmarshal(message.Data, &card) != nil || card.State != models.TaskChatActionQueued {
+		return
+	}
+	card.State = models.TaskChatActionFailed
+	_ = saveTaskChatCard(db, &message, &card)
+}
+
+func runningTaskChatCanvasRun(tx *gorm.DB, orderID, canvasID uuid.UUID) (uuid.UUID, error) {
+	var executions []models.FactoryWorkOrderExecution
+	err := tx.Where(
+		"work_order_id = ? AND status IN ? AND run_id IS NOT NULL",
+		orderID,
+		[]string{models.FactoryWorkOrderExecutionStatusPending, models.FactoryWorkOrderExecutionStatusRunning},
+	).Find(&executions).Error
+	if err != nil {
+		return uuid.Nil, err
+	}
+	for _, execution := range executions {
+		if execution.RunID == nil {
+			continue
+		}
+		run, err := models.FindUnscopedCanvasRun(tx, *execution.RunID)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if run.WorkflowID == canvasID && run.State != models.CanvasRunStateFinished {
+			return run.ID, nil
+		}
+	}
+	return uuid.Nil, nil
+}
+
+func bindTaskChatCardRequest(tx *gorm.DB, chatID uuid.UUID, requestID string, runID uuid.UUID) error {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" || runID == uuid.Nil {
+		return nil
+	}
+	var request models.TaskChatRunRequest
+	err := tx.Where("chat_id = ? AND request_id = ?", chatID, requestID).First(&request).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if request.RunID != nil {
+		return nil
+	}
+	return request.BindRun(tx, runID, "accepted", nil)
+}
+
+func taskChatLockError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "55P03" || pgErr.Code == "40P01"
+	}
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	return strings.Contains(text, "55P03") || strings.Contains(text, "40P01")
 }
 
 func repointQueuedTaskChatCard(db *gorm.DB, messageID uuid.UUID, runID string) {
@@ -774,6 +848,20 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		if err != nil {
 			return err
 		}
+		if existing, findErr := runningTaskChatCanvasRun(tx, order.ID, canvas.ID); findErr != nil {
+			return findErr
+		} else if existing != uuid.Nil {
+			card.State = models.TaskChatActionRunning
+			card.RunID = existing.String()
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
+				return err
+			}
+			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, existing); err != nil {
+				return err
+			}
+			waitingRun = existing.String()
+			return nil
+		}
 		origin, _ := uuid.Parse(card.OriginMessageID)
 		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
 			Automation:   card.Automation,
@@ -784,6 +872,25 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			Actor:        actor,
 			NamedByUser:  card.NamedByUser,
 		}, uuid.Nil, "")
+		if errors.Is(err, models.ErrTaskChatAutomationActive) {
+			existing, findErr := runningTaskChatCanvasRun(tx, order.ID, canvas.ID)
+			if findErr != nil {
+				return findErr
+			}
+			if existing == uuid.Nil {
+				return err
+			}
+			card.State = models.TaskChatActionRunning
+			card.RunID = existing.String()
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
+				return err
+			}
+			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, existing); err != nil {
+				return err
+			}
+			waitingRun = existing.String()
+			return nil
+		}
 		if err != nil {
 			return err
 		}

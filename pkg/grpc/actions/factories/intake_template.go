@@ -686,7 +686,7 @@ func intakeRefinementPrompt() string {
 		"Call get_task. Write the plan with add_artifact. The artifact key is spec: followed by the task id. The file name is plan.md. Put the plan markdown in the body.\n" +
 		"Publish three checks with add_checks. The keys are clarity, complexity, and verifiability. Each score is 1, 2, or 3. Each check has a one-sentence summary.\n" +
 		"When the task has no owner, call assign_task_owner with only_if_unassigned set.\n" +
-		"Ask at most two questions with ask_user. One option can start an automation. Call list_automations and set that option action type to start_automation. Set automation to an id from that list. Do not invent an automation id.\n" +
+		"Ask at most two questions in one ask_user call. One option can start an automation. Call list_automations and set that option action type to start_automation. Set automation to an id from that list. Do not invent an automation id.\n" +
 		"Then stop."
 }
 

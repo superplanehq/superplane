@@ -530,6 +530,9 @@ func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey
 	var conflict *models.FactoryWorkOrderArtifact
 	var version int64
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockFactoryWorkOrder(tx, order.ID); err != nil {
+			return err
+		}
 		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID, "")
 		if checkErr != nil {
 			conflict = found
