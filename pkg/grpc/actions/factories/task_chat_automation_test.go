@@ -156,6 +156,72 @@ func TestImmediateStartIntoAFullStageBindsOnAdmission(t *testing.T) {
 	assert.Contains(t, string(card.Data), request.RunID.String())
 }
 
+func TestReusedRequestIDDoesNotResetAQueuedStart(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	occupies, err := factory.CreateWorkOrder(db, "Occupies the stage", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	waiting, err := factory.CreateWorkOrder(db, "Keeps its request", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	limit := 1
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry, MaxParallelism: &limit,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	var startedRun uuid.UUID
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		placement, placeErr := occupies.PlaceAutomation(tx, canvas.ID, &r.User)
+		if placeErr != nil {
+			return placeErr
+		}
+		startedRun = placement.Started.Run.ID
+		return nil
+	}))
+
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Keep the helper for A", RequestID: "x",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Do B instead", RequestID: "x",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.ErrorIs(t, err, models.ErrTaskChatRequestBusy)
+
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "x").First(&request).Error)
+	assert.Equal(t, "Keep the helper for A", request.Instructions)
+	assert.Contains(t, string(request.Result), "queue_item_id")
+	var queued models.FactoryWorkOrderQueueItem
+	require.NoError(t, db.Where("work_order_id = ?", waiting.ID).First(&queued).Error)
+	var execution models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("run_id = ?", startedRun).First(&execution).Error)
+	require.NoError(t, execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, admitErr := models.AdmitQueuedForStep(tx, line.ID, canvas.ID, queued.StageKey)
+		return admitErr
+	}))
+
+	require.NoError(t, db.Where("request_id = ?", "x").First(&request).Error)
+	assert.Equal(t, "Keep the helper for A", request.Instructions)
+	require.NotNil(t, request.RunID)
+	chat, err := models.FindTaskChatByWorkOrder(db, waiting.ID)
+	require.NoError(t, err)
+	var card models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&card).Error)
+	assert.Contains(t, string(card.Data), `"state": "running"`)
+	assert.Contains(t, string(card.Data), request.RunID.String())
+}
+
 func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

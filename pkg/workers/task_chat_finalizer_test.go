@@ -26,6 +26,27 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 )
 
+func TestFinalizerCreatesTheAssistantCanvasWithTheWebhookURL(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatOrder(t, r, db, "Assistant canvas")
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Hello", AuthorUserID: &r.User, Delivered: false,
+	})
+	require.NoError(t, err)
+	finalizer := NewRunFinalizer("", r.Registry).WithEncryptor(r.Encryptor).WithAuthService(r.AuthService).WithWebhookBaseURL("https://hooks.example")
+
+	require.NoError(t, factoryactions.RetryIdleTaskChatWakes(taskChatContext(t, r), finalizer.factoryIntakeDeps(), db))
+
+	stored, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.AssistantCanvasID)
+}
+
 func TestFinalizerResumesAQueuedCard(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

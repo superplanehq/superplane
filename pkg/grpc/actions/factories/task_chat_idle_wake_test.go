@@ -75,6 +75,54 @@ func TestRetryIdleTaskChatWakesContinuesPublishesAndWaitsForANewMessage(t *testi
 	assert.Len(t, taskChatNotices(t, db, goodChat.ID), 2)
 }
 
+func TestFailedWakeMovesTheChatBackInTheSweep(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+
+	factory, order := taskChatFactoryOrder(t, r, "Broken canvas")
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "other", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(factory).Update("assistant_canvas_id", canvas.ID).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "First", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+	stale := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, db.Model(chat).Update("updated_at", stale).Error)
+
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+
+	var moved models.TaskChat
+	require.NoError(t, db.First(&moved, "id = ?", chat.ID).Error)
+	assert.True(t, moved.UpdatedAt.After(stale.Add(time.Hour)))
+	ids, err := models.IdleTaskChatsWithPendingMessages(db, 50)
+	require.NoError(t, err)
+	assert.Contains(t, ids, chat.ID)
+}
+
+func TestWakeReturnsTheChatUpdateError(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Archived update")
+	order.State = models.FactoryWorkOrderStateClosed
+	order.Result = models.FactoryWorkOrderResultArchived
+	require.Error(t, order.TaskChatDiscussionAllowed())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	tx := db.Begin()
+	require.NoError(t, tx.Rollback().Error)
+
+	_, err = wakeTaskChatAssistant(t.Context(), IntakeDependencies{}, tx, factory, order, chat)
+	require.Error(t, err)
+}
+
 func taskChatNotices(t *testing.T, db *gorm.DB, chatID uuid.UUID) []models.TaskChatMessage {
 	t.Helper()
 	var messages []models.TaskChatMessage

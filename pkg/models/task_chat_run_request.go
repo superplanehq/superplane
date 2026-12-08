@@ -52,6 +52,13 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 	if err == nil {
 		newTurn := input.OriginMessageID != nil && existing.OriginMessageID != nil && *input.OriginMessageID != *existing.OriginMessageID
 		if newTurn {
+			open, openErr := existing.stillOpen(tx)
+			if openErr != nil {
+				return nil, false, openErr
+			}
+			if open {
+				return nil, false, ErrTaskChatRequestBusy
+			}
 			result := input.Result
 			if len(result) == 0 {
 				result = datatypes.JSON([]byte("{}"))
@@ -125,6 +132,38 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 		return nil, false, ErrTaskChatRequestConflict
 	}
 	return &stored, stored.ID == request.ID, nil
+}
+
+func (request *TaskChatRunRequest) stillOpen(tx *gorm.DB) (bool, error) {
+	if request == nil {
+		return false, nil
+	}
+	if request.Status == TaskChatActionQueued || requestHasQueueItem(request.Result) {
+		return true, nil
+	}
+	if request.RunID == nil {
+		return false, nil
+	}
+	run, err := FindUnscopedCanvasRun(tx, *request.RunID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return run.State != CanvasRunStateFinished, nil
+}
+
+func requestHasQueueItem(result datatypes.JSON) bool {
+	if len(result) == 0 {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return false
+	}
+	id, _ := payload["queue_item_id"].(string)
+	return strings.TrimSpace(id) != ""
 }
 
 func errorsIsNotFound(err error) bool {

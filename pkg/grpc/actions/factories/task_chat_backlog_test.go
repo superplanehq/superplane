@@ -368,10 +368,16 @@ func TestArchivedTaskDoesNotWakeTheAssistant(t *testing.T) {
 		"state": models.FactoryWorkOrderStateClosed, "result": models.FactoryWorkOrderResultArchived,
 	}).Error)
 
+	ids, err := models.IdleTaskChatsWithPendingMessages(db, 50)
+	require.NoError(t, err)
+	assert.NotContains(t, ids, chat.ID)
 	require.NoError(t, RetryIdleTaskChatWakes(t.Context(), taskChatDeps(r), db))
 	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	assert.Nil(t, chat.CanvasRunID)
+	var notices int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageNotice).Count(&notices).Error)
+	assert.Zero(t, notices)
 }
 
 func planningChatLine(t *testing.T, r *support.ResourceRegistry) (*models.Factory, *models.FactoryWorkOrder, *models.FactoryLine, *models.Canvas) {

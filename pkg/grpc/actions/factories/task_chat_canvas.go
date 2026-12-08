@@ -257,6 +257,9 @@ func agentSettingsNode(agent *intakeAgent, configuration map[string]any) yaml.No
 }
 
 func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, text string) ([]models.CanvasEvent, error) {
+	if order != nil && order.TaskChatDiscussionAllowed() != nil {
+		return nil, nil
+	}
 	if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 		Kind:      models.TaskChatMessageNotice,
 		Text:      text,
@@ -375,14 +378,17 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 			}
 			woke, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if err != nil && taskChatBillingBlocked(err) {
-				_ = tx.Model(chat).Update("updated_at", time.Now())
-				return nil
+				return tx.Model(chat).Update("updated_at", time.Now()).Error
 			}
 			events = woke
 			return err
 		})
 		if err != nil {
 			log.WithError(err).Warnf("failed to wake idle task chat %s", id)
+			touchErr := db.Model(&models.TaskChat{}).Where("id = ?", id).Update("updated_at", time.Now()).Error
+			if touchErr != nil {
+				return touchErr
+			}
 			continue
 		}
 		PublishTaskChatEffects(factoryModel, order, &TaskChatEffects{Events: events})
@@ -392,8 +398,7 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
 	if order != nil && order.TaskChatDiscussionAllowed() != nil {
-		_ = tx.Model(chat).Update("updated_at", time.Now())
-		return nil, nil
+		return nil, tx.Model(chat).Update("updated_at", time.Now()).Error
 	}
 	if err := chat.LockForUpdate(tx); err != nil {
 		return nil, err

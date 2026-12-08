@@ -37,11 +37,12 @@ const (
 )
 
 type RunFinalizer struct {
-	logger      *log.Entry
-	registry    *registry.Registry
-	encryptor   crypto.Encryptor
-	authService authorization.Authorization
-	rabbitMQURL string
+	logger         *log.Entry
+	registry       *registry.Registry
+	encryptor      crypto.Encryptor
+	authService    authorization.Authorization
+	webhookBaseURL string
+	rabbitMQURL    string
 }
 
 func NewRunFinalizer(rabbitMQURL string, registry *registry.Registry) *RunFinalizer {
@@ -65,11 +66,19 @@ func (w *RunFinalizer) WithAuthService(authService authorization.Authorization) 
 	return w
 }
 
+// WithWebhookBaseURL lets the finalizer create the assistant canvas with
+// the same webhook address the node executor uses.
+func (w *RunFinalizer) WithWebhookBaseURL(webhookBaseURL string) *RunFinalizer {
+	w.webhookBaseURL = webhookBaseURL
+	return w
+}
+
 func (w *RunFinalizer) factoryIntakeDeps() factoryactions.IntakeDependencies {
 	return factoryactions.IntakeDependencies{
-		Registry:    w.registry,
-		Encryptor:   w.encryptor,
-		AuthService: w.authService,
+		Registry:       w.registry,
+		Encryptor:      w.encryptor,
+		AuthService:    w.authService,
+		WebhookBaseURL: w.webhookBaseURL,
 	}
 }
 

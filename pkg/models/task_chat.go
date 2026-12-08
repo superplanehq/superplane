@@ -64,6 +64,7 @@ var (
 	ErrTaskChatReadOnly          = errors.New("this task chat is read only")
 	ErrTaskChatActionsDisabled   = errors.New("actions are disabled for this task")
 	ErrTaskChatRequestConflict   = errors.New("request id was already used with a different payload")
+	ErrTaskChatRequestBusy       = errors.New("use a new request id because this id is still queued or running")
 	ErrTaskChatAutomationActive  = errors.New("this automation is already running on the task")
 	ErrTaskChatQuestionClosed    = errors.New("this question is not open")
 	ErrTaskChatActionClosed      = errors.New("this action is not waiting for confirmation")
@@ -214,6 +215,12 @@ func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, erro
 		`SELECT chat.id
 		 FROM task_chats AS chat
 		 WHERE chat.state = ?
+		   AND NOT EXISTS (
+		     SELECT 1 FROM factory_work_orders AS task
+		     WHERE task.id = chat.work_order_id
+		       AND task.state = ?
+		       AND task.result IN (?, ?)
+		   )
 		   AND EXISTS (
 		     SELECT 1 FROM task_chat_messages AS message
 		     WHERE message.chat_id = chat.id
@@ -225,6 +232,9 @@ func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, erro
 		 ORDER BY chat.updated_at ASC
 		 LIMIT ?`,
 		TaskChatStateIdle,
+		FactoryWorkOrderStateClosed,
+		FactoryWorkOrderResultArchived,
+		FactoryWorkOrderResultRejected,
 		TaskChatMessageUser,
 		TaskChatMessageAnswer,
 		TaskChatMessageNotice,
