@@ -55,10 +55,16 @@ type reviewRequestActivity struct {
 }
 
 type verifiedReviewActivity struct {
-	ID       int64            `json:"id"`
-	Reviewer ReviewerIdentity `json:"reviewer"`
-	SHA      string           `json:"sha"`
-	State    string           `json:"state"`
+	ID          int64            `json:"id"`
+	Reviewer    ReviewerIdentity `json:"reviewer"`
+	SHA         string           `json:"sha"`
+	State       string           `json:"state"`
+	SubmittedAt time.Time        `json:"submittedAt,omitzero"`
+}
+
+type reviewVerification struct {
+	Result string `json:"result"`
+	Reason string `json:"reason"`
 }
 
 type reviewCheckState struct {
@@ -71,6 +77,7 @@ type reviewCheckState struct {
 	SHA             string                   `json:"sha"`
 	State           string                   `json:"state"`
 	Description     string                   `json:"description"`
+	Verification    *reviewVerification      `json:"verification,omitempty"`
 	Delivered       string                   `json:"delivered,omitempty"`
 	Delivery        *reviewCheckDelivery     `json:"delivery,omitempty"`
 	Error           string                   `json:"error,omitempty"`
@@ -416,7 +423,7 @@ func (*SetPullRequestReviewCheck) Cleanup(ctx core.SetupContext) error {
 	return releaseReviewChecks(store, uuid.MustParse(ctx.WorkflowID), ctx.NodeID)
 }
 func (*SetPullRequestReviewCheck) ExampleOutput() map[string]any {
-	return map[string]any{"type": "github.pullRequestReviewCheck", "timestamp": "2026-11-13T09:00:00Z", "data": map[string]any{"status": "applied", "state": "pending", "sha": "abc", "phase": "required_reviewers", "context": "team/review", "generation": 2, "activationGeneration": 1, "sourceRunId": "source-run-id", "attemptRootEventId": "attempt-root-event-id"}}
+	return map[string]any{"type": "github.pullRequestReviewCheck", "timestamp": "2026-11-13T09:00:00Z", "data": map[string]any{"status": "applied", "state": "pending", "phase": "required_reviewers", "sha": "abc", "context": "team/review", "generation": 2, "activationGeneration": 1, "sourceRunId": "source-run-id", "attemptRootEventId": "attempt-root-event-id", "verification": map[string]any{"result": "pending", "reason": "Waiting for one qualifying human approval"}}}
 }
 
 func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
@@ -534,6 +541,9 @@ func emitReviewCheck(execution core.ExecutionStateContext, status string, record
 			out["checkRunId"] = state.CheckRun.ID
 		}
 		out["state"], out["sha"], out["phase"], out["context"] = state.State, state.SHA, state.Configuration.Phase, state.Configuration.Context
+		if state.Configuration.State == "" && state.Verification != nil {
+			out["verification"] = map[string]any{"result": state.Verification.Result, "reason": state.Verification.Reason}
+		}
 	}
 	payloadType := "github.pullRequestReviewCheck"
 	if state != nil && state.Configuration.State != "" {
