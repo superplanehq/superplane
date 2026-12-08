@@ -171,7 +171,7 @@ describe("Review request production settings", () => {
     }
   });
 
-  it("selects the five checks by default and keeps individual choices after saving", async () => {
+  it("keeps partial selections and includes future checks after reselecting all checks", async () => {
     const user = userEvent.setup();
     const checks = [
       { name: "Blast radius", id: "risk" },
@@ -180,9 +180,12 @@ describe("Review request production settings", () => {
       { name: "Drift from Specification", id: "drift" },
       { name: "Reversibility", id: "reversibility" },
     ];
-    const settings = renderSettings({
-      mergeCheckSteps: checks.map(({ name, id }) => ({ name, type: "prompt", prompt: `Merge check: ${id}.` })),
-    });
+    const mergeCheckSteps = checks.map(({ name, id }) => ({
+      name,
+      type: "prompt" as const,
+      prompt: `Merge check: ${id}.`,
+    }));
+    const settings = renderSettings({ mergeCheckSteps });
     async function expectSelectedChecks(reversibilitySelected: boolean) {
       const field = within(await screen.findByRole("group", { name: "Merge confidence checks" }));
       for (const { name } of checks) {
@@ -217,10 +220,11 @@ describe("Review request production settings", () => {
     await user.click(screen.getByRole("checkbox", { name: "Reversibility" }));
     await user.click(screen.getByTestId("review-request-settings-save"));
     await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(3));
-    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual(checks.map(({ id }) => id));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
 
+    mergeCheckSteps.push({ name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." });
     settings.reload();
-    await expectSelectedChecks(true);
+    expect(await screen.findByRole("checkbox", { name: "API compatibility" })).toBeChecked();
   });
 
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {
