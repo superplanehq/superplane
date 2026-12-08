@@ -623,6 +623,21 @@ func TestBitbucketProviderReadMergeability(t *testing.T) {
 		)
 		assert.False(t, result.CanMerge)
 		assert.Equal(t, "CHECK_FAILED", result.BlockedReason)
+		assert.Equal(t, "Bitbucket check failed: build-a.", result.Message)
+	})
+
+	t.Run("failed builds prefer build name over key", func(t *testing.T) {
+		result := read(t,
+			okBitbucketResponse(`{"id": 42, "state": "OPEN", "draft": false, "source": {"commit": {"hash": "abc123"}}}`),
+			okBitbucketResponse(`{"values": []}`),
+			okBitbucketResponse(`{"values": [
+				{"key": "ci-1", "name": "Bitbucket Pipelines", "state": "FAILED"},
+				{"key": "lint", "name": "Lint", "state": "FAILED"}
+			]}`),
+		)
+		assert.False(t, result.CanMerge)
+		assert.Equal(t, "CHECK_FAILED", result.BlockedReason)
+		assert.Equal(t, "2 Bitbucket checks failed: Bitbucket Pipelines, Lint.", result.Message)
 	})
 
 	t.Run("unfinished builds block", func(t *testing.T) {
@@ -684,7 +699,7 @@ func TestBitbucketProviderReadMergeability(t *testing.T) {
 		)
 		assert.False(t, result.CanMerge)
 		assert.Equal(t, "CHECK_FAILED", result.BlockedReason)
-		assert.Equal(t, mergeBlockedCheckFailed, result.Message)
+		assert.Equal(t, "A Bitbucket check failed.", result.Message)
 	})
 
 	t.Run("non-blocking failures stay mergeable", func(t *testing.T) {

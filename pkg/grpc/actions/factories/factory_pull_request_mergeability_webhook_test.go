@@ -370,7 +370,7 @@ func TestRefreshFactoryPullRequestMergeabilityFromGitHubEventRetriesUnavailableL
 	require.NoError(t, err)
 	assert.False(t, stored.Mergeable)
 	assert.Equal(t, "CHECK_FAILED", stored.MergeBlockedReason)
-	assert.Equal(t, "A check failed.", stored.MergeBlockedMessage)
+	assert.Equal(t, "A GitHub check failed.", stored.MergeBlockedMessage)
 	assert.Greater(t, githubAPI.calls, 1)
 }
 

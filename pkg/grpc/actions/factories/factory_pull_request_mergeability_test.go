@@ -473,7 +473,7 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		got := describe(t, factory, pr)
 		assert.False(t, got.GetCanMerge())
 		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
-		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+		assert.Equal(t, "GitHub check failed: e2e.", got.GetMessage())
 	})
 
 	t.Run("reports an unfinished check on a later page", func(t *testing.T) {
@@ -513,7 +513,7 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		got := describe(t, factory, pr)
 		assert.False(t, got.GetCanMerge())
 		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
-		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+		assert.Equal(t, "A GitHub check failed.", got.GetMessage())
 	})
 
 	t.Run("reports an error check as failed", func(t *testing.T) {
@@ -534,7 +534,7 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		got := describe(t, factory, pr)
 		assert.False(t, got.GetCanMerge())
 		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
-		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+		assert.Equal(t, "A GitHub check failed.", got.GetMessage())
 	})
 
 	t.Run("reports an unknown check conclusion as unfinished", func(t *testing.T) {
@@ -576,7 +576,7 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		got := describe(t, factory, pr)
 		assert.False(t, got.GetCanMerge())
 		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
-		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+		assert.Equal(t, "A GitHub check failed.", got.GetMessage())
 	})
 
 	t.Run("reports a failed check", func(t *testing.T) {
@@ -597,7 +597,75 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		got := describe(t, factory, pr)
 		assert.False(t, got.GetCanMerge())
 		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
-		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+		assert.Equal(t, "A GitHub check failed.", got.GetMessage())
+	})
+
+	t.Run("names failed GitHub checks in the blocked message", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			combined  *github.CombinedStatus
+			checkRuns *github.ListCheckRunsResults
+			expected  string
+		}{
+			{
+				name:     "single named check run",
+				combined: emptyCombinedStatus(),
+				checkRuns: &github.ListCheckRunsResults{
+					CheckRuns: []*github.CheckRun{{
+						Name:       github.Ptr("Semaphore CI"),
+						Status:     github.Ptr("completed"),
+						Conclusion: github.Ptr("failure"),
+					}},
+				},
+				expected: "GitHub check failed: Semaphore CI.",
+			},
+			{
+				name: "two unique failed checks across status and check runs",
+				combined: &github.CombinedStatus{
+					State: github.Ptr("failure"),
+					Statuses: []*github.RepoStatus{
+						{Context: github.Ptr("Semaphore CI"), State: github.Ptr("failure")},
+						{Context: github.Ptr("lint"), State: github.Ptr("error")},
+					},
+				},
+				checkRuns: &github.ListCheckRunsResults{
+					CheckRuns: []*github.CheckRun{{
+						Name:       github.Ptr("Semaphore CI"),
+						Status:     github.Ptr("completed"),
+						Conclusion: github.Ptr("failure"),
+					}},
+				},
+				expected: "2 GitHub checks failed: Semaphore CI, lint.",
+			},
+			{
+				name:     "three failed checks summarize the remainder",
+				combined: emptyCombinedStatus(),
+				checkRuns: &github.ListCheckRunsResults{
+					CheckRuns: []*github.CheckRun{
+						{Name: github.Ptr("Semaphore CI"), Status: github.Ptr("completed"), Conclusion: github.Ptr("failure")},
+						{Name: github.Ptr("lint"), Status: github.Ptr("completed"), Conclusion: github.Ptr("failure")},
+						{Name: github.Ptr("e2e"), Status: github.Ptr("completed"), Conclusion: github.Ptr("timed_out")},
+					},
+				},
+				expected: "3 GitHub checks failed: Semaphore CI, lint, and 1 more.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				factory := newFactory(t)
+				pr := createPR(t, factory)
+				useGitHub(t, &fakeFactoryGitHub{
+					pullRequest: mergeableGitHubPullRequest(headSHA),
+					combined:    tc.combined,
+					checkRuns:   tc.checkRuns,
+					repository:  allMethodsRepository(),
+				})
+
+				got := describe(t, factory, pr)
+				assert.False(t, got.GetCanMerge())
+				assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+				assert.Equal(t, tc.expected, got.GetMessage())
+			})
+		}
 	})
 
 	t.Run("reports a draft pull request", func(t *testing.T) {

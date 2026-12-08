@@ -110,12 +110,14 @@ func (b *bitbucketProvider) ReadMergeability(ctx context.Context, pullRequest *m
 	}
 	builds := bitbucketintegration.NormalizeBuildStatuses(statuses)
 	unfinished, failed := false, false
+	failedChecks := []string{}
 	for _, build := range builds {
 		switch {
 		case build.Status != bitbucketintegration.BuildStatusCompleted:
 			unfinished = true
 		case bitbucketintegration.BuildFailed(build):
 			failed = true
+			failedChecks = appendUniqueCheckName(failedChecks, bitbucketBuildDisplayName(build))
 		}
 	}
 	switch {
@@ -123,7 +125,7 @@ func (b *bitbucketProvider) ReadMergeability(ctx context.Context, pullRequest *m
 		return vcs.Mergeability{
 			CanMerge:       false,
 			BlockedReason:  mergeabilityBlockedReasonName(pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED),
-			Message:        mergeBlockedCheckFailed,
+			Message:        formatFailedChecksMessage("Bitbucket", failedChecks),
 			HeadSHA:        headSHA,
 			AllowedMethods: allowed,
 		}, nil
@@ -191,11 +193,18 @@ func bitbucketBlockingCheck(checks []bitbucketintegration.MergeabilityCheck) *bi
 		default:
 			return &bitbucketBlock{
 				Reason:  pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED,
-				Message: mergeBlockedCheckFailed,
+				Message: formatFailedChecksMessage("Bitbucket", nil),
 			}
 		}
 	}
 	return nil
+}
+
+func bitbucketBuildDisplayName(build bitbucketintegration.BuildStatus) string {
+	if name := strings.TrimSpace(build.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(build.Key)
 }
 
 // bitbucketAllowedMethods offers the squash and merge-commit strategies the

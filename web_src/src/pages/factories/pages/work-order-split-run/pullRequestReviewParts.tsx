@@ -2,7 +2,8 @@ import { ArrowUpRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
-import { STAGE_REVIEW_BUTTON } from "./redesign/stageBoardTone";
+import { STAGE_REVIEW_BUTTON_BY_TONE } from "./redesign/stageBoardTone";
+import type { PullRequestReviewTone } from "./splitRunPullRequestReview";
 
 export function ReviewNoteCopy({ copy }: { copy: { headline: string; closing: string } }) {
   return (
@@ -13,11 +14,28 @@ export function ReviewNoteCopy({ copy }: { copy: { headline: string; closing: st
   );
 }
 
-/** The review link. The stage board shows it as a full-width green bar. */
-export function ReviewLinkButton({ href, label, ariaLabel }: { href: string; label: string; ariaLabel?: string }) {
+/** The review link. The stage board shows it as a full-width tinted bar matching the review tone. */
+export function ReviewLinkButton({
+  href,
+  label,
+  ariaLabel,
+  tone = "ready",
+}: {
+  href: string;
+  label: string;
+  ariaLabel?: string;
+  tone?: PullRequestReviewTone;
+}) {
   return (
-    <Button asChild size="sm" className={STAGE_REVIEW_BUTTON}>
-      <a href={href} target="_blank" rel="noreferrer" aria-label={ariaLabel} data-testid="split-run-pull-request-cta">
+    <Button asChild size="sm" className={STAGE_REVIEW_BUTTON_BY_TONE[tone]}>
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={ariaLabel}
+        data-testid="split-run-pull-request-cta"
+        data-tone={tone}
+      >
         {label}
         <ArrowUpRight className="size-3.5" aria-hidden />
       </a>

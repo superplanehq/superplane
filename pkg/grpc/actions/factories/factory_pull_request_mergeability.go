@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -141,15 +142,19 @@ func evaluateLiveGitHubMergeability(ctx context.Context, client factoryGitHubAPI
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, mergeBlockedChecksUnfinished), nil
 	}
 
-	unfinished, failed, err := evaluatePullRequestChecks(ctx, client, pullRequest.Repository, result.HeadSHA)
+	checks, err := evaluatePullRequestChecks(ctx, client, pullRequest.Repository, result.HeadSHA)
 	if err != nil {
 		return result, fmt.Errorf("evaluate pull request checks: %w", err)
 	}
-	if unfinished {
+	if checks.unfinished {
 		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, mergeBlockedChecksUnfinished), nil
 	}
-	if failed {
-		return blockedMergeability(result, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, mergeBlockedCheckFailed), nil
+	if checks.failed {
+		return blockedMergeability(
+			result,
+			pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED,
+			formatFailedChecksMessage("GitHub", checks.failedChecks),
+		), nil
 	}
 
 	repository, err := client.FindRepository(pullRequest.Repository)
@@ -446,26 +451,76 @@ func isConflictingPullRequest(pullRequest *github.PullRequest) bool {
 	return strings.EqualFold(pullRequest.GetMergeableState(), "dirty")
 }
 
+type pullRequestCheckEvaluation struct {
+	unfinished   bool
+	failed       bool
+	failedChecks []string
+}
+
+func (e *pullRequestCheckEvaluation) merge(other pullRequestCheckEvaluation) {
+	e.unfinished = e.unfinished || other.unfinished
+	e.failed = e.failed || other.failed
+	for _, name := range other.failedChecks {
+		e.failedChecks = appendUniqueCheckName(e.failedChecks, name)
+	}
+}
+
+func appendUniqueCheckName(names []string, name string) []string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || slices.Contains(names, trimmed) {
+		return names
+	}
+	return append(names, trimmed)
+}
+
+func formatFailedChecksMessage(provider string, failedChecks []string) string {
+	providerName := strings.TrimSpace(provider)
+	switch len(failedChecks) {
+	case 0:
+		if providerName == "" {
+			return mergeBlockedCheckFailed
+		}
+		return fmt.Sprintf("A %s check failed.", providerName)
+	case 1:
+		if providerName == "" {
+			return fmt.Sprintf("Check failed: %s.", failedChecks[0])
+		}
+		return fmt.Sprintf("%s check failed: %s.", providerName, failedChecks[0])
+	case 2:
+		if providerName == "" {
+			return fmt.Sprintf("2 checks failed: %s, %s.", failedChecks[0], failedChecks[1])
+		}
+		return fmt.Sprintf("2 %s checks failed: %s, %s.", providerName, failedChecks[0], failedChecks[1])
+	default:
+		remaining := len(failedChecks) - 2
+		if providerName == "" {
+			return fmt.Sprintf("%d checks failed: %s, %s, and %d more.", len(failedChecks), failedChecks[0], failedChecks[1], remaining)
+		}
+		return fmt.Sprintf("%d %s checks failed: %s, %s, and %d more.", len(failedChecks), providerName, failedChecks[0], failedChecks[1], remaining)
+	}
+}
+
 func evaluatePullRequestChecks(
 	ctx context.Context,
 	client factoryGitHubAPI,
 	repository string,
 	sha string,
-) (unfinished bool, failed bool, err error) {
+) (pullRequestCheckEvaluation, error) {
 	if sha == "" {
-		return true, false, nil
+		return pullRequestCheckEvaluation{unfinished: true}, nil
 	}
 
-	unfinished, failed, err = evaluateCombinedStatuses(ctx, client, repository, sha)
+	eval, err := evaluateCombinedStatuses(ctx, client, repository, sha)
 	if err != nil {
-		return false, false, err
+		return pullRequestCheckEvaluation{}, err
 	}
 
-	checkUnfinished, checkFailed, err := evaluateCheckRuns(ctx, client, repository, sha)
+	checkRuns, err := evaluateCheckRuns(ctx, client, repository, sha)
 	if err != nil {
-		return false, false, err
+		return pullRequestCheckEvaluation{}, err
 	}
-	return unfinished || checkUnfinished, failed || checkFailed, nil
+	eval.merge(checkRuns)
+	return eval, nil
 }
 
 func evaluateCombinedStatuses(
@@ -473,18 +528,17 @@ func evaluateCombinedStatuses(
 	client factoryGitHubAPI,
 	repository string,
 	sha string,
-) (unfinished bool, failed bool, err error) {
+) (pullRequestCheckEvaluation, error) {
 	opts := &github.ListOptions{PerPage: 100}
+	var eval pullRequestCheckEvaluation
 	for {
 		combined, response, err := client.GetCombinedStatus(ctx, repository, sha, opts)
 		if err != nil {
-			return false, false, fmt.Errorf("get combined status: %w", err)
+			return pullRequestCheckEvaluation{}, fmt.Errorf("get combined status: %w", err)
 		}
-		pageUnfinished, pageFailed := combinedStatusGate(combined)
-		unfinished = unfinished || pageUnfinished
-		failed = failed || pageFailed
+		eval.merge(combinedStatusGate(combined))
 		if response == nil || response.NextPage == 0 {
-			return unfinished, failed, nil
+			return eval, nil
 		}
 		opts.Page = response.NextPage
 	}
@@ -495,47 +549,51 @@ func evaluateCheckRuns(
 	client factoryGitHubAPI,
 	repository string,
 	sha string,
-) (unfinished bool, failed bool, err error) {
+) (pullRequestCheckEvaluation, error) {
 	opts := &github.ListCheckRunsOptions{
 		Filter:      github.Ptr("latest"),
 		ListOptions: github.ListOptions{PerPage: 100},
 	}
+	var eval pullRequestCheckEvaluation
 	for {
 		checks, response, err := client.ListCheckRunsForRef(ctx, repository, sha, opts)
 		if err != nil {
-			return false, false, fmt.Errorf("list check runs: %w", err)
+			return pullRequestCheckEvaluation{}, fmt.Errorf("list check runs: %w", err)
 		}
-		pageUnfinished, pageFailed := checkRunGate(checks)
-		unfinished = unfinished || pageUnfinished
-		failed = failed || pageFailed
+		eval.merge(checkRunGate(checks))
 		if response == nil || response.NextPage == 0 {
-			return unfinished, failed, nil
+			return eval, nil
 		}
 		opts.Page = response.NextPage
 	}
 }
 
-func combinedStatusGate(combined *github.CombinedStatus) (unfinished bool, failed bool) {
+func combinedStatusGate(combined *github.CombinedStatus) pullRequestCheckEvaluation {
 	if combined == nil {
-		return false, false
+		return pullRequestCheckEvaluation{}
 	}
 	// GitHub sets combined state to "pending" when the commit has no statuses.
 	// That rollup is not an unfinished check.
 	if len(combined.Statuses) == 0 {
-		return false, false
+		return pullRequestCheckEvaluation{}
 	}
 	stateUnfinished, stateFailed := classifyCommitStatus(combined.GetState())
-	unfinished = stateUnfinished
-	failed = stateFailed
+	eval := pullRequestCheckEvaluation{
+		unfinished: stateUnfinished,
+		failed:     stateFailed,
+	}
 	for _, status := range combined.Statuses {
 		if status == nil {
 			continue
 		}
 		statusUnfinished, statusFailed := classifyCommitStatus(status.GetState())
-		unfinished = unfinished || statusUnfinished
-		failed = failed || statusFailed
+		eval.unfinished = eval.unfinished || statusUnfinished
+		if statusFailed {
+			eval.failed = true
+			eval.failedChecks = appendUniqueCheckName(eval.failedChecks, status.GetContext())
+		}
 	}
-	return unfinished, failed
+	return eval
 }
 
 func classifyCommitStatus(state string) (unfinished bool, failed bool) {
@@ -551,19 +609,23 @@ func classifyCommitStatus(state string) (unfinished bool, failed bool) {
 	}
 }
 
-func checkRunGate(results *github.ListCheckRunsResults) (unfinished bool, failed bool) {
+func checkRunGate(results *github.ListCheckRunsResults) pullRequestCheckEvaluation {
 	if results == nil {
-		return false, false
+		return pullRequestCheckEvaluation{}
 	}
+	var eval pullRequestCheckEvaluation
 	for _, run := range results.CheckRuns {
 		if run == nil {
 			continue
 		}
 		runUnfinished, runFailed := classifyCheckRun(run)
-		unfinished = unfinished || runUnfinished
-		failed = failed || runFailed
+		eval.unfinished = eval.unfinished || runUnfinished
+		if runFailed {
+			eval.failed = true
+			eval.failedChecks = appendUniqueCheckName(eval.failedChecks, run.GetName())
+		}
 	}
-	return unfinished, failed
+	return eval
 }
 
 func classifyCheckRun(run *github.CheckRun) (unfinished bool, failed bool) {

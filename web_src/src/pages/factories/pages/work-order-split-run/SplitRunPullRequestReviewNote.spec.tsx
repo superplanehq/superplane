@@ -95,6 +95,7 @@ describe("SplitRunAttentionNote for a pull request", () => {
 
     const note = screen.getByTestId("split-run-attention-note");
     expect(note).toHaveAttribute("data-variant", "pull-request");
+    expect(note).toHaveAttribute("data-tone", "ready");
     expect(within(note).getByRole("heading", { name: "The pull request is ready for review" })).toBeInTheDocument();
     expect(within(note).queryByRole("list")).not.toBeInTheDocument();
     expect(note).not.toHaveTextContent("Waiting for user review");
@@ -173,6 +174,9 @@ describe("SplitRunAttentionNote for a pull request", () => {
     renderNote({ pullRequests: [GITHUB_PR] });
 
     const note = screen.getByTestId("split-run-attention-note");
+    expect(note).toHaveAttribute("data-tone", "waiting");
+    expect(screen.getByTestId("split-run-pull-request-cta")).toHaveAttribute("data-tone", "waiting");
+    expect(screen.getByTestId("split-run-pr-status")).toHaveAttribute("data-tone", "waiting");
     expect(within(note).getByRole("heading", { name: "The pull request waits for checks" })).toBeInTheDocument();
     expect(note).toHaveTextContent("You can review it now.");
   });
@@ -186,36 +190,60 @@ describe("SplitRunAttentionNote for a pull request", () => {
     renderNote({ pullRequests: [GITHUB_PR] });
 
     const note = screen.getByTestId("split-run-attention-note");
+    expect(note).toHaveAttribute("data-tone", "waiting");
+    expect(screen.getByTestId("split-run-pr-status")).toHaveAttribute("data-tone", "waiting");
     expect(within(note).getByRole("heading", { name: "Merge status is unavailable right now." })).toBeInTheDocument();
     expect(note).toHaveTextContent("This task closes when the pull request is merged or closed.");
     expect(screen.getByRole("link", { name: "Review PR #6812" })).toBeInTheDocument();
   });
 
-  it("says a check failed when a pull request check fails", () => {
+  it("uses failed tone and shows the failed check name when a pull request check fails", () => {
     mergeability.current = {
       canMerge: false,
       blockedReason: "BLOCKED_REASON_CHECK_FAILED",
-      message: "A check failed.",
+      message: "GitHub check failed: Semaphore CI.",
       allowedMethods: ["MERGE_METHOD_SQUASH"],
       headSha: "abc123",
     };
     renderNote({ pullRequests: [GITHUB_PR], compact: true });
 
     const note = screen.getByTestId("split-run-attention-note");
+    expect(note).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pull-request-cta")).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pr-status")).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pr-status")).toHaveTextContent("GitHub check failed: Semaphore CI.");
     expect(within(note).getByRole("heading", { name: "A pull request check failed" })).toBeInTheDocument();
     expect(note).toHaveTextContent("Review the failed check on the pull request.");
   });
 
-  it("keeps the ready headline when the status flag is off", () => {
-    experimentalFeatureHas.current = () => false;
+  it("uses failed tone in the standard review strip when a check fails", () => {
     mergeability.current = {
       canMerge: false,
       blockedReason: "BLOCKED_REASON_CHECK_FAILED",
-      message: "A check failed.",
+      message: "GitHub check failed: Semaphore CI.",
+      allowedMethods: ["MERGE_METHOD_SQUASH"],
+      headSha: "abc123",
     };
     renderNote({ pullRequests: [GITHUB_PR] });
 
     const note = screen.getByTestId("split-run-attention-note");
+    expect(note).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pull-request-cta")).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pr-status")).toHaveAttribute("data-tone", "failed");
+  });
+
+  it("keeps the ready headline and tone when the status flag is off", () => {
+    experimentalFeatureHas.current = () => false;
+    mergeability.current = {
+      canMerge: false,
+      blockedReason: "BLOCKED_REASON_CHECK_FAILED",
+      message: "GitHub check failed: Semaphore CI.",
+    };
+    renderNote({ pullRequests: [GITHUB_PR] });
+
+    const note = screen.getByTestId("split-run-attention-note");
+    expect(note).toHaveAttribute("data-tone", "ready");
+    expect(screen.getByTestId("split-run-pull-request-cta")).toHaveAttribute("data-tone", "ready");
     expect(within(note).getByRole("heading", { name: "The pull request is ready for review" })).toBeInTheDocument();
   });
 
@@ -252,7 +280,11 @@ describe("SplitRunAttentionNote for a pull request", () => {
       };
       renderNote({ compact: true, pullRequests: [GITHUB_PR, BITBUCKET_PR] });
 
-      expect(screen.getAllByTestId("split-run-pull-request-cta")).toHaveLength(2);
+      const ctas = screen.getAllByTestId("split-run-pull-request-cta");
+      expect(ctas).toHaveLength(2);
+      for (const cta of ctas) {
+        expect(cta).toHaveAttribute("data-tone", flagEnabled ? "waiting" : "ready");
+      }
       expect(screen.queryAllByTestId("split-run-pr-status")).toHaveLength(flagEnabled ? 2 : 0);
     });
   }
@@ -265,6 +297,8 @@ describe("SplitRunAttentionNote for a pull request", () => {
     };
     renderNote({ note: BITBUCKET_PR_NOTE, pullRequests: [BITBUCKET_PR] });
 
+    expect(screen.getByTestId("split-run-attention-note")).toHaveAttribute("data-tone", "failed");
+    expect(screen.getByTestId("split-run-pull-request-cta")).toHaveAttribute("data-tone", "failed");
     expect(screen.getByRole("heading", { name: "The pull request has conflicts" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Review PR #7" })).toHaveAttribute("href", BITBUCKET_PR.url);
   });
