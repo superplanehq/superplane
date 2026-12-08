@@ -19,20 +19,25 @@ const (
 	DefaultTimeoutSeconds = 3600
 )
 
+type IntegrationBinding struct {
+	Uses string `yaml:"uses" json:"uses"`
+}
+
 type Definition struct {
-	APIVersion             string           `yaml:"apiVersion" json:"apiVersion"`
-	Kind                   string           `yaml:"kind" json:"kind"`
-	Name                   string           `yaml:"name" json:"name"`
-	Icon                   string           `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Timeout                string           `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	MaxSimultaneousRuns    int              `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
-	Fleet                  string           `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	Inputs                 map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	Agent                  *Agent           `yaml:"agent,omitempty" json:"agent,omitempty"`
-	GitHubPullRequestTools []string         `yaml:"github_pull_request_tools,omitempty" json:"github_pull_request_tools,omitempty"`
-	Triggers               []Trigger        `yaml:"triggers" json:"triggers"`
-	Steps                  []Step           `yaml:"steps" json:"steps"`
-	TimeoutSeconds         int              `yaml:"-" json:"-"`
+	Integrations           map[string]IntegrationBinding `yaml:"integrations,omitempty" json:"integrations,omitempty"`
+	APIVersion             string                        `yaml:"apiVersion" json:"apiVersion"`
+	Kind                   string                        `yaml:"kind" json:"kind"`
+	Name                   string                        `yaml:"name" json:"name"`
+	Icon                   string                        `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Timeout                string                        `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxSimultaneousRuns    int                           `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
+	Fleet                  string                        `yaml:"fleet,omitempty" json:"fleet,omitempty"`
+	Inputs                 map[string]Input              `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Agent                  *Agent                        `yaml:"agent,omitempty" json:"agent,omitempty"`
+	GitHubPullRequestTools []string                      `yaml:"github_pull_request_tools,omitempty" json:"github_pull_request_tools,omitempty"`
+	Triggers               []Trigger                     `yaml:"triggers" json:"triggers"`
+	Steps                  []Step                        `yaml:"steps" json:"steps"`
+	TimeoutSeconds         int                           `yaml:"-" json:"-"`
 }
 
 type Input struct {
