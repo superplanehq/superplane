@@ -10,6 +10,8 @@ import { FIRST_RUN_COPY } from "./firstRunCopy";
 import { FirstRunHeading, FirstRunShell } from "./FirstRunShell";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 import type { FirstRunChrome } from "./firstRunTypes";
+import { BillingSeatCheckout } from "../../organizationSettings/BillingSeatCheckout";
+import { BILLING_CHECKOUT_PENDING_COPY } from "../../../lib/billingPlans";
 
 const copy = FIRST_RUN_COPY.card;
 
@@ -81,7 +83,7 @@ function PlanChoice({
       </span>
       <span className="mt-3 flex items-baseline gap-1.5">
         <span className="text-[34px] font-medium leading-none tracking-[-0.04em]">{price}</span>
-        <span className="text-[13px] text-muted-foreground">{copy.monthly}</span>
+        <span className="text-[13px] text-muted-foreground">{plan.perSeat ? "per seat per month" : copy.monthly}</span>
       </span>
       <span className="mt-3 border-t border-border pt-3 text-[13px] font-medium">
         {copy.capacity(plan.parallelTaskLimit)}
@@ -97,6 +99,9 @@ export function FirstRunCardScreen({
   phase,
   error,
   busy = false,
+  checkoutPending,
+  occupiedSeats,
+  pendingInvitationSeats,
   chrome,
   sphere,
   onSelectPlan,
@@ -109,15 +114,17 @@ export function FirstRunCardScreen({
   phase: FirstRunCardPhase;
   error?: string;
   busy?: boolean;
+  checkoutPending?: boolean;
+  occupiedSeats?: number;
+  pendingInvitationSeats?: number;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onSelectPlan: (key: string) => void;
-  onContinue: () => void;
+  onContinue: (seats?: number) => void;
   onRetryPlans?: () => void;
 }) {
   const plan = plans.find((candidate) => candidate.key === selectedPlanKey);
   const inProgress = ["opening", "waiting-for-card", "starting"].includes(phase);
-  const cardSaved = phase === "card-saved" || phase === "plan-active";
   const disabled = busy || inProgress;
   const plansDisabled = disabled || phase === "plan-active";
   return (
@@ -134,7 +141,7 @@ export function FirstRunCardScreen({
                 key={option.key}
                 plan={option}
                 selected={option.key === selectedPlanKey}
-                disabled={plansDisabled}
+                disabled={plansDisabled || Boolean(option.checkoutUnavailable)}
                 onSelect={onSelectPlan}
               />
             ))}
@@ -142,20 +149,18 @@ export function FirstRunCardScreen({
         </fieldset>
 
         <div className="space-y-2 pt-1">
-          <LoadingButton
-            type="button"
-            className="w-full"
-            disabled={busy || (!plan && phase !== "plan-active")}
-            loading={inProgress}
-            loadingText={actionLabel(phase, plan?.name)}
-            onClick={onContinue}
-            data-testid={cardSaved ? "first-run-card-continue" : "first-run-add-card"}
-          >
-            {actionLabel(phase, plan?.name)}
-            <ArrowRight className="size-4" aria-hidden />
-          </LoadingButton>
+          <CardCheckoutAction
+            plan={plan}
+            phase={phase}
+            busy={busy}
+            inProgress={inProgress}
+            checkoutPending={checkoutPending}
+            occupiedSeats={occupiedSeats}
+            pendingInvitationSeats={pendingInvitationSeats}
+            onContinue={onContinue}
+          />
           <p role="status" className="text-center text-[12px] leading-5 text-muted-foreground">
-            {nextStep(phase, Boolean(plan?.subscriptionRequired))}
+            {checkoutPending ? BILLING_CHECKOUT_PENDING_COPY : nextStep(phase, Boolean(plan?.subscriptionRequired))}
           </p>
           <PlanAvailabilityMessage
             error={error}
@@ -166,6 +171,57 @@ export function FirstRunCardScreen({
         </div>
       </div>
     </FirstRunShell>
+  );
+}
+
+function CardCheckoutAction({
+  plan,
+  phase,
+  busy,
+  inProgress,
+  checkoutPending,
+  occupiedSeats,
+  pendingInvitationSeats,
+  onContinue,
+}: {
+  plan?: OrganizationsBillingPlanOption;
+  phase: FirstRunCardPhase;
+  busy: boolean;
+  inProgress: boolean;
+  checkoutPending?: boolean;
+  occupiedSeats?: number;
+  pendingInvitationSeats?: number;
+  onContinue: (seats?: number) => void;
+}) {
+  const planActive = phase === "plan-active";
+  const checkoutBlocked = Boolean(checkoutPending || plan?.checkoutUnavailable);
+  if (plan?.perSeat && !planActive) {
+    return (
+      <BillingSeatCheckout
+        key={plan.key}
+        plan={plan}
+        occupied={occupiedSeats}
+        pending={pendingInvitationSeats}
+        disabled={busy || inProgress || checkoutBlocked}
+        onSubscribe={onContinue}
+      />
+    );
+  }
+  const cardSaved = phase === "card-saved" || planActive;
+  const label = actionLabel(phase, plan?.name);
+  return (
+    <LoadingButton
+      type="button"
+      className="w-full"
+      disabled={busy || checkoutBlocked || (!plan && !planActive)}
+      loading={inProgress}
+      loadingText={label}
+      onClick={() => onContinue()}
+      data-testid={cardSaved ? "first-run-card-continue" : "first-run-add-card"}
+    >
+      {label}
+      <ArrowRight className="size-4" aria-hidden />
+    </LoadingButton>
   );
 }
 

@@ -57,11 +57,6 @@ func (s *Server) handlePolarWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if event.ProductID != "" {
 		if err := polar.ApplyProductUpdate(r.Context(), database.DB(r.Context()), event.ProductID); err != nil {
-			if polar.IsPermanentApplyError(err) {
-				log.WithError(err).WithField("polar_product_id", event.ProductID).Error("ignored polar product price update that cannot be applied")
-				acceptPolarWebhook(w)
-				return
-			}
 			log.WithError(err).WithField("polar_product_id", event.ProductID).Error("failed to sync polar product price")
 			http.Error(w, "unable to sync product price", http.StatusServiceUnavailable)
 			return

@@ -38,8 +38,9 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
   );
 
   const continueSetup = useCallback(
-    async (resume: boolean) => {
+    async (resume: boolean, seats?: number) => {
       if (inFlight.current || !cardStep.ready || !cardStep.available) return;
+      if (!resume && onboardingCheckoutBlocked(cardStep, plan)) return;
       inFlight.current = true;
       setWorking(true);
       setError("");
@@ -48,17 +49,19 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
         const returnPath = onboardingCardReturnPath(plan.key);
         if (resume) {
           if (await resumeOnboardingPlan(organizationId, plan.key, returnPath, checkoutReturn.current)) return;
-        } else if (!cardStep.planActive || cardStep.required) {
-          if (!cardStep.hasPaymentMethod && (cardStep.planActive || !plan.subscriptionRequired)) {
+        } else if (needsPlanActivation(cardStep)) {
+          if (needsCardBeforeActivation(cardStep, plan)) {
             setSession(await createOnboardingCardSession(organizationId));
             return;
           }
-          if (await activateOnboardingPlan(organizationId, plan.key, { returnPath })) return;
+          const seatSelection = onboardingSeatSelection(seats, plan.priceCents);
+          if (await activateOnboardingPlan(organizationId, plan.key, { returnPath, ...seatSelection })) return;
         }
         await cardStep.refetch();
         await flow.finishSetup();
       } catch (cause) {
         setError(getApiErrorMessage(cause, "SuperPlane could not finish setup. Try again."));
+        await cardStep.refetch().catch(() => undefined);
       } finally {
         inFlight.current = false;
         setWorking(false);
@@ -103,6 +106,22 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
       void continueSetup(false);
     },
   };
+}
+
+function onboardingCheckoutBlocked(cardStep: OnboardingCardStep, plan?: { checkoutUnavailable?: boolean }) {
+  return cardStep.checkoutPending || plan?.checkoutUnavailable;
+}
+
+function needsPlanActivation(cardStep: OnboardingCardStep) {
+  return !cardStep.planActive || cardStep.required;
+}
+
+function needsCardBeforeActivation(cardStep: OnboardingCardStep, plan: { subscriptionRequired?: boolean }) {
+  return !cardStep.hasPaymentMethod && (cardStep.planActive || !plan.subscriptionRequired);
+}
+
+function onboardingSeatSelection(seats?: number, expectedPriceCents?: string) {
+  return seats === undefined ? {} : { seats, expectedPriceCents };
 }
 
 function onboardingCardReturnPath(planKey: string): string {

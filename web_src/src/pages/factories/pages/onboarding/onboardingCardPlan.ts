@@ -4,6 +4,7 @@ import {
   organizationsSyncOrganizationBilling,
 } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
+import { BILLING_CHECKOUT_PENDING_COPY } from "../../lib/billingPlans";
 
 export type OnboardingCardSession = { token: string; origin: string };
 
@@ -51,7 +52,7 @@ export async function resumeOnboardingPlan(
 export async function activateOnboardingPlan(
   organizationId: string,
   planKey: string,
-  options?: { seats?: number; returnPath?: string },
+  options?: { seats?: number; expectedPriceCents?: string; returnPath?: string },
 ): Promise<boolean> {
   const response = await organizationsSelectBillingPlan(
     withOrganizationHeader({
@@ -59,11 +60,12 @@ export async function activateOnboardingPlan(
       path: { id: organizationId },
       body: {
         planKey,
-        ...(options?.seats == null ? {} : { seats: options.seats }),
+        ...(options?.seats == null ? {} : { seats: options.seats, expectedPriceCents: options.expectedPriceCents }),
         ...(options?.returnPath ? { returnPath: options.returnPath } : {}),
       },
     }),
   );
+  if (response.data?.checkoutPending) throw new Error(BILLING_CHECKOUT_PENDING_COPY);
   const checkoutUrl = response.data?.checkoutUrl;
   if (!checkoutUrl) return false;
   window.location.assign(checkoutUrl);
