@@ -906,10 +906,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 					if err := saveTaskChatCard(tx, &message, &card); err != nil {
 						return err
 					}
-					if err := markTaskChatRequestQueued(tx, chat, taskChatStartInput{RequestID: card.RequestID}, canvas.ID, &queued.ID); err != nil {
-						return err
-					}
-					return nil
+					return markTaskChatRequestQueued(tx, chat, taskChatStartInput{RequestID: card.RequestID}, canvas.ID, &queued.ID)
 				}
 				return err
 			}
