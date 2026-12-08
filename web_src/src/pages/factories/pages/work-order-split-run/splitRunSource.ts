@@ -186,13 +186,7 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
   const originHref = order.origin?.url?.trim();
   const automation = order.createdBy?.automation;
   if (originHref) {
-    const intakeKind = knownIntakeKindFromHref(originHref) ?? originIntakeKindForAutomation(automation);
-    const label = order.origin?.label?.trim() || sourceTicketLabel(originHref);
-    if (automation && !intakeKind) {
-      return { ...sourceForAutomation(automation), ticket: { label, href: originHref } };
-    }
-    const source = intakeSourceFromHref(originHref, intakeKind, label);
-    return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
+    return sourceForOrigin(order, originHref);
   }
 
   const candidate = reviewCandidateForWorkOrderId(order.id);
@@ -220,6 +214,17 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
     detail: CREATED_MANUALLY,
     addedBy: { kind: "manual" },
   };
+}
+
+function sourceForOrigin(order: FactoriesWorkOrder, href: string): SplitRunSourceKind {
+  const automation = order.createdBy?.automation;
+  const intakeKind = knownIntakeKindFromHref(href) ?? originIntakeKindForAutomation(automation);
+  const label = order.origin?.label?.trim() || sourceTicketLabel(href);
+  if (automation && !intakeKind) {
+    return { ...sourceForAutomation(automation), ticket: { label, href } };
+  }
+  const source = intakeSourceFromHref(href, intakeKind, label);
+  return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
 }
 
 function mcpSourceIcon(name: string): { iconSrc: string; iconAlt: string } {

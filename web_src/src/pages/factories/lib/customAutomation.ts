@@ -299,7 +299,8 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout, maxSimultaneousRuns } =
+    settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -320,7 +321,7 @@ export function customAutomationDraft(
           skipSetupCommands: skipSetupCommands === true,
           skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
-        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
+        concurrency: { max: maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
   };
