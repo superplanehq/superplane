@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -374,6 +375,7 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 			}
 			woke, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if err != nil && taskChatBillingBlocked(err) {
+				_ = tx.Model(chat).Update("updated_at", time.Now())
 				return nil
 			}
 			events = woke
@@ -488,6 +490,7 @@ func retryFailedAssistantRun(ctx context.Context, deps IntakeDependencies, tx *g
 		return nil, nil, nil, err
 	}
 	if count >= models.TaskChatAssistantFailureCap {
+		_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
 		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind: models.TaskChatMessageNotice, Text: assistantRunFailedNotice, Delivered: true,
 		})
@@ -509,14 +512,33 @@ func retryFailedAssistantRun(ctx context.Context, deps IntakeDependencies, tx *g
 // wakeIdleAssistantAfterItsRun starts another turn when the assistant run
 // finished and a message is still waiting.
 func wakeIdleAssistantAfterItsRun(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, runID uuid.UUID) ([]models.CanvasEvent, *models.Factory, *models.FactoryWorkOrder, error) {
-	var chat models.TaskChat
+	var row struct {
+		ID uuid.UUID `gorm:"column:id"`
+	}
 	err := tx.Table("task_chats").
+		Select("task_chats.id").
 		Joins("JOIN task_chat_messages ON task_chat_messages.chat_id = task_chats.id").
 		Where("task_chat_messages.author_run_id = ? AND task_chat_messages.kind = ? AND task_chats.state = ?", runID, models.TaskChatMessageRunEvent, models.TaskChatStateIdle).
 		Limit(1).
-		Scan(&chat).Error
-	if err != nil || chat.ID == uuid.Nil {
+		Scan(&row).Error
+	if err != nil || row.ID == uuid.Nil {
 		return nil, nil, nil, err
+	}
+	chat, err := models.FindTaskChat(tx, row.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	finished, findErr := models.FindUnscopedCanvasRun(tx, runID)
+	if findErr == nil && finished.Result == models.CanvasRunResultFailed && chat.CanvasID != nil && finished.WorkflowID == *chat.CanvasID {
+		order := &models.FactoryWorkOrder{}
+		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		factoryModel := &models.Factory{}
+		if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		return retryFailedAssistantRun(ctx, deps, tx, factoryModel, order, chat)
 	}
 	var pending int64
 	if err := tx.Model(&models.TaskChatMessage{}).
@@ -535,7 +557,7 @@ func wakeIdleAssistantAfterItsRun(ctx context.Context, deps IntakeDependencies, 
 	if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
 		return nil, nil, nil, err
 	}
-	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, &chat)
+	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -35,16 +35,17 @@ async function postFinalChatReply(options) {
   const env = (options && options.env) || process.env;
   const chatID = String(env.SUPERPLANE_TASK_CHAT_ID || "").trim();
   const text = String((options && options.text) || "").trim();
+  const posted = String(options && options.postText != null ? options.postText : (options && options.text) || "").trim();
   if (!chatID || !shouldPostFinalReply(text, options && options.lastPostedText)) {
     return false;
   }
   if (options && options.request) {
-    await options.request("POST", "/api/v1/runner/task-chat/messages", { text });
+    await options.request("POST", "/api/v1/runner/task-chat/messages", { text: posted });
     return true;
   }
   try {
     const { createClient } = require("./superplane_mcp/client");
-    await createClient(env).request("POST", "/api/v1/runner/task-chat/messages", { text });
+    await createClient(env).request("POST", "/api/v1/runner/task-chat/messages", { text: posted });
   } catch (err) {
     const write = options && options.writeError;
     const message = `task chat final reply was not saved: ${err.message}\n`;

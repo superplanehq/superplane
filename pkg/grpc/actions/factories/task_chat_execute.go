@@ -336,7 +336,13 @@ func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskCha
 		"canvas_id": request.CanvasID,
 	}
 	if queueItemID != nil {
-		encoded, err := json.Marshal(map[string]string{"queue_item_id": queueItemID.String()})
+		payload := map[string]any{}
+		if len(request.Result) > 0 {
+			_ = json.Unmarshal(request.Result, &payload)
+		}
+		payload["queue_item_id"] = queueItemID.String()
+		payload["state"] = models.TaskChatActionQueued
+		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}

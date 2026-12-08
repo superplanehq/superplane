@@ -21,6 +21,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCodexPostsTheRedactedFinalText(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { postCodexFinalReply } = require(process.argv[1]);
+const reply = require(process.argv[2]);
+(async () => {
+  const calls = [];
+  const request = async (method, path, body) => { calls.push(body); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const skipped = await postCodexFinalReply(reply, {
+    env,
+    rawResult: "token secret",
+    redactedResult: "token [redacted]",
+    lastPostedText: "token secret",
+    request,
+  });
+  const posted = await postCodexFinalReply(reply, {
+    env,
+    rawResult: "token secret and more",
+    redactedResult: "token [redacted] and more",
+    lastPostedText: "working",
+    request,
+  });
+  process.stdout.write(JSON.stringify({ skipped, posted, calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script, filepath.Join(filepath.Dir(script), "..", "task_chat_final_reply.js"))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Skipped bool `json:"skipped"`
+		Posted  bool `json:"posted"`
+		Calls   []struct {
+			Text string `json:"text"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.False(t, got.Skipped)
+	assert.True(t, got.Posted)
+	require.Len(t, got.Calls, 1)
+	assert.Equal(t, "token [redacted] and more", got.Calls[0].Text)
+}
+
 func TestThinkingArgsMapsReasoningEffort(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))

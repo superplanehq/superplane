@@ -323,6 +323,13 @@ func ExpireOpenTaskChatQuestionsForAutomation(tx *gorm.DB, chatID uuid.UUID, aut
 	if tx == nil || chatID == uuid.Nil || strings.TrimSpace(automationID) == "" {
 		return nil
 	}
+	automationID = strings.TrimSpace(automationID)
+	if err := releaseHeldAnswersForQuestions(tx,
+		"chat_id = ? AND kind = ? AND data->>'state' = ? AND data->>'automation_id' = ?",
+		chatID, TaskChatMessageQuestion, TaskChatQuestionOpen, automationID,
+	); err != nil {
+		return err
+	}
 	return tx.Exec(
 		`UPDATE task_chat_messages
 		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
@@ -331,7 +338,7 @@ func ExpireOpenTaskChatQuestionsForAutomation(tx *gorm.DB, chatID uuid.UUID, aut
 		chatID,
 		TaskChatMessageQuestion,
 		TaskChatQuestionOpen,
-		strings.TrimSpace(automationID),
+		automationID,
 	).Error
 }
 
@@ -340,6 +347,12 @@ func ExpireOpenTaskChatQuestionsForAutomation(tx *gorm.DB, chatID uuid.UUID, aut
 func ExpireOpenTaskChatQuestionsForTask(tx *gorm.DB, workOrderID uuid.UUID) error {
 	if tx == nil || workOrderID == uuid.Nil {
 		return nil
+	}
+	if err := releaseHeldAnswersForQuestions(tx,
+		"chat_id IN (SELECT id FROM task_chats WHERE work_order_id = ?) AND kind = ? AND data->>'state' = ?",
+		workOrderID, TaskChatMessageQuestion, TaskChatQuestionOpen,
+	); err != nil {
+		return err
 	}
 	return tx.Exec(
 		`UPDATE task_chat_messages
@@ -350,6 +363,17 @@ func ExpireOpenTaskChatQuestionsForTask(tx *gorm.DB, workOrderID uuid.UUID) erro
 		workOrderID,
 		TaskChatMessageQuestion,
 		TaskChatQuestionOpen,
+	).Error
+}
+
+func releaseHeldAnswersForQuestions(tx *gorm.DB, questionWhere string, args ...any) error {
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = COALESCE(data, '{}'::jsonb) - 'hold'
+		 WHERE kind = ? AND source_message_id IN (
+		   SELECT id FROM task_chat_messages WHERE `+questionWhere+`
+		 )`,
+		append([]any{TaskChatMessageAnswer}, args...)...,
 	).Error
 }
 

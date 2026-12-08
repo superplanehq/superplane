@@ -289,10 +289,11 @@ func MarkTaskChatWakeFailed(tx *gorm.DB, chatID uuid.UUID) error {
 		 SET data = COALESCE(data, '{}'::jsonb) || '{"wake_failed":true}'::jsonb
 		 WHERE chat_id = ?
 		   AND delivered = false
-		   AND kind IN (?, ?)`,
+		   AND kind IN (?, ?, ?)`,
 		chatID,
 		TaskChatMessageUser,
 		TaskChatMessageAnswer,
+		TaskChatMessageNotice,
 	).Error
 }
 
@@ -729,10 +730,24 @@ func (c *TaskChat) AcknowledgeWait(tx *gorm.DB, messageID uuid.UUID) error {
 		return err
 	}
 	return tx.Model(&TaskChatMessage{}).Where(
-		"chat_id = ? AND delivered = ? AND sequence <= ? AND kind IN ?",
+		"chat_id = ? AND delivered = ? AND sequence <= ? AND kind IN ? AND COALESCE(data->>'hold', '') <> 'true'",
 		c.ID,
 		false,
 		origin.Sequence,
+		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+	).Update("delivered", true).Error
+}
+
+// DeliverPendingTurns marks the rows that were waiting when the user stopped
+// the assistant. A message sent after this call can wake the assistant again.
+func (c *TaskChat) DeliverPendingTurns(tx *gorm.DB) error {
+	if c == nil || tx == nil {
+		return nil
+	}
+	return tx.Model(&TaskChatMessage{}).Where(
+		"chat_id = ? AND delivered = ? AND kind IN ?",
+		c.ID,
+		false,
 		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
 	).Update("delivered", true).Error
 }

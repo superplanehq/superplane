@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -158,8 +159,13 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 				return err
 			}
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
-			if wakeErr != nil {
+			if wakeErr != nil && !taskChatBillingBlocked(wakeErr) {
 				return wakeErr
+			}
+			if taskChatBillingBlocked(wakeErr) {
+				_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
+					Kind: models.TaskChatMessageNotice, Text: "The assistant did not start.", Delivered: true,
+				})
 			}
 			effects = &TaskChatEffects{Events: woke}
 			return nil
@@ -170,10 +176,19 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if err := assertTaskChatBilling(tx, orgID); err != nil {
 			return err
 		}
+		if err := models.ReleaseHeldTaskChatAnswers(tx, chat.ID, message.ID); err != nil {
+			return err
+		}
+		if err := tx.Model(&models.TaskChatMessage{}).Where(
+			"chat_id = ? AND source_message_id = ? AND kind = ?",
+			chat.ID, message.ID, models.TaskChatMessageAnswer,
+		).Update("delivered", true).Error; err != nil {
+			return err
+		}
 		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, questionIndex, option.Label)
 		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 			Automation:   option.Action.Automation,
-			Instructions: answerText,
+			Instructions: taskChatCollectedAnswers(tx, chat.ID, message.ID, answerText),
 			RequestID:    requestID,
 			Intent:       models.TaskChatActionIntentExplicit,
 			OriginID:     message.ID,
@@ -215,6 +230,24 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
 	return &pb.AnswerTaskChatQuestionResponse{Chat: body}, nil
+}
+
+func taskChatCollectedAnswers(tx *gorm.DB, chatID, questionID uuid.UUID, current string) string {
+	var earlier []models.TaskChatMessage
+	if err := tx.Where("chat_id = ? AND source_message_id = ? AND kind = ?", chatID, questionID, models.TaskChatMessageAnswer).
+		Order("sequence ASC").Find(&earlier).Error; err != nil || len(earlier) == 0 {
+		return current
+	}
+	lines := make([]string, 0, len(earlier)+1)
+	for _, answer := range earlier {
+		if text := strings.TrimSpace(answer.Text); text != "" {
+			lines = append(lines, text)
+		}
+	}
+	if text := strings.TrimSpace(current); text != "" {
+		lines = append(lines, text)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func ConfirmTaskChatAction(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ConfirmTaskChatActionRequest) (*pb.ConfirmTaskChatActionResponse, error) {
@@ -280,7 +313,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			started = &TaskChatEffects{Events: woke}
 			return nil
 		}
-		if len(card.Choices) > 0 && choice == "" {
+		if len(card.Choices) > 0 && !slices.Contains(card.Choices, choice) {
 			return models.ErrTaskChatChoiceRequired
 		}
 		fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
@@ -456,7 +489,7 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 			return err
 		}
 		if chat.CanvasRunID == nil {
-			return nil
+			return chat.DeliverPendingTurns(tx)
 		}
 		run, findErr := models.FindUnscopedCanvasRun(tx, *chat.CanvasRunID)
 		if findErr == nil {
@@ -474,7 +507,7 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 		}
 		chat.State = models.TaskChatStateIdle
 		chat.CanvasRunID = nil
-		return nil
+		return chat.DeliverPendingTurns(tx)
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to stop task assistant")

@@ -198,7 +198,7 @@ func startWorkers(
 	if os.Getenv("START_RUN_FINALIZER") == "yes" {
 		log.Println("Starting Run Finalizer")
 
-		w := workers.NewRunFinalizer(rabbitMQURL, registry).WithEncryptor(encryptor)
+		w := workers.NewRunFinalizer(rabbitMQURL, registry).WithEncryptor(encryptor).WithAuthService(authService)
 		go w.Start(context.Background())
 	}
 

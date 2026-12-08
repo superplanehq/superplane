@@ -718,8 +718,9 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
   if (exitCode === 0) {
     const reply = loadTaskChatFinalReply();
-    await reply.postFinalChatReply({
-      text: rawResult,
+    await postCodexFinalReply(reply, {
+      rawResult,
+      redactedResult: typeof safePayload.result === "string" ? safePayload.result : rawResult,
       lastPostedText: formatter.lastPostedText(),
       writeError: writeStderr,
     });
@@ -1430,8 +1431,26 @@ if (require.main === module) {
   main();
 }
 
+// postCodexFinalReply compares the raw turn text with the last post_message
+// and saves the redacted text when they differ.
+async function postCodexFinalReply(reply, options) {
+  if (!reply || !options) {
+    return false;
+  }
+  return reply.postFinalChatReply({
+    text: options.rawResult,
+    postText: options.redactedResult,
+    lastPostedText: options.lastPostedText,
+    authorRunID: options.authorRunID,
+    request: options.request,
+    writeError: options.writeError,
+    env: options.env,
+  });
+}
+
 module.exports = {
   formatCodexJsonLines,
+  postCodexFinalReply,
   codexReplyFromLines,
   formatTurnResult,
   createCodexFormatter,

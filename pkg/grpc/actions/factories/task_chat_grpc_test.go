@@ -490,6 +490,185 @@ func TestAnswerTaskChatActionRefusesAMissingPaymentMethod(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 }
 
+func TestConfirmRejectsAChoiceTheCardDidNotOffer(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Wrong choice")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/41"})
+	require.NoError(t, err)
+	writer, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = pullRequest.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID: writer.ID, Access: models.FactoryPullRequestAccessExclusive,
+	})
+	require.NoError(t, err)
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(),
+		Choices:     []string{"queue", "stop_and_start", "cancel"},
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+	var before int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("work_order_id = ?", order.ID).Count(&before).Error)
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Choice: "start",
+	})
+
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	var after int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("work_order_id = ?", order.ID).Count(&after).Error)
+	assert.Equal(t, before, after)
+	assert.Equal(t, models.TaskChatActionProposed, reloadCard(t, db, message.ID).State)
+}
+
+func TestConfirmQueueKeepsTheCardOnTheRequest(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Remember the queue")
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
+	require.NoError(t, err)
+	writer, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = pullRequest.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID: writer.ID, Access: models.FactoryPullRequestAccessExclusive,
+	})
+	require.NoError(t, err)
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-queue", PayloadHash: models.TaskChatRunRequestHash(canvas.ID.String(), "Keep the helper", "", models.TaskChatActionIntentExplicit),
+		AutomationID: canvas.ID.String(), Instructions: "Keep the helper", Status: models.TaskChatActionProposed,
+		ActingUserID: &r.User,
+	})
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(), RequestID: "req-queue",
+		Choices: []string{"queue", "stop_and_start", "cancel"}, Instructions: "Keep the helper",
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Choice: "queue",
+	})
+	require.NoError(t, err)
+
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "req-queue").First(&request).Error)
+	assert.Contains(t, string(request.Result), "Keep the helper")
+	assert.Equal(t, models.TaskChatActionQueued, request.Status)
+	assert.Equal(t, models.TaskChatActionQueued, reloadCard(t, db, message.ID).State)
+}
+
+func TestActionAnswerDeliversTheEarlierTextAnswer(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Deliver the held answer")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Implement", []models.TaskChatQuestionInput{
+		{Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
+		{Prompt: "Start the work?", Options: []models.TaskChatQuestionOption{{
+			Label:  "Implement",
+			Action: &models.TaskChatOptionAction{Type: models.TaskChatActionStartAutomation, Automation: canvas.ID.String()},
+		}}},
+	})
+	require.NoError(t, err)
+	ctx := taskChatUserContext(t, r)
+	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Short",
+	})
+	require.NoError(t, err)
+
+	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), QuestionIndex: 1, Option: "Implement",
+	})
+	require.NoError(t, err)
+
+	var answers []models.TaskChatMessage
+	require.NoError(t, db.Where("source_message_id = ? AND kind = ?", message.ID, models.TaskChatMessageAnswer).Order("sequence ASC").Find(&answers).Error)
+	require.NotEmpty(t, answers)
+	assert.True(t, answers[0].Delivered)
+	assert.NotContains(t, string(answers[0].Data), `"hold"`)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("automation_id = ?", canvas.ID.String()).First(&request).Error)
+	assert.Contains(t, request.Instructions, "Answer: Short")
+	assert.Contains(t, request.Instructions, "Answer: Implement")
+}
+
+func TestExpiredQuestionReleasesTheHeldAnswer(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	_, order := taskChatFactoryOrder(t, r, "Expire the held answer")
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "plan", Type: models.NodeTypeComponent,
+	}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	message, err := AskTaskChatUser(db, order, run.ID, "Planning", []models.TaskChatQuestionInput{
+		{Prompt: "First?", Options: []models.TaskChatQuestionOption{{Label: "A"}, {Label: "B"}}},
+		{Prompt: "Second?", Options: []models.TaskChatQuestionOption{{Label: "C"}}},
+	})
+	require.NoError(t, err)
+	_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: order.FactoryID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "A",
+	})
+	require.NoError(t, err)
+	again, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	_, err = AskTaskChatUser(db, order, again.ID, "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Which scope?", Options: []models.TaskChatQuestionOption{{Label: "API"}},
+	}})
+	require.NoError(t, err)
+
+	var answer models.TaskChatMessage
+	require.NoError(t, db.Where("source_message_id = ? AND kind = ?", message.ID, models.TaskChatMessageAnswer).First(&answer).Error)
+	assert.NotContains(t, string(answer.Data), `"hold"`)
+}
+
+func TestAnswerStaysWhenTheAssistantCannotBill(t *testing.T) {
+	r, factory, order := taskChatWithoutPaymentMethod(t)
+	db := database.DB(t.Context())
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{{
+		Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
+	}})
+	require.NoError(t, err)
+
+	_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Short",
+	})
+	require.NoError(t, err)
+
+	var answers int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ? AND text LIKE ?", models.TaskChatMessageAnswer, "%Answer: Short%").Count(&answers).Error)
+	assert.Equal(t, int64(1), answers)
+	var notices int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ? AND text = ?", models.TaskChatMessageNotice, "The assistant did not start.").Count(&notices).Error)
+	assert.Equal(t, int64(1), notices)
+}
+
 func taskChatWithoutPaymentMethod(t *testing.T) (*support.ResourceRegistry, *models.Factory, *models.FactoryWorkOrder) {
 	t.Helper()
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

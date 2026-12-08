@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/renderedtext/go-tackle"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -39,6 +40,7 @@ type RunFinalizer struct {
 	logger      *log.Entry
 	registry    *registry.Registry
 	encryptor   crypto.Encryptor
+	authService authorization.Authorization
 	rabbitMQURL string
 }
 
@@ -55,10 +57,19 @@ func (w *RunFinalizer) WithEncryptor(encryptor crypto.Encryptor) *RunFinalizer {
 	return w
 }
 
+// WithAuthService lets the finalizer check the permission of the user who
+// confirmed a queued task chat card. The check still runs. It does not use
+// the gRPC request context.
+func (w *RunFinalizer) WithAuthService(authService authorization.Authorization) *RunFinalizer {
+	w.authService = authService
+	return w
+}
+
 func (w *RunFinalizer) factoryIntakeDeps() factoryactions.IntakeDependencies {
 	return factoryactions.IntakeDependencies{
-		Registry:  w.registry,
-		Encryptor: w.encryptor,
+		Registry:    w.registry,
+		Encryptor:   w.encryptor,
+		AuthService: w.authService,
 	}
 }
 
