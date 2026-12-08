@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -123,6 +125,13 @@ func exportFactoryConfigurationBuiltIn(version *models.CanvasVersion, templateID
 		fields := map[string]any{}
 		for field, key := range factoryConfigurationAgentFields {
 			value, present := node.Configuration[key]
+			if field == "model" {
+				requested, err := models.RequestedAutomationModel(node.ComponentName(), node.Configuration)
+				if err != nil {
+					return nil, configurationSettingError("agent.model", err.Error())
+				}
+				value, present = requested, requested != ""
+			}
 			if !present {
 				continue
 			}
@@ -195,6 +204,7 @@ func copyFactoryConfigurationBuiltIn(version, defaults *models.CanvasVersion, te
 		if baseline == nil {
 			return nil, nil, fmt.Errorf("agent %q has no factory defaults", node.ID)
 		}
+		delete(node.Configuration, models.AutomationRequestedModelKey)
 		for field, key := range factoryConfigurationAgentFields {
 			value, present := baseline.Configuration[key]
 			if !present {
@@ -216,6 +226,10 @@ func copyFactoryConfigurationBuiltIn(version, defaults *models.CanvasVersion, te
 				delete(node.Configuration, key)
 			}
 		}
+		if node.Configuration == nil {
+			node.Configuration = map[string]any{}
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = ""
 	}
 	for field := range settings {
 		if field == "agent" || field == "intake" || field == "pr_feedback" || field == "template" {
@@ -277,6 +291,13 @@ func applyFactoryConfigurationAgentField(node *models.Node, field string, value 
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
 	}
+	if field == "model" {
+		requested, err := models.PortableAutomationModelID(value.(string), automationAgentProvider(intakeAgentFromCanvasNodes([]models.Node{*node})))
+		if err != nil {
+			return configurationSettingError(field, err.Error())
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = requested
+	}
 	node.Configuration[factoryConfigurationAgentFields[field]] = value
 
 	return nil
@@ -318,45 +339,41 @@ func validateFactoryConfigurationAgentField(node *models.Node, field string, val
 }
 
 func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, nodes []models.Node) error {
-	for _, node := range nodes {
+	ownerID, _ := uuid.Parse(factory.OnboardingConfigValue().CodexDefaultOwnerID)
+	for i := range nodes {
+		node := &nodes[i]
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
+		}
+		requested, err := models.RequestedAutomationModel(node.ComponentName(), node.Configuration)
+		if err != nil {
+			return configurationSettingError("agent.model", err.Error())
+		}
+		credentials, _ := node.Configuration["credentials"].(map[string]any)
+		inheritsSubscription := requested == "" && node.ComponentName() == "runnerCodex" && credentials["source"] == "subscription"
+		var route models.AutomationModelRoute
+		if !inheritsSubscription {
+			route, err = resolveFactoryAutomationModel(tx, factory, node.ComponentName(), node.Configuration, requested, ownerID)
+			if isAutomationModelValidationError(err) {
+				return configurationSettingError("agent.model", err.Error())
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// The node keeps its model intent. Dispatch resolves the route again.
+		if requested != "" {
+			node.Configuration["model"] = automationRouteModel(route)
+		} else if node.ComponentName() == models.SuperPlaneRunnerComponent {
+			if _, present := node.Configuration["model"]; present {
+				node.Configuration["model"] = ""
+			}
 		}
 		if err := validateBuiltInResetNode(yaml.Node{
 			ID: node.ID, Name: node.Name, Type: yaml.NodeTypeAction,
 			Component: node.ComponentName(), Configuration: node.Configuration,
 		}, deps.Registry); err != nil {
-			return &factoryConfigurationSettingError{Field: "agent", Message: err.Error()}
-		}
-		config := map[string]any{"credentials": node.Configuration["credentials"], "model": node.Configuration["model"]}
-		if node.Configuration["llmProvider"] == models.UsageProviderCustom {
-			config["llmProvider"] = models.UsageProviderCustom
-		}
-		policy := "byok-runner-model"
-		if node.ComponentName() == models.SuperPlaneRunnerComponent {
-			policy = "hosted-runner-model"
-			config["hostedProvider"] = node.Configuration["hostedProvider"]
-		}
-		_, err := factoryAutomationPolicy(tx, factory, policy, []any{node.ComponentName(), config}, func() (string, error) {
-			if node.ComponentName() != models.SuperPlaneRunnerComponent {
-				return models.ResolveBYOKRunnerModel(tx, factory.OrganizationID, &factory.ID, node.ComponentName(), config)
-			}
-			model := strings.TrimSpace(configString(config, "model"))
-			if model == "" {
-				_, err := models.ResolveRunnableHostedLLMModel(tx, factory.OrganizationID, &factory.ID)
-				return "", err
-			}
-			allowed, err := models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, node.ComponentName(), config, model)
-			if err == nil && !allowed {
-				return "", models.ErrSelectableLLMModelNotAllowed
-			}
-			return model, err
-		})
-		if errors.Is(err, models.ErrSelectableLLMModelNotAllowed) || errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
-			return &factoryConfigurationSettingError{Field: "agent.model", Message: "Select an available model for the configured agent."}
-		}
-		if err != nil {
-			return err
+			return configurationSettingError("agent", err.Error())
 		}
 	}
 	return nil
