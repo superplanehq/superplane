@@ -36,6 +36,22 @@ function loadActivityStreamModule() {
   return { createActivityStream: () => createDisabledActivityStream() };
 }
 
+function loadTaskChatFinalReply() {
+  const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
+  const candidates = [];
+  if (taskDir) {
+    candidates.push(path.join(taskDir, "task_chat_final_reply.js"));
+  }
+  candidates.push(path.join(__dirname, "task_chat_final_reply.js"));
+  candidates.push(path.join(__dirname, "..", "task_chat_final_reply.js"));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return require(file);
+    }
+  }
+  throw new Error("task_chat_final_reply.js is missing");
+}
+
 function createDisabledActivityStream() {
   const noop = () => undefined;
   return {
@@ -1378,7 +1394,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     await recordAgentMessage(safePayload.result);
   }
   if (!failed) {
-    const reply = require("../task_chat_final_reply");
+    const reply = loadTaskChatFinalReply();
     await reply.postFinalChatReply({
       text: typeof safePayload.result === "string" ? safePayload.result : "",
       lastPostedText: formatter.lastPostedText(),
@@ -2302,7 +2318,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           break;
         }
         case "tool_use": {
-          const reply = require("../task_chat_final_reply");
+          const reply = loadTaskChatFinalReply();
           const state = part.state && typeof part.state === "object" ? part.state : {};
           lastPostedText = reply.notePostMessage(lastPostedText, part.tool || part.name, state.input || part.input);
           if (!roundOpen) {

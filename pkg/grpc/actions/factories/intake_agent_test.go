@@ -383,6 +383,26 @@ func integrationRefName(t *testing.T, agent *intakeAgent) string {
 	return name
 }
 
+func TestAssistantAgentUsesCredentialsForTheRequestedComponent(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	openRouterID := createReadyOnboardingIntegration(t, r.Organization.ID, "openrouter")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AgentIntegrationID: &openRouterID}))
+	claudeID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+
+	require.NoError(t, db.Model(factory).Update("assistant", datatypes.JSON([]byte(`{"agent":"claude"}`))).Error)
+	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+
+	agent := assistantAgent(db, reloaded)
+	require.NotNil(t, agent)
+	assert.Equal(t, "runnerClaudeCode", agent.Component)
+	assert.Equal(t, integrationName(t, r.Organization.ID, claudeID), integrationRefName(t, agent))
+	assert.NotEqual(t, integrationName(t, r.Organization.ID, openRouterID), integrationRefName(t, agent))
+}
+
 func TestIntakeAgentModelKeepsARequestedHostedModel(t *testing.T) {
 	agent := &intakeAgent{Component: models.SuperPlaneRunnerComponent, Model: "openai/gpt-4.1"}
 	assert.Equal(t, "openai/gpt-4.1", agent.model())

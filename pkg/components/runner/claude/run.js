@@ -31,6 +31,22 @@ function loadActivityStreamModule() {
   return { createActivityStream: () => createDisabledActivityStream() };
 }
 
+function loadTaskChatFinalReply() {
+  const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
+  const candidates = [];
+  if (taskDir) {
+    candidates.push(path.join(taskDir, "task_chat_final_reply.js"));
+  }
+  candidates.push(path.join(__dirname, "task_chat_final_reply.js"));
+  candidates.push(path.join(__dirname, "..", "task_chat_final_reply.js"));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return require(file);
+    }
+  }
+  throw new Error("task_chat_final_reply.js is missing");
+}
+
 function createDisabledActivityStream() {
   const noop = () => undefined;
   return {
@@ -441,7 +457,7 @@ async function runPrompt(promptFile, model, thinking) {
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
-  const reply = require("../task_chat_final_reply");
+  const reply = loadTaskChatFinalReply();
   await reply.postFinalChatReply({
     text: formatter.finalReply(),
     lastPostedText: formatter.lastPostedText(),
@@ -451,7 +467,7 @@ async function runPrompt(promptFile, model, thinking) {
 }
 
 function lastPostMessageText(event) {
-  const reply = require("../task_chat_final_reply");
+  const reply = loadTaskChatFinalReply();
   const message = event && event.message;
   const content = message && Array.isArray(message.content) ? message.content : [];
   let last = "";
@@ -1435,7 +1451,7 @@ function truncateText(text) {
 }
 
 function chatReplyFromClaudeLines(rawLines) {
-  const reply = require("../task_chat_final_reply");
+  const reply = loadTaskChatFinalReply();
   const formatter = createFormatter();
   for (const line of rawLines) {
     formatter.handleLine(typeof line === "string" ? line : JSON.stringify(line));
@@ -1488,7 +1504,7 @@ module.exports = {
   claudeModelCallOutcomes,
   formatStreamJsonLines,
   chatReplyFromClaudeLines,
-  postFinalChatReply: require("../task_chat_final_reply").postFinalChatReply,
+  postFinalChatReply: loadTaskChatFinalReply().postFinalChatReply,
   planningSystemPrompt,
   thinkingArgs,
   workspaceMCPServers,

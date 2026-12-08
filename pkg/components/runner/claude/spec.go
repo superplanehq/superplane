@@ -133,6 +133,7 @@ func buildClaudeCodeTask(spec RunClaudeCodeSpec, usage string, setups []runner.I
 		runner.LLMUsageTaskFile(),
 		runner.TurnTelemetryTaskFile(),
 		runner.ActivityStreamTaskFile(),
+		runner.TaskChatFinalReplyTaskFile(),
 		{Path: "run.js", Content: runScript, Mode: "0644"},
 		{Path: "prepare.sh", Content: claudePrepareScript(workdir), Mode: "0644"},
 	}

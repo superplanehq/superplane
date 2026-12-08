@@ -52,6 +52,22 @@ function loadActivityStreamModule() {
   return { createActivityStream: () => createDisabledActivityStream() };
 }
 
+function loadTaskChatFinalReply() {
+  const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
+  const candidates = [];
+  if (taskDir) {
+    candidates.push(path.join(taskDir, "task_chat_final_reply.js"));
+  }
+  candidates.push(path.join(__dirname, "task_chat_final_reply.js"));
+  candidates.push(path.join(__dirname, "..", "task_chat_final_reply.js"));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return require(file);
+    }
+  }
+  throw new Error("task_chat_final_reply.js is missing");
+}
+
 function createDisabledActivityStream() {
   const noop = () => undefined;
   return {
@@ -700,7 +716,7 @@ async function runPrompt(promptFile, model, thinking) {
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
   if (exitCode === 0) {
-    const reply = require("../task_chat_final_reply");
+    const reply = loadTaskChatFinalReply();
     await reply.postFinalChatReply({
       text: typeof safePayload.result === "string" ? safePayload.result : "",
       lastPostedText: formatter.lastPostedText(),
@@ -928,7 +944,7 @@ function codexModelCallOutcomes({ failed, errorText, model, occurredAt }) {
 }
 
 function codexReplyFromLines(rawLines, finalText) {
-  const reply = require("../task_chat_final_reply");
+  const reply = loadTaskChatFinalReply();
   const formatter = createCodexFormatter();
   for (const line of rawLines) {
     const event = typeof line === "string" ? JSON.parse(line) : line;
@@ -1029,7 +1045,7 @@ function createCodexFormatter(telemetry, activityOverride) {
   }
 
   function rememberTool(item) {
-    const reply = require("../task_chat_final_reply");
+    const reply = loadTaskChatFinalReply();
     const name = String((item && (item.tool || item.name)) || "");
     const input = item && (item.arguments || item.input || (item.state && item.state.input));
     let parsed = input;

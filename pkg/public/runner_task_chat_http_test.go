@@ -1,13 +1,20 @@
 package public
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	eebilling "github.com/superplanehq/superplane/ee/billing"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/pkg/billing"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -16,6 +23,134 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type failingResponseWriter struct {
+	header http.Header
+}
+
+func (w *failingResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+
+func (w *failingResponseWriter) WriteHeader(int) {}
+
+func (w *failingResponseWriter) Write([]byte) (int, error) {
+	return 0, errors.New("dropped")
+}
+
+func TestTaskChatWaitRedeliversWhenTheWriteFails(t *testing.T) {
+	r := support.Setup(t)
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Redeliver", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "assistant", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "assistant", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Update("canvas_run_id", run.ID).Error)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Why did it fail?", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+	token, err := runneraction.MintTaskChatToken(signer, runneraction.TaskChatScope{
+		OrganizationID: r.Organization.ID,
+		FactoryID:      factory.ID,
+		ChatID:         chat.ID,
+		CanvasRunID:    run.ID,
+	}, time.Minute)
+	require.NoError(t, err)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/runner/task-chats/wait", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	server.handleRunnerTaskChatWait(&failingResponseWriter{}, request)
+
+	pending, err := chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, pending)
+	assert.False(t, pending[len(pending)-1].Delivered)
+
+	again := httptest.NewRequest(http.MethodGet, "/api/v1/runner/task-chats/wait", nil)
+	again.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.handleRunnerTaskChatWait(response, again)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "Why did it fail?")
+
+	pending, err = chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	assert.True(t, pending[len(pending)-1].Delivered)
+}
+
+func TestStopTaskChatSkipsBilling(t *testing.T) {
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	plan := billingmodels.BillingPlan{
+		Key: "task_chat_" + uuid.NewString()[:8], Name: "Card required", Category: "paid",
+		Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+	}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	_, err := billingmodels.SetAdminOrganizationPlan(db, r.Organization.ID, plan.Key, nil)
+	require.NoError(t, err)
+	plan.RequirePaymentMethod = true
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	polarServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"pagination":{"max_page":1}}`))
+	}))
+	t.Cleanup(polarServer.Close)
+	t.Setenv("POLAR_ACCESS_TOKEN", "test")
+	t.Setenv("POLAR_API_BASE_URL", polarServer.URL)
+	t.Setenv("JWT_SECRET", "test")
+
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"canvas_id": ctx.WorkflowID, "canvas_run_id": ctx.RunID, "state": models.TaskChatStateRunning,
+	}).Error)
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, []runneraction.TaskEnvironmentVariable{{
+		Name: runneraction.EnvSuperplaneTaskChatID, Value: chat.ID.String(),
+	}}, 60))
+	require.NotEmpty(t, token)
+	message, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Stop the run", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+	waited, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.Equal(t, message.ID, waited.ID)
+	body := `{"intent":"explicit","origin_message_id":"` + message.ID.String() + `"`
+
+	started := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body+`,"automation":"`+uuid.NewString()+`"}`)
+	assert.Equal(t, http.StatusPaymentRequired, started.Code, started.Body.String())
+	assert.Contains(t, started.Body.String(), "A payment method is required")
+
+	stopped := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/stop", body+`,"run_id":"`+uuid.NewString()+`"}`)
+	assert.NotEqual(t, http.StatusPaymentRequired, stopped.Code, stopped.Body.String())
+	assert.NotContains(t, stopped.Body.String(), "payment method")
+}
+
+func TestRunnerTaskChatActivityReturnsNoContent(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	require.NotEmpty(t, token)
+
+	response := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task-chat/activities/"+uuid.NewString(), `{}`)
+	assert.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+}
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	r := support.Setup(t)

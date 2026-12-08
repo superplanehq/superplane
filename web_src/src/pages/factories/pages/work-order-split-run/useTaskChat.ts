@@ -32,6 +32,78 @@ function prependOlderMessages(
   return { ...current, messages: [...prefix, ...(current.messages ?? [])] };
 }
 
+function useTaskChatMutations({
+  organizationId,
+  path,
+  store,
+}: {
+  organizationId: string;
+  path: { factoryId: string; workOrderId: string };
+  store: (chat?: FactoriesTaskChat) => void;
+}) {
+  const send = useMutation({
+    mutationFn: async (input: { text: string; fileIds?: string[] }) => {
+      const response = await factoriesSendTaskChatMessage(
+        withOrganizationHeader({ organizationId, path, body: { text: input.text, fileIds: input.fileIds } }),
+      );
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  const answer = useMutation({
+    mutationFn: async (input: { messageId: string; option: string; questionIndex: number }) => {
+      const response = await factoriesAnswerTaskChatQuestion(
+        withOrganizationHeader({
+          organizationId,
+          path: { ...path, messageId: input.messageId },
+          body: { option: input.option, questionIndex: input.questionIndex },
+        }),
+      );
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  const confirm = useMutation({
+    mutationFn: async (input: { messageId: string; choice?: string }) => {
+      const response = await factoriesConfirmTaskChatAction(
+        withOrganizationHeader({
+          organizationId,
+          path: { ...path, messageId: input.messageId },
+          body: { choice: input.choice },
+        }),
+      );
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  const reject = useMutation({
+    mutationFn: async (messageId: string) => {
+      const response = await factoriesRejectTaskChatAction(
+        withOrganizationHeader({ organizationId, path: { ...path, messageId }, body: {} }),
+      );
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  const stop = useMutation({
+    mutationFn: async () => {
+      const response = await factoriesStopTaskChatAssistant(withOrganizationHeader({ organizationId, path, body: {} }));
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  const unpin = useMutation({
+    mutationFn: async (messageId: string) => {
+      const response = await factoriesUnpinTaskChatDecision(
+        withOrganizationHeader({ organizationId, path: { ...path, messageId }, body: {} }),
+      );
+      return response.data?.chat;
+    },
+    onSuccess: store,
+  });
+  return { send, answer, confirm, reject, stop, unpin };
+}
+
 type TaskChatArgs = {
   organizationId: string;
   factoryId: string;
@@ -88,57 +160,8 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     }
   };
 
-  const send = useMutation({
-    mutationFn: async (input: { text: string; fileIds?: string[] }) => {
-      const response = await factoriesSendTaskChatMessage(
-        withOrganizationHeader({ organizationId, path, body: { text: input.text, fileIds: input.fileIds } }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
-  const answer = useMutation({
-    mutationFn: async (input: { messageId: string; option: string; questionIndex: number }) => {
-      const response = await factoriesAnswerTaskChatQuestion(
-        withOrganizationHeader({
-          organizationId,
-          path: { ...path, messageId: input.messageId },
-          body: { option: input.option, questionIndex: input.questionIndex },
-        }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
-  const confirm = useMutation({
-    mutationFn: async (input: { messageId: string; choice?: string }) => {
-      const response = await factoriesConfirmTaskChatAction(
-        withOrganizationHeader({
-          organizationId,
-          path: { ...path, messageId: input.messageId },
-          body: { choice: input.choice },
-        }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
-  const reject = useMutation({
-    mutationFn: async (messageId: string) => {
-      const response = await factoriesRejectTaskChatAction(
-        withOrganizationHeader({ organizationId, path: { ...path, messageId }, body: {} }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
-  const stop = useMutation({
-    mutationFn: async () => {
-      const response = await factoriesStopTaskChatAssistant(withOrganizationHeader({ organizationId, path, body: {} }));
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
+  const chatMutations = useTaskChatMutations({ organizationId, path, store });
+  const { send, answer, confirm, reject, stop, unpin } = chatMutations;
   const stopRun = useMutation({
     mutationFn: async (input: { messageId: string; canvasId: string; runId: string }) => {
       await canvasesCancelRun(
@@ -156,15 +179,6 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
       await queryClient.invalidateQueries({ queryKey: ["canvases"] });
       invalidateFactoryWorkOrderQueries(queryClient, organizationId, factoryId, workOrderId);
     },
-  });
-  const unpin = useMutation({
-    mutationFn: async (messageId: string) => {
-      const response = await factoriesUnpinTaskChatDecision(
-        withOrganizationHeader({ organizationId, path: { ...path, messageId }, body: {} }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
   });
 
   const mutations = [send, answer, confirm, reject, stop, stopRun, unpin];

@@ -1150,6 +1150,7 @@ func TestBuildBacklogCanvasUsesMinimalTaskPrompt(t *testing.T) {
 	assert.Equal(t, true, refinement.Configuration[runner.SkipSetupCommandsField])
 	text := backlogRefinementPromptText(t, canvas)
 	assert.Equal(t, intakeRefinementPrompt(), text)
+	assert.Contains(t, text, "Ask at most two questions in one ask_user call.")
 }
 
 func backlogRefinementPromptText(t *testing.T, canvas *yaml.Canvas) string {

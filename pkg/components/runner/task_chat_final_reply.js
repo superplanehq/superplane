@@ -1,7 +1,5 @@
 "use strict";
 
-const { createClient } = require("./superplane_mcp/client");
-
 function isPostMessageTool(name) {
   const value = String(name || "");
   return value === "post_message" || value.endsWith("__post_message");
@@ -45,6 +43,7 @@ async function postFinalChatReply(options) {
     return true;
   }
   try {
+    const { createClient } = require("./superplane_mcp/client");
     await createClient(env).request("POST", "/api/v1/runner/task-chat/messages", { text });
   } catch (err) {
     const write = options && options.writeError;

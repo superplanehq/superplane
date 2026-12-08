@@ -227,6 +227,10 @@ function isFinishedRunEvent(message: FactoriesTaskChatMessage): boolean {
 function sideEffectLines(value: unknown): string[] {
   if (!value || typeof value !== "object") return [];
   const effects = value as Record<string, unknown>;
+  return [...sideEffectMoveLines(effects), ...sideEffectFollowLines(effects)];
+}
+
+function sideEffectMoveLines(effects: Record<string, unknown>): string[] {
   const lines: string[] = [];
   const from = stringField(effects.from_stage_name) || stringField(effects.from_stage);
   const to = stringField(effects.to_stage_name) || stringField(effects.to_stage);
@@ -237,6 +241,11 @@ function sideEffectLines(value: unknown): string[] {
   if (entry) lines.push(`Start ${entry} when the task enters the stage`);
   const leave = namedOrCount(effects, "leave_automation_names", "leave_automation_ids");
   if (leave) lines.push(`Start ${leave} when the task leaves the stage`);
+  return lines;
+}
+
+function sideEffectFollowLines(effects: Record<string, unknown>): string[] {
+  const lines: string[] = [];
   const later = namedOrCount(effects, "auto_advance_automation_names", "auto_advance_automation_ids");
   if (later) lines.push(`Start ${later} after this run`);
   const laterStage = stringField(effects.auto_advance_stage_name) || stringField(effects.auto_advance_stage);

@@ -36,54 +36,22 @@ export function TaskChatTranscript({
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   const items = groupTaskChatMessages(messages);
-  const openQuestions = chat?.openQuestions ?? [];
+  const canAct = Boolean(canUpdate && chat?.actionsEnabled);
+  const canAnswer = Boolean(canUpdate && !chat?.readOnly);
   return (
     <div className="flex flex-col gap-3 px-3 py-3" role="log" aria-live="polite" data-testid="task-chat-transcript">
-      {chat?.state === "running" ? (
-        <div className="flex items-center gap-2" role="status">
-          <p className="text-xs text-muted-foreground">The assistant is working.</p>
-          {onStopAssistant ? (
-            <Button type="button" size="sm" variant="outline" disabled={!canUpdate || busy} onClick={onStopAssistant}>
-              Stop the assistant
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {chat?.decisions && chat.decisions.length > 0 ? (
-        <section aria-label="Pinned decisions" className="flex flex-wrap gap-2">
-          <h3 className="w-full text-xs text-muted-foreground">Pinned decisions</h3>
-          {chat.decisions.map((decision) => (
-            <Button
-              key={decision.id}
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canUpdate || busy || !decision.id}
-              onClick={() => decision.id && onUnpin(decision.id)}
-            >
-              {decision.text} · Remove
-            </Button>
-          ))}
-        </section>
-      ) : null}
-      {openQuestions.length > 0 ? (
-        <section aria-label="Open questions" className="space-y-2">
-          <h3 className="text-xs text-muted-foreground">Open questions</h3>
-          {openQuestions.map((message) => (
-            <MessageRow
-              key={message.id}
-              message={message}
-              canAct={Boolean(canUpdate && chat?.actionsEnabled)}
-              canAnswer={Boolean(canUpdate && !chat?.readOnly)}
-              busy={busy}
-              onAnswer={onAnswer}
-              onConfirm={onConfirm}
-              onReject={onReject}
-              onStop={onStop}
-            />
-          ))}
-        </section>
-      ) : null}
+      <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
+      <TaskChatDecisions decisions={chat?.decisions} canUpdate={canUpdate} busy={busy} onUnpin={onUnpin} />
+      <TaskChatOpenQuestions
+        messages={chat?.openQuestions}
+        canAct={canAct}
+        canAnswer={canAnswer}
+        busy={busy}
+        onAnswer={onAnswer}
+        onConfirm={onConfirm}
+        onReject={onReject}
+        onStop={onStop}
+      />
       {messages.length === 0 ? (
         <p className="py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>
       ) : null}
@@ -91,8 +59,8 @@ export function TaskChatTranscript({
         <TranscriptItem
           key={itemKey(item)}
           item={item}
-          canAct={Boolean(canUpdate && chat?.actionsEnabled)}
-          canAnswer={Boolean(canUpdate && !chat?.readOnly)}
+          canAct={canAct}
+          canAnswer={canAnswer}
           busy={busy}
           onAnswer={onAnswer}
           onConfirm={onConfirm}
@@ -105,6 +73,101 @@ export function TaskChatTranscript({
         <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
       ) : null}
     </div>
+  );
+}
+
+function TaskChatRunning({
+  chat,
+  canUpdate,
+  busy,
+  onStopAssistant,
+}: {
+  chat: FactoriesTaskChat | null;
+  canUpdate: boolean;
+  busy: boolean;
+  onStopAssistant?: () => void;
+}) {
+  if (chat?.state !== "running") return null;
+  return (
+    <div className="flex items-center gap-2" role="status">
+      <p className="text-xs text-muted-foreground">The assistant is working.</p>
+      {onStopAssistant ? (
+        <Button type="button" size="sm" variant="outline" disabled={!canUpdate || busy} onClick={onStopAssistant}>
+          Stop the assistant
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function TaskChatDecisions({
+  decisions,
+  canUpdate,
+  busy,
+  onUnpin,
+}: {
+  decisions?: FactoriesTaskChat["decisions"];
+  canUpdate: boolean;
+  busy: boolean;
+  onUnpin: (messageId: string) => void;
+}) {
+  if (!decisions || decisions.length === 0) return null;
+  return (
+    <section aria-label="Pinned decisions" className="flex flex-wrap gap-2">
+      <h3 className="w-full text-xs text-muted-foreground">Pinned decisions</h3>
+      {decisions.map((decision) => (
+        <Button
+          key={decision.id}
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!canUpdate || busy || !decision.id}
+          onClick={() => decision.id && onUnpin(decision.id)}
+        >
+          {decision.text} · Remove
+        </Button>
+      ))}
+    </section>
+  );
+}
+
+function TaskChatOpenQuestions({
+  messages,
+  canAct,
+  canAnswer,
+  busy,
+  onAnswer,
+  onConfirm,
+  onReject,
+  onStop,
+}: {
+  messages?: FactoriesTaskChatMessage[];
+  canAct: boolean;
+  canAnswer: boolean;
+  busy: boolean;
+  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
+  onConfirm: (messageId: string, choice?: string) => void;
+  onReject: (messageId: string) => void;
+  onStop?: (messageId: string) => void;
+}) {
+  if (!messages || messages.length === 0) return null;
+  return (
+    <section aria-label="Open questions" className="space-y-2">
+      <h3 className="text-xs text-muted-foreground">Open questions</h3>
+      {messages.map((message) => (
+        <MessageRow
+          key={message.id}
+          message={message}
+          canAct={canAct}
+          canAnswer={canAnswer}
+          busy={busy}
+          onAnswer={onAnswer}
+          onConfirm={onConfirm}
+          onReject={onReject}
+          onStop={onStop}
+        />
+      ))}
+    </section>
   );
 }
 
@@ -220,6 +283,26 @@ function MessageRow({
   );
 }
 
+function actionStatusCopy(state: string): string {
+  switch (state) {
+    case "expired":
+      return "This action expired. Ask again.";
+    case "queued":
+      return "This action is queued.";
+    case "cancelled":
+      return "This action stopped.";
+    case "done":
+    case "confirmed":
+      return "This action is done.";
+    case "failed":
+      return "This action failed.";
+    case "rejected":
+      return "This action was rejected.";
+    default:
+      return "";
+  }
+}
+
 function optionButtonLabel(option: { label: string; startsWork: boolean }) {
   if (!option.startsWork || option.label.startsWith("Start ")) {
     return option.label;
@@ -244,11 +327,6 @@ function ActionCard({
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
 }) {
-  if (action.state === "expired")
-    return <p className="mt-2 text-xs text-muted-foreground">This action expired. Ask again.</p>;
-  if (action.state === "queued") {
-    return <p className="mt-2 text-xs text-muted-foreground">This action is queued.</p>;
-  }
   if (action.state === "running") {
     return (
       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -267,16 +345,9 @@ function ActionCard({
       </div>
     );
   }
-  if (action.state === "cancelled") {
-    return <p className="mt-2 text-xs text-muted-foreground">This action stopped.</p>;
-  }
-  if (action.state === "done" || action.state === "confirmed") {
-    return <p className="mt-2 text-xs text-muted-foreground">This action is done.</p>;
-  }
-  if (action.state === "failed") return <p className="mt-2 text-xs text-muted-foreground">This action failed.</p>;
-  if (action.state === "rejected")
-    return <p className="mt-2 text-xs text-muted-foreground">This action was rejected.</p>;
-  if (action.state !== "proposed" && action.state !== "queued") return null;
+  const status = actionStatusCopy(action.state);
+  if (status) return <p className="mt-2 text-xs text-muted-foreground">{status}</p>;
+  if (action.state !== "proposed") return null;
   const choices = action.choices.length > 0 ? action.choices : [""];
   return (
     <div className="mt-2 space-y-2">
