@@ -46,11 +46,23 @@ func TestReviewRequestReadDecision(t *testing.T) {
 	script := steps[2].(map[string]any)["command"].(string)
 	valid := `{"reviewRequired":true,"rationale":"Security findings need review.","publicationSummary":"Security findings require human review.","noCandidate":false,"reviewers":[{"id":2,"login":"octocat","reason":"Owns the changed code.","publicationReason":"Selected for code ownership."}]}`
 	empty := `{"reviewRequired":true,"rationale":"No suitable owner.","publicationSummary":"Ownership changes require human review.","noCandidate":true,"reviewers":[]}`
+	waive := `{"reviewRequired":false,"rationale":"The configured policy permits skipping review.","publicationSummary":"No review required.","noCandidate":false,"reviewers":[]}`
 	for _, tc := range []struct {
 		name, decision, fallback, login, lookupError string
 		fails, fallbackUsed                          bool
 		report                                       string
+		threshold                                    string
+		checks                                       string
 	}{
+		{name: "ignores severity of unselected checks", decision: waive, report: `{"complete":true,"checks":[{"id":"security","level":"positive"},{"id":"risk","level":"critical"}]}`, checks: `["security"]`},
+		{name: "selected check at threshold requires review", decision: waive, report: `{"complete":true,"checks":[{"id":"security","level":"caution"},{"id":"risk","level":"positive"}]}`, checks: `["security"]`, fails: true},
+		{name: "selected check absent from report requires review", decision: waive, report: `{"complete":true,"checks":[{"id":"risk","level":"positive"}]}`, checks: `["security"]`, fails: true},
+		{name: "correctness selection supports older reports", decision: waive, report: `{"complete":true,"checks":[{"id":"correctness","level":"positive"}]}`, checks: `["drift"]`},
+		{name: "yellow requires review by default", decision: waive, report: `{"complete":true,"checks":[{"level":"caution"}]}`, fails: true},
+		{name: "red only permits yellow", decision: waive, report: `{"complete":true,"checks":[{"level":"positive"},{"level":"caution"}]}`, threshold: "critical"},
+		{name: "red only requires review for red", decision: waive, report: `{"complete":true,"checks":[{"level":"caution"},{"level":"critical"}]}`, threshold: "critical", fails: true},
+		{name: "red only requires review for an incomplete report", decision: waive, report: `{"complete":false,"checks":[{"level":"caution"}]}`, threshold: "critical", fails: true},
+		{name: "any level requires review for green", decision: waive, report: `{"complete":true,"checks":[{"level":"positive"}]}`, threshold: "positive", fails: true},
 		{name: "waive positive report", decision: `{"reviewRequired":false,"rationale":"All checks are positive.","publicationSummary":"All checks are positive.","noCandidate":false,"reviewers":[]}`, report: `{"complete":true,"checks":[{"level":"positive"}]}`},
 		{name: "cannot waive concerning report", decision: `{"reviewRequired":false,"rationale":"Skip.","publicationSummary":"Skip.","noCandidate":false,"reviewers":[]}`, fails: true},
 		{name: "cannot waive empty report", decision: `{"reviewRequired":false,"rationale":"Skip.","publicationSummary":"Skip.","noCandidate":false,"reviewers":[]}`, report: `{"complete":true,"checks":[]}`, fails: true},
@@ -101,6 +113,8 @@ func TestReviewRequestReadDecision(t *testing.T) {
 				"SUPERPLANE_REVIEW_REQUEST_CANDIDATES": `[{"id":2,"login":"octocat"},{"id":3,"login":"fallback-user"}]`,
 				"SUPERPLANE_REVIEW_REQUEST_FALLBACK":   tc.fallback,
 				"SUPERPLANE_REVIEW_REQUEST_REPORT":     tc.report,
+				"SUPERPLANE_REVIEW_REQUEST_THRESHOLD":  tc.threshold,
+				"SUPERPLANE_REVIEW_REQUEST_CHECKS":     tc.checks,
 			})
 			if tc.fails {
 				require.Error(t, err)

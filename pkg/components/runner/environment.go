@@ -168,10 +168,20 @@ func ResolveExecutionEnvironment(
 			return ResolvedEnvironment{}, err
 		}
 	}
-	// Read decision uses the fallback saved for this attempt, including a cleared value.
+	// Reviewer selection uses the policy and fallback saved for this attempt.
 	config, _ := ctx.Configuration.(map[string]any)
 	if fallback, ok := config["fallbackReviewer"].(string); ok {
 		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_FALLBACK", fallback)
+	}
+	if threshold, ok := config["reviewThreshold"].(string); ok {
+		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_THRESHOLD", threshold)
+	}
+	if checks, ok := config["reviewChecks"]; ok {
+		encoded, err := json.Marshal(checks)
+		if err != nil {
+			return ResolvedEnvironment{}, fmt.Errorf("encode review checks: %w", err)
+		}
+		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_CHECKS", string(encoded))
 	}
 	return resolved, nil
 }
