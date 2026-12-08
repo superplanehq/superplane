@@ -61,6 +61,7 @@ describe("Review request production settings", () => {
     const settings = renderSettings({ yamlManaged: true, failReviewers: true });
     const retry = await screen.findByRole("button", { name: "Try again" });
     expect(screen.getByRole("combobox", { name: "Fallback reviewer" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Minimum severity for review" })).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
     for (const control of screen.getAllByRole("switch")) expect(control).toBeDisabled();
     expect(screen.getByTestId("review-request-settings-save")).toBeDisabled();
@@ -74,6 +75,7 @@ describe("Review request production settings", () => {
     const user = userEvent.setup();
     const settings = renderSettings({ legacy: true });
     const instructions = await screen.findByRole("textbox", { name: "Additional instructions" });
+    expect(screen.getByRole("combobox", { name: "Minimum severity for review" })).toBeDisabled();
     fireEvent.change(instructions, { target: { value: "Prefer the security owner." } });
     await user.click(screen.getByTestId("review-request-settings-save"));
     await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
@@ -90,6 +92,17 @@ describe("Review request production settings", () => {
     const fallback = await screen.findByRole("combobox", { name: "Fallback reviewer" });
     await waitFor(() => expect(screen.getByTestId("review-request-settings-save")).toBeEnabled());
     expect(fallback).toHaveTextContent("saved-reviewer");
+    const threshold = screen.getByRole("combobox", { name: "Minimum severity for review" });
+    const security = await screen.findByRole("checkbox", { name: "Security" });
+    const compatibility = screen.getByRole("checkbox", { name: "API compatibility" });
+    expect(security).toBeChecked();
+    expect(compatibility).toBeChecked();
+    await user.click(security);
+    expect(compatibility).toBeDisabled();
+    expect(threshold).toHaveTextContent("Caution");
+    await user.click(threshold);
+    await user.click(screen.getByRole("option", { name: "Critical" }));
+    await waitForPopupDismissal();
     expect(screen.getByRole("tab", { name: "Configuration" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Runs" })).toBeInTheDocument();
     const instructions = screen.getByRole("textbox", { name: "Additional instructions" });
@@ -123,6 +136,8 @@ describe("Review request production settings", () => {
     await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
     expect(settings.stored().spec?.nodes?.find((node) => node.id === "select-reviewers")?.configuration).toMatchObject({
       fallbackReviewer: "",
+      reviewThreshold: "critical",
+      reviewChecks: ["api-compatibility"],
       model: "hosted::openai::gpt-5.4",
       thinkingLevel: "medium",
       additionalInstructions: value,
@@ -130,6 +145,9 @@ describe("Review request production settings", () => {
       steps: [{ name: "Select reviewers", type: "prompt", prompt: "Managed reviewer policy" }],
     });
     settings.reload();
+    expect(await screen.findByRole("combobox", { name: "Minimum severity for review" })).toHaveTextContent("Critical");
+    expect(await screen.findByRole("checkbox", { name: "API compatibility" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Security" })).not.toBeChecked();
     expect(await screen.findByRole("combobox", { name: "Fallback reviewer" })).toHaveTextContent("None");
     expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-5.4");
     expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Medium");
@@ -151,6 +169,27 @@ describe("Review request production settings", () => {
       expect(savedConfiguration(settings, "select-reviewers")?.publishPRCheck).toBe(false);
       expect(savedConfiguration(settings, "pr-check-pending")?.enabled).toBe(false);
     }
+  });
+
+  it("saves all checks, including future checks, separately from selecting every current check", async () => {
+    const user = userEvent.setup();
+    const settings = renderSettings();
+    const security = await screen.findByRole("checkbox", { name: "Security" });
+    await user.click(security);
+    await user.click(security);
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
+
+    settings.reload();
+    const allChecks = await screen.findByRole("checkbox", { name: "All checks" });
+    expect(allChecks).not.toBeChecked();
+    await user.click(allChecks);
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(2));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
+
+    settings.reload();
+    expect(await screen.findByRole("checkbox", { name: "All checks" })).toBeChecked();
   });
 
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {

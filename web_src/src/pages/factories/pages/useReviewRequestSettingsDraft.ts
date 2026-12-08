@@ -38,7 +38,7 @@ export function useReviewRequestSettingsDraft({
   const enabled = trigger?.configuration?.enabled !== false;
   const draft = edited ?? agentDraft(agent);
   const unavailable = Boolean(loading || error || !agent || !trigger || !draft);
-  const findings = readReviewFindings(draft?.components[0]?.configuration);
+  const { findings, ...agentSettings } = readReviewRequestAgentSettings(agent, draft);
   const findingsMissingDestination = reviewFindingsMissingDestination(findings);
 
   const save = async () => {
@@ -68,13 +68,13 @@ export function useReviewRequestSettingsDraft({
       setSaving(false);
     }
   };
-  const updateFallbackReviewer = (fallbackReviewer: string) => {
+  const updateAgentConfiguration = (patch: Record<string, unknown>) => {
     if (!draft) return;
     setEdited({
       ...draft,
       components: draft.components.map((component) => ({
         ...component,
-        configuration: { ...component.configuration, fallbackReviewer },
+        configuration: { ...component.configuration, ...patch },
       })),
     });
   };
@@ -88,8 +88,10 @@ export function useReviewRequestSettingsDraft({
     unavailable,
     save,
     setEnabled,
-    updateFallbackReviewer,
-    fallbackReviewer: draft ? fallbackReviewer(draft) : "",
+    ...agentSettings,
+    updateFallbackReviewer: (fallbackReviewer: string) => updateAgentConfiguration({ fallbackReviewer }),
+    updateReviewThreshold: (reviewThreshold: string) => updateAgentConfiguration({ reviewThreshold }),
+    updateReviewChecks: (reviewChecks: string[]) => updateAgentConfiguration({ reviewChecks }),
     findings,
     findingsMissingDestination,
     updateFindings: (patch: Partial<ReviewFindingsSettings>) => {
@@ -102,18 +104,38 @@ export function useReviewRequestSettingsDraft({
         })),
       });
     },
-    publishPRCheck: draft?.components[0]?.configuration.publishPRCheck === true,
-    updatePublishPRCheck: (publishPRCheck: boolean) => {
-      if (!draft) return;
-      setEdited({
-        ...draft,
-        components: draft.components.map((component) => ({
-          ...component,
-          configuration: { ...component.configuration, publishPRCheck },
-        })),
-      });
-    },
+    updatePublishPRCheck: (publishPRCheck: boolean) => updateAgentConfiguration({ publishPRCheck }),
   };
+}
+
+function readReviewRequestAgentSettings(
+  agent: SuperplaneComponentsNode | undefined,
+  draft: PlanningReviewDraft | undefined,
+) {
+  const saved = agent?.configuration ?? {};
+  const configuration = draft?.components[0]?.configuration ?? {};
+  return {
+    fallbackReviewer: fallbackReviewer(configuration),
+    supportsReviewThreshold: saved.reviewThreshold !== undefined,
+    supportsReviewChecks: saved.reviewChecks !== undefined,
+    reviewThreshold: readReviewThreshold(configuration.reviewThreshold),
+    reviewChecks: readReviewChecks(configuration.reviewChecks),
+    findings: readReviewFindings(configuration),
+    publishPRCheck: configuration.publishPRCheck === true,
+  };
+}
+
+function readReviewChecks(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter((id): id is string => typeof id === "string").map((id) => (id === "correctness" ? "drift" : id)),
+    ),
+  ];
+}
+
+function readReviewThreshold(value: unknown): string {
+  return value === "critical" || value === "positive" ? value : "caution";
 }
 
 function agentDraft(agent: SuperplaneComponentsNode | undefined): PlanningReviewDraft | undefined {
@@ -121,8 +143,8 @@ function agentDraft(agent: SuperplaneComponentsNode | undefined): PlanningReview
   return { title: "Review request", components: [canvasNodeToPlanningReviewComponent(agent)] };
 }
 
-function fallbackReviewer(draft: PlanningReviewDraft): string {
-  const reviewer = draft.components[0]?.configuration.fallbackReviewer;
+function fallbackReviewer(configuration: Record<string, unknown>): string {
+  const reviewer = configuration.fallbackReviewer;
   return typeof reviewer === "string" ? reviewer : "";
 }
 
@@ -152,7 +174,7 @@ function settingsUpdates(
       configuration: {
         ...agent.configuration,
         ...component.configuration,
-        fallbackReviewer: fallbackReviewer(draft),
+        fallbackReviewer: fallbackReviewer(component.configuration),
         publishPRCheck: check.enabled,
         prCheckActivationGeneration: check.activationGeneration,
         ...findings.generations,

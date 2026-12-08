@@ -1615,6 +1615,7 @@ type AccountOrganizationPendingDeletion struct {
 }
 
 type AccountResponse struct {
+	AvailableSignupCreditCents   int64                                `json:"available_signup_credit_cents"`
 	ID                           string                               `json:"id"`
 	Name                         string                               `json:"name"`
 	Email                        string                               `json:"email"`
@@ -1763,6 +1764,10 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 			organizationCountForLicenseBanner(r.Context(), account.IsInstallationAdmin()),
 		),
 		BillingEnabled: billing.Enabled(),
+	}
+
+	if accountResponse.BillingEnabled && !account.HasReceivedWelcomeCredit() {
+		accountResponse.AvailableSignupCreditCents = billing.SignupCreditCents
 	}
 
 	if info, ok := middleware.GetSupportSessionFromContext(r.Context()); ok && info.Active {

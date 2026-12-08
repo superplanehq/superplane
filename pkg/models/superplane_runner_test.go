@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -396,4 +397,45 @@ func restoreInstallationLLMSettings(t *testing.T) {
 	}
 	reset()
 	t.Cleanup(reset)
+}
+
+func TestExplicitAutomationHostedModelReadinessDoesNotRequireDefault(t *testing.T) {
+	r := support.Setup(t)
+	restoreInstallationLLMSettings(t)
+	db := database.DB(t.Context())
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
+	require.NoError(t, err)
+	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider: models.UsageProviderOpenAI, Enabled: true, APIKey: []byte("encrypted"),
+		AllowedModels: datatypes.JSONSlice[string]{"gpt-6.2-sol"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderOpenAI).Delete(&models.HostedLLMProvider{}).Error)
+	})
+	message := models.SuperPlaneRunnerNoModelMessage
+	nodes := []models.Node{
+		{ID: "explicit", Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}},
+			Configuration: map[string]any{models.AutomationRequestedModelKey: "gpt-6.2-sol"}, ErrorMessage: &message},
+		{ID: "inherited", Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}},
+			Configuration: map[string]any{models.AutomationRequestedModelKey: ""}},
+	}
+	require.NoError(t, models.AnnotateSuperPlaneRunnerNodes(db, r.Organization.ID, &factory.ID, nodes))
+	assert.Nil(t, nodes[0].ErrorMessage)
+	require.NotNil(t, nodes[1].ErrorMessage)
+	assert.Equal(t, models.SuperPlaneRunnerNoModelMessage, *nodes[1].ErrorMessage)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "explicit", Type: models.NodeTypeComponent, State: models.CanvasNodeStateError,
+		StateReason: &message, Ref: datatypes.NewJSONType(nodes[0].Ref),
+		Configuration: datatypes.NewJSONType(nodes[0].Configuration),
+	}}, nil)
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, "explicit").Updates(map[string]any{"state": models.CanvasNodeStateError, "state_reason": message}).Error)
+	node, err := models.FindCanvasNode(db, canvas.ID, "explicit")
+	require.NoError(t, err)
+	require.NoError(t, node.RefreshHostedBillingReadiness(db, r.Organization.ID, &factory.ID))
+	assert.Equal(t, models.CanvasNodeStateReady, node.State)
+	assert.Nil(t, node.StateReason)
 }

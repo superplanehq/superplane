@@ -47,6 +47,7 @@ interface Account {
   license?: AccountLicense;
   /** Product billing. False hides Billing. Missing keeps Billing. */
   billing_enabled?: boolean;
+  available_signup_credit_cents?: number;
 }
 
 export interface AccountContextType {

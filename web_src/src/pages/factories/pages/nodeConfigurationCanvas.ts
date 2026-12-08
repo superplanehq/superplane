@@ -1,5 +1,7 @@
 import type { CanvasesCanvas, ComponentsConcurrencySpec, ComponentsIntegrationRef } from "@/api-client";
 import { materializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
+import { isAgentHarnessComponent } from "@/lib/agentRunnerSteps";
+import { updateRequestedAutomationModel } from "../lib/customAutomationHostedModels";
 
 export type NodeConfigurationUpdate = {
   nodeId: string;
@@ -30,7 +32,9 @@ export function applyNodeConfiguration(canvas: CanvasesCanvas, update: NodeConfi
     return {
       ...node,
       name: update.name,
-      configuration: update.configuration,
+      configuration: isAgentHarnessComponent(node.component)
+        ? updateRequestedAutomationModel(node.configuration, update.configuration, canvas)
+        : update.configuration,
       integration: update.integration,
       concurrency: update.concurrency,
     };
