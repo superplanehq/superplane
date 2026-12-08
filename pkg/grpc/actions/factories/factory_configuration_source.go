@@ -4,15 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/bradleyfalzon/ghinstallation/v2"
-	gh "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/githubapp"
@@ -72,32 +67,20 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 	if !app.Enabled() {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub App is not configured.")
 	}
-	// Sync always requires the user's verified write access, including self-hosted apps.
-	providerUserID, err := factoryVCSProviderUserID(ctx, db, organizationID, models.ProviderGitHub)
+	repository, err := findGitHubCatalogRepository(ctx, db, organizationID, req.GetRepositoryId())
 	if err != nil {
-		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
-	}
-	repository, err := models.FindVCSProviderRepository(db, models.ProviderGitHub, req.GetRepositoryId())
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, grpcerrors.PermissionDenied(err, "Repository write access is required.")
-	}
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
-	}
-	repositoryName, err := verifyConfigurationSourceWriteAccess(ctx, app, repository, providerUserID)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+		return nil, factoryErrorToStatus(configurationSourceRepositoryError(err), "Failed to configure the configuration source.")
 	}
 	var result *pb.FactoryConfigurationSource
-	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		factory, err := configurationSourceFactory(tx, organizationID, factory.ID.String())
 		if err != nil {
 			return err
 		}
-		if err := requireFactoryConfigurationAccess(tx, factory.OrganizationID); err != nil {
+		if err := factory.LockForUpdate(tx); err != nil {
 			return err
 		}
-		if err := factory.LockForUpdate(tx); err != nil {
+		if err := requireFactoryConfigurationAccess(tx, factory.OrganizationID); err != nil {
 			return err
 		}
 		actor, err := requireFactoryConfigurationEditor(ctx, tx, deps, factory)
@@ -111,24 +94,17 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		if !currentApp.Enabled() || currentApp.ID != app.ID {
 			return grpcerrors.FailedPrecondition(nil, "The GitHub App changed. Try again.")
 		}
-		currentProviderUserID, err := factoryVCSProviderUserID(ctx, tx, organizationID, models.ProviderGitHub)
-		if err != nil {
-			return err
-		}
-		if currentProviderUserID != providerUserID {
-			return grpcerrors.PermissionDenied(nil, "The linked GitHub account changed. Try again.")
-		}
 		installation, err := models.FindVCSProviderInstallation(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.InstallationID)
 		if err != nil {
-			return err
-		}
-		if installation.SuspendedAt != nil {
-			return grpcerrors.FailedPrecondition(nil, "The GitHub installation is suspended.")
+			return configurationSourceRepositoryError(err)
 		}
 		// Keep installation and repository membership stable until the source is saved.
 		currentRepository, err := models.FindVCSProviderRepository(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.RepositoryID)
 		if err != nil {
-			return err
+			return configurationSourceRepositoryError(err)
+		}
+		if _, err := findGitHubCatalogRepository(ctx, tx, organizationID, currentRepository.RepositoryID); err != nil {
+			return configurationSourceRepositoryError(err)
 		}
 		if currentRepository.InstallationID != repository.InstallationID {
 			return grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Try again.")
@@ -150,7 +126,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		} else {
 			previousIntegration = source.IntegrationID
 		}
-		// Do not overwrite source controls or a worker claim that changed during GitHub verification.
+		// Do not overwrite source controls or a worker claim that changed while the save waited.
 		if source.Generation != observed.Generation || !equalConfigurationSourceTime(source.ClaimExpiresAt, observed.ClaimExpiresAt) || !equalConfigurationSourceID(source.LatestAttemptID, observed.LatestAttemptID) {
 			return grpcerrors.FailedPrecondition(nil, "The configuration source or sync attempt changed. Try again.")
 		}
@@ -158,7 +134,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		source.IntegrationID = integration.ID
 		source.InstallationID = repository.InstallationID
 		source.RepositoryID = repository.RepositoryID
-		source.Repository = repositoryName
+		source.Repository = currentRepository.FullName
 		source.Branch = req.GetBranch()
 		source.ManifestPath = manifestPath
 		source.InitiatingUserID = &actor
@@ -261,41 +237,11 @@ func configurationSourceFactory(tx *gorm.DB, organizationID, factoryRef string) 
 	return findFactory(tx, orgID, factoryRef)
 }
 
-func verifyConfigurationSourceWriteAccess(ctx context.Context, app config.GitHubHostedAppConfig, repository *models.VCSProviderRepository, providerUserID int64) (string, error) {
-	transport, err := ghinstallation.New(http.DefaultTransport, app.ID, repository.InstallationID, []byte(app.PrivateKey))
-	if err != nil {
-		return "", err
+func configurationSourceRepositoryError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.PermissionDenied(err, "Repository is not accessible.")
 	}
-	read := "read"
-	transport.InstallationTokenOptions = &gh.InstallationTokenOptions{
-		RepositoryIDs: []int64{repository.RepositoryID},
-		Permissions:   &gh.InstallationPermissions{Metadata: &read},
-	}
-	client := gh.NewClient(&http.Client{Transport: transport, Timeout: time.Minute})
-	current, _, err := client.Repositories.GetByID(ctx, repository.RepositoryID)
-	if err != nil {
-		return "", fmt.Errorf("verify GitHub source repository: %w", err)
-	}
-	owner, name, ok := strings.Cut(current.GetFullName(), "/")
-	if current.GetID() != repository.RepositoryID || !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", grpcerrors.PermissionDenied(nil, "The GitHub repository does not match the selected source.")
-	}
-	options := &gh.ListCollaboratorsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
-	for {
-		collaborators, response, err := client.Repositories.ListCollaborators(ctx, owner, name, options)
-		if err != nil {
-			return "", fmt.Errorf("verify GitHub repository write access: %w", err)
-		}
-		for _, collaborator := range collaborators {
-			if collaborator.GetID() == providerUserID && collaborator.GetPermissions().GetPush() {
-				return current.GetFullName(), nil
-			}
-		}
-		if response.NextPage == 0 {
-			return "", grpcerrors.PermissionDenied(nil, "Repository write access is required.")
-		}
-		options.Page = response.NextPage
-	}
+	return err
 }
 
 func requireFactoryConfigurationEditor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory) (uuid.UUID, error) {

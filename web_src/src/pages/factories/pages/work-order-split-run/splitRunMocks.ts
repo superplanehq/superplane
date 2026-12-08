@@ -870,10 +870,10 @@ function phasesForOrder(
 function attachedRunPhases(order: FactoriesWorkOrder, apiChecks?: FactoriesWorkOrderCheck[]): SplitRunPhase[] {
   const runs = order.attachedRuns ?? [];
   // No step index: line-step retry would restart the task line, not this run.
-  return runs.map((execution) => ({
-    ...executionToPhase(order, execution, apiChecks, false, runs),
-    stepIndex: undefined,
-  }));
+  return runs.map((execution) => {
+    const phase = executionToPhase(order, execution, apiChecks, false, runs);
+    return { ...phase, name: phase.componentName, stepIndex: undefined };
+  });
 }
 
 export const SPLIT_RUN_CLOSURE_PHASE_ID = "done-closure";
@@ -967,7 +967,7 @@ function phasesForBacklogCustomRuns(
       return [
         {
           id: `backlog-custom-${run.id}`,
-          name: "Backlog",
+          name: componentName,
           componentName,
           columnKey: "backlog" as const,
           status,

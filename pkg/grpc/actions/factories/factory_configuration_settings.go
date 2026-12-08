@@ -65,7 +65,7 @@ func configurationSettingError(field, message string) error {
 }
 
 func factoryConfigurationIntakeFields(source string) map[string]string {
-	fields := map[string]string{"confidence_pct": "ConfidencePct", "default_owner_id": "DefaultOwnerID", "paused": "Paused"}
+	fields := map[string]string{"confidence_pct": "ConfidencePct", "paused": "Paused"}
 	switch source {
 	case models.FactoryIntakeSourceGitHubIssues, models.FactoryIntakeSourceJiraIssues:
 		maps.Copy(fields, map[string]string{"labels": "Labels", "label_filter_mode": "LabelFilterMode", "assignment": "Assignment", "new_issues": "NewIssues", "reopened_issues": "ReopenedIssues"})
@@ -198,7 +198,7 @@ func exportFactoryConfigurationPRFeedbackSettings(source string, settings prFeed
 func factoryConfigurationTemplateFields(templateID string) map[string]string {
 	switch templateID {
 	case scheduledIntakeTemplateID:
-		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt", "default_owner_id": "defaultOwnerId"}
+		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt"}
 	case lineImplementationTemplateID:
 		return map[string]string{"draft_pull_requests": "draftPullRequests"}
 	case "risk-score":
@@ -348,9 +348,6 @@ func exportFactoryConfigurationPublicSettings(version *models.CanvasVersion, tem
 			}
 			if node.ID == "scheduled-agent" {
 				section["prompt"] = scheduledIntakePromptFromSteps(node.Configuration["steps"])
-			}
-			if node.ID == "create-task" {
-				section["default_owner_id"] = configString(node.Configuration, "defaultOwnerId")
 			}
 		}
 	case lineImplementationTemplateID:
