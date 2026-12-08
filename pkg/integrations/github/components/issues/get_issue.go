@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -111,31 +110,35 @@ func (c *GetIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issue", []any{result})
+}
+
+func (c *GetIssue) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetIssueConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	issue, _, err := client.GetIssue(context.Background(), config.Repository, issueNumber)
+	issue, _, err := client.GetIssue(ctx.Context, config.Repository, issueNumber)
 	if err != nil {
-		return fmt.Errorf("failed to get issue: %w", err)
+		return nil, fmt.Errorf("failed to get issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issue",
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *GetIssue) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
