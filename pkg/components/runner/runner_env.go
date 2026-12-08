@@ -119,6 +119,10 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
+	scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	if len(scope.IntegrationBindings) > 0 {
+		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
+	}
 	if scope.Flow == RunnerFlowTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)

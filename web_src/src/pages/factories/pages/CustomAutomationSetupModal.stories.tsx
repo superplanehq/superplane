@@ -34,6 +34,14 @@ function customAutomationHandlers({
   javascript?: boolean;
 } = {}) {
   return [
+    http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/integrations`, () =>
+      HttpResponse.json({
+        integrations: ["github", "jira"].map((provider) => ({
+          metadata: { id: `${provider}-connection`, name: `engineering-${provider}`, integrationName: provider },
+          status: { state: "ready" },
+        })),
+      }),
+    ),
     http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/fleets/available`, () =>
       HttpResponse.json({ fleets: [] }),
     ),

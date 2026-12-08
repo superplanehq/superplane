@@ -121,32 +121,36 @@ func (c *GetIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "jira.issue", []any{result})
+}
+
+func (c *GetIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := GetIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if strings.TrimSpace(spec.IssueKey) == "" {
-		return fmt.Errorf("issueKey is required")
+		return nil, fmt.Errorf("issueKey is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	issue, err := client.GetIssueWithOptions(strings.TrimSpace(spec.IssueKey), GetIssueOptions{
 		Expand: strings.TrimSpace(spec.Expand),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to get issue: %v", err)
+		return nil, fmt.Errorf("failed to get issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		GetIssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *GetIssue) Cancel(ctx core.ExecutionContext) error {

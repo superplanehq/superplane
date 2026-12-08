@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -49,18 +50,19 @@ type factoryConfigurationStage struct {
 }
 
 type factoryConfigurationAutomation struct {
-	placement         string                                `yaml:"-" json:"-"`
-	current           *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
-	ID                string                                `yaml:"id"`
-	Name              string                                `yaml:"name,omitempty"`
-	Uses              string                                `yaml:"uses"`
-	Binding           *factoryConfigurationBinding          `yaml:"binding,omitempty"`
-	With              map[string]any                        `yaml:"with,omitempty"`
-	document          *automationspec.Document
-	resolvedInputs    map[string]string
-	prepared          *preparedFactoryConfigurationBuiltIn
-	dependency        any
-	dependencyPresent bool
+	placement           string                                `yaml:"-" json:"-"`
+	current             *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
+	ID                  string                                `yaml:"id"`
+	Name                string                                `yaml:"name,omitempty"`
+	Uses                string                                `yaml:"uses"`
+	Binding             *factoryConfigurationBinding          `yaml:"binding,omitempty"`
+	With                map[string]any                        `yaml:"with,omitempty"`
+	integrationBindings map[string]runner.PublishedIntegrationBinding
+	document            *automationspec.Document
+	resolvedInputs      map[string]string
+	prepared            *preparedFactoryConfigurationBuiltIn
+	dependency          any
+	dependencyPresent   bool
 }
 
 type factoryConfigurationBinding struct {
@@ -512,6 +514,10 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 						return configurationSourceDiagnostic(filePath, err), nil
 					}
 					return nil, err
+				}
+				automation.integrationBindings, err = resolveAutomationIntegrations(tx, target.factory.OrganizationID, document)
+				if err != nil {
+					return configurationSourceDiagnostic(filePath, err), nil
 				}
 				manifest.Definitions[filePath] = document.Definition
 				automation.document = document
