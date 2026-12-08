@@ -1,0 +1,9 @@
+apiVersion: v2
+kind: Automation
+name: Review docs
+triggers:
+  - uses: task_enters_stage
+  - uses: manual
+steps:
+  - name: Review docs
+    prompt: "Check if this change requires us to update our public docs. Report your findings as a markdown artifact. Post a check scoring from 1 to 5 how critical is the docs update. "
