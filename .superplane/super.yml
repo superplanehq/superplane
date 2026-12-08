@@ -82,6 +82,11 @@ stages:
     name: Verify
     auto_advance: false
     automations:
+      - id: import-pull-requests
+        name: Import new pull requests into Verify
+        uses: automations/import-pull-requests.yaml
+        with:
+          line_id: 9f2a291c-057d-4159-8eba-b4c59a125df2
       - id: address-pr-feedback
         name: Address PR feedback
         uses: '@superplane/pr-discussion'
