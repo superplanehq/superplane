@@ -221,24 +221,6 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	return ownerID, nil
 }
 
-func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
-	if taskRef == "" {
-		return callerID, nil
-	}
-	order, err := f.FindWorkOrderByRef(tx, taskRef)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	owners, err := order.ListAssignees(tx)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if len(owners) != 1 {
-		return uuid.Nil, nil
-	}
-	return owners[0].UserID, nil
-}
-
 // ValidateSubscriptionCanvasModels validates effective choices before admission.
 // Historical dispatch snapshots remain unchanged when a catalog changes.
 func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasID uuid.UUID, override string) error {
@@ -274,6 +256,24 @@ func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasI
 		}
 	}
 	return nil
+}
+
+func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	if taskRef == "" {
+		return callerID, nil
+	}
+	order, err := f.FindWorkOrderByRef(tx, taskRef)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	owners, err := order.ListAssignees(tx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if len(owners) != 1 {
+		return uuid.Nil, nil
+	}
+	return owners[0].UserID, nil
 }
 
 func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns map[uuid.UUID]bool) (bool, error) {
