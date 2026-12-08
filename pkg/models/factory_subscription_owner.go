@@ -210,6 +210,18 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	if _, err := ActiveCodexMember(tx, f.OrganizationID, callerID); err != nil {
 		return uuid.Nil, err
 	}
+	ownerID, err := f.savedSubscriptionCatalogOwner(tx, callerID, taskRef)
+	if err != nil || ownerID == uuid.Nil || taskRef == "" {
+		return ownerID, err
+	}
+	eligible, err := SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, ownerID)
+	if err != nil || !eligible {
+		return uuid.Nil, err
+	}
+	return ownerID, nil
+}
+
+func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
 	if taskRef == "" {
 		return callerID, nil
 	}
@@ -223,10 +235,6 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	}
 	if len(owners) != 1 {
 		return uuid.Nil, nil
-	}
-	eligible, err := SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, owners[0].UserID)
-	if err != nil || !eligible {
-		return uuid.Nil, err
 	}
 	return owners[0].UserID, nil
 }
