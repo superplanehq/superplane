@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -139,6 +141,68 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 func drainCursorLoginsAfterCompletion(t *testing.T) {
 	t.Helper()
 	require.Eventually(t, func() bool { return len(cursorLoginSlots) == 0 }, 6*time.Second, 20*time.Millisecond)
+}
+
+func TestConcurrentCursorStartsSharePendingURLPoll(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	db := database.DB(ctx)
+	service := cursorFixture(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	// An existing attempt makes both requests wait for the URL in PostgreSQL.
+	attempt, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	require.True(t, started)
+
+	type requestKey struct{}
+	pollStarted := make(chan struct{})
+	pause, resume := context.WithCancel(t.Context())
+	var firstPoll sync.Once
+	var followerPolled atomic.Bool
+	const callback = "test:cursor-url-poll"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		_, locked := tx.Statement.Clauses["FOR"]
+		if tx.Statement.Table != "cursor_connections" || locked {
+			return
+		}
+		switch tx.Statement.Context.Value(requestKey{}) {
+		case "leader":
+			firstPoll.Do(func() {
+				close(pollStarted)
+				<-pause.Done()
+			})
+		case "follower":
+			followerPolled.Store(true)
+		}
+	}))
+	defer func() { require.NoError(t, db.Callback().Query().Remove(callback)) }()
+
+	var response *pb.CursorConnection
+	var startErr error
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		response, startErr = service.Start(context.WithValue(ctx, requestKey{}, "leader"), r.Encryptor)
+	}()
+	defer func() { resume(); <-finished }()
+	select {
+	case <-pollStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first start did not poll for a URL")
+	}
+
+	follower, cancel := context.WithTimeout(context.WithValue(ctx, requestKey{}, "follower"), time.Second)
+	defer cancel()
+	_, err = service.Start(follower, r.Encryptor)
+	require.False(t, followerPolled.Load(), "the second start must share the in-flight poll")
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+
+	const loginURL = "https://cursor.com/login?shared=1"
+	require.NoError(t, attempt.RecordLoginURL(db, loginURL, time.Now()))
+	resume()
+	<-finished
+	require.NoError(t, startErr)
+	require.Equal(t, loginURL, response.LoginUrl)
 }
 
 func TestDescribeCursorConnectionDoesNotWaitForMemberLock(t *testing.T) {

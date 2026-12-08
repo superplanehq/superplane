@@ -16,6 +16,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
@@ -27,6 +28,7 @@ const cursorInitialURLWait = 10 * time.Second
 
 // All service instances in this API process share the subprocess limit.
 var cursorLoginSlots = make(chan struct{}, 8)
+var cursorURLPolls singleflight.Group
 
 type CursorLogins struct{ sdkDirectory string }
 
@@ -142,25 +144,43 @@ func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor) (*
 func (l *CursorLogins) waitForURL(ctx context.Context, attempt *models.CursorConnection) (*pb.CursorConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, cursorInitialURLWait)
 	defer cancel()
+	poll := cursorURLPolls.DoChan(attempt.AttemptID.String(), func() (any, error) {
+		return nil, l.pollForURL(ctx, attempt)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, cursorLoginFailure()
+	case result := <-poll:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return l.Describe(ctx)
+	}
+}
+
+func (l *CursorLogins) pollForURL(ctx context.Context, attempt *models.CursorConnection) error {
+	// A request can leave early while other requests still need the URL.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cursorInitialURLWait)
+	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		connection, err := models.FindCursorConnection(database.DB(ctx), attempt.OrganizationID, attempt.OwnerUserID)
 		if err != nil {
-			return nil, cursorConnectionError(err)
+			return cursorConnectionError(err)
 		}
-		if connection != nil && (connection.Status(time.Now()) == "ready" || connection.Pending(time.Now()) && connection.LoginURL != "") {
-			return l.Describe(ctx)
+		now := time.Now()
+		pending := connection.Pending(now)
+		if connection.Status(now) == "ready" || pending && connection.LoginURL != "" {
+			return nil
 		}
-		if connection == nil || !connection.Pending(time.Now()) {
-			return nil, cursorLoginFailure()
+		if !pending {
+			return cursorLoginFailure()
 		}
 		select {
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				l.endLogin(attempt)
-			}
-			return nil, cursorLoginFailure()
+			l.endLogin(attempt)
+			return cursorLoginFailure()
 		case <-ticker.C:
 		}
 	}
