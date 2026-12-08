@@ -4,7 +4,6 @@ import {
   organizationsSyncOrganizationBilling,
 } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { BILLING_CHECKOUT_PENDING_COPY } from "../../lib/billingPlans";
 
 export type OnboardingCardSession = { token: string; origin: string };
 
@@ -33,6 +32,8 @@ export async function resumeOnboardingPlan(
   const billing = response.data;
   if (!billing) throw new Error("Could not verify billing. Try again.");
   if (billing.planCategory === "paid") {
+    if (billing.requirePaymentMethod && !billing.hasPaymentMethod)
+      throw new Error("No card was saved. Go back and add a card.");
     if (billing.catalogKey !== planKey)
       throw new Error("A different plan is active. Review your billing settings before continuing.");
     if (checkoutReturn && !["active", "trialing"].includes(billing.polarSubscriptionStatus ?? ""))
@@ -52,7 +53,7 @@ export async function resumeOnboardingPlan(
 export async function activateOnboardingPlan(
   organizationId: string,
   planKey: string,
-  options?: { seats?: number; expectedPriceCents?: string; returnPath?: string },
+  options?: { seats?: number; returnPath?: string },
 ): Promise<boolean> {
   const response = await organizationsSelectBillingPlan(
     withOrganizationHeader({
@@ -60,12 +61,11 @@ export async function activateOnboardingPlan(
       path: { id: organizationId },
       body: {
         planKey,
-        ...(options?.seats == null ? {} : { seats: options.seats, expectedPriceCents: options.expectedPriceCents }),
+        ...(options?.seats == null ? {} : { seats: options.seats }),
         ...(options?.returnPath ? { returnPath: options.returnPath } : {}),
       },
     }),
   );
-  if (response.data?.checkoutPending) throw new Error(BILLING_CHECKOUT_PENDING_COPY);
   const checkoutUrl = response.data?.checkoutUrl;
   if (!checkoutUrl) return false;
   window.location.assign(checkoutUrl);

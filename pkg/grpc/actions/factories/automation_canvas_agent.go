@@ -3,7 +3,6 @@ package factories
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,53 +19,28 @@ var automationHarnesses = map[automationspec.Harness]string{
 	automationspec.OpenRouter: "runnerOpenRouter",
 }
 
-// validateCustomAutomationModel uses the same catalog as the model picker.
-// A subscription's catalog belongs to the member editing the automation.
-func validateCustomAutomationModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
-	return factoryAutomationPolicy(tx, factory, "runner-accepts-model", []any{agent.Component, agent.Credentials, agent.LLMProvider, agent.Model, callerID}, func() (bool, error) {
-		return validateCustomAutomationModelUncached(tx, factory, agent, callerID)
-	})
-}
-
-func validateCustomAutomationModelUncached(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, callerID uuid.UUID) (bool, error) {
-	config := map[string]any{"credentials": agent.credentials()}
-	agent.applyLLMProvider(config)
-	if agent.subscription() {
-		member, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), callerID.String())
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if member.Type != models.UserTypeHuman {
-			return false, nil
-		}
-		return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model, callerID)
-	}
-	return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config, agent.Model)
-}
-
-func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *models.CanvasVersion) (*intakeAgent, string) {
+func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *models.CanvasVersion) *intakeAgent {
 	workspace := resolveIntakeAgent(tx, factory)
 	if live == nil {
-		return workspace, ""
+		return workspace
 	}
 	current := intakeAgentFromCanvasNodes(live.Nodes)
 	if current == nil {
-		return nil, ""
+		return nil
 	}
-	savedModel := current.Model
 	if workspace != nil && workspace.Component == current.Component && reflect.DeepEqual(workspace.Credentials, current.Credentials) {
-		return workspace, savedModel
+		return workspace
 	}
 	// Keep the saved source. An omitted model uses that source's default.
 	current.Model = ""
-	return current, savedModel
+	return current
 }
 
 func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID) (*intakeAgent, error) {
-	agent, savedModel := configuredAutomationAgent(tx, factory, live)
+	agent := configuredAutomationAgent(tx, factory, live)
+	if agent == nil && source.Agent != nil && source.Agent.Model != "" && factory.OnboardingConfigValue().AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
+		agent = &intakeAgent{Component: models.SuperPlaneRunnerComponent}
+	}
 	if agent == nil {
 		if live != nil {
 			return nil, unrepresentableAutomationCanvas()
@@ -104,119 +78,108 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 	if agent.subscription() && !factory.OnboardingConfigValue().CodexSubscription {
 		return nil, source.Diagnostic("agent", "Configure a ChatGPT subscription for this workspace.")
 	}
-	model := ""
+	requested := ""
 	if settings != nil {
-		model = strings.TrimSpace(settings.Model)
+		requested = strings.TrimSpace(settings.Model)
 	}
-	if model == "" && agent.subscription() {
-		return agent, nil // The task owner's subscription supplies the default at run time.
-	}
-	if model == "" && agent.Component == models.SuperPlaneRunnerComponent {
-		_, err := factoryAutomationPolicy(tx, factory, "runnable-hosted-model", nil, func() (models.DefaultHostedLLMModel, error) {
-			return models.ResolveRunnableHostedLLMModel(tx, factory.OrganizationID, &factory.ID)
-		})
-		if errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
-			return nil, source.Diagnostic("agent", "Enable a SuperPlane-hosted model for this workspace.")
+	if err := resolvePortableAgentModel(tx, factory, agent, requested, callerID); err != nil {
+		if isAutomationModelValidationError(err) {
+			return nil, source.Diagnostic("agent.model", err.Error())
 		}
-		return agent, err
-	}
-	if agent.Component == models.SuperPlaneRunnerComponent {
-		model, err = resolveAutomationHostedModel(tx, factory, source, savedModel)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if funding := agent.Credentials["source"]; funding == runner.CredentialsSourceIntegration || funding == runner.CredentialsSourceSecret {
-		// Let the execution policy select a permitted BYOK default when YAML omits a model.
-		config := map[string]any{"credentials": agent.credentials(), "model": model}
-		agent.applyLLMProvider(config)
-		resolved, err := factoryAutomationPolicy(tx, factory, "byok-runner-model", []any{agent.Component, config}, func() (string, error) {
-			return models.ResolveBYOKRunnerModel(tx, factory.OrganizationID, &factory.ID, agent.Component, config)
-		})
-		if errors.Is(err, models.ErrSelectableLLMModelNotAllowed) {
-			return nil, source.Diagnostic("agent.model", "Select an available model for the configured agent.")
-		}
-		if err != nil {
-			return nil, err
-		}
-		agent.Model = resolved
-		return agent, nil
-	}
-	if model == "" {
-		model = agent.model()
-	}
-	agent.Model = model
-	allowed, err := validateCustomAutomationModel(tx, factory, agent, callerID)
-	if err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, source.Diagnostic("agent.model", "Select an available model for the configured agent.")
 	}
 	return agent, nil
 }
 
-// Accept the provider-qualified YAML spelling used by older editors.
-func automationCanvasHostedModel(model string) string {
-	provider, id, _ := strings.Cut(model, "::")
-	hosted, err := models.NormalizeDefaultHostedLLMModel(provider, id)
-	if err != nil || !hosted.IsSet() {
-		return model
-	}
-	return models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, hosted.Provider, hosted.Model)
-}
-
-func resolveAutomationHostedModel(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, savedModel string) (string, error) {
-	id := strings.TrimSpace(source.Agent.Model)
-	if isQualifiedAutomationHostedModel(id) {
-		return automationCanvasHostedModel(id), nil
-	}
-	// Keep the route pinned on the live canvas, even if a second provider now offers this ID.
-	if saved, err := models.ParseHostedLLMModelKey(savedModel); err == nil && saved.Model == id {
-		return models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, saved.Provider, id), nil
-	}
-	providers, err := automationHostedModelProviders(tx, factory.OrganizationID, factory.ID, id)
+func resolvePortableAgentModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent, requested string, ownerID uuid.UUID) error {
+	config := map[string]any{"credentials": agent.credentials()}
+	agent.applyLLMProvider(config)
+	portable, err := models.PortableAutomationModelID(requested, automationAgentProvider(agent))
 	if err != nil {
-		return "", err
+		return err
 	}
-	switch len(providers) {
-	case 0:
-		return "", source.Diagnostic("agent.model", "Select an available model for the configured agent.")
-	case 1:
-		return models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, providers[0], id), nil
-	default:
-		return "", source.Diagnostic("agent.model", "Multiple hosted providers offer this model ("+strings.Join(providers, ", ")+"). Use provider::model to choose one.")
+	if portable == "" && agent.subscription() {
+		agent.RequestedModel = &portable
+		agent.Model = ""
+		return nil // The task owner supplies the subscription default at dispatch.
 	}
-}
-
-func isQualifiedAutomationHostedModel(model string) bool {
-	prefix, _, found := strings.Cut(model, "::")
-	if !found {
-		return false
-	}
-	prefix = strings.ToLower(strings.TrimSpace(prefix))
-	switch prefix {
-	case models.UsageFundingSourceHosted, models.UsageFundingSourceBYOK, models.UsageFundingSourceSubscription:
-		return true
-	}
-	return slices.Contains(models.KnownHostedLLMProviders(), prefix)
-}
-
-func automationHostedModelProviders(tx *gorm.DB, orgID, factoryID uuid.UUID, modelID string) ([]string, error) {
-	var providers []string
-	for _, provider := range models.KnownHostedLLMProviders() {
-		factory := &models.Factory{OrganizationID: orgID, ID: factoryID}
-		allowed, err := factoryAutomationPolicy(tx, factory, "selectable-hosted-model", []any{provider, models.UsageFundingSourceHosted, modelID}, func() (bool, error) {
-			return models.ModelIsSelectable(tx, orgID, &factoryID, provider, models.UsageFundingSourceHosted, modelID)
-		})
+	if agent.subscription() {
+		ownerID, err = customAutomationModelOwner(tx, factory, ownerID)
 		if err != nil {
-			return nil, err
-		}
-		if allowed {
-			providers = append(providers, provider)
+			return err
 		}
 	}
-	return providers, nil
+	route, err := resolveFactoryAutomationModel(tx, factory, agent.Component, config, portable, ownerID)
+	if err != nil {
+		return err
+	}
+	agent.RequestedModel = &portable
+	agent.Model = automationRouteModel(route)
+	if portable == "" && agent.Component == models.SuperPlaneRunnerComponent {
+		// Persist inheritance independently of the current provider default.
+		agent.Model = ""
+	}
+	return nil
+}
+
+func customAutomationModelOwner(tx *gorm.DB, factory *models.Factory, callerID uuid.UUID) (uuid.UUID, error) {
+	defaultOwner := factory.OnboardingConfigValue().CodexDefaultOwnerID
+	return factoryAutomationPolicy(tx, factory, "custom-model-owner", []any{callerID, defaultOwner}, func() (uuid.UUID, error) {
+		caller, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), callerID.String())
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if !caller.IsManagedService() {
+			return callerID, nil
+		}
+		// Configuration sync has an audit actor, while the workspace supplies the subscription.
+		ownerID, err := uuid.Parse(defaultOwner)
+		if err != nil || ownerID == uuid.Nil {
+			return uuid.Nil, models.ErrSubscriptionOwnerRequired
+		}
+		return ownerID, nil
+	})
+}
+
+func resolveFactoryAutomationModel(tx *gorm.DB, factory *models.Factory, component string, configuration map[string]any, requested string, ownerID uuid.UUID) (models.AutomationModelRoute, error) {
+	cachedModel := ""
+	credentials, _ := configuration["credentials"].(map[string]any)
+	if requested == "" && component != models.SuperPlaneRunnerComponent && (credentials["source"] == "integration" || credentials["source"] == "secret") {
+		cachedModel = configString(configuration, "model")
+	}
+	inputs := []any{component, configuration["credentials"], configuration["llmProvider"], configuration["hostedProvider"], requested, ownerID, cachedModel}
+	return factoryAutomationPolicy(tx, factory, "automation-model", inputs, func() (models.AutomationModelRoute, error) {
+		return models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, component, configuration, requested)
+	})
+}
+
+func isAutomationModelValidationError(err error) bool {
+	for _, validationError := range []error{
+		models.ErrSelectableLLMModelIncomplete, models.ErrSelectableLLMModelNotAllowed,
+		models.ErrAutomationModelUnavailable, models.ErrAutomationModelAmbiguous,
+		models.ErrSuperPlaneRunnerNoModel, models.ErrSuperPlaneRunnerModelNotAllowed,
+		models.ErrBYOKAccessDenied,
+	} {
+		if errors.Is(err, validationError) {
+			return true
+		}
+	}
+	return models.IsPermanentSubscriptionAdmissionError(err)
+}
+
+func automationAgentProvider(agent *intakeAgent) string {
+	if agent.LLMProvider != "" {
+		return agent.LLMProvider
+	}
+	provider, _ := runnerComponentProvider(agent.Component)
+	return provider
+}
+
+func automationRouteModel(route models.AutomationModelRoute) string {
+	if route.FundingSource == models.UsageFundingSourceHosted {
+		return models.FormatSelectableLLMModelKey(route.FundingSource, route.Provider, route.Model)
+	}
+	return route.Model
 }
 
 func automationAgentDefinition(agent *intakeAgent) (*automationspec.Agent, error) {
@@ -241,25 +204,15 @@ func automationAgentDefinition(agent *intakeAgent) (*automationspec.Agent, error
 	return nil, unrepresentableAutomationCanvas()
 }
 
-func exportAutomationAgent(tx *gorm.DB, orgID, factoryID uuid.UUID, agent *intakeAgent) (*automationspec.Agent, error) {
+func exportAutomationAgent(_ *gorm.DB, _, _ uuid.UUID, agent *intakeAgent) (*automationspec.Agent, error) {
 	spec, err := automationAgentDefinition(agent)
-	if err != nil || spec.Harness != automationspec.SuperPlane || spec.Model == "" {
-		return spec, err
-	}
-	hosted, err := models.ParseHostedLLMModelKey(spec.Model)
-	if err != nil || !hosted.IsSet() {
-		return spec, nil
-	}
-	spec.Model = models.FormatHostedLLMModelKey(hosted.Provider, hosted.Model)
-	if isQualifiedAutomationHostedModel(hosted.Model) {
-		return spec, nil
-	}
-	providers, err := automationHostedModelProviders(tx, orgID, factoryID, hosted.Model)
 	if err != nil {
 		return nil, err
 	}
-	if len(providers) == 1 && providers[0] == hosted.Provider {
-		spec.Model = hosted.Model
+	if agent.RequestedModel != nil {
+		spec.Model, err = models.PortableAutomationModelID(*agent.RequestedModel, automationAgentProvider(agent))
+		return spec, err
 	}
-	return spec, nil
+	spec.Model, err = models.PortableAutomationModelID(spec.Model, automationAgentProvider(agent))
+	return spec, err
 }

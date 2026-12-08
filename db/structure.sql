@@ -417,6 +417,26 @@ CREATE TABLE public.credit_packs (
 
 
 --
+-- Name: cursor_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_connections (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    credential_ciphertext bytea,
+    credential_expires_at timestamp with time zone,
+    attempt_id uuid,
+    attempt_expires_at timestamp with time zone,
+    login_url text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL)))
+);
+
+
+--
 -- Name: data_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2957,6 +2977,22 @@ ALTER TABLE ONLY public.casbin_rule
 
 ALTER TABLE ONLY public.credit_packs
     ADD CONSTRAINT credit_packs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cursor_connections cursor_connections_member; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_member UNIQUE (organization_id, owner_user_id);
+
+
+--
+-- Name: cursor_connections cursor_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_pkey PRIMARY KEY (id);
 
 
 --
@@ -6102,6 +6138,22 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: cursor_connections cursor_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_connections cursor_connections_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factories factories_planning_auto_start_line_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7629,7 +7681,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207135139	f
+20261208120225	f
 \.
 
 
@@ -7665,7 +7717,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261021224722	f
+20261207161628	f
 \.
 
 

@@ -2,7 +2,12 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 import { FirstRunCardScreenHost } from "./FirstRunCardScreenHost";
-import type { OnboardingCardStep } from "./useOnboardingCardStep";
+import { billingState } from "./FirstRunSetup.chrome.spec.billing";
+import { useOnboardingCardStep, type OnboardingCardStep } from "./useOnboardingCardStep";
+
+vi.mock("@/contexts/usePermissions", () => ({
+  usePermissions: () => ({ canAct: () => true, isLoading: false }),
+}));
 
 const openCardSetup = vi.fn(async (_org: string) => ({ token: "polar_cst_test", origin: "https://sandbox.polar.sh" }));
 const activateOnboardingPlan = vi.fn(async (..._args: unknown[]) => false);
@@ -13,10 +18,6 @@ vi.mock("./onboardingCardPlan", () => ({
   resumeOnboardingPlan,
 }));
 const chrome = { stepIndex: 4, stepCount: 6 };
-const plans = [
-  { key: "pay_as_you_go", name: "Pay-as-you-go", priceCents: "0", parallelTaskLimit: 5 },
-  { key: "starter", name: "Starter", priceCents: "2000", subscriptionRequired: true },
-];
 function cardStep(overrides: Partial<OnboardingCardStep> = {}): OnboardingCardStep {
   return {
     ready: true,
@@ -24,7 +25,7 @@ function cardStep(overrides: Partial<OnboardingCardStep> = {}): OnboardingCardSt
     available: true,
     required: true,
     requiresAdmin: false,
-    plans,
+    payAsYouGo: { key: "pay_as_you_go", name: "Pay-as-you-go" },
     planActive: false,
     hasPaymentMethod: false,
     refetch: vi.fn(async () => undefined),
@@ -36,6 +37,17 @@ function renderHost(step: OnboardingCardStep) {
   const props = { organizationId: "org-1", flow: { busy: false, cardStep: step, finishSetup }, chrome };
   return { ...render(<FirstRunCardScreenHost {...props} />), props, finishSetup };
 }
+
+async function getCardFrameForMessages() {
+  // Flush the session update and the form's message listener before sending a message.
+  await act(async () => {});
+  const frame = screen.getByTitle<HTMLIFrameElement>("Secure card setup");
+  // Happy DOM blocks external iframe loads. Use a local document to give the frame a window.
+  frame.srcdoc = "";
+  expect(frame.contentWindow).not.toBeNull();
+  return frame;
+}
+
 beforeEach(() => {
   window.history.replaceState({}, "", "/org-1/setup?step=card");
   openCardSetup.mockReset().mockResolvedValue({ token: "polar_cst_test", origin: "https://sandbox.polar.sh" });
@@ -43,33 +55,28 @@ beforeEach(() => {
   resumeOnboardingPlan.mockReset().mockResolvedValue(false);
 });
 
-it.each([1, 2])("shows the saved task limit of %i instead of inferring it from the plan name", (limit) => {
-  renderHost(
-    cardStep({
-      plans: [
-        { ...plans[0], parallelTaskLimit: undefined },
-        { ...plans[1], parallelTaskLimit: limit },
-      ],
-    }),
-  );
-  expect(screen.getByText(`Up to ${limit} ${limit === 1 ? "task" : "tasks"} at once`)).toBeInTheDocument();
-  expect(screen.getByText("Unlimited tasks at once")).toBeInTheDocument();
-  expect(screen.queryByText("Up to 5 tasks at once")).not.toBeInTheDocument();
-});
+it("opens card setup for Pay-as-you-go even when Team is available", async () => {
+  billingState.enabled = true;
+  billingState.availablePlans = [
+    { key: "pay_as_you_go", name: "Pay-as-you-go", seatMaximum: 10 },
+    { key: "team", name: "Team", priceCents: "2000", perSeat: true, subscriptionRequired: true },
+  ];
+  function CatalogCardScreen() {
+    const step = useOnboardingCardStep("org-1");
+    return (
+      <FirstRunCardScreenHost
+        organizationId="org-1"
+        flow={{ busy: false, cardStep: step, finishSetup: async () => {} }}
+        chrome={chrome}
+      />
+    );
+  }
+  render(<CatalogCardScreen />);
 
-it("sends Starter directly to checkout without a separate card setup", async () => {
-  activateOnboardingPlan.mockResolvedValue(true);
-  const { finishSetup } = renderHost(cardStep());
-  expect(screen.getByRole("radio", { name: "Pay-as-you-go" })).toBeChecked();
-  await userEvent.setup().click(screen.getByRole("radio", { name: "Starter" }));
-  await userEvent.setup().click(screen.getByRole("button", { name: "Continue with Starter" }));
-  await waitFor(() =>
-    expect(activateOnboardingPlan).toHaveBeenCalledWith("org-1", "starter", {
-      returnPath: "/org-1/setup?step=card&plan=starter&card_setup=1",
-    }),
-  );
-  expect(openCardSetup).not.toHaveBeenCalled();
-  expect(finishSetup).not.toHaveBeenCalled();
+  expect(await screen.findByTitle("Secure card setup")).toBeInTheDocument();
+  expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  expect(screen.getByText(/up to 10 members/i)).toBeInTheDocument();
+  expect(activateOnboardingPlan).not.toHaveBeenCalled();
 });
 
 it("activates a saved-card plan and finishes without opening Polar", async () => {
@@ -78,26 +85,6 @@ it("activates a saved-card plan and finishes without opening Polar", async () =>
   await waitFor(() => expect(finishSetup).toHaveBeenCalledTimes(1));
   expect(activateOnboardingPlan).toHaveBeenCalledWith("org-1", "pay_as_you_go", expect.any(Object));
   expect(openCardSetup).not.toHaveBeenCalled();
-});
-
-it("confirms the displayed Team rate and blocks checkout while it is pending", async () => {
-  activateOnboardingPlan.mockResolvedValue(true);
-  const team = { key: "team", name: "Team", priceCents: "6000", perSeat: true, subscriptionRequired: true };
-  const step = cardStep({ plans: [...plans, team], occupiedSeats: 2 });
-  const { rerender, props } = renderHost(step);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("radio", { name: "Team" }));
-  expect(screen.getByRole("spinbutton", { name: "Team seats" })).toHaveValue(2);
-  await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
-  expect(activateOnboardingPlan).toHaveBeenCalledWith(
-    "org-1",
-    "team",
-    expect.objectContaining({ seats: 2, expectedPriceCents: "6000" }),
-  );
-  rerender(
-    <FirstRunCardScreenHost {...props} flow={{ ...props.flow, cardStep: { ...step, checkoutPending: true } }} />,
-  );
-  expect(screen.getByRole("button", { name: "Subscribe to Team" })).toBeDisabled();
 });
 
 it("automatically verifies the Polar return once before finishing", async () => {
@@ -133,14 +120,6 @@ it("waits for billing before resuming and preserves Starter across the return", 
   );
 });
 
-it("does not finish while Starter leaves for subscription checkout", async () => {
-  window.history.replaceState({}, "", "/org-1/setup?step=card&plan=starter&card_setup=1");
-  resumeOnboardingPlan.mockResolvedValue(true);
-  const { finishSetup } = renderHost(cardStep());
-  await waitFor(() => expect(resumeOnboardingPlan).toHaveBeenCalledTimes(1));
-  expect(finishSetup).not.toHaveBeenCalled();
-});
-
 it("offers a retry after a failed return without automatic retry loops", async () => {
   window.history.replaceState({}, "", "/org-1/setup?step=card&plan=starter&subscribed=1");
   resumeOnboardingPlan.mockRejectedValueOnce(new Error("Subscription is not active yet."));
@@ -162,8 +141,7 @@ it("keeps plan activation errors retryable", async () => {
 
 it("embeds the sandbox card form and verifies a trusted success before finishing", async () => {
   const { finishSetup } = renderHost(cardStep());
-  await userEvent.setup().click(screen.getByRole("button", { name: "Continue with Pay-as-you-go" }));
-  const frame = (await screen.findByTitle("Secure card setup")) as HTMLIFrameElement;
+  const frame = await getCardFrameForMessages();
   expect(new URL(frame.src).origin).toBe("https://sandbox.polar.sh");
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   const success = { type: "POLAR_PAYMENT_METHOD", event: "success", paymentMethodId: "pm_test" };
@@ -187,8 +165,7 @@ it("embeds the sandbox card form and verifies a trusted success before finishing
 
 it("offers a new card session when the embedded form rejects an expired session", async () => {
   const { finishSetup } = renderHost(cardStep());
-  await userEvent.setup().click(screen.getByRole("button", { name: "Continue with Pay-as-you-go" }));
-  const frame = (await screen.findByTitle("Secure card setup")) as HTMLIFrameElement;
+  const frame = await getCardFrameForMessages();
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -207,9 +184,56 @@ it("offers a new card session when the embedded form rejects an expired session"
   );
 });
 
+it("keeps inline card submission on the current page and returns to the reviewed purchase", async () => {
+  const initial = "/onboarding?attempt=original&step=credit-packs";
+  window.history.replaceState({}, "", initial);
+  const onBusyChange = vi.fn();
+  const finishSetup = vi.fn(async () => {});
+  const reviewedPurchase = { productId: "pack-test", creditAmountCents: "3700", expectedSubtotalCents: "3810" };
+  render(
+    <FirstRunCardScreenHost
+      inline
+      onBusyChange={onBusyChange}
+      organizationId="org-1"
+      chrome={chrome}
+      flow={{ busy: false, cardStep: cardStep({ welcomeCreditCents: 1000 }), finishSetup, reviewedPurchase }}
+    />,
+  );
+  const frame = await getCardFrameForMessages();
+  expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  expect(screen.queryByText("$10 in signup credit")).not.toBeInTheDocument();
+  const send = (event: string) =>
+    act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://sandbox.polar.sh",
+          source: frame.contentWindow,
+          data: { type: "POLAR_PAYMENT_METHOD", event, paymentMethodId: "pm_test" },
+        }),
+      );
+    });
+  await send("confirmed");
+  expect(onBusyChange).toHaveBeenLastCalledWith(true);
+  await send("error");
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  await send("success");
+  await waitFor(() => expect(finishSetup).toHaveBeenCalledTimes(1));
+  expect(window.location.pathname + window.location.search).toBe(initial);
+  const returnPath = new URL(String(resumeOnboardingPlan.mock.lastCall?.[2]), window.location.origin);
+  expect(Object.fromEntries(returnPath.searchParams)).toEqual({
+    attempt: "original",
+    step: "credit-card",
+    plan: "pay_as_you_go",
+    card_setup: "1",
+    credit_product: "pack-test",
+    credit_amount: "3700",
+    credit_subtotal: "3810",
+  });
+});
+
 it("only advertises signup credit when this organization has the full amount", () => {
   const balances = { welcomeCreditCents: 1000 };
-  const { rerender, props } = renderHost(cardStep({ ...balances }));
+  const { rerender, props } = renderHost(cardStep({ ...balances, hasPaymentMethod: true }));
   expect(screen.getByText("$10 in signup credit")).toBeInTheDocument();
   for (const amount of [undefined, 0, 999]) {
     const balance = { welcomeCreditCents: amount };
@@ -217,29 +241,19 @@ it("only advertises signup credit when this organization has the full amount", (
       <FirstRunCardScreenHost
         {...props}
         organizationId="another-org"
-        flow={{ ...props.flow, cardStep: cardStep({ ...balance }) }}
+        flow={{ ...props.flow, cardStep: cardStep({ ...balance, hasPaymentMethod: true }) }}
       />,
     );
     expect(screen.queryByText("$10 in signup credit")).not.toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Starter" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   }
 });
 
 it("opens card setup for an active subscription without starting another checkout", async () => {
   window.history.replaceState({}, "", "/org-1/setup?step=card");
   const { finishSetup } = renderHost(cardStep({ planActive: true, activePlanKey: "starter", hasPaymentMethod: false }));
-  expect(screen.getByRole("radio", { name: "Starter" })).toBeChecked();
-  await userEvent.setup().click(screen.getByTestId("first-run-card-continue"));
-  await waitFor(() => expect(openCardSetup).toHaveBeenCalledTimes(1));
-  expect(activateOnboardingPlan).not.toHaveBeenCalled();
-  expect(finishSetup).not.toHaveBeenCalled();
-});
-
-it("opens card setup for an active plan outside the starter list", async () => {
-  const { finishSetup } = renderHost(cardStep({ planActive: true, activePlanKey: "team", hasPaymentMethod: false }));
-  await userEvent.setup().click(screen.getByTestId("first-run-card-continue"));
-  await waitFor(() => expect(openCardSetup).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(await screen.findByTitle("Secure card setup")).toBeInTheDocument();
+  expect(openCardSetup).toHaveBeenCalledTimes(1);
   expect(activateOnboardingPlan).not.toHaveBeenCalled();
   expect(finishSetup).not.toHaveBeenCalled();
 });

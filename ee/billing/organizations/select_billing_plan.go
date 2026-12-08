@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -113,18 +112,9 @@ func SelectBillingPlan(ctx context.Context, orgID string, req *pb.SelectBillingP
 		return nil, err
 	}
 
-	successURL := businessCheckoutSuccessURL(baseURL, organizationID)
-	if returnPath := req.GetReturnPath(); returnPath != "" {
-		target, err := url.Parse(returnPath)
-		if err != nil || !strings.HasPrefix(returnPath, "/") || strings.HasPrefix(returnPath, "//") || strings.Contains(returnPath, `\`) || target.IsAbs() || target.Host != "" || target.Fragment != "" {
-			return nil, grpcerrors.InvalidArgument(nil, "The checkout return path must be a local path.")
-		}
-		origin, err := url.Parse(successURL)
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "Could not start subscription checkout.")
-		}
-		target.RawQuery += "&subscribed=1&checkout_id={CHECKOUT_ID}"
-		successURL = origin.ResolveReference(target).String()
+	successURL, err := checkoutReturnURL(businessCheckoutSuccessURL(baseURL, organizationID), req.GetReturnPath(), "subscribed=1")
+	if err != nil {
+		return nil, err
 	}
 	if catalog.PolarProductID != nil {
 		if err := ensureOrganizationBillingCustomer(ctx, organizationID, accountID); err != nil {
@@ -146,7 +136,7 @@ func SelectBillingPlan(ctx context.Context, orgID string, req *pb.SelectBillingP
 		if err != nil {
 			return nil, err
 		}
-		return &pb.CreateBusinessCheckoutResponse{CheckoutUrl: session.URL}, nil
+		return &pb.CreateBusinessCheckoutResponse{CheckoutUrl: session.URL, CheckoutId: session.ID}, nil
 	}
 	if catalog.PriceCents != 0 {
 		return nil, grpcerrors.FailedPrecondition(nil, "Checkout is not available for this plan. Contact an organization admin.")

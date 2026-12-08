@@ -40,6 +40,10 @@ it("gets a card session for the correct Polar environment without navigating", a
 it("verifies the saved card before activating Pay-as-you-go", async () => {
   syncBilling.mockResolvedValueOnce({ data: { planCategory: "trial", hasPaymentMethod: false } });
   await expect(resumeOnboardingPlan("org-1", "pay_as_you_go", "/setup", false)).rejects.toThrow("No card was saved");
+  syncBilling.mockResolvedValueOnce({
+    data: { planCategory: "paid", catalogKey: "pay_as_you_go", requirePaymentMethod: true, hasPaymentMethod: false },
+  });
+  await expect(resumeOnboardingPlan("org-1", "pay_as_you_go", "/setup", false)).rejects.toThrow("No card was saved");
   expect(selectPlan).not.toHaveBeenCalled();
   syncBilling.mockResolvedValueOnce({ data: { planCategory: "trial", hasPaymentMethod: true } });
   selectPlan.mockResolvedValue({ data: {} });
@@ -76,26 +80,15 @@ it("leaves for checkout when the plan needs it", async () => {
   window.location.assign = assign;
   try {
     await expect(
-      activateOnboardingPlan("org-1", "team", {
-        seats: 1,
-        expectedPriceCents: "6000",
-        returnPath: "/org-1/setup?step=card",
-      }),
+      activateOnboardingPlan("org-1", "team", { seats: 1, returnPath: "/org-1/setup?step=card" }),
     ).resolves.toBe(true);
     expect(assign).toHaveBeenCalledWith("https://polar.example/checkout");
     expect(selectPlan).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: { planKey: "team", seats: 1, expectedPriceCents: "6000", returnPath: "/org-1/setup?step=card" },
+        body: { planKey: "team", seats: 1, returnPath: "/org-1/setup?step=card" },
       }),
     );
   } finally {
     window.location.assign = previousAssign;
   }
-});
-
-it("does not complete onboarding when the checkout price is unconfirmed", async () => {
-  selectPlan.mockResolvedValue({ data: { checkoutPending: true } });
-  await expect(activateOnboardingPlan("org-1", "team", { seats: 1, expectedPriceCents: "6000" })).rejects.toThrow(
-    "checkout is pending",
-  );
 });
