@@ -2685,6 +2685,21 @@ function formatTurnResult(event) {
   writeStdout(`${parts.join(" · ")}\n`);
 }
 
+function openRouterReplyFromLines(rawLines) {
+  const reply = loadTaskChatFinalReply();
+  const formatter = createOpenCodeFormatter(loadTurnTelemetry());
+  for (const line of rawLines) {
+    formatter.handleLine(typeof line === "string" ? line : JSON.stringify(line));
+  }
+  const finalText = formatter.lastText();
+  const lastPostedText = formatter.lastPostedText();
+  return {
+    finalText,
+    lastPostedText,
+    shouldPost: reply.shouldPostFinalReply(finalText, lastPostedText),
+  };
+}
+
 function formatOpenCodeJsonLines(rawLines) {
   const formatter = createOpenCodeFormatter(loadTurnTelemetry());
   for (const line of rawLines) {
@@ -2702,6 +2717,7 @@ if (require.main === module) {
 module.exports = {
   runPrompt,
   formatOpenCodeJsonLines,
+  openRouterReplyFromLines,
   formatTurnResult,
   opencodeRunArgs,
   thinkingArgs,

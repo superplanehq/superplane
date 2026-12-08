@@ -431,6 +431,9 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 		return
 	}
 	deadline := time.Now().Add(45 * time.Second)
+	if ctxDeadline, ok := r.Context().Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	db := database.DB(r.Context())

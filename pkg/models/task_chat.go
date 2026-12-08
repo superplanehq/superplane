@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -42,9 +43,13 @@ const (
 	TaskChatActionConfirmed = "confirmed"
 	TaskChatActionRejected  = "rejected"
 	TaskChatActionRunning   = "running"
-	TaskChatActionDone      = "done"
-	TaskChatActionFailed    = "failed"
-	TaskChatActionExpired   = "expired"
+
+	// TaskChatAssistantFailureCap is the number of failed assistant runs for
+	// one origin before the sweep stops waking that origin.
+	TaskChatAssistantFailureCap = 2
+	TaskChatActionDone          = "done"
+	TaskChatActionFailed        = "failed"
+	TaskChatActionExpired       = "expired"
 
 	TaskChatHeartbeatStale     = 5 * time.Minute
 	TaskChatPostsPerRunLimit   = 20
@@ -158,14 +163,11 @@ func FinishTaskChatCardsForFinishedRuns(tx *gorm.DB) error {
 		     ELSE 'done'
 		   END::text))
 		 FROM workflow_runs
-		 WHERE message.kind = ?
-		   AND message.data->>'state' = ?
+		 WHERE message.kind = 'action'
+		   AND message.data->>'state' = 'running'
 		   AND message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
 		   AND (message.data->>'run_id')::uuid = workflow_runs.id
-		   AND workflow_runs.state = ?`,
-		TaskChatMessageAction,
-		TaskChatActionRunning,
-		CanvasRunStateFinished,
+		   AND workflow_runs.state = 'finished'`,
 	).Error
 }
 
@@ -181,13 +183,10 @@ func FinishedRunsWithQueuedTaskChatCards(tx *gorm.DB, limit int) ([]uuid.UUID, e
 		 FROM task_chat_messages AS message
 		 JOIN workflow_runs ON message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
 		   AND (message.data->>'run_id')::uuid = workflow_runs.id
-		 WHERE message.kind = ?
-		   AND message.data->>'state' = ?
-		   AND workflow_runs.state = ?
+		 WHERE message.kind = 'action'
+		   AND message.data->>'state' = 'queued'
+		   AND workflow_runs.state = 'finished'
 		 LIMIT ?`,
-		TaskChatMessageAction,
-		TaskChatActionQueued,
-		CanvasRunStateFinished,
 		limit,
 	).Scan(&ids).Error
 	if err != nil {
@@ -219,17 +218,64 @@ func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, erro
 		     SELECT 1 FROM task_chat_messages AS message
 		     WHERE message.chat_id = chat.id
 		       AND message.delivered = false
-		       AND message.kind IN (?, ?)
+		       AND message.kind IN (?, ?, ?)
 		       AND COALESCE(message.data->>'wake_failed', '') <> 'true'
+		       AND COALESCE(message.data->>'hold', '') <> 'true'
 		   )
 		 ORDER BY chat.updated_at ASC
 		 LIMIT ?`,
 		TaskChatStateIdle,
 		TaskChatMessageUser,
 		TaskChatMessageAnswer,
+		TaskChatMessageNotice,
 		limit,
 	).Scan(&ids).Error
 	return ids, err
+}
+
+// RecordAssistantRunFailure counts a failed assistant run for this origin.
+// The second failure also records wake_failed so a later sweep does not retry it.
+func RecordAssistantRunFailure(tx *gorm.DB, messageID uuid.UUID) (int, error) {
+	if tx == nil || messageID == uuid.Nil {
+		return 0, nil
+	}
+	var message TaskChatMessage
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&message, "id = ?", messageID).Error; err != nil {
+		return 0, err
+	}
+	payload := map[string]any{}
+	if len(message.Data) > 0 {
+		_ = json.Unmarshal(message.Data, &payload)
+	}
+	count := 0
+	switch value := payload["assistant_failures"].(type) {
+	case float64:
+		count = int(value)
+	}
+	count++
+	payload["assistant_failures"] = count
+	if count >= TaskChatAssistantFailureCap {
+		payload["wake_failed"] = true
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	return count, tx.Model(&message).Update("data", datatypes.JSON(encoded)).Error
+}
+
+// ReleaseHeldTaskChatAnswers lets the answers of a closed question card be
+// delivered together.
+func ReleaseHeldTaskChatAnswers(tx *gorm.DB, chatID, questionID uuid.UUID) error {
+	if tx == nil || chatID == uuid.Nil || questionID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = COALESCE(data, '{}'::jsonb) - 'hold'
+		 WHERE chat_id = ? AND source_message_id = ? AND kind = ?`,
+		chatID, questionID, TaskChatMessageAnswer,
+	).Error
 }
 
 // MarkTaskChatWakeFailed records that the assistant could not start for the
@@ -616,7 +662,7 @@ func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 		}
 		var pending []TaskChatMessage
 		err := inner.Where(
-			"chat_id = ? AND delivered = ? AND kind IN ?",
+			"chat_id = ? AND delivered = ? AND kind IN ? AND COALESCE(data->>'hold', '') <> 'true'",
 			c.ID,
 			false,
 			[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},

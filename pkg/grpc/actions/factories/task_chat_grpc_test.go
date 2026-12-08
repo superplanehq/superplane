@@ -26,6 +26,166 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 )
 
+func TestSendTaskChatMessageDeliversTheBatchBeforeTheFirstWait(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Wake once")
+
+	_, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: "Why did the build fail?",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var user models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageUser).First(&user).Error)
+	assert.True(t, user.Delivered)
+	waiting, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	assert.Nil(t, waiting)
+}
+
+func TestFailedAssistantRunStopsAfterTwoAttempts(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Fail the assistant")
+	ctx := taskChatUserContext(t, r)
+	_, err := SendTaskChatMessage(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: "Start",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, chat.CanvasID)
+	require.NotNil(t, chat.CanvasRunID)
+	firstRun := *chat.CanvasRunID
+
+	failAssistantRun(t, db, firstRun)
+	_, _, _, err = WakeTaskChatForFinishedRun(ctx, taskChatDeps(r), db, firstRun)
+	require.NoError(t, err)
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, chat.CanvasRunID)
+	assert.NotEqual(t, firstRun, *chat.CanvasRunID)
+	secondRun := *chat.CanvasRunID
+
+	failAssistantRun(t, db, secondRun)
+	_, _, _, err = WakeTaskChatForFinishedRun(ctx, taskChatDeps(r), db, secondRun)
+	require.NoError(t, err)
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Nil(t, chat.CanvasRunID)
+	assert.Equal(t, models.TaskChatStateIdle, chat.State)
+	var runs int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", *chat.CanvasID).Count(&runs).Error)
+	assert.Equal(t, int64(2), runs)
+	var notices []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ? AND text = ?", chat.ID, models.TaskChatMessageNotice, "The assistant failed to start. Send a new message to try again.").Find(&notices).Error)
+	assert.Len(t, notices, 1)
+}
+
+func TestStopDuringTheFirstTurnIsNotWokenAgain(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Stop the first turn")
+	ctx := taskChatUserContext(t, r)
+	_, err := SendTaskChatMessage(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: "Start",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, chat.CanvasRunID)
+	runID := *chat.CanvasRunID
+	_, err = StopTaskChatAssistant(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.StopTaskChatAssistantRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", runID).Updates(map[string]any{
+		"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultCancelled,
+	}).Error)
+
+	_, _, _, err = WakeTaskChatForFinishedRun(ctx, taskChatDeps(r), db, runID)
+	require.NoError(t, err)
+	require.NoError(t, RetryIdleTaskChatWakes(ctx, taskChatDeps(r), db))
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var runs int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", *chat.CanvasID).Count(&runs).Error)
+	assert.Equal(t, int64(1), runs)
+	assert.Nil(t, chat.CanvasRunID)
+}
+
+func failAssistantRun(t *testing.T, db *gorm.DB, runID uuid.UUID) {
+	t.Helper()
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", runID).Updates(map[string]any{
+		"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultFailed,
+	}).Error)
+}
+
+func TestTwoAnswersArriveInOneTurn(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Two questions")
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{
+		{Prompt: "First?", Options: []models.TaskChatQuestionOption{{Label: "A"}, {Label: "B"}}},
+		{Prompt: "Second?", Options: []models.TaskChatQuestionOption{{Label: "C"}, {Label: "D"}}},
+	})
+	require.NoError(t, err)
+	ctx := taskChatUserContext(t, r)
+	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "A",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatStateIdle, chat.State)
+	waiting, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	assert.Nil(t, waiting)
+	var first []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAnswer).Find(&first).Error)
+	require.Len(t, first, 1)
+	assert.False(t, first[0].Delivered)
+
+	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), QuestionIndex: 1, Option: "C",
+	})
+	require.NoError(t, err)
+	var answers []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAnswer).Order("sequence ASC").Find(&answers).Error)
+	require.Len(t, answers, 2)
+	assert.True(t, answers[0].Delivered)
+	assert.True(t, answers[1].Delivered)
+}
+
+func TestConfirmStopSkipsBilling(t *testing.T) {
+	r, factory, order := taskChatWithoutPaymentMethod(t)
+	db := database.DB(t.Context())
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "agent", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "agent", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStopRun, RunID: run.ID.String(),
+	})
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+	require.NoError(t, err)
+	var saved models.TaskChatMessage
+	require.NoError(t, db.First(&saved, "id = ?", message.ID).Error)
+	assert.Contains(t, string(saved.Data), `"state": "done"`)
+}
+
 func TestSendTaskChatMessageStoresTheUserText(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

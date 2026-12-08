@@ -134,10 +134,16 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			return err
 		}
 		if option.Action == nil {
+			data := datatypes.JSON([]byte(`{}`))
+			if !closed {
+				data = datatypes.JSON([]byte(`{"hold":true}`))
+			}
 			if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 				Kind:         models.TaskChatMessageAnswer,
 				Text:         answerText,
+				Data:         data,
 				AuthorUserID: &userID,
+				SourceID:     &message.ID,
 				Delivered:    false,
 			}); err != nil {
 				return err
@@ -147,6 +153,9 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			}
 			if !closed {
 				return nil
+			}
+			if err := models.ReleaseHeldTaskChatAnswers(tx, chat.ID, message.ID); err != nil {
+				return err
 			}
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if wakeErr != nil {
@@ -294,12 +303,22 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 				card.State = models.TaskChatActionQueued
 				card.ActingUserID = userID.String()
 				card.RunID = writerRun.String()
+				if err := rememberTaskChatRequest(tx, chat, card.RequestID, &card); err != nil {
+					return err
+				}
 				return saveTaskChatCard(tx, &message, &card)
 			}
 			choice = "start"
 		}
 		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
-		if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
+		if card.Type == models.TaskChatActionStopRun {
+			if err := order.TaskChatActionsAllowed(); err != nil {
+				return err
+			}
+			if err := authorizeTaskChatChange(ctx, deps, userID, orgID, cancels); err != nil {
+				return err
+			}
+		} else if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
 			return err
 		}
 		effects, queued, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
@@ -494,15 +513,22 @@ func authorizeTaskChatExecution(ctx context.Context, deps IntakeDependencies, db
 	if err := order.TaskChatActionsAllowed(); err != nil {
 		return err
 	}
+	if err := authorizeTaskChatChange(ctx, deps, actor, orgID, cancels); err != nil {
+		return err
+	}
+	return assertTaskChatBilling(db, orgID)
+}
+
+// authorizeTaskChatChange checks the task permissions and skips billing.
+// Confirming a stop card uses this path so a lapsed workspace can still stop a run.
+func authorizeTaskChatChange(ctx context.Context, deps IntakeDependencies, actor, orgID uuid.UUID, cancels bool) error {
 	if err := requireTaskChatPermission(ctx, deps, actor, orgID, "work_orders", "update"); err != nil {
 		return err
 	}
-	if cancels {
-		if err := requireTaskChatPermission(ctx, deps, actor, orgID, "canvases", "update"); err != nil {
-			return err
-		}
+	if !cancels {
+		return nil
 	}
-	return assertTaskChatBilling(db, orgID)
+	return requireTaskChatPermission(ctx, deps, actor, orgID, "canvases", "update")
 }
 
 func requireTaskChatPermission(ctx context.Context, deps IntakeDependencies, userID, orgID uuid.UUID, resource, action string) error {

@@ -372,8 +372,25 @@ func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID strin
 	if err != nil {
 		return err
 	}
+	var preserved map[string]any
+	if len(request.Result) > 0 {
+		_ = json.Unmarshal(request.Result, &preserved)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(result, &stored); err != nil {
+		return err
+	}
+	if id, ok := preserved["queue_item_id"]; ok {
+		if _, exists := stored["queue_item_id"]; !exists {
+			stored["queue_item_id"] = id
+		}
+	}
+	merged, err := json.Marshal(stored)
+	if err != nil {
+		return err
+	}
 	request.Status = card.State
-	request.Result = result
+	request.Result = merged
 	return tx.Model(request).Updates(map[string]any{"status": request.Status, "result": request.Result}).Error
 }
 
@@ -878,6 +895,22 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 				return findErr
 			}
 			if existing == uuid.Nil {
+				var queued models.FactoryWorkOrderQueueItem
+				findErr = tx.Where("work_order_id = ? AND app_id = ?", order.ID, canvas.ID).Order("created_at ASC").First(&queued).Error
+				if findErr != nil && !errors.Is(findErr, gorm.ErrRecordNotFound) {
+					return findErr
+				}
+				if findErr == nil {
+					card.State = models.TaskChatActionQueued
+					card.RunID = ""
+					if err := saveTaskChatCard(tx, &message, &card); err != nil {
+						return err
+					}
+					if err := markTaskChatRequestQueued(tx, chat, taskChatStartInput{RequestID: card.RequestID}, canvas.ID, &queued.ID); err != nil {
+						return err
+					}
+					return nil
+				}
 				return err
 			}
 			card.State = models.TaskChatActionRunning

@@ -55,6 +55,10 @@ func runnerScopeAllowsClosedTask(required runneraction.RunnerToolScope) bool {
 
 // readableTaskOwnerTarget allows a closed task and rejects an archived task.
 func (s *Server) readableTaskOwnerTarget(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope) (*taskOwnerTarget, bool) {
+	if scope.Flow == runneraction.RunnerFlowPlanning {
+		writeRunnerFlowMismatch(w)
+		return nil, false
+	}
 	target, err := s.loadTaskOwnerTarget(r.Context(), scope.OrganizationID, scope.FactoryID, scope.WorkOrderID, "")
 	if err != nil {
 		writeMergeConfidenceLookupError(w, err)

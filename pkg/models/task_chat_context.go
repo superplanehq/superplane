@@ -184,6 +184,12 @@ func BuildTaskChatTurnContext(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskCh
 	if origin != "" {
 		fmt.Fprintf(&body, "Use origin_message_id %s for actions in this turn.\n", origin)
 	}
+	if chat.WaitMessageID != nil {
+		var current TaskChatMessage
+		if err := tx.First(&current, "id = ?", *chat.WaitMessageID).Error; err == nil && current.Kind == TaskChatMessageNotice {
+			body.WriteString("This turn was caused by a notice. Do not start, stop, or move.\n")
+		}
+	}
 	return body.String(), nil
 }
 

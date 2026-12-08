@@ -2,7 +2,7 @@
 
 function isPostMessageTool(name) {
   const value = String(name || "");
-  return value === "post_message" || value.endsWith("__post_message");
+  return value === "post_message" || value.endsWith("__post_message") || value.endsWith("_post_message");
 }
 
 function postMessageText(input) {

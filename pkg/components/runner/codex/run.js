@@ -709,6 +709,7 @@ async function runPrompt(promptFile, model, thinking) {
   telemetry.attachToResult(payload);
   const activityModule = loadActivityStreamModule();
   const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
+  const rawResult = typeof payload.result === "string" ? payload.result : "";
   if (typeof safePayload.result === "string") {
     safePayload.result = redactSubscription(safePayload.result);
   }
@@ -718,7 +719,7 @@ async function runPrompt(promptFile, model, thinking) {
   if (exitCode === 0) {
     const reply = loadTaskChatFinalReply();
     await reply.postFinalChatReply({
-      text: typeof safePayload.result === "string" ? safePayload.result : "",
+      text: rawResult,
       lastPostedText: formatter.lastPostedText(),
       writeError: writeStderr,
     });

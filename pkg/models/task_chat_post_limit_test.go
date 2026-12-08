@@ -336,3 +336,22 @@ func TestFinishTaskChatCardsForFinishedRuns(t *testing.T) {
 	assert.Contains(t, string(messages[0].Data), "done")
 	assert.Contains(t, string(messages[1].Data), "queued")
 }
+
+func TestIdleTaskChatsIncludeAPendingNotice(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Only a notice", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageNotice, Text: "A run the chat started has finished.",
+	})
+	require.NoError(t, err)
+
+	ids, err := models.IdleTaskChatsWithPendingMessages(db, 20)
+	require.NoError(t, err)
+	assert.Contains(t, ids, chat.ID)
+}

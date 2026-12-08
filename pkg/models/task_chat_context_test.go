@@ -48,6 +48,27 @@ func TestBuildTaskChatTurnContextNamesTheCurrentMessage(t *testing.T) {
 	assert.Contains(t, text, "The build failed.")
 }
 
+func TestBuildTaskChatTurnContextWarnsWhenTheOriginIsANotice(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Notice turn", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	notice, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageNotice, Text: "Planning finished.", Delivered: true,
+	})
+	require.NoError(t, err)
+	chat.WaitState = models.TaskChatWaitResolved
+	chat.WaitMessageID = &notice.ID
+
+	text, err := models.BuildTaskChatTurnContext(db, order, chat)
+	require.NoError(t, err)
+	assert.Contains(t, text, "This turn was caused by a notice. Do not start, stop, or move.")
+}
+
 func TestBuildTaskChatTurnContextIncludesTheTaskSnapshot(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
