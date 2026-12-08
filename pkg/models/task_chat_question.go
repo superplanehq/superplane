@@ -354,6 +354,12 @@ func ExpireOpenTaskChatQuestionsForTask(tx *gorm.DB, workOrderID uuid.UUID) erro
 	); err != nil {
 		return err
 	}
+	if err := deliverAnswersForQuestions(tx,
+		"chat_id IN (SELECT id FROM task_chats WHERE work_order_id = ?) AND kind = ? AND data->>'state' = ?",
+		workOrderID, TaskChatMessageQuestion, TaskChatQuestionOpen,
+	); err != nil {
+		return err
+	}
 	return tx.Exec(
 		`UPDATE task_chat_messages
 		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
@@ -363,6 +369,17 @@ func ExpireOpenTaskChatQuestionsForTask(tx *gorm.DB, workOrderID uuid.UUID) erro
 		workOrderID,
 		TaskChatMessageQuestion,
 		TaskChatQuestionOpen,
+	).Error
+}
+
+func deliverAnswersForQuestions(tx *gorm.DB, questionWhere string, args ...any) error {
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET delivered = true
+		 WHERE kind = ? AND source_message_id IN (
+		   SELECT id FROM task_chat_messages WHERE `+questionWhere+`
+		 )`,
+		append([]any{TaskChatMessageAnswer}, args...)...,
 	).Error
 }
 

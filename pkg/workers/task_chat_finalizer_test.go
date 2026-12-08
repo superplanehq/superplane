@@ -83,6 +83,10 @@ func TestFinalizerRetriesAFailedAssistantRun(t *testing.T) {
 		Kind: models.TaskChatMessageNotice, Text: "A run the chat started has finished.", Delivered: false,
 	})
 	require.NoError(t, err)
+	during, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Sent during the second run", AuthorUserID: &r.User, Delivered: false,
+	})
+	require.NoError(t, err)
 
 	finishTaskChatRun(t, db, secondRun, models.CanvasRunResultFailed)
 	_, _, err = models.RecordFinishedTaskChatRun(db, secondRun)
@@ -101,6 +105,9 @@ func TestFinalizerRetriesAFailedAssistantRun(t *testing.T) {
 	var pending models.TaskChatMessage
 	require.NoError(t, db.Where("chat_id = ? AND text = ?", chat.ID, "A run the chat started has finished.").First(&pending).Error)
 	assert.Contains(t, string(pending.Data), "wake_failed")
+	require.NoError(t, db.First(during, "id = ?", during.ID).Error)
+	assert.NotContains(t, string(during.Data), "wake_failed")
+	require.NoError(t, db.Model(during).Update("delivered", true).Error)
 
 	require.NoError(t, factoryactions.RetryIdleTaskChatWakes(context.Background(), deps, db))
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", *chat.CanvasID).Count(&runs).Error)
@@ -155,6 +162,100 @@ func TestFinalizerDoesNotRetryAfterAnotherRunFails(t *testing.T) {
 	var notices int64
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "The assistant failed to start. Send a new message to try again.").Count(&notices).Error)
 	assert.Zero(t, notices)
+}
+
+func TestChatRerunLetsTheStageAdvance(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Rerun one sibling", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	lineStep, lineEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: lineStep.ID, Entrypoint: lineEntry,
+	}})
+	require.NoError(t, err)
+	stageID := uuid.New()
+	auto := true
+	stage := models.FactoryLineStage{
+		ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase, AutoAdvance: &auto,
+	}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	first, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Lint", "lint")
+	second, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Test", "test")
+	require.NoError(t, first.SetColumnKey(db, stage.Key))
+	require.NoError(t, second.SetColumnKey(db, stage.Key))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := order.PlaceAutomation(tx, first.ID, &r.User)
+		return err
+	}))
+	var failed models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).First(&failed).Error)
+	require.NoError(t, failed.MarkFinished(db, models.CanvasRunResultFailed))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := order.PlaceAutomation(tx, second.ID, &r.User)
+		return err
+	}))
+	var passed models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ? AND id <> ?", order.ID, failed.ID).First(&passed).Error)
+	require.NoError(t, passed.MarkFinished(db, models.CanvasRunResultPassed))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	result, err := dispatch.StageResult(db, passed.StepIndex)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasRunResultPassed, result)
+
+	order, err = factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	current, ok := dispatch.StageByKey(dispatch.CurrentStageKey)
+	require.True(t, ok)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		locked, lockErr := models.LockWorkOrderLineDispatch(tx, dispatch.ID)
+		if lockErr != nil {
+			return lockErr
+		}
+		_, _, advanceErr := NewRunFinalizer("", r.Registry).advancePassedFactoryStage(tx, locked, factory, order, current, *passed.RunID)
+		return advanceErr
+	}))
+	dispatch, err = order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	assert.NotEqual(t, stage.Key, dispatch.CurrentStageKey)
+	assert.Nil(t, dispatch.PlacementStepIndex)
+	var nextRuns int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", lineStep.ID).Count(&nextRuns).Error)
+	assert.Equal(t, int64(1), nextRuns)
+}
+
+func TestStoppedRunDoesNotRetryWhenItIsRecordedFailed(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatOrder(t, r, db, "Stop while the run fails")
+	deps := NewRunFinalizer("", r.Registry).WithAuthService(r.AuthService).factoryIntakeDeps()
+	ctx := taskChatContext(t, r)
+	_, err := factoryactions.SendTaskChatMessage(ctx, taskChatAPIDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: "Start",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, chat.CanvasRunID)
+	runID := *chat.CanvasRunID
+	_, err = factoryactions.StopTaskChatAssistant(ctx, deps, r.Organization.ID.String(), &pb.StopTaskChatAssistantRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	finishTaskChatRun(t, db, runID, models.CanvasRunResultFailed)
+	_, _, err = models.RecordFinishedTaskChatRun(db, runID)
+	require.NoError(t, err)
+	_, _, _, err = factoryactions.WakeTaskChatForFinishedRun(context.Background(), deps, db, runID)
+	require.NoError(t, err)
+	var runs int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", *chat.CanvasID).Count(&runs).Error)
+	assert.Equal(t, int64(1), runs)
 }
 
 func TestFinalizerPostsOneNoticeWhenTheAssistantDoesNotStart(t *testing.T) {

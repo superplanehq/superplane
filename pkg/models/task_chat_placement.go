@@ -144,6 +144,9 @@ func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *
 			return nil, ErrTaskChatAutomationActive
 		}
 	}
+	if plan.Stage.Kind == FactoryLineStageBacklog {
+		return o.placeBacklogAutomation(tx, plan, dispatch, actor, result)
+	}
 	if dispatch == nil && plan.Stage.Key != "" {
 		dispatch, err = createPlacementDispatch(tx, plan.Line, o, plan.Steps, plan.Stages, plan.Stage.Key)
 		if err != nil {
@@ -179,6 +182,29 @@ func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *
 	}
 	result.Started = started
 	result.StartCanvas = false
+	return result, nil
+}
+
+// placeBacklogAutomation runs a Backlog column app without leaving an
+// active traversal. A later Start can dispatch the line.
+func (o *FactoryWorkOrder) placeBacklogAutomation(tx *gorm.DB, plan *taskChatStartPlan, dispatch *FactoryWorkOrderLineDispatch, actor *uuid.UUID, result *TaskChatPlacement) (*TaskChatPlacement, error) {
+	if dispatch != nil {
+		if plan.From != plan.Stage.Key {
+			if err := o.cancelPlacementWork(tx, dispatch, actor, result); err != nil {
+				return nil, err
+			}
+		}
+		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
+			return nil, err
+		}
+	}
+	if plan.From != plan.Stage.Key && plan.Stage.Key != "" {
+		result.Moved = true
+	}
+	if err := o.applyPlacementState(tx, nil, plan.Stage, actor); err != nil {
+		return nil, err
+	}
+	result.StartCanvas = true
 	return result, nil
 }
 
@@ -457,8 +483,11 @@ func nextStage(stages []FactoryLineStage, key string) (FactoryLineStage, bool) {
 // TaskChatAutomationActive reports a pending or running execution of appID.
 func (o *FactoryWorkOrder) TaskChatAutomationActive(tx *gorm.DB, appID uuid.UUID) (bool, error) {
 	preview, err := o.PreviewTaskChatStart(tx, appID)
-	if err != nil || preview == nil || !preview.InLine {
+	if err != nil || preview == nil {
 		return false, err
+	}
+	if !preview.InLine {
+		return o.HasOpenCanvasRun(tx, appID)
 	}
 	_, dispatch, err := o.placementLine(tx)
 	if err != nil || dispatch == nil {
@@ -466,6 +495,24 @@ func (o *FactoryWorkOrder) TaskChatAutomationActive(tx *gorm.DB, appID uuid.UUID
 	}
 	busy, err := stepIsBusy(tx, dispatch.ID, preview.StepIndex)
 	return busy, err
+}
+
+// HasOpenCanvasRun reports a run of this canvas that has not finished for the task.
+func (o *FactoryWorkOrder) HasOpenCanvasRun(tx *gorm.DB, canvasID uuid.UUID) (bool, error) {
+	if o == nil || tx == nil || canvasID == uuid.Nil {
+		return false, nil
+	}
+	var count int64
+	err := tx.Model(&CanvasRun{}).
+		Where("workflow_id = ? AND state <> ?", canvasID, CanvasRunStateFinished).
+		Where(`factory_context->>'workOrderId' = ? OR id IN (
+			SELECT author_run_id FROM task_chat_messages
+			WHERE author_run_id IS NOT NULL AND kind = ? AND chat_id IN (
+				SELECT id FROM task_chats WHERE work_order_id = ?
+			)
+		)`, o.ID.String(), TaskChatMessageRunEvent, o.ID).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func stepIsBusy(tx *gorm.DB, dispatchID uuid.UUID, index int) (bool, error) {

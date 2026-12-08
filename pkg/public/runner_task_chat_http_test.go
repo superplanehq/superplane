@@ -217,6 +217,9 @@ func TestWriteTaskChatActionErrorMapsGRPCStatus(t *testing.T) {
 
 func TestWriteTaskChatActionErrorMapsClosedAndBusy(t *testing.T) {
 	response := httptest.NewRecorder()
+	writeTaskChatActionError(response, models.ErrFactoryWorkOrderLineDispatchActive)
+	assert.Equal(t, http.StatusConflict, response.Code)
+	response = httptest.NewRecorder()
 	writeTaskChatActionError(response, models.ErrTaskChatActionClosed)
 	assert.Equal(t, http.StatusConflict, response.Code)
 	assert.NotContains(t, response.Body.String(), "SQLSTATE")

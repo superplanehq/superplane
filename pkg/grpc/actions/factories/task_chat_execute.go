@@ -88,18 +88,29 @@ func prepareTaskChatStart(
 			return nil, nil, err
 		}
 		if !created {
-			var stored taskChatCard
-			if len(request.Result) > 0 {
-				_ = json.Unmarshal(request.Result, &stored)
+			sameTurn := request.OriginMessageID == nil || input.OriginID == uuid.Nil || *request.OriginMessageID == input.OriginID
+			if sameTurn {
+				var stored taskChatCard
+				if len(request.Result) > 0 {
+					_ = json.Unmarshal(request.Result, &stored)
+				}
+				if stored.State == "" && request.RunID != nil {
+					stored.State = models.TaskChatActionRunning
+					stored.RunID = request.RunID.String()
+				}
+				if stored.State == "" {
+					stored.State = request.Status
+				}
+				return &stored, nil, nil
 			}
-			if stored.State == "" && request.RunID != nil {
-				stored.State = models.TaskChatActionRunning
-				stored.RunID = request.RunID.String()
+			if err := tx.Model(request).Updates(map[string]any{
+				"origin_message_id": input.OriginID,
+				"status":            models.TaskChatActionProposed,
+				"result":            datatypes.JSON([]byte("{}")),
+				"run_id":            gorm.Expr("NULL"),
+			}).Error; err != nil {
+				return nil, nil, err
 			}
-			if stored.State == "" {
-				stored.State = request.Status
-			}
-			return &stored, nil, nil
 		}
 	}
 	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation)

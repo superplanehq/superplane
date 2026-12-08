@@ -499,6 +499,27 @@ test("interpretWaitResponse ends when the planning session is gone", () => {
   assert.deepEqual(interpretWaitResponse(404, {}, "planning session not found\n"), { status: "ended" });
 });
 
+test("interpretWaitResponse ends when the task chat is gone", () => {
+  assert.deepEqual(interpretWaitResponse(404, { message: "Task chat not found" }), { status: "ended" });
+});
+
+test("runLoop posts one notice when a follow-up prompt fails", async () => {
+  const notices = [];
+  const results = [{ status: "message", text: "Continue" }, { status: "ended" }];
+  const code = await runLoop({
+    waitOnce: async () => results.shift(),
+    runPrompt: async () => 1,
+    postNotice: async (text) => {
+      notices.push(text);
+    },
+    sleep: async () => {},
+    writeLiveLogRecord: () => {},
+    log: () => {},
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(notices, ["The assistant did not finish this reply."]);
+});
+
 test("interpretWaitResponse throws on 400", () => {
   assert.throws(() => interpretWaitResponse(400, { message: "invalid" }), /invalid/);
 });

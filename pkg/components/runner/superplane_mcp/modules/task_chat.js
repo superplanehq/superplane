@@ -141,7 +141,7 @@ module.exports = {
           properties: {
             automation: { type: "string" },
             instructions: { type: "string" },
-            request_id: { type: "string" },
+            request_id: { type: "string", description: "A new id for each new action. A repeated request_id returns the first result." },
             intent: { type: "string", enum: ["explicit", "inferred"] },
             origin_message_id: { type: "string" },
             revision: { type: "object", description: "Existing pull request or branch to update." },

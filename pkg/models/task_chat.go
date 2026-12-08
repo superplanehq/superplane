@@ -278,6 +278,29 @@ func ReleaseHeldTaskChatAnswers(tx *gorm.DB, chatID, questionID uuid.UUID) error
 	).Error
 }
 
+// MarkTaskChatWakeFailedThrough records a failed wake for rows up to the
+// origin. A user message sent after that origin is tried again. Notices
+// stay marked so a failure notice does not start another run.
+func MarkTaskChatWakeFailedThrough(tx *gorm.DB, chatID uuid.UUID, through int64) error {
+	if tx == nil || chatID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = COALESCE(data, '{}'::jsonb) || '{"wake_failed":true}'::jsonb
+		 WHERE chat_id = ?
+		   AND delivered = false
+		   AND kind IN (?, ?, ?)
+		   AND (sequence <= ? OR kind = ?)`,
+		chatID,
+		TaskChatMessageUser,
+		TaskChatMessageAnswer,
+		TaskChatMessageNotice,
+		through,
+		TaskChatMessageNotice,
+	).Error
+}
+
 // MarkTaskChatWakeFailed records that the assistant could not start for the
 // pending messages. A later message is tried again.
 func MarkTaskChatWakeFailed(tx *gorm.DB, chatID uuid.UUID) error {
@@ -745,7 +768,7 @@ func (c *TaskChat) DeliverPendingTurns(tx *gorm.DB) error {
 		return nil
 	}
 	return tx.Model(&TaskChatMessage{}).Where(
-		"chat_id = ? AND delivered = ? AND kind IN ?",
+		"chat_id = ? AND delivered = ? AND kind IN ? AND COALESCE(data->>'hold', '') <> 'true'",
 		c.ID,
 		false,
 		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},

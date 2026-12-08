@@ -543,7 +543,7 @@ func writeTaskChatActionError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrTaskChatRequestConflict):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, models.ErrTaskChatAutomationActive):
+	case errors.Is(err, models.ErrTaskChatAutomationActive), errors.Is(err, models.ErrFactoryWorkOrderLineDispatchActive):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, models.ErrTaskChatActionsDisabled), errors.Is(err, models.ErrTaskChatReadOnly):
 		http.Error(w, err.Error(), http.StatusConflict)

@@ -50,6 +50,27 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 	var existing TaskChatRunRequest
 	err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&existing).Error
 	if err == nil {
+		newTurn := input.OriginMessageID != nil && existing.OriginMessageID != nil && *input.OriginMessageID != *existing.OriginMessageID
+		if newTurn {
+			result := input.Result
+			if len(result) == 0 {
+				result = datatypes.JSON([]byte("{}"))
+			}
+			if err := tx.Model(&existing).Updates(map[string]any{
+				"payload_hash":      input.PayloadHash,
+				"instructions":      input.Instructions,
+				"automation_id":     strings.TrimSpace(input.AutomationID),
+				"origin_message_id": input.OriginMessageID,
+				"result":            result,
+				"run_id":            gorm.Expr("NULL"),
+			}).Error; err != nil {
+				return nil, false, err
+			}
+			if err := tx.First(&existing, "id = ?", existing.ID).Error; err != nil {
+				return nil, false, err
+			}
+			return &existing, true, nil
+		}
 		if existing.PayloadHash != input.PayloadHash {
 			return nil, false, ErrTaskChatRequestConflict
 		}

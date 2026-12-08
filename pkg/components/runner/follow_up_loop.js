@@ -119,7 +119,8 @@ function isPlanningSessionGone(status, parsed, text) {
   if (status !== 404) {
     return false;
   }
-  return /planning session not found/i.test(waitResponseMessage(parsed, text));
+  const message = waitResponseMessage(parsed, text);
+  return /planning session not found/i.test(message) || /task chat not found/i.test(message);
 }
 
 function isTransientWaitFailure(status, parsed) {
@@ -785,6 +786,24 @@ function idleTimeoutReached(idleSince, now, idleTimeoutMs) {
   return now() - idleSince >= idleTimeoutMs;
 }
 
+async function postFollowUpFailureNotice(helpers, log) {
+  const text = "The assistant did not finish this reply.";
+  try {
+    if (helpers && typeof helpers.postNotice === "function") {
+      await helpers.postNotice(text);
+      return;
+    }
+    const chatID = String(process.env.SUPERPLANE_TASK_CHAT_ID || "").trim();
+    if (!chatID) {
+      return;
+    }
+    const { createClient } = require("./superplane_mcp/client");
+    await createClient(process.env).request("POST", "/api/v1/runner/task-chat/messages", { text });
+  } catch (err) {
+    log(`task chat notice was not saved: ${err && err.message ? err.message : err}\n`);
+  }
+}
+
 async function runLoop(helpers) {
   const wait = helpers.waitOnce;
   const sleep = helpers.sleep || defaultSleep;
@@ -825,6 +844,7 @@ async function runLoop(helpers) {
     followUpIndex += 1;
     idleSince = now();
     if (code !== 0) {
+      await postFollowUpFailureNotice(helpers, log);
       log(`follow-up prompt failed with exit ${code}; waiting for the next message\n`);
     }
   }

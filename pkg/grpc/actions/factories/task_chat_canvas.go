@@ -485,12 +485,23 @@ func retryFailedAssistantRun(ctx context.Context, deps IntakeDependencies, tx *g
 	if chat.WaitMessageID == nil {
 		return nil, factoryModel, order, nil
 	}
+	if err := chat.LockForUpdate(tx); err != nil {
+		return nil, nil, nil, err
+	}
+	if chat.State != models.TaskChatStateIdle {
+		return nil, factoryModel, order, nil
+	}
 	count, err := models.RecordAssistantRunFailure(tx, *chat.WaitMessageID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if count >= models.TaskChatAssistantFailureCap {
-		_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
+		origin, originErr := chat.FindMessage(tx, *chat.WaitMessageID)
+		if originErr == nil {
+			_ = models.MarkTaskChatWakeFailedThrough(tx, chat.ID, origin.Sequence)
+		} else {
+			_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
+		}
 		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind: models.TaskChatMessageNotice, Text: assistantRunFailedNotice, Delivered: true,
 		})
@@ -529,7 +540,7 @@ func wakeIdleAssistantAfterItsRun(ctx context.Context, deps IntakeDependencies, 
 		return nil, nil, nil, err
 	}
 	finished, findErr := models.FindUnscopedCanvasRun(tx, runID)
-	if findErr == nil && finished.Result == models.CanvasRunResultFailed && chat.CanvasID != nil && finished.WorkflowID == *chat.CanvasID {
+	if findErr == nil && finished.Result == models.CanvasRunResultFailed && finished.CancelledBy == nil && chat.CanvasID != nil && finished.WorkflowID == *chat.CanvasID {
 		order := &models.FactoryWorkOrder{}
 		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
 			return nil, nil, nil, err

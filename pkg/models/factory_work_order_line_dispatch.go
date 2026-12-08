@@ -621,10 +621,15 @@ func (l *FactoryWorkOrderLineDispatch) EnterStage(tx *gorm.DB, stageKey string) 
 	now := time.Now()
 	l.CurrentStageKey = stageKey
 	l.UpdatedAt = now
-	return tx.Model(l).Updates(map[string]any{
+	updates := map[string]any{
 		"current_stage_key": stageKey,
 		"updated_at":        now,
-	}).Error
+	}
+	if l.PlacementStepIndex != nil && l.StepStageKey(*l.PlacementStepIndex) != stageKey {
+		l.PlacementStepIndex = nil
+		updates["placement_step_index"] = nil
+	}
+	return tx.Model(l).Updates(updates).Error
 }
 
 func (l *FactoryWorkOrderLineDispatch) Finish(tx *gorm.DB, result string) error {
@@ -637,12 +642,14 @@ func (l *FactoryWorkOrderLineDispatch) Finish(tx *gorm.DB, result string) error 
 	l.Result = result
 	l.UpdatedAt = now
 	l.FinishedAt = &now
+	l.PlacementStepIndex = nil
 
 	return tx.Model(l).Updates(map[string]any{
-		"state":       l.State,
-		"result":      l.Result,
-		"updated_at":  l.UpdatedAt,
-		"finished_at": l.FinishedAt,
+		"state":                l.State,
+		"result":               l.Result,
+		"updated_at":           l.UpdatedAt,
+		"finished_at":          l.FinishedAt,
+		"placement_step_index": nil,
 	}).Error
 }
 
@@ -1132,10 +1139,14 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 	}
 	for index := start; index < end; index++ {
 		execution, ok := latestByStep[index]
-		if !ok {
-			if l.placementOmitsStep(index) {
+		if l.placementOmitsStep(index) {
+			if !ok || executionFinishedBeforePlacement(l, latestByStep, execution) {
 				continue
 			}
+			if execution.Status != FactoryWorkOrderExecutionStatusFinished {
+				return "", nil
+			}
+		} else if !ok {
 			return "", nil
 		}
 		if execution.Status != FactoryWorkOrderExecutionStatusFinished {
@@ -1150,6 +1161,21 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 
 // placementOmitsStep is true for a stage step that this placement did
 // not start. Those steps have no execution and do not block the stage.
+func executionFinishedBeforePlacement(dispatch *FactoryWorkOrderLineDispatch, latest map[int]FactoryWorkOrderExecution, execution FactoryWorkOrderExecution) bool {
+	if execution.Status != FactoryWorkOrderExecutionStatusFinished || dispatch == nil || dispatch.PlacementStepIndex == nil {
+		return false
+	}
+	placed, ok := latest[*dispatch.PlacementStepIndex]
+	if !ok {
+		return true
+	}
+	when := execution.UpdatedAt
+	if execution.FinishedAt != nil {
+		when = *execution.FinishedAt
+	}
+	return !when.After(placed.CreatedAt)
+}
+
 func (l *FactoryWorkOrderLineDispatch) placementOmitsStep(index int) bool {
 	if l == nil || l.PlacementStepIndex == nil || *l.PlacementStepIndex == index {
 		return false
