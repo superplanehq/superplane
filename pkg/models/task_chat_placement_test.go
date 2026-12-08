@@ -238,7 +238,7 @@ func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
 		UserID:    &r.User,
 	}).Error)
 
-	sqlBytes, err := os.ReadFile("../../db/migrations/20261207000151_copy-planning-messages-to-task-chat.up.sql")
+	sqlBytes, err := os.ReadFile("../../db/migrations/20261208112038_copy-planning-messages-to-task-chat.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
