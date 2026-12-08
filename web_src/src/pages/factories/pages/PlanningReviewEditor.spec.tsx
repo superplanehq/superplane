@@ -14,14 +14,6 @@ import { loadDefaultAgentPrompt } from "../lib/loadDefaultAgentPrompt";
 import { PlanningReviewEditor } from "./PlanningReviewEditor";
 import type { PlanningReviewDraft, PlanningReviewStep } from "./planningReviewMockup";
 
-vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({
-  useOrganizationRunnerFleets: () => ({
-    data: { fleets: [{ id: "e1-large-amd64" }, { id: "custom-fleet" }] },
-    isLoading: false,
-    isError: false,
-  }),
-}));
-
 let canUpdateFactory = true;
 
 vi.mock("@/contexts/usePermissions", () => ({
@@ -168,8 +160,6 @@ describe("PlanningReviewEditor restore default prompt", () => {
     expect(screen.getByRole("button", { name: "Remove Refine Task" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add step" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Restore default prompt" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("combobox", { name: "Runner fleet" }));
-    await user.click(screen.getByRole("option", { name: "custom-fleet" }));
     const concurrency = screen.getByRole("spinbutton", { name: "Concurrency" });
     expect(concurrency).toBeEnabled();
     await user.clear(concurrency);
@@ -182,7 +172,6 @@ describe("PlanningReviewEditor restore default prompt", () => {
             expect.objectContaining({
               concurrency: { max: "3", key: "" },
               configuration: {
-                machineType: "custom-fleet",
                 steps: refineDraft("Custom prompt").components[0].configuration.steps,
               },
             }),

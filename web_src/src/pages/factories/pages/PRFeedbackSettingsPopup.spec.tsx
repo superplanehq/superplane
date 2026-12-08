@@ -19,15 +19,6 @@ import {
   renderChecksPopup,
 } from "./PRFeedbackSettingsPopup.testHelpers";
 
-let showFleets = false;
-vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({
-  useOrganizationRunnerFleets: () => ({
-    data: { fleets: showFleets ? [{ id: "e1-large-amd64" }, { id: "custom-fleet" }] : [] },
-    isLoading: false,
-    isError: false,
-  }),
-}));
-
 Element.prototype.scrollIntoView ??= () => undefined;
 
 const { useInfiniteCanvasRuns } = vi.hoisted(() => ({
@@ -95,7 +86,6 @@ useInfiniteCanvasRuns.mockReturnValue({
 });
 
 beforeEach(() => {
-  showFleets = false;
   vi.mocked(useConnectedIntegrations).mockReturnValue(mockConnectedIntegrations());
   vi.mocked(useIntegrationResources).mockReturnValue(mockIntegrationResources());
 });
@@ -522,30 +512,11 @@ describe("PRFeedbackSettingsPopup model settings", () => {
 
 describe("YAML-managed PR agent settings", () => {
   it.each([checksDraft({ checkNames: ["lint"] }), discussionDraft()])(
-    "saves the workspace fleet for $source feedback",
-    async (settings) => {
-      showFleets = true;
-      const user = userEvent.setup();
-      const { onAgentSave, onSave } = renderAgentSettingsPopup(settings, { yamlManaged: true });
-      const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
-      expect(skipSetup).toBeDisabled();
-      const fleet = await screen.findByRole("combobox", { name: "Runner fleet" });
-      expect(fleet).toBeEnabled();
-      await user.click(fleet);
-      await user.click(screen.getByRole("option", { name: "custom-fleet" }));
-      await user.click(screen.getByTestId("pr-feedback-settings-save"));
-      await waitFor(() =>
-        expect(onAgentSave).toHaveBeenCalledWith(
-          expect.objectContaining({
-            components: [
-              expect.objectContaining({
-                configuration: expect.objectContaining({ machineType: "custom-fleet" }),
-              }),
-            ],
-          }),
-        ),
-      );
-      if (settings.source === "discussion") expect(onSave).not.toHaveBeenCalled();
+    "keeps run setup locked for $source feedback",
+    (settings) => {
+      renderAgentSettingsPopup(settings, { yamlManaged: true });
+      expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
+      expect(screen.queryByRole("combobox", { name: "Runner fleet" })).not.toBeInTheDocument();
     },
   );
 });
