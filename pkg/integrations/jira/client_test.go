@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
@@ -116,7 +117,8 @@ func Test__Client__GetCurrentUser(t *testing.T) {
 		assert.Equal(t, "Bearer "+testAccessToken, httpContext.Requests[0].Header.Get("Authorization"))
 	})
 
-	t.Run("auth failure -> error", func(t *testing.T) {
+	t.Run("401 without OAuth app credentials preserves the cause and status", func(t *testing.T) {
+		t.Setenv(config.EnvJiraOAuthClientID, "")
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
 				{
@@ -130,8 +132,10 @@ func Test__Client__GetCurrentUser(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = client.GetCurrentUser()
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "401")
+		require.ErrorIs(t, err, ErrMissingOAuthAppCredentials)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
 	})
 
 	t.Run("401 self-heals via a reactive refresh and retries the request", func(t *testing.T) {

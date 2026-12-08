@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-github/v84/github"
 	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -73,22 +74,46 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	result, err := callable.Call(call)
-	if persistenceErr := integration.PersistMetadata(); err == nil {
-		err = persistenceErr
-	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		writeRunnerIntegrationError(w, err)
+	result, callErr := callable.Call(call)
+	persistenceErr := integration.PersistMetadata()
+	contextErr := ctx.Err()
+	if callErr != nil || persistenceErr != nil || contextErr != nil {
+		logger := log.WithFields(log.Fields{
+			"provider": provider,
+			"action":   method,
+			"run_id":   scope.CanvasRunID,
+		})
+		writeRunnerIntegrationError(w, logger, callErr, persistenceErr, contextErr)
 		return
 	}
 	_ = writeJSON(w, http.StatusOK, result)
 }
 
-func writeRunnerIntegrationError(w http.ResponseWriter, err error) {
-	status := http.StatusBadGateway
+func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callErr, persistenceErr, contextErr error) {
+	err := callErr
+	if err == nil {
+		err = persistenceErr
+	}
+	if err == nil {
+		err = contextErr
+	}
+	status, reason := classifyRunnerIntegrationError(err)
+	if persistenceErr != nil {
+		if callErr == nil {
+			reason = "metadata_save_failed"
+		} else {
+			logger = logger.WithField("metadata_save_failed", true)
+		}
+	}
+	if contextErr != nil {
+		status = http.StatusGatewayTimeout
+	}
+	// Provider errors can include URLs or response bodies. Log only a fixed reason and the status.
+	logger.WithFields(log.Fields{"reason": reason, "status": status}).Warn("runner integration action failed")
+	http.Error(w, "The integration action failed. Check the connection permissions and action inputs.", status)
+}
+
+func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
 	var jiraError *jira.APIError
 	var rateLimit *github.RateLimitError
@@ -96,16 +121,21 @@ func writeRunnerIntegrationError(w http.ResponseWriter, err error) {
 	var inputError *core.ActionInputError
 	switch {
 	case errors.As(err, &inputError):
-		status = http.StatusBadRequest
+		return http.StatusBadRequest, "action_input_invalid"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		status = http.StatusGatewayTimeout
+		return http.StatusGatewayTimeout, "action_context_ended"
 	case errors.As(err, &rateLimit), errors.As(err, &abuseLimit):
-		status = http.StatusTooManyRequests
+		return http.StatusTooManyRequests, "provider_rate_limited"
 	case errors.As(err, &githubError) && githubError.Response != nil:
-		status = githubError.Response.StatusCode
+		return githubError.Response.StatusCode, "provider_response_error"
+	case errors.Is(err, jira.ErrMissingOAuthAppCredentials):
+		if errors.As(err, &jiraError) {
+			return jiraError.StatusCode, "jira_oauth_app_credentials_missing"
+		}
+		return http.StatusBadGateway, "jira_oauth_app_credentials_missing"
 	case errors.As(err, &jiraError):
-		status = jiraError.StatusCode
+		return jiraError.StatusCode, "provider_response_error"
+	default:
+		return http.StatusBadGateway, "action_call_failed"
 	}
-	// Provider error text can include request URLs or response bodies. Keep credentials server-side.
-	http.Error(w, "The integration action failed. Check the connection permissions and action inputs.", status)
 }

@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -21,15 +24,19 @@ import (
 
 type recordingIntegrationAction struct {
 	core.Action
-	connection  uuid.UUID
-	calls       int
-	callContext context.Context
-	failure     error
+	connection     uuid.UUID
+	calls          int
+	callContext    context.Context
+	failure        error
+	updateMetadata func(core.IntegrationContext)
 }
 
 func (a *recordingIntegrationAction) Call(ctx core.ActionCallContext) (any, error) {
 	a.connection, a.callContext = ctx.Integration.ID(), ctx.Context
 	a.calls++
+	if a.updateMetadata != nil {
+		a.updateMetadata(ctx.Integration)
+	}
 	return map[string]any{"number": 42}, a.failure
 }
 
@@ -120,19 +127,53 @@ func TestRunnerIntegrationBindingAuthorization(t *testing.T) {
 	request(path, input, http.StatusForbidden)
 	require.Equal(t, 3, action.calls)
 	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	const providerBody = "secret-provider-token"
+	const providerHost = "private-provider.example"
 	for _, failure := range []struct {
-		err    error
-		status int
+		err              error
+		status           int
+		reason           string
+		metadataConflict bool
 	}{
-		{&github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusTooManyRequests}, Message: "secret-provider-token"}, http.StatusTooManyRequests},
-		{context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{&github.RateLimitError{}, http.StatusTooManyRequests},
-		{&github.AbuseRateLimitError{}, http.StatusTooManyRequests},
+		{&github.ErrorResponse{Response: &http.Response{
+			StatusCode: http.StatusForbidden,
+			Request:    &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: providerHost}},
+		}, Message: providerBody}, http.StatusForbidden, "provider_response_error", false},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout, "action_context_ended", false},
+		{&github.RateLimitError{}, http.StatusTooManyRequests, "provider_rate_limited", false},
+		{&github.AbuseRateLimitError{}, http.StatusTooManyRequests, "provider_rate_limited", false},
+		{nil, http.StatusBadGateway, "metadata_save_failed", true},
 	} {
+		hook.Reset()
 		action.failure = failure.err
+		action.updateMetadata = nil
+		if failure.metadataConflict {
+			action.updateMetadata = func(integration core.IntegrationContext) {
+				require.NoError(t, db.Model(replacement).Update("metadata", datatypes.NewJSONType(map[string]any{"state": "other write"})).Error)
+				integration.SetMetadata(map[string]any{"state": "action write"})
+			}
+		}
 		response := runnerRequest(t, server, http.MethodPost, token, path, input)
 		require.Equal(t, failure.status, response.Code)
-		require.NotContains(t, response.Body.String(), "secret-provider-token")
+		require.NotContains(t, response.Body.String(), providerBody)
+		require.NotContains(t, response.Body.String(), providerHost)
+
+		var failureLogs []*log.Entry
+		for _, entry := range hook.AllEntries() {
+			text, err := entry.String()
+			require.NoError(t, err)
+			require.NotContains(t, text, providerBody)
+			require.NotContains(t, text, providerHost)
+			if entry.Data["run_id"] == execution.RunID && entry.Data["action"] == "getIssue" {
+				failureLogs = append(failureLogs, entry)
+			}
+		}
+		require.Len(t, failureLogs, 1)
+		require.Equal(t, "github", failureLogs[0].Data["provider"])
+		require.Equal(t, failure.reason, failureLogs[0].Data["reason"])
 	}
 }
 
