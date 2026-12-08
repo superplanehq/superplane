@@ -1,10 +1,11 @@
 import { Button } from "@/components/ui/button";
-import { FIRST_RUN_STEP_COUNT, FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
+import { FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
 import { useAccount } from "@/contexts/useAccount";
 import { useAccountOrganizations } from "@/hooks/useAccountOrganizations";
 import { organizationMatchesRoute } from "@/lib/accountOrganizations";
 import { posthog } from "@/posthog";
-import { useNavigate } from "react-router";
+import { useEffect, useRef } from "react";
+import { useLocation, useNavigate } from "react-router";
 
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { FirstRunAgentScreen } from "./first-run/FirstRunAgentScreen";
@@ -13,6 +14,8 @@ import { FirstRunTicketsScreen } from "./first-run/FirstRunTicketsScreen";
 import type { FirstRunChrome } from "./first-run/firstRunTypes";
 import { FIRST_RUN_COPY } from "./first-run/firstRunCopy";
 import { FirstRunVcsScreen } from "./first-run/FirstRunVcsScreen";
+import { useStartingCreditDecision } from "./useStartingCreditDecision";
+import { FirstRunStartingCreditHost } from "./FirstRunStartingCreditHost";
 import { FirstRunWelcomeScreen } from "./first-run/FirstRunWelcomeScreen";
 import type { FirstRunSphereProps } from "./first-run/FirstRunSpherePane";
 import { sphereFor } from "./first-run/firstRunSphereFor";
@@ -20,7 +23,7 @@ import { ownerOfRepository, repositoriesInOrganization } from "./first-run/githu
 import { FirstRunCardScreenHost } from "./FirstRunCardScreenHost";
 import { afterOnboardingPath } from "./useFinishOnboarding";
 import { useGitHubInstallationChecks } from "./useGitHubOnboarding";
-import { isFirstRunVcsScreen } from "./firstRunScreens";
+import { isFirstRunVcsScreen, isInitialWorkspace } from "./firstRunScreens";
 import {
   useFirstRunSetupFlow,
   type FirstRunScreen,
@@ -28,23 +31,14 @@ import {
   type OnboardingPageModel,
 } from "./useFirstRunSetupFlow";
 
-const STEP_INDEX_FOR_SCREEN: Record<FirstRunScreen, number> = {
-  welcome: 0,
-  host: 1,
-  connect: 1,
-  "ghe-host": 1,
-  choose: 2,
-  tickets: 3,
-  card: 4,
-  complete: 5,
-  agent: 5,
-};
-
 /** How many existing issues the first import takes. */
 const INITIAL_IMPORT_LIMIT = 3;
 
 const BACK_SCREEN: Partial<Record<FirstRunScreen, FirstRunScreen>> = {
   host: "welcome",
+  "credit-card": "credit-packs",
+  "credit-packs": "credits",
+  credits: "tickets",
   connect: "host",
   "ghe-host": "host",
   choose: "connect",
@@ -54,16 +48,24 @@ const BACK_SCREEN: Partial<Record<FirstRunScreen, FirstRunScreen>> = {
   agent: "tickets",
 };
 
-// Steps that this flow does not show. The card step is absent when billing
-// is disabled or the organization already has a paid plan.
-function stepsSkipped(flow: FirstRunSetupFlow, target: FirstRunScreen): { before: number; total: number } {
-  const agent = Number(flow.skipAgentScreen);
-  const card = Number(!flow.hasCardStep);
-  return {
-    before:
-      Number(target === "complete") * agent + Number(STEP_INDEX_FOR_SCREEN[target] > STEP_INDEX_FOR_SCREEN.card) * card,
-    total: agent + card,
+function stepProgress(flow: FirstRunSetupFlow, target: FirstRunScreen) {
+  const steps: FirstRunScreen[] = ["welcome", "host", "choose", "tickets"];
+  if (flow.hasStartingCreditStep) {
+    if (!flow.skipAgentScreen) steps.push("agent");
+    steps.push("credits");
+    if (flow.hasCardStep) steps.push("card");
+  } else {
+    if (flow.hasCardStep) steps.push("card");
+    if (!flow.skipAgentScreen) steps.push("agent");
+  }
+  const sharedSteps: Partial<Record<FirstRunScreen, FirstRunScreen>> = {
+    connect: "host",
+    "ghe-host": "host",
+    "credit-packs": "credits",
+    "credit-card": "card",
   };
+  const index = steps.indexOf(sharedSteps[target] ?? target);
+  return { stepCount: steps.length, stepIndex: index < 0 ? steps.length - 1 : index };
 }
 
 function firstNameOf(name: string | undefined): string | undefined {
@@ -90,6 +92,8 @@ function ticketsContinueLabel(flow: FirstRunSetupFlow, skipInitialImport: boolea
 }
 
 function backActionFor(target: FirstRunScreen, flow: FirstRunSetupFlow): (() => void) | undefined {
+  if (flow.hasStartingCreditStep && target === "card") return () => flow.goToScreen("credits");
+  if (target === "credits" && !flow.skipAgentScreen) return () => flow.goToScreen("agent");
   const backScreen = BACK_SCREEN[target];
   // Bitbucket and GitHub Enterprise have no github.com connect screen.
   if (
@@ -181,31 +185,29 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
   const { organizationId, factoryId, factories, factory } = useFactoriesLayout();
   const navigate = useNavigate();
   const flow = useFirstRunSetupFlow(model);
-  const destination = model.provisionedDestination;
+  const { setup, provisionedDestination: destination } = model;
   useGitHubInstallationChecks(organizationId, watchesGitHubInstallation(flow, Boolean(destination)));
-  const setup = model.setup;
-  const accountOrganizations = useAccountOrganizations();
-  const initialWorkspace = factory?.onboarding?.initial === true;
+  const { data: accountOrganizations = [] } = useAccountOrganizations();
+  const creditDecision = useStartingCreditDecision(factoryId, account?.id);
 
   // The placeholder workspace under setup is itself in `factories`, so
   // another workspace exists when any factory has a different id.
   const hasOtherWorkspace = factories.some((existing) => existing.id !== factoryId);
   // The organization switch is only for other organizations. Another
   // workspace in this organization uses the workspace switch.
-  const otherOrganizations = (accountOrganizations.data ?? []).filter(
-    (organization) => !organizationMatchesRoute(organization, organizationId),
-  );
 
   const chromeFor = (target: FirstRunScreen): FirstRunChrome => {
-    const skipped = stepsSkipped(flow, target);
     return {
       displayName: firstNameOf(account?.name),
       email: account?.email,
       onLogOut: signOut,
-      organizationSwitch: otherOrganizations.length > 0 ? { currentOrganizationRouteId: organizationId } : undefined,
+      organizationSwitch: accountOrganizations.some(
+        (organization) => !organizationMatchesRoute(organization, organizationId),
+      )
+        ? { currentOrganizationRouteId: organizationId }
+        : undefined,
       workspaceSwitch: hasOtherWorkspace ? { organizationId, currentFactoryId: factoryId, factories } : undefined,
-      stepIndex: STEP_INDEX_FOR_SCREEN[target] - skipped.before,
-      stepCount: FIRST_RUN_STEP_COUNT - skipped.total,
+      ...stepProgress(flow, target),
       onBack: backActionFor(target, flow),
       busy: flow.busy,
     };
@@ -219,10 +221,21 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
         chrome={{
           ...chromeFor("complete"),
           onBack: undefined,
-          stepIndex: FIRST_RUN_STEP_COUNT - 1 - stepsSkipped(flow, "complete").total,
         }}
         selectedRepo={setup.selectedRepo}
         onGoToBoard={() => navigate(afterOnboardingPath(destination), { replace: true })}
+      />
+    );
+  }
+
+  if (creditDecision.show(flow.screen, isInitialWorkspace(factory), flow.cardStep)) {
+    return (
+      <FirstRunStartingCreditHost
+        organizationId={organizationId}
+        flow={flow}
+        onChoose={creditDecision.accept}
+        resumeCard={flow.screen === "card" && creditDecision.resumeCard}
+        chrome={chromeFor("credits")}
       />
     );
   }
@@ -275,7 +288,7 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
     return (
       <TicketsScreenHost
         organizationId={organizationId}
-        initialWorkspace={initialWorkspace}
+        initialWorkspace={isInitialWorkspace(factory)}
         flow={flow}
         model={model}
         chrome={chromeFor("tickets")}
@@ -346,6 +359,19 @@ function CompleteSetupScreen({
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
 }) {
+  const { search } = useLocation();
+  const attemptedCheckout = useRef<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const checkout = params.get("checkout_id");
+    if (!checkout || params.get("credit") !== "added" || attemptedCheckout.current === checkout) return;
+    const billing = flow.cardStep;
+    if (flow.busy || !flow.hasStartingCreditStep || !billing.ready || !billing.planActive || !billing.hasPaymentMethod)
+      return;
+    attemptedCheckout.current = checkout;
+    void flow.finishSetup();
+  }, [flow, search]);
+
   return (
     <FirstRunShell testId="first-run-complete" chrome={chrome} busy={flow.busy} sphere={sphere} visual="preview">
       <FirstRunHeading headline="Complete workspace setup">
@@ -355,7 +381,7 @@ function CompleteSetupScreen({
             : flow.accessError
               ? "SuperPlane could not verify model access. Try again."
               : flow.cardStep.requiresAdmin
-                ? "Ask an organization admin to select a billing plan before you complete workspace setup."
+                ? "Ask an organization admin to complete payment setup."
                 : "Continue with the models available to your organization."}
         </p>
       </FirstRunHeading>
