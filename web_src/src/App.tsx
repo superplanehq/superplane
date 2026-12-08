@@ -1,3 +1,4 @@
+import { TeamUpgradeReturn } from "@/pages/organization/settings/TeamUpgradeReturn";
 import { TooltipProvider } from "@/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
@@ -454,6 +455,7 @@ export function OrganizationScope() {
 
   return (
     <PermissionsProvider>
+      <TeamUpgradeReturn organizationId={resolvedId} />
       <UserNotificationsListener organizationId={resolvedId} />
       <WebhookSetupListener organizationId={resolvedId} />
       <Outlet />
