@@ -86,48 +86,6 @@ func CheckCursorMemberForRead(tx *gorm.DB, organizationID, userID uuid.UUID) err
 	return err
 }
 
-func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, lock bool) (*User, error) {
-	var snapshot User
-	err := tx.Where("organization_id = ? AND id = ? AND type = ?", organizationID, userID, UserTypeHuman).First(&snapshot).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrCursorMemberIneligible
-	}
-	if err != nil {
-		return nil, err
-	}
-	if snapshot.AccountID == nil {
-		return nil, ErrCursorMemberIneligible
-	}
-	var account Account
-	accountQuery := tx.Where("id = ? AND blocked_at IS NULL", snapshot.AccountID)
-	if lock {
-		accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
-	}
-	err = accountQuery.First(&account).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrCursorMemberIneligible
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !lock {
-		return &snapshot, nil
-	}
-	if _, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String()); err != nil {
-		return nil, err
-	}
-	var member User
-	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("organization_id = ? AND id = ? AND type = ? AND account_id = ?", organizationID, userID, UserTypeHuman, account.ID).First(&member).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrCursorMemberIneligible
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &member, nil
-}
-
 func FindCursorConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*CursorConnection, error) {
 	var connection CursorConnection
 	err := tx.Where("organization_id = ? AND owner_user_id = ?", organizationID, ownerID).First(&connection).Error
@@ -222,6 +180,48 @@ func (c *CursorConnection) Disconnect(tx *gorm.DB, now time.Time) error {
 
 func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 	return tx.Model(&CursorConnection{}).Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID).Updates(cursorDisconnectUpdates(now)).Error
+}
+
+func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, lock bool) (*User, error) {
+	var snapshot User
+	err := tx.Where("organization_id = ? AND id = ? AND type = ?", organizationID, userID, UserTypeHuman).First(&snapshot).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrCursorMemberIneligible
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.AccountID == nil {
+		return nil, ErrCursorMemberIneligible
+	}
+	var account Account
+	accountQuery := tx.Where("id = ? AND blocked_at IS NULL", snapshot.AccountID)
+	if lock {
+		accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	err = accountQuery.First(&account).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrCursorMemberIneligible
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !lock {
+		return &snapshot, nil
+	}
+	if _, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String()); err != nil {
+		return nil, err
+	}
+	var member User
+	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("organization_id = ? AND id = ? AND type = ? AND account_id = ?", organizationID, userID, UserTypeHuman, account.ID).First(&member).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrCursorMemberIneligible
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &member, nil
 }
 
 func (c *CursorConnection) withAdmission(tx *gorm.DB, apply func(*gorm.DB) error) error {
