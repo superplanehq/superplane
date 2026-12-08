@@ -326,8 +326,6 @@ export function customAutomationSettings(
   const component = draft.components[0];
   const configuration = component?.configuration ?? {};
   const steps = Array.isArray(configuration.steps) ? (configuration.steps as PlanningReviewStep[]) : [];
-  const credentials = configuration.credentials as { source?: string; integration?: { name?: string } } | undefined;
-  const superPlaneAgent = component?.component === "runnerSuperPlane";
   return {
     startMode: CUSTOM_AUTOMATION_START_MODES[mode],
     ...(mode === "scheduled" ? { schedule } : {}),
@@ -335,16 +333,25 @@ export function customAutomationSettings(
     executionTimeoutSeconds: customAutomationTimeout(configuration.executionTimeoutSeconds),
     skipSetupCommands: configuration.skipSetupCommands === true,
     skipRepositoryCheckout: configuration.skipRepositoryCheckout === true,
-    agent: component?.component
-      ? {
-          component: component.component,
-          model: typeof configuration.model === "string" ? configuration.model : "",
-          ...(!superPlaneAgent && credentials?.source
-            ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
-            : {}),
-        }
-      : undefined,
+    agent: customAutomationAgentSettings(component),
     steps: steps.map(stepToApi),
+  };
+}
+
+function customAutomationAgentSettings(
+  component: PlanningReviewDraft["components"][number] | undefined,
+): FactoriesFactoryCustomAutomationSettings["agent"] {
+  if (!component?.component) return undefined;
+
+  const configuration = component.configuration ?? {};
+  const credentials = configuration.credentials as { source?: string; integration?: { name?: string } } | undefined;
+  const superPlaneAgent = component.component === "runnerSuperPlane";
+  return {
+    component: component.component,
+    model: typeof configuration.model === "string" ? configuration.model : "",
+    ...(!superPlaneAgent && credentials?.source
+      ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
+      : {}),
   };
 }
 
