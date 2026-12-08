@@ -1091,7 +1091,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             type="submit"
             disabled={!canSignup}
             loading={submitLoading}
-            loadingText={inviteToken && !signupEmailProofRequired ? "Sending code..." : "Creating account..."}
+            loadingText="Creating account..."
             className="w-full"
           >
             Create account

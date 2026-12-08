@@ -216,6 +216,7 @@ func (p polarTime) TimePtr() *time.Time {
 }
 
 type ParsedWebhook struct {
+	ProductID    string
 	Type         string
 	APIVersion   string
 	Order        *OrderWebhookEvent
@@ -257,6 +258,16 @@ func VerifyAndParseWebhook(headers http.Header, body []byte, secret string) (*Pa
 	}
 
 	switch {
+	case envelope.Type == "product.updated":
+		var event struct {
+			Data struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &event); err != nil || strings.TrimSpace(event.Data.ID) == "" {
+			return nil, fmt.Errorf("%w: product id is required", ErrUnusableWebhookPayload)
+		}
+		return &ParsedWebhook{Type: envelope.Type, APIVersion: apiVersion, ProductID: strings.TrimSpace(event.Data.ID)}, nil
 	case envelope.Type == orderPaidType || envelope.Type == orderRefundedType:
 		event, err := parseOrderEvent(body)
 		if err != nil {

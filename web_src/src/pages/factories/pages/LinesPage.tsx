@@ -1,4 +1,5 @@
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
 import { SubscriptionIntakeOwnerRecovery } from "./SubscriptionIntakeOwnerRecovery";
@@ -32,6 +33,7 @@ import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/us
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { getOrgUserDisplayFromUser } from "@/lib/orgUserDisplay";
+import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -368,6 +370,7 @@ function prFeedbackSetupHref(
 }
 
 export function LinesPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
@@ -472,7 +475,7 @@ export function LinesPage() {
   } = usePRFeedbackWorkOrderAttention(pullRequests, prFeedbackHandlers);
 
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const canUpdate = canAct("factories", "update");
+  const canUpdate = canAct("factories", "update") && !configurationReadOnly;
   const canUpdateWorkOrders = canAct("work_orders", "update");
   const canCreateWorkOrder = canAct("work_orders", "create");
   const visibleWorkOrders = useMemo(
@@ -809,7 +812,7 @@ export function LinesPage() {
           deletePending={deleteAutomation.isPending}
         />
       ) : null}
-      {customAutomationAutomationId !== undefined && canUpdate && selectedLine.id ? (
+      {customAutomationAutomationId !== undefined && canAct("factories", "update") && selectedLine.id ? (
         <CustomAutomationSetupModal
           key={customAutomationAutomationId ?? "new"}
           yamlEnabled
@@ -837,7 +840,7 @@ export function LinesPage() {
           vcsProvider={vcsProvider}
           repository={appRepository}
           lineId={selectedLine.id}
-          canUpdate={canUpdate}
+          canUpdate={canAct("factories", "update")}
           handlerId={prFeedbackHandlerId}
           initialTab={isPRFeedbackSettingsTab(prFeedbackSettingsTab) ? prFeedbackSettingsTab : "general"}
           onClose={() => navigate(factoryHomePath(organizationId, routeSegment))}
@@ -847,6 +850,7 @@ export function LinesPage() {
         <div className="shrink-0">
           <LineDetailHeader
             organizationId={organizationId}
+            routeSegment={routeSegment}
             workOrders={workOrders}
             factory={factory}
             state={listState}
@@ -992,6 +996,7 @@ export function LinesPage() {
 
 function LineDetailHeader({
   organizationId,
+  routeSegment,
   workOrders,
   factory,
   state,
@@ -1005,6 +1010,7 @@ function LineDetailHeader({
   onEditStages,
 }: {
   organizationId: string;
+  routeSegment: string;
   workOrders: FactoriesWorkOrder[];
   factory: FactoriesFactory | null;
   state: WorkOrderListState;
@@ -1052,8 +1058,10 @@ function LineDetailHeader({
               {factory?.onboarding?.codexSubscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge variant="outline" tabIndex={0} className="font-normal">
-                      ChatGPT Subscription
+                    <Badge asChild variant="outline" className="font-normal">
+                      <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
+                        ChatGPT Subscription
+                      </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
