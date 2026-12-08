@@ -703,6 +703,47 @@ describe("splitRunFixtureForWorkOrder", () => {
     expect(phase?.stepIndex).toBeUndefined();
   });
 
+  it("names an attached run after its automation, not a built-in stage that matches its name", () => {
+    const fixture = splitRunFixtureForWorkOrder(
+      order({
+        state: "STATE_OPEN",
+        attachedRuns: [
+          {
+            id: "run-decision",
+            step: "Decision log",
+            stepIndex: -1,
+            stageKey: "custom-approval",
+            state: "STATE_FINISHED",
+            result: "RESULT_PASSED",
+            run: { id: "run-decision", appId: "app-decision", appName: "Decision log" },
+          },
+        ],
+      }),
+    );
+
+    const phase = fixture.phases.find((candidate) => candidate.runId === "run-decision");
+    expect(phase).toEqual(expect.objectContaining({ name: "Decision log", columnKey: "custom-approval" }));
+  });
+
+  it("names each custom Backlog run after its automation", () => {
+    const fixture = splitRunFixtureForWorkOrder(order({ state: "STATE_OPEN" }), {
+      demoArtifacts: false,
+      columnApps: [{ id: "app-strategy", name: "Strategy", columnKey: "backlog" }],
+      backlogCustomRuns: [
+        {
+          canvasId: "app-strategy",
+          workOrderId: "wo-1",
+          run: { id: "run-strategy", state: "STATE_FINISHED", result: "RESULT_PASSED" },
+        },
+      ],
+    });
+
+    const phase = fixture.phases.find((candidate) => candidate.runId === "run-strategy");
+    expect(phase).toEqual(
+      expect.objectContaining({ name: "Strategy", componentName: "Strategy", columnKey: "backlog" }),
+    );
+  });
+
   it("keeps runs from earlier dispatches as history phases", () => {
     const fixture = splitRunFixtureForWorkOrder(
       order({
