@@ -15,6 +15,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPostFinalChatReplyPostsWhenTheTurnDidNot(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { postFinalChatReply } = require(process.argv[1]);
+(async () => {
+  const calls = [];
+  const request = async (method, path, body) => { calls.push({ method, path, body }); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const posted = await postFinalChatReply({ env, text: "Done.", request });
+  const skipped = await postFinalChatReply({ env, text: "Done.", posted: true, request });
+  const quiet = await postFinalChatReply({ env: {}, text: "Done.", request });
+  process.stdout.write(JSON.stringify({ posted, skipped, quiet, calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Posted  bool `json:"posted"`
+		Skipped bool `json:"skipped"`
+		Quiet   bool `json:"quiet"`
+		Calls   []struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Body   struct {
+				Text string `json:"text"`
+			} `json:"body"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.True(t, got.Posted)
+	assert.False(t, got.Skipped)
+	assert.False(t, got.Quiet)
+	require.Len(t, got.Calls, 1)
+	assert.Equal(t, "POST", got.Calls[0].Method)
+	assert.Equal(t, "/api/v1/runner/task-chat/messages", got.Calls[0].Path)
+	assert.Equal(t, "Done.", got.Calls[0].Body.Text)
+}
+
 func TestThinkingArgsMapsEffortFlags(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))
@@ -252,13 +291,14 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	assert.Contains(t, analysis, "propose_plan")
+	assert.Contains(t, analysis, "add_artifact")
+	assert.NotContains(t, analysis, "Call propose_plan")
 	assert.NotContains(t, analysis, "Call propose_clarity")
 	assert.NotContains(t, analysis, "Call propose_confidence")
 	assert.NotContains(t, analysis, "propose_update")
 	assert.Contains(t, analysis, "Use the managed refinement guidance")
 	assert.Contains(t, analysis, "Use only the analysis tools")
-	assert.Contains(t, analysis, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
+	assert.Contains(t, analysis, "Do not call propose_plan, propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.Contains(t, analysis, "Do not paste the specification")
 	assert.Contains(t, analysis, "does not publish the specification or the scores")
 	assert.NotContains(t, analysis, "Do not leave a written plan unpublished")
@@ -451,9 +491,8 @@ func TestClaudeAnalysisRunRecordsTheAgentMessage(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "The plan is ready.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }
@@ -491,9 +530,8 @@ func TestClaudeAnalysisRunRecordsAgentMessageFromFailedTurn(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }

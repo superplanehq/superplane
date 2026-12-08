@@ -438,16 +438,44 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planningMCPEnabled()) {
-    const result = JSON.parse(resultJSON);
-    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
-      result.result,
-    );
-  }
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
+  await postFinalChatReply({
+    text: formatter.finalReply(),
+    posted: formatter.postedChat(),
+  });
   return exitCode;
+}
+
+function messageUsesTool(event, name) {
+  const message = event && event.message;
+  const content = message && Array.isArray(message.content) ? message.content : [];
+  return content.some((block) => block && block.type === "tool_use" && block.name === name);
+}
+
+// postFinalChatReply saves the assistant's last reply when the turn did
+// not call post_message. The runner token is the same credential the
+// post_message tool uses.
+async function postFinalChatReply(options) {
+  const env = (options && options.env) || process.env;
+  const chatID = String(env.SUPERPLANE_TASK_CHAT_ID || "").trim();
+  const text = String((options && options.text) || "").trim();
+  if (!chatID || (options && options.posted) || !text) {
+    return false;
+  }
+  if (options && options.request) {
+    await options.request("POST", "/api/v1/runner/task-chat/messages", { text });
+    return true;
+  }
+  const client = require("../superplane_mcp/client").createClient(env);
+  try {
+    await client.request("POST", "/api/v1/runner/task-chat/messages", { text });
+  } catch (err) {
+    writeStderr(`task chat final reply was not saved: ${err.message}\n`);
+    return false;
+  }
+  return true;
 }
 
 function commandExists(name) {
@@ -520,6 +548,8 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
   let resultLine = "";
   let streamMessageId = "";
   let resultFailed = false;
+  let postedChat = false;
+  let finalReply = "";
   let apiRetryCount = 0;
   let sawRateLimit = false;
   let errorText = "";
@@ -588,6 +618,9 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           break;
         }
         case "assistant": {
+          if (messageUsesTool(event, "post_message")) {
+            postedChat = true;
+          }
           const ended = endTextStream(inText, textBuf);
           inText = ended.inText;
           textBuf = ended.textBuf;
@@ -632,6 +665,9 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           telemetry.applyBilledUsage(event);
           resultLine = line;
           resultFailed = Boolean(event.is_error);
+          if (typeof event.result === "string") {
+            finalReply = event.result.trim();
+          }
           errorText = claudeErrorText(event);
           formatResult(event);
           break;
@@ -715,6 +751,12 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
     // that failure from the rest of the pipeline.
     resultFailed() {
       return resultFailed;
+    },
+    postedChat() {
+      return postedChat;
+    },
+    finalReply() {
+      return finalReply;
     },
   };
 }
@@ -1443,6 +1485,7 @@ module.exports = {
   claudeSessionIDFromEvent,
   claudeModelCallOutcomes,
   formatStreamJsonLines,
+  postFinalChatReply,
   planningSystemPrompt,
   thinkingArgs,
   workspaceMCPServers,

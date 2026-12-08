@@ -699,11 +699,6 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${redactSubscription(JSON.stringify(safePayload))}\n`);
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planning) {
-    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
-      safePayload.result,
-    );
-  }
   formatTurnResult({
     is_error: exitCode !== 0,
     num_turns:
