@@ -23,6 +23,35 @@ const bashStep = `steps:
     bash: git status --short
 `
 
+func TestJavaScriptStepsRoundTripWithSecretsAndInputReferences(t *testing.T) {
+	script := "import { SuperPlane } from \"@superplane/sdk\";\n" +
+		"const plane = new SuperPlane();\n" +
+		"console.log(`Created ${process.env.PR_NUMBER}`);\n" +
+		"await plane.tasks.create({title: '{{ inputs.title }}'});\n"
+	source := definitionHeader + "inputs: {title: {type: string}}\n" + manualTrigger +
+		"steps:\n  - name: Create\n    secrets: [TOKEN]\n    javascript: |\n      " + strings.ReplaceAll(strings.TrimSuffix(script, "\n"), "\n", "\n      ") + "\n"
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil || !reflect.DeepEqual(document.Steps, roundTrip.Steps) {
+		t.Fatalf("JavaScript steps changed on round trip: %s (%v)", encoded, err)
+	}
+	for _, action := range []string{"bash: pwd", "prompt: Summarize"} {
+		if _, err := automationspec.Parse(source + "    " + action + "\n"); err == nil {
+			t.Fatalf("accepted JavaScript with %s", action)
+		}
+	}
+	if _, err := automationspec.Parse(strings.Replace(source, "inputs.title", "inputs.missing", 1)); err == nil {
+		t.Fatal("accepted an unknown JavaScript input reference")
+	}
+}
+
 func TestParseValidatesInputDeclarationsAndReferences(t *testing.T) {
 	for _, test := range []struct{ name, declaration, text, field string }{
 		{"missing type", "  branch: {}\n", bashStep, "inputs.branch.type"},

@@ -10,6 +10,7 @@ import { CreateSecretDialog, type CreatedSecretSummary } from "@/ui/CreateSecret
 import { ArrowDown, ArrowUp, KeyRound, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
+import { JAVASCRIPT_STEP_TEMPLATE } from "../lib/customAutomation";
 import { FlowBadge } from "./customAutomationSetupFlow";
 import { ImplementSettingRow } from "./ImplementSettingRow";
 import { mergeCheckPromptBody, withMergeCheckHeader } from "./mergeConfidenceSteps";
@@ -61,7 +62,7 @@ export function StepEditor({
       </ImplementSettingRow>
       <ImplementSettingRow
         label="Type"
-        description="Choose an agent prompt or shell commands."
+        description="Choose an agent prompt, shell commands, or JavaScript."
         htmlFor="custom-automation-step-kind"
       >
         <Select
@@ -69,10 +70,10 @@ export function StepEditor({
           onValueChange={(value) =>
             onChange({
               ...step,
-              type: value === "prompt" ? "prompt" : "bash",
+              type: value === "prompt" ? "prompt" : value === "javascript" ? "javascript" : "bash",
               ...(value === "prompt"
                 ? { prompt: step.prompt ?? step.command ?? "" }
-                : { command: step.command ?? step.prompt ?? "" }),
+                : { command: step.command || step.prompt || (value === "javascript" ? JAVASCRIPT_STEP_TEMPLATE : "") }),
             })
           }
         >
@@ -82,14 +83,19 @@ export function StepEditor({
           <SelectContent>
             <SelectItem value="prompt">Prompt</SelectItem>
             <SelectItem value="bash">Bash</SelectItem>
+            <SelectItem value="javascript">JavaScript</SelectItem>
           </SelectContent>
         </Select>
       </ImplementSettingRow>
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1.5">
-          <Label>{step.type === "prompt" ? "Prompt" : "Commands"}</Label>
+          <Label>{step.type === "prompt" ? "Prompt" : step.type === "javascript" ? "JavaScript" : "Commands"}</Label>
           <p className="text-xs text-muted-foreground">
-            {step.type === "prompt" ? "Tell the agent what to do in this step." : "Add shell commands for the runner."}
+            {step.type === "prompt"
+              ? "Tell the agent what to do in this step."
+              : step.type === "javascript"
+                ? "Run JavaScript with the SuperPlane SDK."
+                : "Add shell commands for the runner."}
           </p>
         </div>
         <PlanningReviewStepBody
@@ -102,7 +108,7 @@ export function StepEditor({
                 : { ...step, command: next },
             )
           }
-          label={`${step.type === "prompt" ? "Prompt" : "Commands"} for ${step.name || `Step ${position + 1}`}`}
+          label={`${step.type === "prompt" ? "Prompt" : step.type === "javascript" ? "JavaScript" : "Commands"} for ${step.name || `Step ${position + 1}`}`}
           testId={`custom-automation-step-body-${position}`}
         />
       </div>

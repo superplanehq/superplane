@@ -287,6 +287,14 @@ function AutomationDialog({
         className="flex h-[min(52rem,calc(100vh-5rem))] w-[min(84rem,calc(100vw-5rem))] !max-w-none flex-col gap-0 overflow-hidden p-0"
         showCloseButton={!busy}
         data-testid="custom-automation-setup-modal"
+        onEscapeKeyDown={(event) => {
+          const editor = event.target instanceof HTMLElement ? event.target.closest(".monaco-editor") : null;
+          // Radix handles Escape before Monaco can dismiss its authoring widgets.
+          const widgets = editor?.querySelectorAll(".suggest-widget, .parameter-hints-widget") ?? [];
+          if (Array.from(widgets).some((widget) => widget.getClientRects().length > 0)) {
+            event.preventDefault();
+          }
+        }}
       >
         <Tabs
           value={tab}
