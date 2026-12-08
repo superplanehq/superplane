@@ -42,12 +42,15 @@ export function LiveAgentSteps({
   emptyNote,
   reportUsage = true,
   runHref,
+  compact = false,
 }: {
   stage: AutomationStage;
   phase?: SplitRunPhase;
   organizationId?: string;
   /** Open every step's detail, for the full-log view. */
   expandSteps?: boolean;
+  /** Show only the current step and its latest agent notes. */
+  compact?: boolean;
   /** Shown when a finished run has no transcript to replay. */
   emptyNote?: string;
   /** When false, skip the usage chart. The card footer only charts the latest run. */
