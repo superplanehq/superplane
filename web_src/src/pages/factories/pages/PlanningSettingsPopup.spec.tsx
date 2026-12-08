@@ -49,6 +49,7 @@ function renderPopup(
     agent?: boolean | Partial<PlanningReviewAgentSlot>;
     lines?: PlanningAutoStartLine[];
     onRetry?: () => void;
+    onDelete?: () => void;
     initialPath?: string;
     yamlManaged?: boolean;
   } = {},
@@ -75,6 +76,7 @@ function renderPopup(
                 settings={storedSettings}
                 lines={options.lines}
                 onSave={onSave}
+                onDelete={options.onDelete}
                 onClose={onClose}
                 onRetryAutomation={options.onRetry}
                 fixed={false}
@@ -139,6 +141,22 @@ describe("PlanningSettingsPopup", () => {
       confidence: true,
       autoStartLineId: "",
     });
+  });
+
+  it("hides the footer save action during delete confirmation and restores it on cancel", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, { onDelete });
+
+    const footer = within(screen.getByTestId("column-automation-view-footer"));
+    expect(footer.getByTestId("planning-settings-save")).toBeEnabled();
+
+    await user.click(footer.getByRole("button", { name: "Delete automation" }));
+    expect(screen.queryByTestId("planning-settings-save")).not.toBeInTheDocument();
+
+    await user.click(footer.getByRole("button", { name: "Keep automation" }));
+    expect(footer.getByTestId("planning-settings-save")).toBeEnabled();
+    expect(onDelete).not.toHaveBeenCalled();
   });
 
   it("pauses new task planning from the menu and keeps stored score flags", async () => {

@@ -88,7 +88,7 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
     isDraft: fixture.footer.kind === "draft",
   });
 
-  const sourceOnly = fixture.footer.kind === "draft" && !factoryQuery.isPending && !refinementEnabled;
+  const sourceOnly = popupSourceOnly(fixture.footer.kind, factoryQuery.isPending, refinementEnabled);
   const unified = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   return (
     <PopupShell
@@ -119,6 +119,14 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
       )}
     </PopupShell>
   );
+}
+
+function popupSourceOnly(
+  footerKind: WorkOrderSplitRunPopupProps["fixture"]["footer"]["kind"],
+  factoryPending: boolean,
+  refinementEnabled: boolean,
+): boolean {
+  return footerKind === "draft" && !factoryPending && !refinementEnabled;
 }
 
 function popupHasAnalysisResult(
