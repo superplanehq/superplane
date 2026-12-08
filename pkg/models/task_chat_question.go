@@ -142,33 +142,44 @@ func (c *TaskChat) AskQuestions(tx *gorm.DB, runID uuid.UUID, automationID, auto
 	if err != nil {
 		return nil, err
 	}
-	var open int64
-	err = tx.Model(&TaskChatMessage{}).
-		Where("chat_id = ? AND author_run_id = ? AND kind = ?", c.ID, runID, TaskChatMessageQuestion).
-		Where("data->>'state' = ?", TaskChatQuestionOpen).
-		Count(&open).Error
-	if err != nil {
-		return nil, err
-	}
-	if open > 0 {
-		return nil, ErrTaskChatQuestionInvalid
-	}
-	payload, err := jsonData(map[string]any{
-		"state":           TaskChatQuestionOpen,
-		"automation_id":   automationID,
-		"automation_name": automationName,
-		"questions":       normalized,
+	var message *TaskChatMessage
+	err = tx.Transaction(func(inner *gorm.DB) error {
+		if err := c.LockForUpdate(inner); err != nil {
+			return err
+		}
+		var open int64
+		err := inner.Model(&TaskChatMessage{}).
+			Where("chat_id = ? AND author_run_id = ? AND kind = ?", c.ID, runID, TaskChatMessageQuestion).
+			Where("data->>'state' = ?", TaskChatQuestionOpen).
+			Count(&open).Error
+		if err != nil {
+			return err
+		}
+		if open > 0 {
+			return ErrTaskChatQuestionInvalid
+		}
+		if err := ExpireOpenTaskChatQuestionsForAutomation(inner, c.ID, strings.TrimSpace(automationID)); err != nil {
+			return err
+		}
+		payload, err := jsonData(map[string]any{
+			"state":           TaskChatQuestionOpen,
+			"automation_id":   automationID,
+			"automation_name": automationName,
+			"questions":       normalized,
+		})
+		if err != nil {
+			return err
+		}
+		message, err = c.AppendMessage(inner, TaskChatMessageInput{
+			Kind:        TaskChatMessageQuestion,
+			Text:        normalized[0].Prompt,
+			Data:        payload,
+			AuthorRunID: &runID,
+			Delivered:   true,
+		})
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	return c.AppendMessage(tx, TaskChatMessageInput{
-		Kind:        TaskChatMessageQuestion,
-		Text:        normalized[0].Prompt,
-		Data:        payload,
-		AuthorRunID: &runID,
-		Delivered:   true,
-	})
+	return message, err
 }
 
 func jsonData(value any) (datatypes.JSON, error) {
@@ -306,18 +317,38 @@ func jsonString(value any) string {
 	return text
 }
 
-// ExpireOpenTaskChatQuestions closes questions asked by a run that finished.
-func ExpireOpenTaskChatQuestions(tx *gorm.DB, runID uuid.UUID) error {
-	if tx == nil || runID == uuid.Nil {
+// ExpireOpenTaskChatQuestionsForAutomation closes open questions from the
+// same automation when it asks again. A finished run does not close them.
+func ExpireOpenTaskChatQuestionsForAutomation(tx *gorm.DB, chatID uuid.UUID, automationID string) error {
+	if tx == nil || chatID == uuid.Nil || strings.TrimSpace(automationID) == "" {
 		return nil
 	}
 	return tx.Exec(
 		`UPDATE task_chat_messages
 		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
-		 WHERE kind = ? AND author_run_id = ? AND data->>'state' = ?`,
+		 WHERE chat_id = ? AND kind = ? AND data->>'state' = ? AND data->>'automation_id' = ?`,
 		TaskChatQuestionExpired,
+		chatID,
 		TaskChatMessageQuestion,
-		runID,
+		TaskChatQuestionOpen,
+		strings.TrimSpace(automationID),
+	).Error
+}
+
+// ExpireOpenTaskChatQuestionsForTask closes open questions when the task
+// closes or is archived.
+func ExpireOpenTaskChatQuestionsForTask(tx *gorm.DB, workOrderID uuid.UUID) error {
+	if tx == nil || workOrderID == uuid.Nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
+		 WHERE chat_id IN (SELECT id FROM task_chats WHERE work_order_id = ?)
+		   AND kind = ? AND data->>'state' = ?`,
+		TaskChatQuestionExpired,
+		workOrderID,
+		TaskChatMessageQuestion,
 		TaskChatQuestionOpen,
 	).Error
 }

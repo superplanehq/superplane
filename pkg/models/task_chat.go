@@ -139,6 +139,89 @@ func TouchTaskChatHeartbeat(tx *gorm.DB, chatID uuid.UUID) error {
 	return tx.Model(&TaskChat{}).Where("id = ? AND state = ?", chatID, TaskChatStateRunning).Update("heartbeat_at", time.Now()).Error
 }
 
+// FinishTaskChatCardsForFinishedRuns updates running action cards whose
+// runs have already finished. The finalizer also does this per run. The
+// sweep covers a finalizer that stopped before the card update.
+func FinishTaskChatCardsForFinishedRuns(tx *gorm.DB) error {
+	if tx == nil {
+		return nil
+	}
+	return tx.Exec(
+		`UPDATE task_chat_messages AS message
+		 SET data = jsonb_set(message.data, '{state}', to_jsonb(
+		   CASE workflow_runs.result
+		     WHEN 'failed' THEN 'failed'
+		     WHEN 'cancelled' THEN 'cancelled'
+		     ELSE 'done'
+		   END::text))
+		 FROM workflow_runs
+		 WHERE message.kind = ?
+		   AND message.data->>'state' = ?
+		   AND message.data->>'run_id' = workflow_runs.id::text
+		   AND workflow_runs.state = ?`,
+		TaskChatMessageAction,
+		TaskChatActionRunning,
+		CanvasRunStateFinished,
+	).Error
+}
+
+// FinishedRunsWithQueuedTaskChatCards lists writer runs that finished while
+// a start card is still queued. The finalizer retries those cards.
+func FinishedRunsWithQueuedTaskChatCards(tx *gorm.DB, limit int) ([]uuid.UUID, error) {
+	if tx == nil || limit <= 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := tx.Raw(
+		`SELECT DISTINCT message.data->>'run_id'
+		 FROM task_chat_messages AS message
+		 JOIN workflow_runs ON workflow_runs.id::text = message.data->>'run_id'
+		 WHERE message.kind = ?
+		   AND message.data->>'state' = ?
+		   AND workflow_runs.state = ?
+		 LIMIT ?`,
+		TaskChatMessageAction,
+		TaskChatActionQueued,
+		CanvasRunStateFinished,
+		limit,
+	).Scan(&ids).Error
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			continue
+		}
+		runs = append(runs, parsed)
+	}
+	return runs, nil
+}
+
+// IdleTaskChatsWithPendingMessages lists chats that still have a user
+// message or an answer the assistant has not read.
+func IdleTaskChatsWithPendingMessages(tx *gorm.DB, limit int) ([]uuid.UUID, error) {
+	if tx == nil || limit <= 0 {
+		return nil, nil
+	}
+	var ids []uuid.UUID
+	err := tx.Raw(
+		`SELECT DISTINCT chat.id
+		 FROM task_chats AS chat
+		 JOIN task_chat_messages AS message ON message.chat_id = chat.id
+		 WHERE chat.state = ?
+		   AND message.delivered = false
+		   AND message.kind IN (?, ?)
+		 LIMIT ?`,
+		TaskChatStateIdle,
+		TaskChatMessageUser,
+		TaskChatMessageAnswer,
+		limit,
+	).Scan(&ids).Error
+	return ids, err
+}
+
 // FinishRunningTaskChatAction sets the action card for a finished run.
 func FinishRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID, state string) error {
 	if tx == nil || runID == uuid.Nil {
@@ -501,14 +584,6 @@ func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 		if err := c.lock(inner); err != nil {
 			return err
 		}
-		if c.WaitMessageID != nil {
-			var current TaskChatMessage
-			err := inner.Where("id = ? AND chat_id = ?", *c.WaitMessageID, c.ID).First(&current).Error
-			if err == nil && !current.Delivered {
-				message = &current
-				return nil
-			}
-		}
 		var pending TaskChatMessage
 		err := inner.Where(
 			"chat_id = ? AND delivered = ? AND kind IN ?",
@@ -517,23 +592,43 @@ func (c *TaskChat) BeginWait(tx *gorm.DB) (*TaskChatMessage, error) {
 			[]string{TaskChatMessageUser, TaskChatMessageAnswer},
 		).Order("sequence DESC").First(&pending).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			err = inner.Where(
-				"chat_id = ? AND delivered = ? AND kind = ?",
-				c.ID,
-				false,
-				TaskChatMessageNotice,
-			).Order("sequence ASC").First(&pending).Error
+			if err := c.deliverPending(inner, uuid.Nil); err != nil {
+				return err
+			}
+			return c.saveWait(inner, TaskChatWaitPending, "", nil)
 		}
-		if err == nil {
-			message = &pending
-			return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &pending.ID)
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil {
 			return err
 		}
-		return c.saveWait(inner, TaskChatWaitPending, "", nil)
+		if err := c.deliverPending(inner, pending.ID); err != nil {
+			return err
+		}
+		pending.Delivered = true
+		message = &pending
+		return c.saveWait(inner, TaskChatWaitResolved, TaskChatWaitKindMessage, &pending.ID)
 	})
 	return message, err
+}
+
+// deliverPending marks every undelivered user, answer, and notice delivered.
+// keep stays undelivered until the caller marks it. An empty keep marks all.
+func (c *TaskChat) deliverPending(tx *gorm.DB, keep uuid.UUID) error {
+	query := tx.Model(&TaskChatMessage{}).Where(
+		"chat_id = ? AND delivered = ? AND kind IN ?",
+		c.ID,
+		false,
+		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+	)
+	if keep != uuid.Nil {
+		query = query.Where("id <> ?", keep)
+	}
+	if err := query.Update("delivered", true).Error; err != nil {
+		return err
+	}
+	if keep == uuid.Nil {
+		return nil
+	}
+	return tx.Model(&TaskChatMessage{}).Where("id = ? AND chat_id = ?", keep, c.ID).Update("delivered", true).Error
 }
 
 // AcknowledgeWait marks a message delivered after the runner received it.

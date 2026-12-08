@@ -490,19 +490,8 @@ func stepIsBusy(tx *gorm.DB, dispatchID uuid.UUID, index int) (bool, error) {
 }
 
 func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUID, dispatch *FactoryWorkOrderLineDispatch) (*FactoryWorkOrderLineDispatch, error) {
-	runs, err := order.ListRuns(tx)
-	if err != nil {
+	if err := order.LockOpenTaskChatRuns(tx); err != nil {
 		return nil, err
-	}
-	ids := make([]uuid.UUID, 0, len(runs))
-	for _, run := range runs {
-		ids = append(ids, run.ID)
-	}
-	if len(ids) > 0 {
-		var lockedRuns []CanvasRun
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
-			return nil, err
-		}
 	}
 	if lineID != uuid.Nil {
 		if _, err := lockFactoryLineForStepAdmission(tx, lineID); err != nil {
@@ -516,10 +505,29 @@ func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUI
 		}
 		dispatch = locked
 	}
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", order.ID).First(order).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id = ?", order.ID).First(order).Error; err != nil {
 		return nil, err
 	}
 	return dispatch, nil
+}
+
+// LockOpenTaskChatRuns locks the task's runs in id order and does not wait.
+// MoveToStage uses the same order so a finalizer and a chat action cannot
+// deadlock.
+func (o *FactoryWorkOrder) LockOpenTaskChatRuns(tx *gorm.DB) error {
+	runs, err := o.ListRuns(tx)
+	if err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	var lockedRuns []CanvasRun
+	return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error
 }
 
 func (l *FactoryWorkOrderLineDispatch) markPlacementStep(tx *gorm.DB, startedIndex int) error {
@@ -556,6 +564,9 @@ func createPlacementDispatch(tx *gorm.DB, line *FactoryLine, order *FactoryWorkO
 }
 
 func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, actor *uuid.UUID, result *TaskChatPlacement) error {
+	if err := o.LockOpenTaskChatRuns(tx); err != nil {
+		return err
+	}
 	if _, err := lockFactoryLineForStepAdmission(tx, dispatch.LineID); err != nil {
 		return err
 	}
@@ -564,20 +575,6 @@ func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWor
 		return err
 	}
 	*dispatch = *locked
-	runs, err := o.ListRuns(tx)
-	if err != nil {
-		return err
-	}
-	ids := make([]uuid.UUID, 0, len(runs))
-	for _, run := range runs {
-		ids = append(ids, run.ID)
-	}
-	if len(ids) > 0 {
-		var lockedRuns []CanvasRun
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&lockedRuns).Error; err != nil {
-			return err
-		}
-	}
 	var openExecutions []FactoryWorkOrderExecution
 	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).Find(&openExecutions).Error; err != nil {
 		return err

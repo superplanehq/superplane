@@ -128,9 +128,40 @@ func BindQueuedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID uuid.UU
 		return err
 	}
 	var request TaskChatRunRequest
-	err = tx.Where("chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ?", chat.ID, canvasID, "queued").
+	err = tx.Where("chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ? AND COALESCE(result->>'queue_item_id', '') = ''", chat.ID, canvasID, "queued").
 		Order("created_at ASC").
 		First(&request).Error
+	if errorsIsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := request.BindRun(tx, runID, "accepted", nil); err != nil {
+		return err
+	}
+	return markAdmittedTaskChatCard(tx, chat.ID, request.ActionMessageID, canvasID, runID)
+}
+
+// BindAdmittedTaskChatRequest binds the request queued for this placement
+// item. A request that only waits for a pull request writer has no queue
+// item id, so another admission of the same canvas does not take it.
+func BindAdmittedTaskChatRequest(tx *gorm.DB, workOrderID, canvasID, runID, queueItemID uuid.UUID) error {
+	if workOrderID == uuid.Nil || canvasID == uuid.Nil || runID == uuid.Nil || queueItemID == uuid.Nil {
+		return nil
+	}
+	chat, err := FindTaskChatByWorkOrder(tx, workOrderID)
+	if errors.Is(err, ErrTaskChatNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var request TaskChatRunRequest
+	err = tx.Where(
+		"chat_id = ? AND canvas_id = ? AND run_id IS NULL AND status = ? AND result->>'queue_item_id' = ?",
+		chat.ID, canvasID, "queued", queueItemID.String(),
+	).Order("created_at ASC").First(&request).Error
 	if errorsIsNotFound(err) {
 		return nil
 	}
@@ -147,7 +178,7 @@ func markAdmittedTaskChatCard(tx *gorm.DB, chatID uuid.UUID, messageID *uuid.UUI
 	var message TaskChatMessage
 	query := tx.Where("chat_id = ? AND kind = ? AND data->>'state' = ?", chatID, TaskChatMessageAction, TaskChatActionQueued)
 	if messageID != nil {
-		query = tx.Where("id = ? AND chat_id = ?", *messageID, chatID)
+		query = query.Where("id = ?", *messageID)
 	} else {
 		query = query.Where("data->>'canvas_id' = ?", canvasID.String()).Order("sequence ASC")
 	}

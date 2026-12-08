@@ -50,12 +50,6 @@ const {
   liveCanvas: { current: undefined as unknown },
 }));
 
-vi.mock("../pages/planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: (...args: unknown[]) => findPlanningSession(...args),
-  sendPlanningSessionMessage: (...args: unknown[]) => sendPlanningMessage(...args),
-  answerPlanningSessionSurvey: (...args: unknown[]) => answerPlanningSurvey(...args),
-}));
-
 vi.mock("../pages/usePlanningSessionLiveRun", () => ({
   usePlanningSessionLiveRun: (_organizationId: string, view: unknown) => ({ view, run: undefined }),
 }));

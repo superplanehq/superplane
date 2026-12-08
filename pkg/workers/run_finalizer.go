@@ -99,8 +99,32 @@ func (w *RunFinalizer) Start(ctx context.Context) {
 				w.sweepCancellingRuns()
 			}()
 			wg.Wait()
+			w.sweepTaskChatFollowUps()
 
 			telemetry.RecordRunFinalizerTickDuration(context.Background(), time.Since(tickStart))
+		}
+	}
+}
+
+func (w *RunFinalizer) sweepTaskChatFollowUps() {
+	db := database.Conn()
+	if err := models.FinishTaskChatCardsForFinishedRuns(db); err != nil {
+		w.logger.WithError(err).Warn("failed to finish task chat cards")
+	}
+	if err := factoryactions.RetryIdleTaskChatWakes(context.Background(), w.factoryIntakeDeps(), db); err != nil {
+		w.logger.WithError(err).Warn("failed to wake idle task chats")
+	}
+	runs, err := models.FinishedRunsWithQueuedTaskChatCards(db, startedRunsSweepLimit)
+	if err != nil {
+		w.logger.WithError(err).Warn("failed to list queued task chat cards")
+		return
+	}
+	for _, runID := range runs {
+		if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), db, runID); resumeErr != nil {
+			w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
+		}
+		if _, _, _, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), db, runID); wakeErr != nil {
+			w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
 		}
 	}
 }

@@ -43,6 +43,10 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
 	writerRun := uuid.New()
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	effects := preview.SideEffects
+	effects.CancelsRunIDs = append(effects.CancelsRunIDs, writerRun.String())
 	card := taskChatCard{
 		State:        models.TaskChatActionQueued,
 		Type:         models.TaskChatActionStartAutomation,
@@ -50,7 +54,8 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 		CanvasID:     canvas.ID.String(),
 		RunID:        writerRun.String(),
 		ActingUserID: r.User.String(),
-		Fingerprint:  "",
+		SideEffects:  effects,
+		Fingerprint:  models.TaskChatSideEffectFingerprint(effects),
 	}
 	encoded, err := json.Marshal(card)
 	require.NoError(t, err)
@@ -92,8 +97,11 @@ func TestResumeQueuedTaskChatCardRefusesAClosedTask(t *testing.T) {
 	writerRun := uuid.New()
 	queueTaskChatCard(t, db, order, r.User, writerRun)
 
-	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun)
-	require.ErrorIs(t, err, models.ErrTaskChatActionsDisabled)
+	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun))
+	var notices []models.TaskChatMessage
+	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageNotice).Find(&notices).Error)
+	require.NotEmpty(t, notices)
+	assert.Contains(t, notices[0].Text, "actions are disabled")
 
 	var executions []models.FactoryWorkOrderExecution
 	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
@@ -110,9 +118,11 @@ func TestResumeQueuedTaskChatCardRefusesWithoutPermission(t *testing.T) {
 	writerRun := uuid.New()
 	queueTaskChatCard(t, db, order, r.User, writerRun)
 
-	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{}, db, writerRun)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "You cannot do that on this task.")
+	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{}, db, writerRun))
+	var notices []models.TaskChatMessage
+	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageNotice).Find(&notices).Error)
+	require.NotEmpty(t, notices)
+	assert.Contains(t, notices[0].Text, "You cannot do that on this task.")
 
 	var executions []models.FactoryWorkOrderExecution
 	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
@@ -131,13 +141,41 @@ func TestResumeQueuedTaskChatCardRefusesWithoutAPlan(t *testing.T) {
 	writerRun := uuid.New()
 	queueTaskChatCard(t, db, order, r.User, writerRun)
 
-	err = ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Subscribe to a plan")
+	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, writerRun))
+	var notices []models.TaskChatMessage
+	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageNotice).Find(&notices).Error)
+	require.NotEmpty(t, notices)
+	assert.Contains(t, notices[0].Text, "Subscribe to a plan")
 
 	var executions []models.FactoryWorkOrderExecution
 	require.NoError(t, db.Where("work_order_id = ?", order.ID).Find(&executions).Error)
 	assert.Empty(t, executions)
+}
+
+func TestAssistantDidNotStartAsksForOneOwner(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription := true
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	order, err := reloaded.CreateWorkOrder(db, "No owner", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, "The assistant did not start. Assign one owner to this task.", assistantDidNotStartReason(db, reloaded, order))
+}
+
+func TestResumeEffectsMatchIgnoresTheWriterAndReproposesAnotherRun(t *testing.T) {
+	writer := uuid.New().String()
+	other := uuid.New().String()
+	stored := models.TaskChatSideEffects{CancelsRunIDs: []string{writer}, FromStage: "build", FromStageName: "Build"}
+	card := taskChatCard{Fingerprint: models.TaskChatSideEffectFingerprint(effectsWithoutWriter(stored, writer)), SideEffects: stored}
+	assert.True(t, resumeEffectsMatch(card, models.TaskChatSideEffects{CancelsRunIDs: []string{writer}, FromStage: "review"}, writer))
+	assert.False(t, resumeEffectsMatch(card, models.TaskChatSideEffects{CancelsRunIDs: []string{writer, other}}, writer))
+	card.Fingerprint = ""
+	assert.False(t, resumeEffectsMatch(card, stored, writer))
 }
 
 func queueTaskChatCard(t *testing.T, db *gorm.DB, order *models.FactoryWorkOrder, user, writerRun uuid.UUID) {

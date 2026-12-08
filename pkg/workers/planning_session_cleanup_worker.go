@@ -55,6 +55,9 @@ func (w *PlanningSessionCleanupWorker) tick(ctx context.Context) {
 	if err := models.ReleaseStaleRunningTaskChats(db, w.now(), planningSessionCleanupLimit); err != nil {
 		w.logger.WithError(err).Error("failed to release stale task chats")
 	}
+	if err := models.FinishTaskChatCardsForFinishedRuns(db); err != nil {
+		w.logger.WithError(err).Error("failed to finish task chat cards")
+	}
 	sessions, err := models.ListStaleOpenPlanningSessions(db, w.now(), planningSessionCleanupLimit)
 	if err != nil {
 		w.logger.WithError(err).Error("failed to list stale planning sessions")

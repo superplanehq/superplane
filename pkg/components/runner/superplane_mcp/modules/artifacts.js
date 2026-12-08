@@ -36,8 +36,9 @@ function artifactType(input, { required }) {
 }
 
 function titleAndKey(input) {
-  const title = text(input, "title");
+  let title = text(input, "title");
   const key = text(input, "key");
+  if (key.startsWith("spec:")) title = "plan.md";
   if (exceedsCodePoints(title, MAX_ARTIFACT_TITLE_LENGTH)) throw new Error("title must be at most 1024 characters");
   if (Buffer.byteLength(key) > MAX_RUNNER_ARTIFACT_KEY_BYTES) {
     throw new Error(`key must be at most ${MAX_RUNNER_ARTIFACT_KEY_BYTES} bytes`);
@@ -98,7 +99,7 @@ function baseVersion(input) {
   return value;
 }
 
-function uploadFile(file, title, key, base, client) {
+function uploadFile(file, title, key, base, client, posterFor) {
   const headers = {
     "Content-Type": file.contentType,
     "Content-Length": String(file.sizeBytes),
@@ -106,6 +107,7 @@ function uploadFile(file, title, key, base, client) {
   };
   if (title) headers["X-SuperPlane-Artifact-Title"] = encodeURIComponent(title);
   if (key) headers["X-SuperPlane-Artifact-Key"] = encodeURIComponent(key);
+  if (posterFor) headers["X-SuperPlane-Artifact-Poster-For"] = encodeURIComponent(posterFor);
   if (base != null) headers["X-SuperPlane-Artifact-Base-Version"] = String(base);
   return client.upload("/api/v1/runner/task/artifacts", headers, fs.createReadStream(file.absolute));
 }
@@ -130,7 +132,7 @@ async function uploadVideoWithPoster(file, poster, title, key, base, client) {
   }
   files.requireInspectedScreenshot(poster, poster.contentType, env);
 
-  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), undefined, client);
+  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), undefined, client, key);
   let videoResult;
   try {
     videoResult = await uploadFile(file, title, key, base, client);

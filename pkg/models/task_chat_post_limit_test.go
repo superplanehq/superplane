@@ -121,6 +121,29 @@ func TestAnswerTaskChatQuestionLeavesTheOtherQuestionOpen(t *testing.T) {
 	assert.Equal(t, "answered", answered["state"])
 }
 
+func TestPlanningQuestionStaysAnswerableAfterTheRunFinishes(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Plan", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "plan", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	message, err := chat.AskQuestions(db, run.ID, "planning", "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, models.RecordTaskChatRunEvent(db, order, run, "finished", "Planning", ""))
+
+	closed, err := models.AnswerTaskChatQuestion(db, message, 0, "Short", r.User)
+	require.NoError(t, err)
+	assert.True(t, closed)
+}
+
 func TestOpenTaskChatQuestionFeedsTheBoard(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -189,13 +212,37 @@ func TestBeginWaitUsesTheUserMessageAsTheOrigin(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, message)
 	assert.Equal(t, "Why did it fail?", message.Text)
-	assert.False(t, message.Delivered)
+	assert.True(t, message.Delivered)
 
-	require.NoError(t, chat.AcknowledgeWait(db, message.ID))
 	next, err := chat.BeginWait(db)
 	require.NoError(t, err)
-	require.NotNil(t, next)
-	assert.Equal(t, "Older notice", next.Text)
+	assert.Nil(t, next)
+}
+
+func TestBeginWaitDeliversTwoPendingMessagesInOneTurn(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Two messages", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageUser, Text: "First", AuthorUserID: &r.User})
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageUser, Text: "Second", AuthorUserID: &r.User})
+	require.NoError(t, err)
+
+	message, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	assert.Equal(t, "Second", message.Text)
+	var waiting int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND delivered = ?", chat.ID, false).Count(&waiting).Error)
+	assert.Zero(t, waiting)
+	next, err := chat.BeginWait(db)
+	require.NoError(t, err)
+	assert.Nil(t, next)
 }
 
 func TestFinishRunningTaskChatActionMarksTheCard(t *testing.T) {
@@ -217,4 +264,42 @@ func TestFinishRunningTaskChatActionMarksTheCard(t *testing.T) {
 	var message models.TaskChatMessage
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&message).Error)
 	assert.Contains(t, string(message.Data), "done")
+}
+
+func TestFinishTaskChatCardsForFinishedRuns(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Sweep the card", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "agent", Name: "Agent", Type: models.NodeTypeComponent,
+	}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "agent", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageAction, Text: "running",
+		Data: []byte(`{"state":"running","run_id":"` + run.ID.String() + `"}`),
+	})
+	require.NoError(t, err)
+
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageAction, Text: "queued",
+		Data: []byte(`{"state":"queued","run_id":"` + run.ID.String() + `"}`),
+	})
+	require.NoError(t, err)
+	waiting, err := models.FinishedRunsWithQueuedTaskChatCards(db, 10)
+	require.NoError(t, err)
+	assert.Contains(t, waiting, run.ID)
+
+	require.NoError(t, models.FinishTaskChatCardsForFinishedRuns(db))
+
+	var messages []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).Order("sequence ASC").Find(&messages).Error)
+	require.Len(t, messages, 2)
+	assert.Contains(t, string(messages[0].Data), "done")
+	assert.Contains(t, string(messages[1].Data), "queued")
 }

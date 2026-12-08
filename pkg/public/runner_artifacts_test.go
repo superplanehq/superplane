@@ -905,8 +905,83 @@ func TestGuardArtifactBaseVersionAllowsADerivedPoster(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID)
+	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID, "")
 	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
-	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID)
+	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID, "")
+	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
+	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID, "clip")
 	require.NoError(t, err)
+}
+
+func TestRunnerArtifactHTTPAllowsOnlyTheNamedVideoPoster(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	t.Setenv("BASE_URL", "http://files.test")
+	t.Setenv("JWT_SECRET", "test")
+	store, err := filesystem.New(t.TempDir())
+	require.NoError(t, err)
+	blob.SetCurrent(store)
+	t.Cleanup(func() { blob.SetCurrent(nil) })
+
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
+	db := database.DB(t.Context())
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Poster", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	line, err := factoryModel.CreateLine(db, support.RandomName("line"), nil)
+	require.NoError(t, err)
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, factoryModel.ID, order.ID, line.ID, line.Name, nil)
+	const nodeID = "agent"
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: nodeID, Name: "Agent", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factoryModel.ID).Error)
+	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, nodeID, "default", nil)
+	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
+	require.NoError(t, err)
+	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	now := time.Now()
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factoryModel.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 0, StepName: "Agent", RunID: &run.ID,
+		Status: models.FactoryWorkOrderExecutionStatusRunning, CreatedAt: now, UpdatedAt: now,
+	}).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "rev", PayloadHash: "hash", Revision: []byte(`{"pull_request":"https://github.com/acme/app/pull/4"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(request).Update("run_id", run.ID).Error)
+
+	token, err := runneraction.MintArtifactUploadToken(signer, runneraction.ArtifactUploadScope{
+		OrganizationID: r.Organization.ID, FactoryID: factoryModel.ID, WorkOrderID: order.ID,
+		CanvasID: canvas.ID, CanvasRunID: run.ID, NodeExecutionID: nodeExecution.ID, NodeID: nodeID,
+	}, time.Minute)
+	require.NoError(t, err)
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
+	post := func(key, posterFor string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(png))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "image/png")
+		request.Header.Set("Content-Disposition", `attachment; filename="poster.png"`)
+		request.Header.Set("X-SuperPlane-Artifact-Key", key)
+		if posterFor != "" {
+			request.Header.Set("X-SuperPlane-Artifact-Poster-For", posterFor)
+		}
+		response := httptest.NewRecorder()
+		server.Router.ServeHTTP(response, request)
+		return response
+	}
+
+	first := post("notes:poster", "")
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+	bare := post("notes:poster", "")
+	assert.Equal(t, http.StatusConflict, bare.Code, bare.Body.String())
+	named := post("clip:poster", "clip")
+	require.Equal(t, http.StatusCreated, named.Code, named.Body.String())
+	replaced := post("clip:poster", "clip")
+	assert.Equal(t, http.StatusOK, replaced.Code, replaced.Body.String())
 }

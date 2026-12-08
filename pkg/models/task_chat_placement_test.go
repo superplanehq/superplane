@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"testing"
@@ -431,6 +432,72 @@ func TestFinishedTaskChatRunRecordsTheStage(t *testing.T) {
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageRunEvent).Order("sequence ASC").Find(&events).Error)
 	require.NotEmpty(t, events)
 	assert.Contains(t, events[len(events)-1].Text, "finished")
+}
+
+func TestBindAdmittedTaskChatRequestLeavesAWriterWait(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Writer wait", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvasID := uuid.New()
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-writer", PayloadHash: "hash", AutomationID: "implement", CanvasID: &canvasID,
+		Instructions: "Wait for the writer.", Status: "queued",
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, models.BindAdmittedTaskChatRequest(db, order.ID, canvasID, uuid.New(), uuid.New()))
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("chat_id = ?", chat.ID).First(&request).Error)
+	assert.Nil(t, request.RunID)
+
+	runID := uuid.New()
+	require.NoError(t, models.BindQueuedTaskChatRequest(db, order.ID, canvasID, runID))
+	text, err := models.TaskChatDispatchInstructions(db, runID)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Wait for the writer.")
+}
+
+func TestBindAdmittedTaskChatRequestShowsTheNewRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Admitted", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvasID := uuid.New()
+	itemID := uuid.New()
+	card, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageAction, Text: "queued",
+		Data: []byte(`{"state":"queued","canvas_id":"` + canvasID.String() + `"}`),
+	})
+	require.NoError(t, err)
+	encoded, err := json.Marshal(map[string]string{"queue_item_id": itemID.String()})
+	require.NoError(t, err)
+	_, _, err = chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-item", PayloadHash: "hash", CanvasID: &canvasID, Status: "queued",
+		Result: encoded,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ?", chat.ID).Update("action_message_id", card.ID).Error)
+
+	runID := uuid.New()
+	require.NoError(t, models.BindAdmittedTaskChatRequest(db, order.ID, canvasID, runID, itemID))
+
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("chat_id = ?", chat.ID).First(&request).Error)
+	require.NotNil(t, request.RunID)
+	assert.Equal(t, runID, *request.RunID)
+	reloaded, err := chat.FindMessage(db, card.ID)
+	require.NoError(t, err)
+	assert.Contains(t, string(reloaded.Data), runID.String())
+	assert.Contains(t, string(reloaded.Data), "running")
 }
 
 func TestBindQueuedTaskChatRequestKeepsTheInstructions(t *testing.T) {

@@ -108,6 +108,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	key := decodeArtifactTitle(r.Header.Get("X-SuperPlane-Artifact-Key"))
+	posterFor := decodeArtifactTitle(r.Header.Get("X-SuperPlane-Artifact-Poster-For"))
 	baseVersion, baseOK := parseArtifactBaseVersion(r.Header.Get("X-SuperPlane-Artifact-Base-Version"))
 	if !baseOK {
 		http.Error(w, "base_version must be a non-negative integer", http.StatusBadRequest)
@@ -191,7 +192,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		if lockErr := models.LockFactoryWorkOrder(tx, artifactContext.Order.ID); lockErr != nil {
 			return lockErr
 		}
-		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID)
+		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID, posterFor)
 		if checkErr != nil {
 			conflictArtifact = found
 			conflictVersion = version
@@ -430,9 +431,15 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
 		return
 	}
+	if strings.HasPrefix(key, "spec:") {
+		title = "plan.md"
+	}
 	data := map[string]any{"body": markdown}
 	if title != "" {
 		data["title"] = title
+	}
+	if strings.HasPrefix(key, "spec:") {
+		data["name"] = "plan.md"
 	}
 	params := models.FactoryWorkOrderArtifactParams{
 		Type:       models.FactoryWorkOrderArtifactTypeMarkdown,
@@ -487,7 +494,7 @@ func parseArtifactBaseVersion(raw string) (*int64, bool) {
 	return &value, true
 }
 
-func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID) (*models.FactoryWorkOrderArtifact, int64, error) {
+func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, posterFor string) (*models.FactoryWorkOrderArtifact, int64, error) {
 	if strings.TrimSpace(storedKey) == "" {
 		return nil, 0, nil
 	}
@@ -496,7 +503,7 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 		if err != nil {
 			return nil, 0, err
 		}
-		if required && !strings.HasSuffix(storedKey, ":poster") {
+		if required && !derivedVideoPoster(storedKey, posterFor) {
 			found, version, err := order.CheckArtifactBaseVersion(tx, storedKey, nil)
 			if err != nil || found == nil {
 				return found, version, err
@@ -507,13 +514,23 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 	return order.CheckArtifactBaseVersion(tx, storedKey, base)
 }
 
+// derivedVideoPoster is the poster for the video key named in this request.
+// A key that only ends in ":poster" still needs a base version.
+func derivedVideoPoster(storedKey, posterFor string) bool {
+	posterFor = strings.TrimSpace(posterFor)
+	if posterFor == "" {
+		return false
+	}
+	return storedKey == posterFor+":poster" || strings.HasSuffix(storedKey, ":"+posterFor+":poster")
+}
+
 func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
 	var artifact *models.FactoryWorkOrderArtifact
 	var created bool
 	var conflict *models.FactoryWorkOrderArtifact
 	var version int64
 	err := db.Transaction(func(tx *gorm.DB) error {
-		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
+		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID, "")
 		if checkErr != nil {
 			conflict = found
 			version = current

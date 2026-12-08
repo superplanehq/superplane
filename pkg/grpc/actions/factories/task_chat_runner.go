@@ -45,6 +45,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 		stageByCanvas[row.CanvasID] = row.StageKey
 	}
 	stageNames := taskChatStageNames(tx, factoryModel)
+	lineSteps := lineStepCanvasIDs(tx, factoryModel)
 	closed := order.TaskChatActionsAllowed() != nil
 	views := []TaskChatAutomationView{}
 	for i := range canvases {
@@ -56,11 +57,12 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 			continue
 		}
 		onTask, triggers := canvasTaskRunContext(tx, canvas)
-		inLine := canvasIsLineStep(tx, factoryModel, canvas.ID)
+		inLine := lineSteps[canvas.ID]
 		stageKey := stageByCanvas[canvas.ID]
 		if stageKey == "" && canvas.ColumnKey != nil {
 			stageKey = *canvas.ColumnKey
 		}
+		block := chatStartBlock(tx, canvas, inLine)
 		view := TaskChatAutomationView{
 			ManifestID:   manifestByCanvas[canvas.ID],
 			CanvasID:     canvas.ID.String(),
@@ -70,13 +72,13 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 			StageName:    stageNames[stageKey],
 			RunContext:   "task",
 			TriggerModes: triggers,
-			CanRun:       chatStartBlock(tx, canvas, inLine) == "",
+			CanRun:       block == "",
 			WritesPR:     canvasWritesPullRequest(tx, canvas.ID),
 		}
 		if view.ManifestID == "" {
 			view.ManifestID = canvas.ID.String()
 		}
-		if reason := chatStartBlock(tx, canvas, inLine); reason != "" {
+		if reason := block; reason != "" {
 			view.CanRun = false
 			if !onTask {
 				view.RunContext = "workspace"
@@ -202,6 +204,9 @@ func StopTaskChatRunFromRunner(tx *gorm.DB, factoryModel *models.Factory, order 
 	}
 	cancelled, err := run.RequestCancellation(tx, &actor)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := models.StopRunningTaskChatAction(tx, run.ID); err != nil {
 		return nil, nil, err
 	}
 	card.State = models.TaskChatActionDone

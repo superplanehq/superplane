@@ -31,12 +31,6 @@ const { findPlanningSession, liveCanvas } = vi.hoisted(() => ({
   liveCanvas: { current: undefined as unknown },
 }));
 
-vi.mock("../pages/planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: (...args: unknown[]) => findPlanningSession(...args),
-  sendPlanningSessionMessage: vi.fn(),
-  answerPlanningSessionSurvey: vi.fn(),
-}));
-
 vi.mock("../pages/usePlanningSessionLiveRun", () => ({
   usePlanningSessionLiveRun: (_organizationId: string, view: unknown) => ({ view, run: undefined }),
 }));

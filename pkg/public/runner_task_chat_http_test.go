@@ -12,6 +12,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
@@ -58,6 +60,23 @@ func TestWriteTaskChatActionErrorUses400ForABadRevision(t *testing.T) {
 	response = httptest.NewRecorder()
 	writeTaskChatActionError(response, models.ErrTaskChatRequestConflict)
 	assert.Equal(t, http.StatusConflict, response.Code)
+}
+
+func TestWriteTaskChatActionErrorMapsGRPCStatus(t *testing.T) {
+	cases := []struct {
+		code int
+		err  error
+	}{
+		{http.StatusBadRequest, status.Error(codes.InvalidArgument, "The instructions are too long.")},
+		{http.StatusConflict, status.Error(codes.FailedPrecondition, "This automation does not start from the task chat.")},
+		{http.StatusNotFound, status.Error(codes.NotFound, "missing")},
+		{http.StatusForbidden, status.Error(codes.PermissionDenied, "no")},
+	}
+	for _, item := range cases {
+		response := httptest.NewRecorder()
+		writeTaskChatActionError(response, item.err)
+		assert.Equal(t, item.code, response.Code)
+	}
 }
 
 func TestRequireAssistantFlowRejectsATaskRun(t *testing.T) {

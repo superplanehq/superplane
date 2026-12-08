@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/pkg/billing"
@@ -506,6 +509,21 @@ func parseTaskChatTime(value string) (time.Time, error) {
 }
 
 func writeTaskChatActionError(w http.ResponseWriter, err error) {
+	if statusError, ok := status.FromError(err); ok && statusError.Code() != codes.Unknown {
+		switch statusError.Code() {
+		case codes.InvalidArgument:
+			http.Error(w, statusError.Message(), http.StatusBadRequest)
+		case codes.FailedPrecondition:
+			http.Error(w, statusError.Message(), http.StatusConflict)
+		case codes.NotFound:
+			http.Error(w, statusError.Message(), http.StatusNotFound)
+		case codes.PermissionDenied:
+			http.Error(w, statusError.Message(), http.StatusForbidden)
+		default:
+			http.Error(w, statusError.Message(), http.StatusInternalServerError)
+		}
+		return
+	}
 	switch {
 	case errors.Is(err, models.ErrTaskChatNotFound):
 		http.Error(w, "Run not found", http.StatusNotFound)

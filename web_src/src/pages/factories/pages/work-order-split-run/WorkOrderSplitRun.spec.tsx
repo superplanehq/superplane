@@ -86,12 +86,6 @@ vi.mock("@/ui/CanvasPage/RunnerLiveLogDialog/useLiveLogStream", () => ({
   useLiveLogStream: (...args: unknown[]) => useLiveLogStreamMock(...args),
 }));
 
-vi.mock("../planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: (...args: unknown[]) => findPlanningSessionMock(...args),
-  sendPlanningSessionMessage: vi.fn(),
-  answerPlanningSessionSurvey: vi.fn(),
-}));
-
 import { showSuccessToast } from "@/lib/toast";
 
 import {

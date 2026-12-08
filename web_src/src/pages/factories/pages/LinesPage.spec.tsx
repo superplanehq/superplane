@@ -275,12 +275,6 @@ vi.mock("@/hooks/useMe", () => ({
   useMe: () => ({ data: { id: "storybook-user" } }),
 }));
 
-vi.mock("./planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: vi.fn(async () => null),
-  sendPlanningSessionMessage: vi.fn(),
-  answerPlanningSessionSurvey: vi.fn(),
-}));
-
 vi.mock("./work-order-split-run/useTaskChat", () => ({
   useTaskChat: () => ({
     chat: { state: "idle", messages: [], actionsEnabled: true, readOnly: false },

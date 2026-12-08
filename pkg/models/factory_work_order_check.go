@@ -181,6 +181,23 @@ func (o *FactoryWorkOrder) ReportCheck(
 	return check, nil
 }
 
+func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {
+	if len(params) != 3 {
+		return false
+	}
+	wanted := map[string]bool{
+		PlanningClarityCheckKey: true, PlanningComplexityCheckKey: true, PlanningVerifiabilityCheckKey: true,
+	}
+	for _, param := range params {
+		key := strings.TrimSpace(param.Key)
+		if !wanted[key] || param.Score < 1 || param.Score > float64(PlanningReviewScoreMax) {
+			return false
+		}
+		delete(wanted, key)
+	}
+	return len(wanted) == 0
+}
+
 // ReportAgentChecks saves the checks of one add_checks call. All checks
 // save, or none do. A reserved key or the key of a non-agent check returns
 // ErrFactoryWorkOrderCheckOwned.
@@ -190,14 +207,19 @@ func (o *FactoryWorkOrder) ReportAgentChecks(
 ) ([]FactoryWorkOrderCheck, error) {
 	checks := make([]FactoryWorkOrderCheck, 0, len(params))
 	err := db.Transaction(func(tx *gorm.DB) error {
+		planningScores := isPlanningScoreBatch(params)
 		for _, param := range params {
-			if IsReservedWorkOrderCheckKey(param.Key) {
-				return fmt.Errorf("%w: %s", ErrFactoryWorkOrderCheckOwned, strings.TrimSpace(param.Key))
+			if planningScores {
+				param.Source = FactoryWorkOrderCheckSourceAutomation
+			} else {
+				if IsReservedWorkOrderCheckKey(param.Key) {
+					return fmt.Errorf("%w: %s", ErrFactoryWorkOrderCheckOwned, strings.TrimSpace(param.Key))
+				}
+				if isPlanningScoreCheckName(param.Name) {
+					return fmt.Errorf("%w: name %q belongs to SuperPlane; use another name", ErrFactoryWorkOrderCheckInvalid, strings.TrimSpace(param.Name))
+				}
+				param.Source = FactoryWorkOrderCheckSourceAgent
 			}
-			if isPlanningScoreCheckName(param.Name) {
-				return fmt.Errorf("%w: name %q belongs to SuperPlane; use another name", ErrFactoryWorkOrderCheckInvalid, strings.TrimSpace(param.Name))
-			}
-			param.Source = FactoryWorkOrderCheckSourceAgent
 			check, err := o.ReportCheck(tx, param)
 			if err != nil {
 				return err

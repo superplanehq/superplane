@@ -288,7 +288,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if choice == "queue" {
 			if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer {
-				if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, false); err != nil {
+				if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, true); err != nil {
 					return err
 				}
 				card.State = models.TaskChatActionQueued
@@ -321,6 +321,9 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			}
 		}
 		card.State = models.TaskChatActionRunning
+		if card.Type == models.TaskChatActionMoveTask || card.Type == models.TaskChatActionStopRun {
+			card.State = models.TaskChatActionDone
+		}
 		card.ActingUserID = userID.String()
 		if err := saveTaskChatCard(tx, &message, &card); err != nil {
 			return err
@@ -424,6 +427,9 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
 		if ensureErr != nil {
 			return ensureErr
+		}
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
 		}
 		if chat.CanvasRunID == nil {
 			return nil

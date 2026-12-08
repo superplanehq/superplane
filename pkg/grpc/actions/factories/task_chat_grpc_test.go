@@ -3,11 +3,15 @@ package factories
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -16,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/ee/billing/polar"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
@@ -166,6 +171,7 @@ func TestConfirmTaskChatActionRecordsTheConfirmer(t *testing.T) {
 	})
 	require.NoError(t, err)
 	stored := reloadCard(t, db, message.ID)
+	assert.Equal(t, models.TaskChatActionDone, stored.State)
 	assert.Equal(t, r.User.String(), stored.ActingUserID)
 	var decision models.TaskChatMessage
 	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageDecision).First(&decision).Error)
@@ -253,6 +259,69 @@ func TestQueueAfterTheWriterFinishedStartsTheBuild(t *testing.T) {
 	stored := reloadCard(t, db, message.ID)
 	assert.Equal(t, models.TaskChatActionRunning, stored.State)
 	assert.NotEmpty(t, stored.RunID)
+}
+
+func TestRejectTaskChatActionAllowsAMissingPaymentMethod(t *testing.T) {
+	r, factory, order := taskChatWithoutPaymentMethod(t)
+	db := database.DB(t.Context())
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionMoveTask, Stage: "build",
+	})
+
+	_, err := RejectTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.RejectTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatActionRejected, reloadCard(t, db, message.ID).State)
+}
+
+func TestAnswerTaskChatActionRefusesAMissingPaymentMethod(t *testing.T) {
+	r, factory, order := taskChatWithoutPaymentMethod(t)
+	db := database.DB(t.Context())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "plan", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "plan", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
+	require.NoError(t, err)
+	message, err := chat.AskQuestions(db, run.ID, "plan", "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Start the build?",
+		Options: []models.TaskChatQuestionOption{{
+			Label:  "Yes",
+			Action: &models.TaskChatOptionAction{Type: "start_automation", Automation: uuid.NewString()},
+		}},
+	}})
+	require.NoError(t, err)
+
+	_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Yes",
+	})
+
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
+
+func taskChatWithoutPaymentMethod(t *testing.T) (*support.ResourceRegistry, *models.Factory, *models.FactoryWorkOrder) {
+	t.Helper()
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	plan := billingmodels.BillingPlan{
+		Key: "task_chat_" + uuid.NewString()[:8], Name: "Card required", Category: "paid",
+		Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+	}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	_, err := billingmodels.SetAdminOrganizationPlan(db, r.Organization.ID, plan.Key, nil)
+	require.NoError(t, err)
+	plan.RequirePaymentMethod = true
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"pagination":{"max_page":1}}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("POLAR_ACCESS_TOKEN", "test")
+	t.Setenv("POLAR_API_BASE_URL", server.URL)
+	factory, order := taskChatFactoryOrder(t, r, "Payment")
+	return r, factory, order
 }
 
 func taskChatFactoryOrder(t *testing.T, r *support.ResourceRegistry, title string) (*models.Factory, *models.FactoryWorkOrder) {

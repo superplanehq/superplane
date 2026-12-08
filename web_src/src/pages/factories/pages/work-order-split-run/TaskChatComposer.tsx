@@ -1,6 +1,8 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkOrderFileUpload, type UploadedWorkOrderFile } from "@/hooks/useWorkOrderFileUpload";
 
@@ -50,6 +52,7 @@ export function TaskChatComposer({
       onSubmit={(event) => {
         event.preventDefault();
         if (!canSend) return;
+        dictation.stop();
         onSend(
           { text: text.trim(), fileIds: files.map((file) => file.id) },
           {
@@ -78,19 +81,20 @@ export function TaskChatComposer({
         <div className="flex flex-col gap-2">
           <DictateButton dictation={dictation} disabled={busy} copy={dictateCopy} />
           <Button type="button" size="sm" variant="outline" disabled={busy || fileUpload.isUploading} asChild>
-            <label>
+            <Label>
               {fileUpload.isUploading ? "Uploading" : "Attach"}
-              <input
+              <Input
                 type="file"
                 className="sr-only"
                 accept="image/*,video/*,audio/*"
                 multiple
+                aria-label="Attach files"
                 onChange={(event) => {
                   void addFiles(event.target.files);
                   event.target.value = "";
                 }}
               />
-            </label>
+            </Label>
           </Button>
           <Button type="submit" disabled={!canSend}>
             Send

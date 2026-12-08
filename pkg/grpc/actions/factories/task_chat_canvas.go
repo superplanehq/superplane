@@ -3,7 +3,6 @@ package factories
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -26,6 +25,14 @@ const (
 // ensureTaskChatCanvas creates the hidden assistant automation for a workspace.
 // It is not a manifest stage and it has no board column.
 func ensureTaskChatCanvas(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory) (uuid.UUID, error) {
+	if err := factoryModel.LockForUpdate(tx); err != nil {
+		return uuid.Nil, err
+	}
+	var current models.Factory
+	if err := tx.Select("assistant_canvas_id").First(&current, "id = ?", factoryModel.ID).Error; err != nil {
+		return uuid.Nil, err
+	}
+	factoryModel.AssistantCanvasID = current.AssistantCanvasID
 	if factoryModel.AssistantCanvasID != nil {
 		canvas, err := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, *factoryModel.AssistantCanvasID)
 		if err == nil && canvas.LiveVersionID != nil {
@@ -233,6 +240,20 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 	return events, err
 }
 
+func assistantDidNotStartReason(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder) string {
+	if factoryModel != nil && factoryModel.OnboardingConfigValue().CodexSubscription {
+		owners, err := order.ListAssignees(tx)
+		if err != nil || len(owners) != 1 {
+			return "The assistant did not start. Assign one owner to this task."
+		}
+		eligible, err := models.SubscriptionOwnerEligible(tx, order.OrganizationID, order.FactoryID, owners[0].UserID)
+		if err != nil || !eligible {
+			return "The assistant did not start. The owner is not eligible to run agents."
+		}
+	}
+	return "The assistant did not start."
+}
+
 func taskChatBillingBlocked(err error) bool {
 	return errors.Is(err, billing.ErrPaymentMethodRequired) || errors.Is(err, billing.ErrHostedSubscriptionRequired)
 }
@@ -308,6 +329,41 @@ func finishTaskChatRunWake(ctx context.Context, deps IntakeDependencies, tx *gor
 	return events, factoryModel, order, nil
 }
 
+// RetryIdleTaskChatWakes starts the assistant for chats that still have an
+// unread user message or answer. The finalizer calls this when an earlier
+// wake failed after the run was already finished.
+func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *gorm.DB) error {
+	ids, err := models.IdleTaskChatsWithPendingMessages(db, 50)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			chat, err := models.FindTaskChat(tx, id)
+			if err != nil {
+				return err
+			}
+			order := &models.FactoryWorkOrder{}
+			if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+				return err
+			}
+			factoryModel := &models.Factory{}
+			if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {
+				return err
+			}
+			_, err = wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+			if err != nil && taskChatBillingBlocked(err) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
 	if err := chat.LockForUpdate(tx); err != nil {
 		return nil, err
@@ -328,7 +384,11 @@ func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gor
 		return nil, err
 	}
 	if len(events) == 0 {
-		return nil, fmt.Errorf("task assistant did not start")
+		reason := assistantDidNotStartReason(tx, factoryModel, order)
+		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageNotice, Text: reason, Delivered: true,
+		})
+		return nil, nil
 	}
 	run, err := models.FindCanvasRunByRootEventInTransaction(tx, events[len(events)-1].ID)
 	if err != nil {
