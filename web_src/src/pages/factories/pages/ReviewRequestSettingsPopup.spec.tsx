@@ -171,6 +171,27 @@ describe("Review request production settings", () => {
     }
   });
 
+  it("saves all checks, including future checks, separately from selecting every current check", async () => {
+    const user = userEvent.setup();
+    const settings = renderSettings();
+    const security = await screen.findByRole("checkbox", { name: "Security" });
+    await user.click(security);
+    await user.click(security);
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
+
+    settings.reload();
+    const allChecks = await screen.findByRole("checkbox", { name: "All checks" });
+    expect(allChecks).not.toBeChecked();
+    await user.click(allChecks);
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(2));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
+
+    settings.reload();
+    expect(await screen.findByRole("checkbox", { name: "All checks" })).toBeChecked();
+  });
+
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {
     const user = userEvent.setup();
     const settings = renderSettings();

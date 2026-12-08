@@ -152,34 +152,47 @@ function ReviewChecksField({
   for (const id of editor.reviewChecks) {
     if (!options.has(id)) options.set(id, id);
   }
-  const selectedChecks = editor.reviewChecks.length > 0 ? editor.reviewChecks : [...options.keys()];
+  const allChecks = editor.reviewChecks.length === 0;
+  const selectedChecks = allChecks ? [...options.keys()] : editor.reviewChecks;
   return (
     <fieldset disabled={disabled || !editor.supportsReviewChecks} aria-describedby="review-request-checks-help">
       <legend className="text-base font-medium sm:text-sm">Merge confidence checks</legend>
       <p id="review-request-checks-help" className="mt-1 text-xs text-muted-foreground">
         {editor.supportsReviewChecks
-          ? "SuperPlane uses only the selected Merge confidence checks to decide whether to request a review. Keep at least one check selected."
+          ? "Select All checks to include future checks in review decisions. Otherwise, keep at least one check selected."
           : "An administrator must reset this automation to enable check selection."}
       </p>
       {editor.supportsReviewChecks && (
-        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
-          {Array.from(options, ([id, label]) => {
-            const checked = selectedChecks.includes(id);
-            return (
-              <Label key={id} className="flex items-center gap-2 text-sm font-normal">
-                <Checkbox
-                  checked={checked}
-                  disabled={checked && selectedChecks.length === 1}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                    editor.updateReviewChecks(
-                      event.target.checked ? [...selectedChecks, id] : selectedChecks.filter((check) => check !== id),
-                    )
-                  }
-                />
-                {label}
-              </Label>
-            );
-          })}
+        <div className="mt-3 space-y-2">
+          <Label className="flex items-center gap-2 text-sm font-normal">
+            <Checkbox
+              checked={allChecks}
+              disabled={allChecks && options.size === 0}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                editor.updateReviewChecks(event.target.checked ? [] : [...options.keys()])
+              }
+            />
+            All checks
+          </Label>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            {Array.from(options, ([id, label]) => {
+              const checked = selectedChecks.includes(id);
+              return (
+                <Label key={id} className="flex items-center gap-2 text-sm font-normal">
+                  <Checkbox
+                    checked={checked}
+                    disabled={checked && selectedChecks.length === 1}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                      editor.updateReviewChecks(
+                        event.target.checked ? [...selectedChecks, id] : selectedChecks.filter((check) => check !== id),
+                      )
+                    }
+                  />
+                  {label}
+                </Label>
+              );
+            })}
+          </div>
           {mergeChecksUnavailable && (
             <p className="text-xs text-muted-foreground">Could not load checks from Merge confidence.</p>
           )}
