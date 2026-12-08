@@ -404,6 +404,11 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		if err != nil {
 			return nil, err
 		}
+		if result != nil && result.Run != nil {
+			if err := BindAdmittedTaskChatRequest(tx, order.ID, result.Run.WorkflowID, result.Run.ID, item.ID); err != nil {
+				return nil, err
+			}
+		}
 		admitted = append(admitted, result)
 	}
 }
