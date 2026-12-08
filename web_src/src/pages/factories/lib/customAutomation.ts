@@ -443,5 +443,19 @@ function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationSt
   };
 }
 
-export const JAVASCRIPT_STEP_TEMPLATE =
-  'import { SuperPlane } from "@superplane/sdk";\n\nconst plane = new SuperPlane();\n';
+export const JAVASCRIPT_STEP_TEMPLATE = `import { SuperPlane } from "@superplane/sdk";
+
+const plane = new SuperPlane();
+
+if (process.env.SUPERPLANE_TASK_ID) {
+  await plane.artifacts.add({
+    type: "markdown",
+    title: "Automation result",
+    body: "The JavaScript step completed.",
+  });
+  console.log("Saved the task report.");
+} else {
+  const { tasks } = await plane.tasks.list({ state: "open", limit: 10 });
+  console.log(tasks);
+}
+`;

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import type { FactoriesFactoryCustomAutomation } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
+import { JAVASCRIPT_STEP_TEMPLATE } from "../lib/customAutomation";
 import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 
@@ -140,7 +141,7 @@ it("creates a JavaScript step, saves its script and secrets, and reopens it", as
     await user.click(screen.getByRole("combobox", { name: "Type" }));
     await user.click(screen.getByRole("option", { name: "JavaScript" }));
     const editor = screen.getByRole("textbox", { name: "JavaScript for Report" });
-    expect(editor).toHaveValue('import { SuperPlane } from "@superplane/sdk";\n\nconst plane = new SuperPlane();\n');
+    expect(editor).toHaveValue(JAVASCRIPT_STEP_TEMPLATE);
     const script =
       'import { SuperPlane } from "@superplane/sdk";\nawait new SuperPlane().artifacts.add({type: "markdown", body: "Done"});';
     fireEvent.change(editor, { target: { value: script } });
