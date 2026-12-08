@@ -242,5 +242,42 @@ try {
 }
 ```
 
-The SDK does not expose general integration calls or flow-specific planning,
-merge-confidence, and evidence-reporting methods in this release.
+## Installed integration connections
+
+Select a ready organization connection in the automation settings, or reference its unique name in YAML:
+
+```yaml
+integrations:
+  github:
+    uses: engineering-github
+  jira:
+    uses: engineering-jira
+```
+
+Publication resolves each name within the organization and pins that connection.
+Renames do not change published bindings. Update the YAML name before publishing again.
+Deleting a connection does not switch existing automations to a replacement with the same name.
+Select one connection per provider. Each selection enables all supported SDK actions that the connection permits.
+Connection credentials stay on the server. Calls use the existing run token.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const issue = await superplane.github.getIssue({ repository: "acme/api", issueNumber: "42" });
+await superplane.github.createIssueComment({ repository: "acme/api", issueNumber: "42", body: "Checks passed." });
+const created = await superplane.jira.createIssue({ project: "ENG", issueType: "Task", summary: issue.title });
+const details = await superplane.jira.getIssue({ project: "ENG", issueKey: created.key });
+console.log(details.key);
+```
+
+GitHub issue numbers use strings, matching the existing action inputs.
+GitHub comments can target issues or pull request conversations.
+Jira creation also accepts optional `description`, `assignee`, and initial `status`.
+Jira reads accept optional `expand`.
+These calls return the provider issue or comment object directly.
+Unselected connections and revoked permissions fail with `SuperPlaneError`.
+Existing `pullRequests` methods retain their separate task permissions and grants.
+
+Only these four integration actions support synchronous SDK calls in this release.
+Other providers, asynchronous actions, and integration access through MCP or the CLI are not included.
+The SDK does not expose flow-specific planning, merge-confidence, or evidence-reporting methods.
