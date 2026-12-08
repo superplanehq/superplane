@@ -67,6 +67,9 @@ class SettingsServer {
       this.stored.spec.nodes = this.stored.spec.nodes?.filter(
         (node) => node.id !== "pr-check-pending" && !node.id?.startsWith("findings-"),
       );
+      const agent = this.stored.spec.nodes?.find((node) => node.id === "select-reviewers");
+      delete agent?.configuration?.reviewThreshold;
+      delete agent?.configuration?.reviewChecks;
     }
     this.handlers = new Map<string, Handler>([
       [`POST ${canvasPath}/triggers/review-request-trigger/events/report-event/reemit`, () => this.retry()],
@@ -75,6 +78,27 @@ class SettingsServer {
       [`GET ${canvasPath}/staging`, () => this.stagingSummary()],
       [`GET ${canvasPath}/file`, (request) => this.file(request)],
       [`GET ${canvasPath}`, () => Response.json({ canvas: this.stored })],
+      [
+        "GET /api/v1/canvases/merge-confidence-app",
+        () =>
+          Response.json({
+            canvas: {
+              spec: {
+                nodes: [
+                  {
+                    id: "assess-risk",
+                    configuration: {
+                      steps: [
+                        { name: "Security", type: "prompt", prompt: "Merge check: security." },
+                        { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+      ],
       [
         `GET ${canvasPath}/versions/version-1`,
         () => Response.json({ version: { metadata: { id: "version-1" }, spec: this.stored.spec } }),
