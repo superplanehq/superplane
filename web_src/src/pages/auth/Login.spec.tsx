@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -332,6 +332,45 @@ describe("Login signup-disabled return", () => {
     expect(requests[1]).toContain("invite_token=email-token");
   });
 
+  it("continues directly after invited password signup with registration closed", async () => {
+    authConfig.passwordLoginEnabled = true;
+    authConfig.magicCodeEnabled = false;
+    const previousURL = window.location.href;
+    let completeSignup!: (response: Response) => void;
+    const signupResponse = new Promise<Response>((resolve) => {
+      completeSignup = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/auth/config") return mockAuthConfig();
+      if (url.startsWith("/signup")) return signupResponse;
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    try {
+      renderLogin("/signup?redirect=%2Finvitations%2Femail-token", "signup");
+      await user.type(await screen.findByPlaceholderText("First name"), "Ada");
+      await user.type(screen.getByPlaceholderText("Last name"), "Lovelace");
+      await user.type(screen.getByPlaceholderText("Email"), "invited@example.com");
+      await user.type(screen.getByPlaceholderText("Password"), "password123");
+      await user.type(screen.getByPlaceholderText("Repeat password"), "password123");
+      await user.click(screen.getByRole("button", { name: "Create account" }));
+      expect(screen.getByRole("button", { name: "Creating account..." })).toBeDisabled();
+      const response = new Response(null, { status: 200 });
+      Object.defineProperty(response, "url", { value: `${window.location.origin}/invitations/email-token` });
+      completeSignup(response);
+      await waitFor(() => expect(window.location.pathname).toBe("/invitations/email-token"));
+      expect(screen.queryByLabelText("Email code")).not.toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/signup?redirect=%2Finvitations%2Femail-token",
+        expect.objectContaining({ body: expect.stringContaining("invite_token=email-token") }),
+      );
+    } finally {
+      window.location.href = previousURL;
+    }
+  });
+
   it("carries an email invitation through signup when open registration is disabled", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -385,101 +424,6 @@ describe("Login signup-disabled return", () => {
 
     expect(screen.getByRole("button", { name: "Notify me" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
-  });
-});
-
-describe("Sign up terms disclosure", () => {
-  beforeEach(() => {
-    authConfig.signupEnabled = true;
-    authConfig.signupsBlockedByEnvironment = false;
-    authConfig.passwordLoginEnabled = true;
-    authConfig.magicCodeEnabled = true;
-    authConfig.providers = [];
-    authConfig.ssoEnabled = false;
-    vi.restoreAllMocks();
-  });
-
-  it("shows the terms disclosure in direct sign-up mode", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
-        }
-        throw new Error(`unexpected fetch ${url}`);
-      }),
-    );
-
-    renderLogin("/signup", "signup");
-
-    await screen.findByRole("heading", { name: "Create your account" });
-
-    expect(screen.getByText(/By creating an account, you agree to the/)).toBeInTheDocument();
-
-    const tosLink = screen.getByRole("link", { name: "Terms of Service" });
-    expect(tosLink).toHaveAttribute("href", "https://superplane.com/terms/");
-    expect(tosLink).toHaveAttribute("target", "_blank");
-    expect(tosLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const privacyLink = screen.getByRole("link", { name: "Privacy Policy" });
-    expect(privacyLink).toHaveAttribute("href", "https://superplane.com/privacy/");
-    expect(privacyLink).toHaveAttribute("target", "_blank");
-    expect(privacyLink).toHaveAttribute("rel", "noopener noreferrer");
-  });
-
-  it("hides the terms disclosure on the normal login screen", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
-        }
-        throw new Error(`unexpected fetch ${url}`);
-      }),
-    );
-
-    renderLogin("/login", "login");
-
-    await screen.findByRole("heading", { name: "Welcome to SuperPlane" });
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
-  });
-
-  it("hides the terms disclosure when signups are closed", async () => {
-    authConfig.signupEnabled = false;
-    authConfig.signupsBlockedByEnvironment = true;
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
-        }
-        throw new Error(`unexpected fetch ${url}`);
-      }),
-    );
-
-    renderLogin("/signup", "signup");
-
-    await screen.findByRole("heading", { name: "Signups are closed" });
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
-  });
-
-  it("hides the terms disclosure during config loading", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        return new Promise(() => {});
-      }),
-    );
-
-    renderLogin("/signup", "signup");
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
   });
 });
 

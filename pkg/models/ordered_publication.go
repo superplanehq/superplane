@@ -54,8 +54,7 @@ func UpdateOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string, 
 		return fmt.Errorf("publication key is required")
 	}
 	return tx.Transaction(func(tx *gorm.DB) error {
-		// This also serializes the first insert, before a row exists to lock.
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "publication:"+integrationID.String()+":"+key).Error; err != nil {
+		if err := lockOrderedPublication(tx, integrationID, key); err != nil {
 			return err
 		}
 		record, err := FindOrderedPublication(tx, integrationID, key)
@@ -89,6 +88,11 @@ func UpdateOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string, 
 		integration := Integration{ID: integrationID}
 		return integration.CreateActionRequest(tx, record.Hook, parameters, record.WakeAt)
 	})
+}
+
+func lockOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string) error {
+	// This also serializes the first insert, before a row exists to lock.
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "publication:"+integrationID.String()+":"+key).Error
 }
 
 // ResolvePublicationOrder authorizes both identities against the execution's

@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useFactoryAgentResources } from "@/hooks/useFactoryAgentResources";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
@@ -49,7 +50,9 @@ function renderPopup(
     agent?: boolean | Partial<PlanningReviewAgentSlot>;
     lines?: PlanningAutoStartLine[];
     onRetry?: () => void;
+    onDelete?: () => void;
     initialPath?: string;
+    yamlManaged?: boolean;
   } = {},
 ) {
   const agentSlot = options.agent ? defaultAgentSlot(options.agent === true ? {} : options.agent) : undefined;
@@ -60,15 +63,27 @@ function renderPopup(
       <MemoryRouter initialEntries={[options.initialPath ?? "/"]}>
         <ThemeProvider>
           <TooltipProvider>
-            <PlanningSettingsPopup
-              settings={storedSettings}
-              lines={options.lines}
-              onSave={onSave}
-              onClose={onClose}
-              onRetryAutomation={options.onRetry}
-              fixed={false}
-              agent={agentSlot}
-            />
+            <FactoriesLayoutContext.Provider
+              value={{
+                organizationId: "org-1",
+                factoryId: "factory-1",
+                factoryKey: "RF",
+                factory: { configurationSource: { enabled: options.yamlManaged } },
+                factories: [],
+                openCreateWorkOrder: vi.fn(),
+              }}
+            >
+              <PlanningSettingsPopup
+                settings={storedSettings}
+                lines={options.lines}
+                onSave={onSave}
+                onDelete={options.onDelete}
+                onClose={onClose}
+                onRetryAutomation={options.onRetry}
+                fixed={false}
+                agent={agentSlot}
+              />
+            </FactoriesLayoutContext.Provider>
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
@@ -79,6 +94,40 @@ function renderPopup(
 }
 
 describe("PlanningSettingsPopup", () => {
+  it("keeps Auto-start editable while YAML owns the agent settings", async () => {
+    const saveAgent = vi.fn();
+    const user = userEvent.setup();
+    const { onSave } = renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, {
+      yamlManaged: true,
+      agent: { onSave: saveAgent },
+      lines: [{ id: "main", name: "Main" }],
+    });
+    const model = screen.getByRole("combobox");
+    expect(model).toBeDisabled();
+    const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
+    expect(concurrency).toBeEnabled();
+    fireEvent.change(concurrency, { target: { value: "3" } });
+    expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
+    const autoStart = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
+    expect(autoStart).toBeEnabled();
+    await user.hover(model);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    await user.hover(autoStart);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.click(autoStart);
+    await user.click(screen.getByTestId("planning-settings-save"));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));
+    expect(saveAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        components: [
+          expect.objectContaining({
+            concurrency: { ...PLANNING_REVIEW_DRAFT.components[0].concurrency, max: "3" },
+            configuration: PLANNING_REVIEW_DRAFT.components[0].configuration,
+          }),
+        ],
+      }),
+    );
+  });
   beforeEach(() => {
     vi.mocked(useExperimentalFeature).mockReturnValue({
       has: () => false,
@@ -107,6 +156,22 @@ describe("PlanningSettingsPopup", () => {
       confidence: true,
       autoStartLineId: "",
     });
+  });
+
+  it("hides the footer save action during delete confirmation and restores it on cancel", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, { onDelete });
+
+    const footer = within(screen.getByTestId("column-automation-view-footer"));
+    expect(footer.getByTestId("planning-settings-save")).toBeEnabled();
+
+    await user.click(footer.getByRole("button", { name: "Delete automation" }));
+    expect(screen.queryByTestId("planning-settings-save")).not.toBeInTheDocument();
+
+    await user.click(footer.getByRole("button", { name: "Keep automation" }));
+    expect(footer.getByTestId("planning-settings-save")).toBeEnabled();
+    expect(onDelete).not.toHaveBeenCalled();
   });
 
   it("pauses new task planning from the menu and keeps stored score flags", async () => {
