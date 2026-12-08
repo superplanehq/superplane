@@ -571,7 +571,7 @@ func TestDescribeBillingListsPublicPlansWithoutPolarProducts(t *testing.T) {
 	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
 	plans := []billingmodels.BillingPlan{
 		{Name: "Flat price", Visibility: "public", PriceCents: 2000, ParallelTaskLimit: new(2)},
-		{Name: "Seat price", Visibility: "public", PriceCents: 3000, PerSeat: true, SeatLimit: new(50)},
+		{Name: "Seat price", Visibility: "public", PriceCents: 3000, PerSeat: true, SeatLimit: new(50), Features: []string{"byo_key"}},
 		{Name: "Zero-price seats", Visibility: "public", PerSeat: true, SeatLimit: new(50)},
 		{Name: "Private", Visibility: "private", PriceCents: 1000},
 	}
@@ -599,6 +599,8 @@ func TestDescribeBillingListsPublicPlansWithoutPolarProducts(t *testing.T) {
 		require.NotNil(t, option, "public plans must remain visible before Polar setup")
 		require.Equal(t, plan.PriceCents, option.PriceCents)
 		require.Equal(t, plan.PerSeat, option.PerSeat)
+		require.False(t, option.CheckoutAvailable)
+		require.ElementsMatch(t, plan.Features, option.ProductFeatures)
 		if plan.ParallelTaskLimit == nil {
 			require.Nil(t, option.ParallelTaskLimit, "unlimited capacity must remain unset")
 		} else {
