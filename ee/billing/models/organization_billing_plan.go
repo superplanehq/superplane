@@ -406,15 +406,6 @@ func ListSeatRenewalSyncPlans(tx *gorm.DB) ([]OrganizationBillingPlan, error) {
 	return plans, nil
 }
 
-// ListSeatRenewalSyncPlansByProduct limits reconciliation to subscriptions
-// whose linked catalog has a valid synchronized offer for this product.
-func ListSeatRenewalSyncPlansByProduct(tx *gorm.DB, productID string) ([]OrganizationBillingPlan, error) {
-	return ListSeatRenewalSyncPlans(tx.
-		Where("billing_plans.polar_product_id = ?", strings.TrimSpace(productID)).
-		Where("billing_plans.category = ? AND billing_plans.per_seat = ?", "paid", true).
-		Where("billing_plans.polar_checkout_unavailable = ? AND billing_plans.polar_price_id IS NOT NULL", false))
-}
-
 // UpdateSeatCapacityState records when a per-seat plan starts or stops having
 // more members than purchased seats. It counts the active members while it
 // holds the billing plan row lock, so a concurrent membership change commits

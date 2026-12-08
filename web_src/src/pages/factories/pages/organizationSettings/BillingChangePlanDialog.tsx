@@ -115,22 +115,23 @@ export function BillingChangePlanDialog({
                 </Button>
               </div>
             )}
-            <p className="text-xs text-muted-foreground">
-              Need audit logs, invoice billing, or a private installation?{" "}
-              <a
-                className="underline underline-offset-4"
-                href={SUPERPLANE_PRICING_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Talk to us
-              </a>
-            </p>
+            <EnterprisePlanLink />
           </>
         )}
         {feedback}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function EnterprisePlanLink() {
+  return (
+    <p className="text-xs text-muted-foreground">
+      Need audit logs, invoice billing, or a private installation?{" "}
+      <a className="underline underline-offset-4" href={SUPERPLANE_PRICING_URL} target="_blank" rel="noreferrer">
+        Talk to us
+      </a>
+    </p>
   );
 }
 

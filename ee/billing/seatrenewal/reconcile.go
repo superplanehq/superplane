@@ -3,8 +3,7 @@
 // status, and the billing period. Reconciliation repairs lost webhooks: a
 // missed renewal, a payment failure, or a recovery.
 //
-// Reconciliation schedules catalog price changes for the next billing period.
-// It never writes a seat count or changes the rate of the current period.
+// Reconciliation reads subscription rates and seats from Polar.
 //
 // Reconciliation settles an in-flight seat purchase only when the verified
 // Polar snapshot proves its success. It keeps the identity and the status of
@@ -28,7 +27,6 @@ import (
 // Client is the part of the Polar API that reconciliation uses.
 type Client interface {
 	GetSubscription(ctx context.Context, subscriptionID string) (*polar.SubscriptionData, error)
-	polar.SubscriptionPriceClient
 }
 
 // Action is what Reconcile did for an organization.
@@ -81,19 +79,12 @@ func (r Result) LogFields() log.Fields {
 // Reconciler applies the verified Polar subscription of an organization to
 // its stored plan.
 type Reconciler struct {
-	db               *gorm.DB
-	client           Client
-	catalogRefreshes map[string]error
+	db     *gorm.DB
+	client Client
 }
 
 func NewReconciler(db *gorm.DB, client Client) *Reconciler {
 	return &Reconciler{db: db, client: client}
-}
-
-// WithCatalogRefresh starts a reconciliation batch that refreshes each product
-// once. Use the batch for a single sequential worker run.
-func (r *Reconciler) WithCatalogRefresh() *Reconciler {
-	return &Reconciler{db: r.db, client: r.client, catalogRefreshes: make(map[string]error)}
 }
 
 // Reconcile settles a seat purchase that Polar proves, and then applies the
@@ -131,29 +122,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, orgID uuid.UUID) (Result, er
 	if err := polar.ApplyOrganizationSubscription(ctx, r.db.WithContext(ctx), orgID, *snapshot); err != nil {
 		return result, fmt.Errorf("apply polar subscription %s: %w", subscriptionID, err)
 	}
-	if err := r.reconcileSeatPrice(ctx, orgID, *snapshot); err != nil {
-		return result, fmt.Errorf("schedule polar subscription price %s: %w", subscriptionID, err)
-	}
 	result.Action = ActionReconciled
 	return result, nil
-}
-
-func (r *Reconciler) reconcileSeatPrice(ctx context.Context, orgID uuid.UUID, snapshot polar.SubscriptionData) error {
-	db := r.db.WithContext(ctx)
-	if productID := snapshot.ProductID; r.catalogRefreshes != nil && productID != "" {
-		err, refreshed := r.catalogRefreshes[productID]
-		if !refreshed {
-			err = polar.RefreshCatalogSeatPrice(ctx, db, productID)
-			r.catalogRefreshes[productID] = err
-		}
-		if errors.Is(err, polar.ErrCatalogPriceUnavailable) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("refresh Polar product %s: %w", productID, err)
-		}
-	}
-	return polar.ReconcileSubscriptionSeatPrice(ctx, db, r.client, orgID, snapshot)
 }
 
 // SeatPurchaseLogFields are the stable log fields that identify a purchase.

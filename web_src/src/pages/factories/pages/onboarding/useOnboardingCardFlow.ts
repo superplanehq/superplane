@@ -40,7 +40,7 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
   const continueSetup = useCallback(
     async (resume: boolean, seats?: number) => {
       if (inFlight.current || !cardStep.ready || !cardStep.available) return;
-      if (!resume && (cardStep.checkoutPending || plan?.checkoutUnavailable)) return;
+      if (!resume && onboardingCheckoutBlocked(cardStep, plan)) return;
       inFlight.current = true;
       setWorking(true);
       setError("");
@@ -49,12 +49,12 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
         const returnPath = onboardingCardReturnPath(plan.key);
         if (resume) {
           if (await resumeOnboardingPlan(organizationId, plan.key, returnPath, checkoutReturn.current)) return;
-        } else if (!cardStep.planActive || cardStep.required) {
-          if (!cardStep.hasPaymentMethod && (cardStep.planActive || !plan.subscriptionRequired)) {
+        } else if (needsPlanActivation(cardStep)) {
+          if (needsCardBeforeActivation(cardStep, plan)) {
             setSession(await createOnboardingCardSession(organizationId));
             return;
           }
-          const seatSelection = seats === undefined ? {} : { seats, expectedPriceCents: plan.priceCents };
+          const seatSelection = onboardingSeatSelection(seats, plan.priceCents);
           if (await activateOnboardingPlan(organizationId, plan.key, { returnPath, ...seatSelection })) return;
         }
         await cardStep.refetch();
@@ -106,6 +106,22 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
       void continueSetup(false);
     },
   };
+}
+
+function onboardingCheckoutBlocked(cardStep: OnboardingCardStep, plan?: { checkoutUnavailable?: boolean }) {
+  return cardStep.checkoutPending || plan?.checkoutUnavailable;
+}
+
+function needsPlanActivation(cardStep: OnboardingCardStep) {
+  return !cardStep.planActive || cardStep.required;
+}
+
+function needsCardBeforeActivation(cardStep: OnboardingCardStep, plan: { subscriptionRequired?: boolean }) {
+  return !cardStep.hasPaymentMethod && (cardStep.planActive || !plan.subscriptionRequired);
+}
+
+function onboardingSeatSelection(seats?: number, expectedPriceCents?: string) {
+  return seats === undefined ? {} : { seats, expectedPriceCents };
 }
 
 function onboardingCardReturnPath(planKey: string): string {

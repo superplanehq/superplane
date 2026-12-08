@@ -1,20 +1,16 @@
 package billinghttp
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 
 	log "github.com/sirupsen/logrus"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
-	"github.com/superplanehq/superplane/ee/billing/seatrenewal"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
-	"gorm.io/gorm"
 )
 
 func (s *Server) handlePolarWebhook(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +56,7 @@ func (s *Server) handlePolarWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if event.ProductID != "" {
-		if err := applyPolarProductUpdate(r.Context(), database.DB(r.Context()), event.ProductID); err != nil {
+		if err := polar.ApplyProductUpdate(r.Context(), database.DB(r.Context()), event.ProductID); err != nil {
 			log.WithError(err).WithField("polar_product_id", event.ProductID).Error("failed to sync polar product price")
 			http.Error(w, "unable to sync product price", http.StatusServiceUnavailable)
 			return
@@ -109,23 +105,6 @@ func (s *Server) handlePolarWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	acceptPolarWebhook(w)
-}
-
-func applyPolarProductUpdate(ctx context.Context, db *gorm.DB, productID string) error {
-	if err := polar.ApplyProductUpdate(ctx, db, productID); err != nil {
-		return err
-	}
-	plans, err := billingmodels.ListSeatRenewalSyncPlansByProduct(db, productID)
-	if err != nil {
-		return err
-	}
-	reconciler := seatrenewal.NewReconciler(db, polar.NewClientFromEnv())
-	for _, plan := range plans {
-		if _, err := reconciler.Reconcile(ctx, plan.OrganizationID); err != nil {
-			return fmt.Errorf("reconcile subscription price for organization %s: %w", plan.OrganizationID, err)
-		}
-	}
-	return nil
 }
 
 func acceptPolarWebhook(w http.ResponseWriter) {

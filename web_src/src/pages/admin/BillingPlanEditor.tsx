@@ -370,7 +370,7 @@ function PolarSeatPrice({ price }: { price?: number }) {
         <Label htmlFor="plan-polar-price">Price (USD)</Label>
         <BillingHelp
           label="Price (USD)"
-          text="Change the price in Polar. Existing subscriptions use the new price at their next renewal."
+          text="Change the price in Polar. Existing subscriptions keep their current rate."
         />
       </div>
       <Input id="plan-polar-price" type="number" value={centsToDollarInput(price)} disabled />

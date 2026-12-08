@@ -222,27 +222,17 @@ func Test__SeatRenewalSyncRepairsADroppedRenewalEvent(t *testing.T) {
 	requireInvitationReason(t, err, "NO_SEAT_AVAILABLE")
 }
 
-func Test__SeatRenewalSyncRepairsADroppedProductUpdate(t *testing.T) {
+func Test__SeatRenewalSyncKeepsTheSubscriptionRateWhenTheCatalogPriceChanges(t *testing.T) {
 	f := newSeatRenewalSyncFixture(t)
 	sub := f.addSetupOrganization(3, 12*time.Hour)
-	oldPriceID, newPriceID := "price_"+sub.ProductID, "price_new"
-	f.polar.SetProductSeatPrice(sub.ProductID, oldPriceID, sub.SeatPriceCents, f.now)
-	f.worker.tick(t.Context())
-	require.Empty(t, f.polar.Patches())
-
-	// Polar changes the catalog price without delivering a product webhook.
-	f.polar.SetProductSeatPrice(sub.ProductID, newPriceID, 4500, f.now.Add(time.Second))
+	require.NoError(t, database.DB(t.Context()).Model(&billingmodels.BillingPlan{}).
+		Where("polar_product_id = ?", sub.ProductID).
+		Updates(map[string]any{"price_cents": 4500, "polar_price_id": "price_new"}).Error)
 	f.worker.tick(t.Context())
 
-	plan := f.plan()
-	assert.Equal(t, &newPriceID, plan.Catalog.PolarPriceID)
-	assert.EqualValues(t, 4500, plan.Catalog.PriceCents)
-	assert.Equal(t, &sub.SeatPriceCents, plan.PolarSeatPriceCents)
-	patches := f.polar.Patches()
-	require.Len(t, patches, 1)
-	assert.Equal(t, sub.ID, patches[0].SubscriptionID)
-	assert.Equal(t, "next_period", patches[0].Body["proration_behavior"])
-	assert.Equal(t, &sub.ProductID, f.polar.Subscription(sub.ID).PendingProductID)
+	assert.Equal(t, &sub.SeatPriceCents, f.plan().PolarSeatPriceCents)
+	assert.Empty(t, f.polar.Patches(), "routine renewal sync must not schedule a new subscription price")
+	require.Len(t, f.polar.Requests(), 1, "renewal sync only needs the subscription snapshot")
 }
 
 func Test__SeatRenewalSyncRepairsDroppedFailureAndRecoveryEvents(t *testing.T) {

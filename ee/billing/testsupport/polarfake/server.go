@@ -26,15 +26,12 @@ type Subscription struct {
 	Status             string
 	Seats              int
 	SeatPriceCents     int64
-	SeatPriceID        string
 	// NoSeats sends seats as null, as Polar does for a product that is not
 	// per seat. Seats is then ignored.
 	NoSeats bool
 	// PendingSeats is the seat count scheduled for the next period.
 	PendingSeats      *int
-	PendingProductID  *string
 	CancelAtPeriodEnd bool
-	PauseAtPeriodEnd  bool
 	PeriodStart       time.Time
 	PeriodEnd         time.Time
 	// ModifiedAt is the modified_at of the snapshots. When it is nil, each
@@ -55,9 +52,9 @@ type failure struct {
 	code   string
 }
 
-// Server serves product reads and subscription reads and writes. Next-period
-// product and seat changes share a pending update. Immediate seat changes
-// preserve the pending product and clear only its scheduled seat count.
+// Server serves product reads and subscription reads and writes. Seat updates
+// for the next period change the pending seat count. Immediate seat updates
+// replace the current seat count and clear any pending seat count.
 type Server struct {
 	t                    *testing.T
 	mu                   sync.Mutex
@@ -78,10 +75,6 @@ func NewServer(t *testing.T) *Server {
 	t.Setenv("POLAR_ACCESS_TOKEN", "oat_test")
 	t.Setenv("POLAR_API_BASE_URL", s.server.URL)
 	return s
-}
-
-func (s *Server) URL() string {
-	return s.server.URL
 }
 
 func (s *Server) Add(sub Subscription) {
@@ -206,10 +199,6 @@ func applyUpdate(sub *Subscription, body map[string]any) {
 		sub.CancelAtPeriodEnd = cancelAtPeriodEnd
 		return
 	}
-	if productID, ok := body["product_id"].(string); ok {
-		sub.PendingProductID = &productID
-		return
-	}
 	applySeatUpdate(sub, body)
 }
 
@@ -235,7 +224,6 @@ func (sub *Subscription) snapshot() map[string]any {
 	snapshot := map[string]any{
 		"id": sub.ID, "product_id": sub.ProductID, "status": sub.Status, "seats": sub.Seats,
 		"cancel_at_period_end": sub.CancelAtPeriodEnd, "modified_at": modifiedAt.UTC().Format(time.RFC3339Nano),
-		"pause_at_period_end":  sub.PauseAtPeriodEnd,
 		"current_period_start": sub.PeriodStart.UTC().Format(time.RFC3339),
 		"current_period_end":   sub.PeriodEnd.UTC().Format(time.RFC3339),
 		"external_customer_id": sub.ExternalCustomerID,
@@ -245,16 +233,12 @@ func (sub *Subscription) snapshot() map[string]any {
 		snapshot["seats"] = nil
 	}
 	if sub.SeatPriceCents > 0 {
-		priceID := sub.SeatPriceID
-		if priceID == "" {
-			priceID = "price_" + sub.ProductID
-		}
 		snapshot["recurring_interval"], snapshot["recurring_interval_count"] = "month", 1
-		snapshot["prices"] = []any{SeatPrice(priceID, sub.SeatPriceCents, true)}
+		snapshot["prices"] = []any{SeatPrice("price_"+sub.ProductID, sub.SeatPriceCents, true)}
 	}
-	if sub.PendingSeats != nil || sub.PendingProductID != nil {
+	if sub.PendingSeats != nil {
 		snapshot["pending_update"] = map[string]any{
-			"seats": sub.PendingSeats, "product_id": sub.PendingProductID, "applies_at": sub.PeriodEnd.UTC().Format(time.RFC3339),
+			"seats": *sub.PendingSeats, "applies_at": sub.PeriodEnd.UTC().Format(time.RFC3339),
 		}
 	}
 	return snapshot
@@ -301,6 +285,5 @@ func (s *Server) AddSeatPlan(db *gorm.DB, orgID uuid.UUID, seats int, periodEnd 
 		"cancel_at_period_end": false,
 	}).Error)
 	s.Add(sub)
-	s.SetProductSeatPrice(product, "price_"+product, sub.SeatPriceCents, time.Now())
 	return sub
 }
