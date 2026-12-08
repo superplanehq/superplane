@@ -871,6 +871,8 @@ message CreateHostedCreditCheckoutRequest {
   int64 credit_amount_cents = 4;
   // The pre-tax subtotal the buyer confirmed. Checkout rejects a changed quote.
   int64 expected_subtotal_cents = 5;
+  // Local application path to resume after checkout. Defaults to organization billing.
+  string return_path = 6;
 }
 
 message QuoteHostedCreditCheckoutRequest {
@@ -1245,6 +1247,8 @@ message BillingPlanOption {
   bool subscription_required = 6;
   optional int32 seat_maximum = 7;
   optional int32 parallel_task_limit = 8;
+  repeated string product_features = 9;
+  bool checkout_available = 10;
 }
 
 message SelectBillingPlanRequest {
@@ -1264,6 +1268,7 @@ message CreateBusinessCheckoutRequest {
 
 message CreateBusinessCheckoutResponse {
   string checkout_url = 1;
+  string checkout_id = 2;
 }
 
 message SyncOrganizationBillingRequest {

@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useSearchParams } from "react-router";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useBYOKAccess } from "@/hooks/useBYOKAccess";
@@ -26,7 +27,13 @@ function useModelProviderConnections(organizationId: string, factoryId: string, 
   const connected = providers.filter(
     (provider) => byokQueries[provider].data?.connected || byokQueries[provider].isError,
   );
-  return { providers, byokQueries, connected };
+  return {
+    providers,
+    byokQueries,
+    connected,
+    planRestrictsKeys: access.planRestrictsKeys,
+    planRestrictsCustom: access.planRestrictsCustom,
+  };
 }
 
 function byokProviders(allowed: boolean, customAllowed: boolean) {
@@ -91,6 +98,23 @@ export function useWorkspaceModelSettings() {
       (canCreateIntegration ? providers.providers[0] : undefined);
     if (provider) switcher.setDialog({ target: provider, step: "warn" });
   };
+  const { setDialog } = switcher;
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const resume = params.get("team_action");
+    if (params.has("subscribed") || !canUpdate || !canCreateIntegration) return;
+    const target =
+      resume === "byo_key"
+        ? providers.providers[0]
+        : resume === "connect-custom-provider" && providers.providers.includes("custom")
+          ? "custom"
+          : undefined;
+    if (!target) return;
+    setDialog({ target, step: "warn" });
+    const next = new URLSearchParams(params);
+    next.delete("team_action");
+    setParams(next, { replace: true });
+  }, [params, setParams, canUpdate, canCreateIntegration, providers.providers, setDialog]);
   return {
     changeSourceButtonRef,
     organizationId,
