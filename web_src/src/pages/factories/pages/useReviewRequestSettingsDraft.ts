@@ -21,12 +21,16 @@ export function useReviewRequestSettingsDraft({
   graph,
   loading,
   error,
+  mergeChecks,
+  mergeChecksUnavailable,
   onSaveNode,
   onClose,
 }: {
   graph: IntakeAutomationGraph;
   loading?: boolean;
   error?: boolean;
+  mergeChecks?: { id: string }[];
+  mergeChecksUnavailable?: boolean;
   onSaveNode: (update: NodeConfigurationSave) => Promise<void>;
   onClose: () => void;
 }) {
@@ -47,7 +51,9 @@ export function useReviewRequestSettingsDraft({
     setSaving(true);
     setSaveError(undefined);
     try {
-      await onSaveNode(settingsUpdates(graph, agent, draft));
+      const availableCheckIds =
+        agentSettings.supportsReviewChecks && !mergeChecksUnavailable ? mergeChecks?.map(({ id }) => id) : undefined;
+      await onSaveNode(settingsUpdates(graph, agent, draft, availableCheckIds));
       onClose();
     } catch (failure) {
       setSaveError(getApiErrorMessage(failure, "Could not save Review request. Try again."));
@@ -134,6 +140,14 @@ function readReviewChecks(value: unknown): string[] {
   ];
 }
 
+function selectsEveryAvailableCheck(selectedCheckIds: string[], availableCheckIds: string[] = []): boolean {
+  return (
+    availableCheckIds.length > 0 &&
+    selectedCheckIds.length === availableCheckIds.length &&
+    availableCheckIds.every((id) => selectedCheckIds.includes(id))
+  );
+}
+
 function readReviewThreshold(value: unknown): string {
   return value === "critical" || value === "positive" ? value : "caution";
 }
@@ -164,16 +178,23 @@ function settingsUpdates(
   graph: IntakeAutomationGraph,
   agent: SuperplaneComponentsNode,
   draft: PlanningReviewDraft,
+  availableCheckIds: string[] | undefined,
 ): NodeConfigurationSave {
   const component = draft.components[0];
   const check = prCheckActivation(agent, component.configuration);
   const findings = reviewFindingsActivation(agent.configuration, component.configuration);
+  const selectsAllChecks = selectsEveryAvailableCheck(
+    readReviewChecks(component.configuration.reviewChecks),
+    availableCheckIds,
+  );
   const updates: NodeConfigurationUpdate[] = [
     {
       ...nodeUpdate(agent),
       configuration: {
         ...agent.configuration,
         ...component.configuration,
+        // An empty selection includes checks added after this save.
+        ...(selectsAllChecks ? { reviewChecks: [] } : {}),
         fallbackReviewer: fallbackReviewer(component.configuration),
         publishPRCheck: check.enabled,
         prCheckActivationGeneration: check.activationGeneration,

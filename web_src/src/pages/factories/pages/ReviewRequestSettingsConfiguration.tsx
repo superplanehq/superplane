@@ -152,28 +152,17 @@ function ReviewChecksField({
   for (const id of editor.reviewChecks) {
     if (!options.has(id)) options.set(id, id);
   }
-  const allChecks = editor.reviewChecks.length === 0;
-  const selectedChecks = allChecks ? [...options.keys()] : editor.reviewChecks;
+  const selectedChecks = editor.reviewChecks.length === 0 ? [...options.keys()] : editor.reviewChecks;
   return (
     <fieldset disabled={disabled || !editor.supportsReviewChecks} aria-describedby="review-request-checks-help">
       <legend className="text-base font-medium sm:text-sm">Merge confidence checks</legend>
       <p id="review-request-checks-help" className="mt-1 text-xs text-muted-foreground">
         {editor.supportsReviewChecks
-          ? "Select All checks to include future checks in review decisions. Otherwise, keep at least one check selected."
+          ? "Keep at least one check selected."
           : "An administrator must reset this automation to enable check selection."}
       </p>
       {editor.supportsReviewChecks && (
         <div className="mt-3 space-y-2">
-          <Label className="flex items-center gap-2 text-sm font-normal">
-            <Checkbox
-              checked={allChecks}
-              disabled={allChecks && options.size === 0}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                editor.updateReviewChecks(event.target.checked ? [] : [...options.keys()])
-              }
-            />
-            All checks
-          </Label>
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             {Array.from(options, ([id, label]) => {
               const checked = selectedChecks.includes(id);
