@@ -1,6 +1,8 @@
 apiVersion: v2
 kind: Automation
 name: E2E Pruner
+max_simultaneous_runs: 1
+fleet: e1-large-amd64
 triggers:
   - uses: schedule
     config:
