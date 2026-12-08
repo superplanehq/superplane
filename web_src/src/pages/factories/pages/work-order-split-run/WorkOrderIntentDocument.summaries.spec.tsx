@@ -2,10 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TooltipProvider } from "@/ui/tooltip";
-
 import { DRAFT_WORK_ORDER } from "../../__fixtures__/factoryPageResponses";
-import { CREATE_WITH_AGENT_COPY } from "../createWithAgentCopy";
 import { SplitRunReview } from "./SplitRunReview";
 import { splitRunFixtureForWorkOrder } from "./splitRunMocks";
 import {
@@ -76,107 +73,6 @@ describe("WorkOrderIntentDocument score evidence", () => {
     expect(screen.getByRole("button", { name: `Confidence ${score}/5` })).toBeVisible();
   });
 
-  it.each([
-    { score: 2, clarity: 4 },
-    { score: 4, clarity: 4 },
-    { score: 4, clarity: 2 },
-  ])("shows pending questions with confidence $score and clarity $clarity", async ({ score, clarity }) => {
-    const user = userEvent.setup();
-    const onSubmitSurvey = vi.fn();
-    const onStart = vi.fn();
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        clarity={{ ...HIGH_CLARITY, score: clarity }}
-        confidence={{ ...HIGH_CONFIDENCE, score }}
-        resultFooter={
-          <SplitRunReview footer={splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER).footer} onStart={onStart} compact />
-        }
-        analysis={analysisChat({
-          onSubmitSurvey,
-          modelSelect: <button type="button">Model: Auto</button>,
-          view: {
-            machineStatus: "waiting",
-            messages: [{ id: "agent-1", kind: "text", role: "agent", text: "I need one detail." }],
-            survey: { id: "survey-1", questions: [{ prompt: "Which customers?", options: ["Existing customers"] }] },
-          },
-        })}
-      />,
-    );
-
-    const plan = screen.getByRole("region", { name: "Plan" });
-    expect(within(plan).getByRole("button", { name: `Confidence ${score}/5` })).toBeInTheDocument();
-    expect(within(plan).getByRole("button", { name: "Open plan" })).toBeInTheDocument();
-    expect(plan).toHaveTextContent("Clearer empty state");
-    expect(
-      plan.compareDocumentPosition(screen.getByText("Which customers?")) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: "Tell the agent more about this task" })).not.toBeInTheDocument();
-    const implementation = screen.getByRole("region", { name: "Implementation" });
-    expect(within(implementation).getByRole("button", { name: "Model: Auto" })).toBeVisible();
-    const start = within(implementation).getByRole("button", { name: "Start" });
-    expect(start).toBeEnabled();
-    if (score < 3 || clarity < 3) {
-      expect(implementation).toHaveTextContent("Review the plan before you start");
-    }
-    expect(screen.queryByRole("button", { name: "Suggest changes" })).not.toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: /Which customers/ }), "Only paying customers");
-    await user.click(screen.getByRole("button", { name: CREATE_WITH_AGENT_COPY.sendAnswer }));
-    expect(onSubmitSurvey).toHaveBeenCalledWith(expect.stringContaining("Only paying customers"));
-    await user.click(start);
-    expect(onStart).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps survey answers and errors visible without a plan, then restores the composer", async () => {
-    const user = userEvent.setup();
-    const analysis = analysisChat({
-      composer: "Keep this draft message",
-      view: {
-        machineStatus: "waiting",
-        messages: [{ id: "agent-1", kind: "text", role: "agent", text: "I need one detail." }],
-        survey: { id: "survey-1", questions: [{ prompt: "Which customers?", options: ["Existing customers"] }] },
-      },
-    });
-    const document = (next: typeof analysis) => (
-      <TooltipProvider>
-        <WorkOrderIntentDocument {...INTENT_DOC} artifacts={[]} analysis={next} />
-      </TooltipProvider>
-    );
-    const { rerender } = renderIntentDocument(
-      <WorkOrderIntentDocument {...INTENT_DOC} artifacts={[]} analysis={analysis} />,
-    );
-    expect(screen.queryByRole("region", { name: "Plan" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Implementation" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open plan" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: "Tell the agent more about this task" })).not.toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: /Which customers/ }), "Paying customers");
-
-    rerender(document({ ...analysis, canSend: false }));
-    expect(screen.getByRole("textbox", { name: /Which customers/ })).toBeDisabled();
-    rerender(document({ ...analysis, composerError: "The answer did not send. Try again." }));
-    expect(screen.getByRole("alert")).toHaveTextContent("The answer did not send. Try again.");
-    expect(screen.getByRole("textbox", { name: /Which customers/ })).toHaveValue("Paying customers");
-    expect(screen.getByRole("button", { name: CREATE_WITH_AGENT_COPY.sendAnswer })).toBeEnabled();
-
-    rerender(
-      document({
-        ...analysis,
-        view: {
-          ...analysis.view,
-          messages: [
-            ...analysis.view.messages,
-            { id: "reply-1", kind: "text", role: "user", text: "Paying customers" },
-          ],
-        },
-      }),
-    );
-    expect(screen.queryByRole("textbox", { name: /Which customers/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Tell the agent more about this task" })).toHaveValue(
-      "Keep this draft message",
-    );
-  });
-
   it("uses the plan title as the open action and keeps both scores as evidence", () => {
     renderIntentDocument(
       <WorkOrderIntentDocument
@@ -205,7 +101,7 @@ describe("WorkOrderIntentDocument score evidence", () => {
     expect(screen.queryByTestId("split-run-intent-summary-drawer")).not.toBeInTheDocument();
   });
 
-  it("keeps ready Start below the visible composer", () => {
+  it("keeps ready Start with the plan", () => {
     renderIntentDocument(
       <WorkOrderIntentDocument
         {...INTENT_DOC}
@@ -230,50 +126,13 @@ describe("WorkOrderIntentDocument score evidence", () => {
     const start = within(settings).getByRole("button", { name: "Start" });
     expect(plan.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(model.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId("split-run-intent-chat-log")).not.toContainElement(settings);
     expect(start).toHaveClass("bg-primary");
     expect(settings).not.toHaveTextContent("Starting not recommended");
     expect(within(settings).getByTestId("split-run-draft-action-group")).not.toHaveClass("border");
     expect(screen.queryByTestId("split-run-intent-decision-tip")).not.toBeInTheDocument();
-    const composer = screen.getByRole("textbox", { name: "Tell the agent more about this task" });
-    expect(composer).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Tell the agent more about this task" })).not.toBeInTheDocument();
     expect(within(settings).queryByRole("button", { name: "Suggest changes" })).not.toBeInTheDocument();
-    expect(composer.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId("split-run-intent-chat-log")).not.toContainElement(
-      screen.getByRole("region", { name: "Implementation" }),
-    );
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
-  });
-
-  it.each([
-    { name: "low clarity", clarity: 2 },
-    { name: "active analysis", machineStatus: "running" as const },
-    { name: "missing plan", noPlan: true },
-    { name: "active analysis without a plan", machineStatus: "running" as const, noPlan: true },
-    { name: "existing draft", composer: "Keep this draft" },
-    { name: "send error", composerError: "The message did not send. Try again." },
-  ])("keeps the composer visible with high confidence and $name", (state) => {
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={state.noPlan ? [] : [INTENT]}
-        clarity={{ ...HIGH_CLARITY, score: state.clarity ?? 4 }}
-        confidence={HIGH_CONFIDENCE}
-        resultFooter={<SplitRunReview footer={splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER).footer} compact />}
-        analysis={analysisChat({
-          composer: state.composer ?? "",
-          composerError: state.composerError,
-          view: { ...WAITING_WITH_PLAN, machineStatus: state.machineStatus ?? "waiting", messages: [] },
-        })}
-      />,
-    );
-    expect(screen.getByRole("textbox", { name: "Tell the agent more about this task" })).toHaveValue(
-      state.composer ?? "",
-    );
-    expect(screen.queryByRole("button", { name: "Suggest changes" })).not.toBeInTheDocument();
-    if (state.noPlan) {
-      expect(screen.queryByRole("region", { name: "Implementation" })).not.toBeInTheDocument();
-    }
   });
 
   it.each([1, 2])("keeps secondary Start available with one warning at confidence %s", async (score) => {
@@ -297,15 +156,12 @@ describe("WorkOrderIntentDocument score evidence", () => {
     const start = screen.getByRole("button", { name: "Start" });
     expect(start).not.toHaveClass("bg-primary");
     expect(start).toHaveClass("border");
-    expect(screen.getByTestId("split-run-intent-chat-log")).not.toContainElement(
-      screen.getByRole("region", { name: "Implementation" }),
-    );
     expect(screen.getByRole("region", { name: "Implementation" })).toHaveTextContent(
       "Review the plan before you start",
     );
     expect(start).toBeEnabled();
     expect(screen.queryByTestId("split-run-intent-settings")).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Tell the agent more about this task" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Tell the agent more about this task" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Suggest changes" })).not.toBeInTheDocument();
     await user.click(start);
     expect(onStart).toHaveBeenCalledTimes(1);

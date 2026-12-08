@@ -5,7 +5,6 @@ import type { FactoriesWorkOrderArtifact } from "@/api-client";
 import { analysisPlanBody, hasAnalysisPlan } from "../../lib/analysisOutcome";
 import type { WorkOrderCheckPresentation } from "../../lib/workOrderChecks";
 import type { ComposerScore } from "./PlanningReview";
-import { latestPlanScore } from "./latestPlanScore";
 import { usePlanChipStatus } from "./planChipStatus";
 import { useRefineLayoutPreference } from "./refineLayoutPreference";
 import { splitRunIntentDocument } from "./splitRunPopupModel";
@@ -18,11 +17,10 @@ import {
 
 const SESSION_TITLE_FALLBACK = "Task";
 
-/** Clarity prefers the live plan message; the check is the durable fallback. */
-function refineClarity(analysis: IntentAnalysisChat | undefined, clarity?: WorkOrderCheckPresentation): ComposerScore {
-  const liveScore = analysis ? latestPlanScore(analysis.view.messages) : undefined;
+/** Score chips use the task checks. The plan panel does not read a chat. */
+function refineClarity(clarity?: WorkOrderCheckPresentation): ComposerScore {
   return {
-    score: liveScore ?? clarity?.score,
+    score: clarity?.score,
     summary: clarity?.summary?.trim(),
     maxScore: clarity?.maxScore,
   };
@@ -101,7 +99,7 @@ export function useRefineDocumentModel({
       planTitle: document.title,
       layout,
       planStatus,
-      clarity: refineClarity(analysis, clarity),
+      clarity: refineClarity(clarity),
       confidence: refineConfidence(confidence),
       reviewMetrics,
       isAnalyzing,

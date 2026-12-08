@@ -6,7 +6,7 @@ import { LiveOwnerTimeCostRow } from "./LiveOwnerTimeCostRow";
 import { PlanningHeaderSpendCollector } from "./PlanningHeaderSpendCollector";
 import { PopupHeaderActions } from "./PopupHeaderActions";
 import { showsArchive } from "./splitRunFooter";
-import type { useAnalysisPlanningSession } from "./useAnalysisPlanningSession";
+import type { CreateWithAgentView } from "../createWithAgentTypes";
 import type { WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunBody";
 import { popupWorkOrderUrl } from "./workOrderPopupActions";
 
@@ -92,7 +92,7 @@ export function AnalysisPopupHeader({
   /** The unified view moves owner and spend into the summary panel. */
   showOwnerRow: boolean;
   planningSpend?: {
-    view: ReturnType<typeof useAnalysisPlanningSession>["view"];
+    view: CreateWithAgentView;
     savedTokens: number;
     savedCostCents: number;
   };
