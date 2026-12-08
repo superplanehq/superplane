@@ -1,0 +1,62 @@
+package browser
+
+import (
+	"os"
+	"regexp"
+	"testing"
+
+	pw "github.com/mxschmitt/playwright-go"
+	"github.com/stretchr/testify/require"
+)
+
+func TestJavaScriptSDKAutocomplete(t *testing.T) {
+	baseURL := os.Getenv("STORYBOOK_URL")
+	require.NotEmpty(t, baseURL, "STORYBOOK_URL is required")
+	runner, err := pw.Run()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, runner.Stop()) })
+	browser, err := runner.Chromium.Launch()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, browser.Close()) })
+	page, err := browser.NewPage(pw.BrowserNewPageOptions{Viewport: &pw.Size{Width: 1440, Height: 1000}})
+	require.NoError(t, err)
+	_, err = page.Goto(baseURL + "/iframe.html?id=factories-components-run-history-custom-automation-configuration--java-script-configuration&viewMode=story")
+	require.NoError(t, err)
+	editor := page.GetByRole("textbox", pw.PageGetByRoleOptions{Name: "JavaScript for Report result", Exact: pw.Bool(true)})
+	require.NoError(t, editor.WaitFor(pw.LocatorWaitForOptions{Timeout: pw.Float(30000)}))
+	const prefix = "import sdk from \"@superplane/sdk\";\n"
+	setScript := func(script string) {
+		t.Helper()
+		require.NoError(t, editor.Focus())
+		require.NoError(t, editor.Press("ControlOrMeta+a"))
+		require.NoError(t, page.Keyboard().InsertText(prefix+script))
+	}
+	suggest := func(label string) {
+		t.Helper()
+		require.NoError(t, editor.Press("Control+Space"))
+		require.NoError(t, page.GetByRole("option").Filter(pw.LocatorFilterOptions{HasText: regexp.MustCompile(label)}).
+			First().WaitFor(pw.LocatorWaitForOptions{Timeout: pw.Float(15000)}))
+		require.NoError(t, editor.Press("Escape"))
+	}
+	setScript("sdk.")
+	suggest("artifacts")
+	setScript("sdk.tasks.")
+	suggest("getCurrent")
+	setScript("sdk.artifacts.")
+	suggest("add")
+	setScript("await sdk.artifacts.add({ type: \"markdown\", ")
+	suggest("body")
+	setScript("await sdk.artifacts.add({ type: \"")
+	suggest("markdown")
+	setScript("await sdk.artifacts.add(")
+	require.NoError(t, editor.Press("Control+Shift+Space"))
+	require.NoError(t, page.GetByText("AddArtifactInput", pw.PageGetByTextOptions{Exact: pw.Bool(false)}).First().
+		WaitFor(pw.LocatorWaitForOptions{Timeout: pw.Float(15000)}))
+	require.NoError(t, editor.Press("Escape"))
+	setScript("sdk.")
+	require.NoError(t, page.GetByText("Review preview", pw.PageGetByTextOptions{Exact: pw.Bool(true)}).Click())
+	require.NoError(t, page.GetByText("Report result", pw.PageGetByTextOptions{Exact: pw.Bool(true)}).Click())
+	require.NoError(t, editor.Focus())
+	require.NoError(t, editor.Press("ControlOrMeta+End"))
+	suggest("tasks")
+}

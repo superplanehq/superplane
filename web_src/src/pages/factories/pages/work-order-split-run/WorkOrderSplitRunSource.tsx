@@ -149,10 +149,13 @@ type NamedSplitRunSource = Extract<SplitRunSource, { kind: "mcp" | "automation" 
 
 function NamedSource({ source }: { source: NamedSplitRunSource }) {
   return (
-    <p className="flex min-w-0 items-center gap-1.5 text-foreground">
-      <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
-      <span className="truncate">{source.name}</span>
-    </p>
+    <>
+      <p className="flex min-w-0 items-center gap-1.5 text-foreground">
+        <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
+        <span className="truncate">{source.name}</span>
+      </p>
+      {source.kind === "automation" && <IntakeTicket ticket={source.ticket} />}
+    </>
   );
 }
 
@@ -181,6 +184,7 @@ function CompactNamedSource({ source }: { source: NamedSplitRunSource }) {
     <>
       <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
       <span className="truncate">{source.name}</span>
+      {source.kind === "automation" && <IntakeTicket ticket={source.ticket} />}
     </>
   );
 }

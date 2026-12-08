@@ -1,0 +1,114 @@
+package public
+
+import (
+	"bytes"
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	runner "github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/components/runner/claude"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/runners/agent"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/test/support"
+)
+
+func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	httpServer := httptest.NewServer(server.Router)
+	defer httpServer.Close()
+	execution, factory, currentTask := mustTaskLinkedAgentRun(t, r)
+	environment := runner.AttachRunnerEnv(execution, nil, 60)
+	for i := range environment {
+		if environment[i].Name == "SUPERPLANE_BASE_URL" {
+			environment[i].Value = httpServer.URL
+		}
+	}
+	environment = append(environment,
+		runner.TaskEnvironmentVariable{Name: "PR_NUMBER", Value: "42"},
+		runner.TaskEnvironmentVariable{Name: "REPORT_TOKEN", Value: "selected-secret"},
+		runner.TaskEnvironmentVariable{Name: "EXPECTED_CURRENT_TASK_ID", Value: currentTask.ID.String()},
+	)
+	const script = `import superplane, { SuperPlane, SuperPlaneError } from "@superplane/sdk";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+assert.equal(await readFile("order.txt", "utf8"), "before");
+assert.equal(process.env.REPORT_TOKEN, "selected-secret");
+assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
+assert.equal((await new SuperPlane().tasks.get({ task: process.env.SUPERPLANE_TASK_ID })).id, process.env.EXPECTED_CURRENT_TASK_ID);
+const task = await superplane.tasks.create({title: ` + "`Review #${process.env.PR_NUMBER}`" + `, origin: "https://example.com/sdk"});
+assert.equal(task.created, true);
+assert.equal((await superplane.tasks.create({title: "Existing", origin: "https://example.com/sdk"})).created, false);
+assert.equal((await superplane.tasks.get({task: task.key})).key, task.key);
+await superplane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, max_score: 1, level: "positive", reason: "Passed."}]});
+assert.equal((await superplane.checks.list()).checks[0].key, "sdk-check");
+await superplane.checks.remove({keys: ["sdk-check"]});
+await assert.rejects(superplane.pullRequests.merge({method: "squash", expected_head_sha: "head"}), error => error instanceof SuperPlaneError && error.code === "forbidden" && !error.retryable);
+const tools = await fetch(process.env.SUPERPLANE_BASE_URL + "/api/v1/runner/tools", {headers: {Authorization: "Bearer " + process.env.SUPERPLANE_RUNNER_TOKEN}});
+assert.ok((await tools.json()).tools.includes("create_task"));
+console.log(task.key);
+`
+	for _, builder := range []string{"shared", "claude"} {
+		t.Run(builder, func(t *testing.T) {
+			// Give each run a distinct origin while preserving task deduplication within the script.
+			body := bytes.ReplaceAll([]byte(script), []byte("https://example.com/sdk"), []byte("https://example.com/sdk/"+builder))
+			before, after := `printf before > order.txt`, `printf after > after.txt`
+			steps := []runner.AgentStep{
+				{Name: "Before", Type: runner.AgentStepBash, Command: &before},
+				{Name: "Create", Type: runner.AgentStepJavaScript, Command: new(string(body)), Secrets: []string{"REPORT_TOKEN"}},
+				{Name: "After", Type: runner.AgentStepBash, Command: &after},
+			}
+			commands, files := runner.BuildAgentTask(runner.AgentTaskInput{Steps: steps, RunScriptName: "run.js"})
+			if builder == "claude" {
+				task := claude.BuildBrokerTask(claude.RunClaudeCodeSpec{Steps: steps}, "", nil)
+				commands, files = task.Commands, task.Files
+			}
+			require.Empty(t, api.ValidateFiles(files))
+			work := t.TempDir()
+			var live bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			exit, output, err := (&agent.HostExecutor{TaskWorkDir: work}).Execute(ctx, &api.TaskPayload{
+				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
+			}, &live, filepath.Join(work, "result.json"))
+			require.NoError(t, err, output)
+			require.Zero(t, exit, output)
+			require.FileExists(t, filepath.Join(work, "after.txt"))
+			require.Contains(t, live.String(), `"kind":"javascript"`)
+			order, err := factory.FindLatestWorkOrderByOriginURL(database.DB(t.Context()), "https://example.com/sdk/"+builder)
+			require.NoError(t, err)
+			require.NotNil(t, order)
+			require.Equal(t, "Review #42", order.Title)
+			require.NotNil(t, order.SourceRunID)
+			require.Equal(t, execution.RunID, *order.SourceRunID)
+		})
+	}
+}
+
+func TestJavaScriptExceptionStopsDispatchedTask(t *testing.T) {
+	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
+	body, after := `throw new Error("Script failed");`, `touch should-not-run`
+	commands, files := runner.BuildAgentTask(runner.AgentTaskInput{RunScriptName: "run.js", Steps: []runner.AgentStep{
+		{Name: "Fail", Type: runner.AgentStepJavaScript, Command: &body},
+		{Name: "After", Type: runner.AgentStepBash, Command: &after},
+	}})
+	work := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	exit, output, _ := (&agent.HostExecutor{TaskWorkDir: work}).Execute(ctx, &api.TaskPayload{
+		ID: "sdk-failure", Commands: commands[1:], Files: files,
+	}, nil, filepath.Join(work, "result.json"))
+	require.NotZero(t, exit)
+	require.Contains(t, output, "Script failed")
+	_, err := os.Stat(filepath.Join(work, "should-not-run"))
+	require.True(t, os.IsNotExist(err))
+}
