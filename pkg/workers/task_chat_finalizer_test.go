@@ -45,6 +45,22 @@ func TestFinalizerCreatesTheAssistantCanvasWithTheWebhookURL(t *testing.T) {
 	stored, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 	require.NoError(t, err)
 	require.NotNil(t, stored.AssistantCanvasID)
+	var canvas models.Canvas
+	require.NoError(t, db.First(&canvas, "id = ?", *stored.AssistantCanvasID).Error)
+	require.NotNil(t, canvas.LiveVersionID)
+
+	otherFactory, otherOrder := taskChatOrder(t, r, db, "Missing webhook URL")
+	otherChat, err := models.EnsureTaskChat(db, otherOrder)
+	require.NoError(t, err)
+	_, err = otherChat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Hello", AuthorUserID: &r.User, Delivered: false,
+	})
+	require.NoError(t, err)
+	withoutURL := NewRunFinalizer("", r.Registry).WithEncryptor(r.Encryptor).WithAuthService(r.AuthService)
+	require.NoError(t, factoryactions.RetryIdleTaskChatWakes(taskChatContext(t, r), withoutURL.factoryIntakeDeps(), db))
+	otherStored, err := models.FindFactory(db, r.Organization.ID, otherFactory.ID)
+	require.NoError(t, err)
+	assert.Nil(t, otherStored.AssistantCanvasID)
 }
 
 func TestFinalizerResumesAQueuedCard(t *testing.T) {

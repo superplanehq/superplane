@@ -62,6 +62,13 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 		payload["failure_reason"] = run.Errors[0].Message
 	}
 	payload["canvas_id"] = run.WorkflowID.String()
+	assistant, err := taskChatRunIsAssistant(tx, order, run)
+	if err != nil {
+		return err
+	}
+	if assistant {
+		payload["assistant"] = true
+	}
 	checkRows, err := taskChatRunChecks(tx, order, run.ID)
 	if err != nil {
 		return err
@@ -176,6 +183,21 @@ func recordFinishedTaskChatRunWithoutExecution(tx *gorm.DB, run *CanvasRun) (uui
 		return uuid.Nil, uuid.Nil, err
 	}
 	return order.FactoryID, order.ID, nil
+}
+
+func taskChatRunIsAssistant(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun) (bool, error) {
+	if order == nil || run == nil {
+		return false, nil
+	}
+	var factory Factory
+	err := tx.Select("assistant_canvas_id").First(&factory, "id = ?", order.FactoryID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return factory.AssistantCanvasID != nil && *factory.AssistantCanvasID == run.WorkflowID, nil
 }
 
 func taskChatRunChecks(tx *gorm.DB, order *FactoryWorkOrder, runID uuid.UUID) ([]map[string]any, error) {

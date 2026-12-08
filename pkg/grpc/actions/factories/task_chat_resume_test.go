@@ -172,6 +172,63 @@ func TestResumeQueuedCardUsesTheBuildThatAlreadyStarted(t *testing.T) {
 	assert.Contains(t, ids, updated.RunID)
 }
 
+func TestFailedQueuedWriterRequestCanBeReused(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Writer did not start", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	origin := uuid.New()
+	_, created, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "r1", PayloadHash: models.TaskChatRunRequestHash(canvas.ID.String(), "Keep the writer", "", models.TaskChatActionIntentExplicit),
+		AutomationID: canvas.ID.String(), CanvasID: &canvas.ID, Instructions: "Keep the writer",
+		OriginMessageID: &origin, ActingUserID: &r.User, Status: models.TaskChatActionQueued,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	writerRun := uuid.New()
+	card := taskChatCard{
+		State: models.TaskChatActionQueued, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(), RunID: writerRun.String(),
+		ActingUserID: r.User.String(), RequestID: "r1", Instructions: "Keep the writer",
+		Intent: models.TaskChatActionIntentExplicit, OriginMessageID: origin.String(),
+	}
+	encoded, err := json.Marshal(card)
+	require.NoError(t, err)
+	message, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageAction, Text: "Queued", Data: datatypes.JSON(encoded), AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, linkTaskChatActionMessage(db, chat, "r1", message.ID))
+
+	require.NoError(t, ResumeQueuedTaskChatCards(t.Context(), IntakeDependencies{}, db, writerRun))
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r1").First(&request).Error)
+	assert.Equal(t, models.TaskChatActionFailed, request.Status)
+
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Start after the failure", RequestID: "r1",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Where("request_id = ?", "r1").First(&request).Error)
+	assert.Equal(t, "Start after the failure", request.Instructions)
+	require.NotNil(t, request.RunID)
+}
+
 func TestResumeQueuedTaskChatCardRefusesAClosedTask(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

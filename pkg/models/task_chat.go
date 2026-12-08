@@ -49,6 +49,7 @@ const (
 	TaskChatAssistantFailureCap = 2
 	TaskChatActionDone          = "done"
 	TaskChatActionFailed        = "failed"
+	TaskChatActionCancelled     = "cancelled"
 	TaskChatActionExpired       = "expired"
 
 	TaskChatHeartbeatStale     = 5 * time.Minute
@@ -311,6 +312,48 @@ func MarkTaskChatWakeFailedThrough(tx *gorm.DB, chatID uuid.UUID, through int64)
 	).Error
 }
 
+// RecordTaskChatWakeAttempt counts a failed idle wake. The second failure
+// marks the pending rows so the sweep does not retry them. A later message
+// is tried again.
+func RecordTaskChatWakeAttempt(tx *gorm.DB, chatID uuid.UUID) error {
+	if tx == nil || chatID == uuid.Nil {
+		return nil
+	}
+	var messages []TaskChatMessage
+	err := tx.Where(
+		"chat_id = ? AND delivered = false AND kind IN ? AND COALESCE(data->>'wake_failed', '') <> 'true' AND COALESCE(data->>'hold', '') <> 'true'",
+		chatID,
+		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
+	).Find(&messages).Error
+	if err != nil {
+		return err
+	}
+	for i := range messages {
+		payload := map[string]any{}
+		if len(messages[i].Data) > 0 {
+			_ = json.Unmarshal(messages[i].Data, &payload)
+		}
+		count := 0
+		switch value := payload["wake_attempts"].(type) {
+		case float64:
+			count = int(value)
+		}
+		count++
+		payload["wake_attempts"] = count
+		if count >= TaskChatAssistantFailureCap {
+			payload["wake_failed"] = true
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&messages[i]).Update("data", datatypes.JSON(encoded)).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MarkTaskChatWakeFailed records that the assistant could not start for the
 // pending messages. A later message is tried again.
 func MarkTaskChatWakeFailed(tx *gorm.DB, chatID uuid.UUID) error {
@@ -339,7 +382,7 @@ func FinishRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID, state string) err
 	if state == "failed" || state == "cancelled" {
 		next = state
 	}
-	return tx.Exec(
+	if err := tx.Exec(
 		`UPDATE task_chat_messages
 		 SET data = jsonb_set(data, '{state}', to_jsonb(?::text))
 		 WHERE kind = ? AND data->>'run_id' = ? AND data->>'state' = ?`,
@@ -347,7 +390,13 @@ func FinishRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID, state string) err
 		TaskChatMessageAction,
 		runID.String(),
 		TaskChatActionRunning,
-	).Error
+	).Error; err != nil {
+		return err
+	}
+	if next != TaskChatActionFailed && next != TaskChatActionCancelled {
+		return nil
+	}
+	return tx.Model(&TaskChatRunRequest{}).Where("run_id = ?", runID).Update("status", next).Error
 }
 
 // StopRunningTaskChatAction records that the run for a running action card stopped.
@@ -355,14 +404,17 @@ func StopRunningTaskChatAction(tx *gorm.DB, runID uuid.UUID) error {
 	if tx == nil || runID == uuid.Nil {
 		return nil
 	}
-	return tx.Exec(
+	if err := tx.Exec(
 		`UPDATE task_chat_messages
 		 SET data = jsonb_set(data, '{state}', '"cancelled"'::jsonb)
 		 WHERE kind = ? AND data->>'run_id' = ? AND data->>'state' = ?`,
 		TaskChatMessageAction,
 		runID.String(),
 		TaskChatActionRunning,
-	).Error
+	).Error; err != nil {
+		return err
+	}
+	return tx.Model(&TaskChatRunRequest{}).Where("run_id = ?", runID).Update("status", TaskChatActionCancelled).Error
 }
 
 type TaskChatAttachment struct {

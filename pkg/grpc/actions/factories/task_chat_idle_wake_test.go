@@ -2,6 +2,8 @@ package factories
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -103,6 +105,89 @@ func TestFailedWakeMovesTheChatBackInTheSweep(t *testing.T) {
 	ids, err := models.IdleTaskChatsWithPendingMessages(db, 50)
 	require.NoError(t, err)
 	assert.Contains(t, ids, chat.ID)
+}
+
+func TestFailedWakeStopsAfterTwoAttempts(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Broken canvas")
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "other", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(factory).Update("assistant_canvas_id", canvas.ID).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "First", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+	ids, err := models.IdleTaskChatsWithPendingMessages(db, 50)
+	require.NoError(t, err)
+	assert.Contains(t, ids, chat.ID)
+
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+	ids, err = models.IdleTaskChatsWithPendingMessages(db, 50)
+	require.NoError(t, err)
+	assert.NotContains(t, ids, chat.ID)
+	var message models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageUser).First(&message).Error)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(message.Data, &payload))
+	assert.Equal(t, true, payload["wake_failed"])
+	assert.Equal(t, float64(2), payload["wake_attempts"])
+}
+
+func TestFailedWakeTouchDoesNotStopTheSweep(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	var chats []*models.TaskChat
+	for _, title := range []string{"First broken canvas", "Second broken canvas"} {
+		factory, order := taskChatFactoryOrder(t, r, title)
+		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+			NodeID: "other", Type: models.NodeTypeComponent,
+		}}, nil)
+		require.NoError(t, db.Model(factory).Update("assistant_canvas_id", canvas.ID).Error)
+		chat, err := models.EnsureTaskChat(db, order)
+		require.NoError(t, err)
+		_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageUser, Text: "Wake both", AuthorUserID: &r.User,
+		})
+		require.NoError(t, err)
+		chats = append(chats, chat)
+	}
+	stale := time.Now().Add(-2 * time.Hour)
+	for _, chat := range chats {
+		require.NoError(t, db.Model(chat).Update("updated_at", stale).Error)
+	}
+	const hook = "task-chat-fail-updated-at"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "task_chats" {
+			_ = tx.AddError(errors.New("touch failed"))
+		}
+	}))
+	t.Cleanup(func() { db.Callback().Update().Remove(hook) })
+
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+
+	var messages []models.TaskChatMessage
+	require.NoError(t, db.Where("kind = ? AND text = ?", models.TaskChatMessageUser, "Wake both").Find(&messages).Error)
+	require.Len(t, messages, 2)
+	for _, message := range messages {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(message.Data, &payload))
+		assert.Equal(t, float64(1), payload["wake_attempts"])
+	}
+	for _, chat := range chats {
+		var stored models.TaskChat
+		require.NoError(t, db.First(&stored, "id = ?", chat.ID).Error)
+		assert.True(t, stored.UpdatedAt.Before(time.Now().Add(-time.Hour)), "the failed touch leaves the old timestamp")
+	}
 }
 
 func TestWakeReturnsTheChatUpdateError(t *testing.T) {

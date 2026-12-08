@@ -385,9 +385,11 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 		})
 		if err != nil {
 			log.WithError(err).Warnf("failed to wake idle task chat %s", id)
-			touchErr := db.Model(&models.TaskChat{}).Where("id = ?", id).Update("updated_at", time.Now()).Error
-			if touchErr != nil {
-				return touchErr
+			if markErr := models.RecordTaskChatWakeAttempt(db, id); markErr != nil {
+				log.WithError(markErr).Warnf("failed to record the wake attempt for task chat %s", id)
+			}
+			if touchErr := db.Model(&models.TaskChat{}).Where("id = ?", id).Update("updated_at", time.Now()).Error; touchErr != nil {
+				log.WithError(touchErr).Warnf("failed to move idle task chat %s back in the sweep", id)
 			}
 			continue
 		}

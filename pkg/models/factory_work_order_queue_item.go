@@ -284,6 +284,9 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 		return err
 	}
 
+	if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+		return err
+	}
 	for i := range items {
 		dispatch, err := FindWorkOrderLineDispatch(tx, items[i].LineDispatchID)
 		if err != nil {

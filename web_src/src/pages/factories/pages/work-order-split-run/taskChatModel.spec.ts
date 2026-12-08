@@ -39,6 +39,20 @@ describe("groupTaskChatMessages", () => {
     expect(folded[0]?.kind === "completed-runs" ? folded[0].messages.map((message) => message.id) : []).toEqual(["f"]);
   });
 
+  it("omits the assistant canvas run", () => {
+    const items = groupTaskChatMessages([
+      {
+        id: "a",
+        kind: "run_event",
+        text: "Assistant started",
+        dataJson: JSON.stringify({ state: "started", run_id: "run-a", assistant: true }),
+      },
+      { id: "u", kind: "user", text: "Hello" },
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["message"]);
+    expect(items[0]?.kind === "message" ? items[0].message.text : "").toBe("Hello");
+  });
+
   it("keeps the latest event for one run", () => {
     const items = groupTaskChatMessages([
       run("1", "finished"),

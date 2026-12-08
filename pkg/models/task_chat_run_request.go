@@ -138,32 +138,165 @@ func (request *TaskChatRunRequest) stillOpen(tx *gorm.DB) (bool, error) {
 	if request == nil {
 		return false, nil
 	}
-	if request.Status == TaskChatActionQueued || requestHasQueueItem(request.Result) {
+	if request.RunID != nil {
+		run, err := FindUnscopedCanvasRun(tx, *request.RunID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return run.State != CanvasRunStateFinished, nil
+	}
+	queuedCard, err := request.cardStillQueued(tx)
+	if err != nil {
+		return false, err
+	}
+	if queuedCard {
 		return true, nil
 	}
-	if request.RunID == nil {
+	if request.Status != TaskChatActionQueued {
 		return false, nil
 	}
-	run, err := FindUnscopedCanvasRun(tx, *request.RunID)
+	return request.queueItemExists(tx)
+}
+
+func (request *TaskChatRunRequest) cardStillQueued(tx *gorm.DB) (bool, error) {
+	if request.ActionMessageID == nil {
+		return false, nil
+	}
+	var message TaskChatMessage
+	err := tx.Select("data").First(&message, "id = ?", *request.ActionMessageID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return run.State != CanvasRunStateFinished, nil
+	var payload struct {
+		State string `json:"state"`
+	}
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return false, err
+		}
+	}
+	return payload.State == TaskChatActionQueued, nil
 }
 
-func requestHasQueueItem(result datatypes.JSON) bool {
+func (request *TaskChatRunRequest) queueItemExists(tx *gorm.DB) (bool, error) {
+	itemID := requestQueueItemID(request.Result)
+	if itemID == uuid.Nil {
+		return false, nil
+	}
+	var count int64
+	err := tx.Model(&FactoryWorkOrderQueueItem{}).Where("id = ?", itemID).Count(&count).Error
+	return count > 0, err
+}
+
+func requestQueueItemID(result datatypes.JSON) uuid.UUID {
 	if len(result) == 0 {
-		return false
+		return uuid.Nil
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(result, &payload); err != nil {
-		return false
+		return uuid.Nil
 	}
 	id, _ := payload["queue_item_id"].(string)
-	return strings.TrimSpace(id) != ""
+	parsed, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return uuid.Nil
+	}
+	return parsed
+}
+
+// SetTaskChatRequestStatus records a terminal card state on the request.
+// An empty request id is a card that did not start work.
+func SetTaskChatRequestStatus(tx *gorm.DB, chatID uuid.UUID, requestID, status string) error {
+	requestID = strings.TrimSpace(requestID)
+	if tx == nil || chatID == uuid.Nil || requestID == "" || status == "" {
+		return nil
+	}
+	return tx.Model(&TaskChatRunRequest{}).
+		Where("chat_id = ? AND request_id = ?", chatID, requestID).
+		Update("status", status).Error
+}
+
+// CancelTaskChatCardsForQueueItems closes chat cards that waited on queue
+// items the line is about to drop. Admission deletes an item only after the
+// run is bound, so this is for a move, a close, or a cancelled placement.
+func CancelTaskChatCardsForQueueItems(tx *gorm.DB, items []FactoryWorkOrderQueueItem) error {
+	if tx == nil || len(items) == 0 {
+		return nil
+	}
+	notified := map[uuid.UUID]bool{}
+	for i := range items {
+		var requests []TaskChatRunRequest
+		err := tx.Where(
+			"run_id IS NULL AND status = ? AND result->>'queue_item_id' = ?",
+			TaskChatActionQueued, items[i].ID.String(),
+		).Find(&requests).Error
+		if err != nil {
+			return err
+		}
+		for j := range requests {
+			if err := cancelQueuedTaskChatRequest(tx, &requests[j], notified); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func cancelQueuedTaskChatRequest(tx *gorm.DB, request *TaskChatRunRequest, notified map[uuid.UUID]bool) error {
+	if err := tx.Model(request).Update("status", TaskChatActionCancelled).Error; err != nil {
+		return err
+	}
+	request.Status = TaskChatActionCancelled
+	if request.ActionMessageID != nil {
+		var message TaskChatMessage
+		err := tx.First(&message, "id = ?", *request.ActionMessageID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil {
+			if updateErr := cancelQueuedTaskChatMessage(tx, &message); updateErr != nil {
+				return updateErr
+			}
+		}
+	}
+	if notified[request.ChatID] {
+		return nil
+	}
+	notified[request.ChatID] = true
+	chat := &TaskChat{ID: request.ChatID}
+	_, err := chat.AppendMessage(tx, TaskChatMessageInput{
+		Kind:      TaskChatMessageNotice,
+		Text:      "The queued action was cancelled.",
+		Delivered: true,
+	})
+	return err
+}
+
+func cancelQueuedTaskChatMessage(tx *gorm.DB, message *TaskChatMessage) error {
+	payload := map[string]any{}
+	if len(message.Data) > 0 {
+		if err := json.Unmarshal(message.Data, &payload); err != nil {
+			return err
+		}
+	}
+	if payload["state"] != TaskChatActionQueued {
+		return nil
+	}
+	payload["state"] = TaskChatActionCancelled
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return tx.Model(message).Updates(map[string]any{
+		"data": datatypes.JSON(encoded),
+		"text": TaskChatActionCancelled,
+	}).Error
 }
 
 func errorsIsNotFound(err error) bool {

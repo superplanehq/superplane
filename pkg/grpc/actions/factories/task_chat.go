@@ -655,7 +655,22 @@ func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskCh
 	if err != nil {
 		return err
 	}
-	return tx.Model(message).Updates(map[string]any{"data": datatypes.JSON(encoded), "text": card.State}).Error
+	if err := tx.Model(message).Updates(map[string]any{"data": datatypes.JSON(encoded), "text": card.State}).Error; err != nil {
+		return err
+	}
+	if !terminalTaskChatCardState(card.State) {
+		return nil
+	}
+	return models.SetTaskChatRequestStatus(tx, message.ChatID, card.RequestID, card.State)
+}
+
+func terminalTaskChatCardState(state string) bool {
+	switch state {
+	case models.TaskChatActionFailed, models.TaskChatActionRejected, models.TaskChatActionExpired, models.TaskChatActionCancelled:
+		return true
+	default:
+		return false
+	}
 }
 
 func recomputeTaskChatCard(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, card *taskChatCard) (string, error) {
@@ -838,6 +853,9 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		body.CanvasRunId = chat.CanvasRunID.String()
 	}
 	for _, message := range messages {
+		if taskChatHiddenRunEvent(message) {
+			continue
+		}
 		body.Messages = append(body.Messages, taskChatMessageProto(message, byMessage[message.ID]))
 	}
 	for _, message := range questions {
@@ -872,6 +890,17 @@ func taskChatMessageProto(message models.TaskChatMessage, attachments []*pb.Task
 		item.AuthorRunId = message.AuthorRunID.String()
 	}
 	return item
+}
+
+func taskChatHiddenRunEvent(message models.TaskChatMessage) bool {
+	if message.Kind != models.TaskChatMessageRunEvent {
+		return false
+	}
+	var payload struct {
+		Assistant bool `json:"assistant"`
+	}
+	_ = json.Unmarshal(message.Data, &payload)
+	return payload.Assistant
 }
 
 func messageState(message models.TaskChatMessage) string {

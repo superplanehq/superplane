@@ -871,6 +871,13 @@ func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, e
 	if start >= end {
 		return nil
 	}
+	var items []FactoryWorkOrderQueueItem
+	if err := tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).Find(&items).Error; err != nil {
+		return err
+	}
+	if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+		return err
+	}
 	if err := tx.
 		Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).
 		Delete(&FactoryWorkOrderQueueItem{}).Error; err != nil {

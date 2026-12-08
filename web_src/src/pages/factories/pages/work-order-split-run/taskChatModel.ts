@@ -121,6 +121,7 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
     completed = [];
   };
   for (const message of messages) {
+    if (isAssistantRunEvent(message)) continue;
     const runID = runEventID(message);
     if (runID) {
       flush();
@@ -217,6 +218,11 @@ function objectRecords(value: unknown): Record<string, unknown>[] {
 function runEventID(message: FactoriesTaskChatMessage): string {
   if (message.kind !== "run_event") return "";
   return stringField(parseTaskChatData(message.dataJson).run_id);
+}
+
+function isAssistantRunEvent(message: FactoriesTaskChatMessage): boolean {
+  if (message.kind !== "run_event") return false;
+  return parseTaskChatData(message.dataJson).assistant === true;
 }
 
 function isFinishedRunEvent(message: FactoriesTaskChatMessage): boolean {
