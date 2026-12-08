@@ -126,9 +126,11 @@ func (o *FactoryWorkOrder) CreateArtifact(
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
-		createErr := tx.Clauses(clause.Returning{}).Create(artifact).Error
-		if createErr != nil {
+		if createErr := tx.Clauses(clause.Returning{}).Create(artifact).Error; createErr != nil {
 			return MapFactoryWorkOrderArtifactKeyUniqueConstraintError(createErr)
+		}
+		if err := recordArtifactVersion(tx, artifact, params.Run); err != nil {
+			return err
 		}
 
 		ref := &factory.ArtifactRef{
@@ -591,6 +593,9 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 		return nil, err
 	}
 	artifact.Data = dataJSON
+	if err := recordArtifactVersion(tx, artifact, params.Run); err != nil {
+		return nil, err
+	}
 
 	return artifact, nil
 }

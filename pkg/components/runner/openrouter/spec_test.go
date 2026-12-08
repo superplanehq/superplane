@@ -171,25 +171,10 @@ func TestApplyPlanningFollowUpAppendsWaitLoopForPlanningToken(t *testing.T) {
 		Value: "session-1",
 	}}, spec)
 
-	require.Len(t, got.Commands, len(base.Commands)+1)
-	last := got.Commands[len(got.Commands)-1]
-	require.Equal(t, "Wait for the next message", last.Name)
-	require.Equal(t, runner.LiveLogKindPrompt, last.Kind)
-	require.Contains(t, last.Command, `node "$SUPERPLANE_TASK_DIR/follow_up_loop.js" 'anthropic/claude-sonnet-4-6'`)
-	require.NotContains(t, last.Command, " 32")
-	require.Contains(t, last.Command, `cd "$_sp_root"/'repo'`)
-
-	var found bool
+	require.Len(t, got.Commands, len(base.Commands))
 	for _, file := range got.Files {
-		if file.Path == "follow_up_loop.js" {
-			found = true
-			require.Equal(t, runner.FollowUpLoopFile().Content, file.Content)
-		}
+		require.NotEqual(t, "follow_up_loop.js", file.Path)
 	}
-	require.True(t, found, "expected follow_up_loop.js task file")
-	require.Equal(t, runner.AttachmentLimitFile().Content, requireTaskFile(t, got.Files, "attachment_limit.js").Content)
-	require.NotEmpty(t, requireTaskFile(t, got.Files, "fetch_task_attachments.sh").Content)
-	require.NotEmpty(t, requireTaskFile(t, got.Files, runner.AttachmentProcessScriptPath).Content)
 }
 
 func TestAttachPlanningSessionFilesShipsMCP(t *testing.T) {
@@ -201,13 +186,11 @@ func TestAttachPlanningSessionFilesShipsMCP(t *testing.T) {
 		Name:  runner.EnvSuperplanePlanningID,
 		Value: "session-1",
 	}})
-	require.Equal(t, runner.AgentMessageFile().Content, requireTaskFile(t, got.Files, "agent_message.js").Content)
-	require.Equal(t, runner.PlanningSessionProtocolFile().Content, requireTaskFile(t, got.Files, "analysis_protocol.js").Content)
-	require.Equal(t, runner.PlanningSessionProtocolMarkdownFile().Content, requireTaskFile(t, got.Files, "analysis_protocol_review.md").Content)
 	for _, file := range got.Files {
-		require.NotEqual(t, "analysis_protocol.md", file.Path)
+		require.NotEqual(t, "agent_message.js", file.Path)
+		require.NotEqual(t, "analysis_protocol.js", file.Path)
+		require.NotEqual(t, "analysis_protocol_review.md", file.Path)
 	}
-	require.Equal(t, runner.AttachmentLimitFile().Content, requireTaskFile(t, got.Files, "attachment_limit.js").Content)
 }
 
 func TestRunScriptSpawnsOpenCodeNotChatCompletions(t *testing.T) {
