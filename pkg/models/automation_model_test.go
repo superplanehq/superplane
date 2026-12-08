@@ -28,6 +28,8 @@ func TestPortableAutomationModelID(t *testing.T) {
 		{"other-vendor/gpt-6.2-sol", "openrouter", "other-vendor/gpt-6.2-sol"},
 		{"moonshotai/kimi-k2.6", "openrouter", "moonshotai/kimi-k2.6"},
 		{"custom/gpt-6.2-sol", "custom", "custom/gpt-6.2-sol"},
+		{"vendor/model::instruct", "custom", "vendor/model::instruct"},
+		{"byok::custom::vendor/model::instruct", "custom", "vendor/model::instruct"},
 		{"openai/gpt-6.2-sol", "custom", "gpt-6.2-sol"},
 		{"", "openai", ""},
 	} {
