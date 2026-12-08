@@ -63,6 +63,12 @@ func ApplicationEncryptedStorage() []EncryptedStorageLocation {
 			Replace:  ReplaceFactoryCodexConnectionBundle,
 		},
 		{
+			Name:     "cursor_connections.credential_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadCursorConnectionCredentialPage,
+			Replace:  ReplaceCursorConnectionCredential,
+		},
+		{
 			Name:     "factory_codex_leases.secret_ciphertext",
 			Format:   EncryptedStorageBytes,
 			ReadPage: ReadFactoryCodexLeaseSecretPage,
@@ -251,6 +257,19 @@ func ReadFactoryCodexLeaseSecretPage(tx *gorm.DB, cursor string, limit int) ([]E
 		query = query.Where("id > CAST(? AS uuid)", cursor)
 	}
 	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReadCursorConnectionCredentialPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("cursor_connections").Select("id::text, credential_ciphertext, id::text, ''").Where("credential_ciphertext IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReplaceCursorConnectionCredential(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE cursor_connections SET credential_ciphertext = ? WHERE id = CAST(? AS uuid) AND credential_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
 }
 
 func ReplaceFactoryCodexLeaseSecret(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {

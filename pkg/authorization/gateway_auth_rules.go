@@ -321,7 +321,8 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// Self-scoped: members read their own notification settings.
 		// Note: /api/v1/me, /api/v1/me/token, /api/v1/me/tokens*,
 		// /api/v1/me/last-location, /api/v1/me/codex-usage,
-		// /api/v1/me/codex-connection and its cancel action,
+		// /api/v1/me/codex-connection, /api/v1/me/cursor-connection
+		// and their cancel actions,
 		// /api/v1/me/vcs/*, and POST /api/v1/me/feedback have no
 		// entry here on purpose. They only ever act on the calling user's
 		// own record, so GatewayAuthorizer.AuthorizeHTTP's no-rule-found
@@ -329,6 +330,8 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// behavior. Authenticated handlers already require a valid session
 		// or personal token before reaching them. Feedback also rejects
 		// API keys in the HTTP handler.
+		// Cursor handlers reject support sessions, scoped tokens, and nonhuman
+		// identities on every operation, and recheck active account membership.
 		{Method: "GET", Pattern: "/api/v1/me/notification-settings"}: {
 			Resource:                     "notifications",
 			Action:                       "read",
