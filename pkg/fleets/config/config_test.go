@@ -465,6 +465,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"subnetId":"/subnets/runners",
 				"networkSecurityGroupId":"/nsgs/runners",
 				"identityId":"/identities/runner",
+				"dataCollectionRuleId":"/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners",
 				"zones":["1","2"]
 			}
 		}]
@@ -474,7 +475,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if config.Fleets[0].Azure.VMSize != defaultAzureVMSize ||
-		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB {
+		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB || config.Fleets[0].Azure.DataCollectionRuleID == "" {
 		t.Fatalf("defaults were not applied: %#v", config.Fleets[0].Azure)
 	}
 	if config.Fleets[0].Provider != ProviderAzure {
@@ -548,10 +549,12 @@ func TestLoadAcceptsAzureFleetWithoutZones(t *testing.T) {
 }
 
 func TestExampleConfigsLoad(t *testing.T) {
+	t.Setenv("FLEET_MANAGER_API_TOKEN", "example-token")
 	for _, name := range []string{
 		"config.example.json",
 		"config.azure.example.json",
 		"config.gcp.example.json",
+		"config.organization.example.yaml",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Load(filepath.Join("..", name)); err != nil {
@@ -729,4 +732,44 @@ func writeConfigWithExtension(t *testing.T, body, extension string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestLoadOrganizationScope(t *testing.T) {
+	for _, organization := range []string{"", "acme", "16cdb689-0b81-4b91-a417-cc0aa11eaa72"} {
+		t.Run(organization, func(t *testing.T) {
+			config, err := Load(writeConfig(t, validDockerConfig(`"organization":"  `+organization+`  ",`)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.Organization != organization {
+				t.Fatalf("organization = %q", config.Organization)
+			}
+		})
+	}
+	if _, err := Load(writeConfig(t, validDockerConfig(`"organizationId":"16cdb689-0b81-4b91-a417-cc0aa11eaa72",`))); err == nil {
+		t.Fatal("old organizationId field must be rejected")
+	}
+}
+
+func TestResourceOwnershipUsesResolvedOrganization(t *testing.T) {
+	config := &Config{ID: "manager", Organization: "acme"}
+	const organizationID = "16cdb689-0b81-4b91-a417-cc0aa11eaa72"
+	owner := config.ResourceOwnerID(organizationID)
+	if owner == config.ID || len(owner) > 63 || !gcpLabelValuePattern.MatchString(owner) {
+		t.Fatalf("invalid owner %q", owner)
+	}
+	config.Organization = organizationID
+	if config.ResourceOwnerID(organizationID) != owner {
+		t.Fatal("slug and UUID must keep the same ownership")
+	}
+	if config.ResourceOwnerID("") != config.ID {
+		t.Fatal("installation ownership changed")
+	}
+	if config.ResourceOwnerID("26cdb689-0b81-4b91-a417-cc0aa11eaa72") == owner {
+		t.Fatal("organization ownership collided")
+	}
+	config.ID = "another-manager"
+	if config.ResourceOwnerID(organizationID) == owner {
+		t.Fatal("manager ownership collided")
+	}
 }
