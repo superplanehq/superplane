@@ -478,14 +478,14 @@ func TestReviewRequestReconcilesRepeatedReportsBeforePublication(t *testing.T) {
 }
 
 func TestReviewWithdrawalRequiresDurableExplanation(t *testing.T) {
-	for _, scenario := range []string{"published", "comment retry", "lost comment response", "comment rejected", "head changes", "superseded", "uncertain delete", "partial withdrawal"} {
+	for _, scenario := range []string{"published", "multiple reviewers", "comment retry", "lost comment response", "comment rejected", "head changes", "superseded", "uncertain delete", "partial withdrawal"} {
 		t.Run(scenario, func(t *testing.T) {
 			host := &reviewRequestHTTP{}
 			f, message := reviewRequestCompletedProducer(t, host, 2)
 			consumer := reviewFindingsConsumer(t, f, reviewFindingsSettings{}, "")
 			setReviewRequestCheck(t, f, consumer, true, 2)
 			selectionScenario := ""
-			if scenario == "partial withdrawal" {
+			if scenario == "multiple reviewers" || scenario == "partial withdrawal" {
 				selectionScenario = "additional reviewer"
 			}
 			_, agents, err := runReviewRequestGraph(t, f, consumer, deliverReviewRequestReport(t, f, consumer, message), host, selectionScenario)
@@ -517,6 +517,7 @@ func TestReviewWithdrawalRequiresDurableExplanation(t *testing.T) {
 				outcome, _, err = runReviewRequestGraph(t, f, consumer, root, host, "favorable")
 			}
 			require.NoError(t, err)
+			selection := outcome[reviewRequestAgentNodeID].(map[string]any)["result"].(map[string]any)
 			if slices.Contains([]string{"comment retry", "lost comment response", "head changes", "superseded", "comment rejected"}, scenario) {
 				require.NotContains(t, outcome, "pr-check-unnecessary")
 				require.NotEqual(t, "success", host.statuses[len(host.statuses)-1].GetState())
@@ -544,14 +545,22 @@ func TestReviewWithdrawalRequiresDurableExplanation(t *testing.T) {
 				require.Contains(t, outcome, "pr-check-unnecessary")
 			}
 			_, body := onlyComment(t, host)
-			require.Contains(t, body, "All checks are positive. Factory policy permits no review.")
+			require.Contains(t, body, "**Review no longer required:** All checks are positive and policy permits no review.")
 			require.Contains(t, body, "octocat")
 			require.Contains(t, body, "Assessed commit: abc")
 			require.Contains(t, body, "View Review request run")
 			require.Contains(t, body, "?run="+root.RunID.String())
+			rationale := selection["rationale"].(string)
+			activity, err := models.FindPullRequestActivityByRunID(f.db, root.RunID)
+			require.NoError(t, err)
+			require.Contains(t, activity.Description, rationale, "the run keeps detailed evidence")
+			for _, evidence := range []string{"Policy evaluation", "Eligibility checks", "Contributors", "Contribution history", "0123456789abcdef0123456789abcdef01234567", "Ownership research"} {
+				require.Contains(t, rationale, evidence)
+				require.NotContains(t, body, evidence)
+			}
 			require.NotContains(t, host.description, "superplane:review-request:start", "optional findings remain disabled")
 			require.Equal(t, "success", host.statuses[len(host.statuses)-1].GetState())
-			if scenario == "partial withdrawal" {
+			if scenario == "multiple reviewers" || scenario == "partial withdrawal" {
 				require.Contains(t, body, "fallback-user")
 			}
 			require.Empty(t, host.pendingReviewers)
