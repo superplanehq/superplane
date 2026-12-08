@@ -111,6 +111,9 @@ func (s *RunnerService) CreateRunnerFleet(ctx context.Context, req *pb.CreateRun
 	if errors.Is(err, models.ErrRunnerFleetIDConflict) {
 		return nil, grpcerrors.AlreadyExists(err, "fleet ID already exists")
 	}
+	if errors.Is(err, models.ErrRunnerFleetIDReserved) {
+		return nil, grpcerrors.InvalidArgument(err, "This fleet ID uses a prefix reserved for installation fleets. Choose a different fleet ID.")
+	}
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create fleet")
 	}

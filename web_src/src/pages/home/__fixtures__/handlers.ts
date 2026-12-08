@@ -207,6 +207,7 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
           avatar_url: STORYBOOK_ME_USER_AVATAR_URL,
           has_password: true,
           providers: storybookAccountProviders(meUser.email),
+          linkable_providers: ["github", "bitbucket"],
         },
       }),
     },

@@ -326,6 +326,12 @@ func (c *Client) ListReviews(ctx context.Context, repository string, pullNumber 
 	}
 }
 
+func (c *Client) GetReview(ctx context.Context, repository string, pullNumber int, reviewID int64) (*github.PullRequestReview, error) {
+	owner, name := c.ownerAndName(repository)
+	review, _, err := c.underlying.PullRequests.GetReview(ctx, owner, name, pullNumber, reviewID)
+	return review, err
+}
+
 func (c *Client) ListPullRequestComments(ctx context.Context, repository string, pullNumber int) ([]*github.PullRequestComment, error) {
 	owner, name := c.ownerAndName(repository)
 	opts := &github.PullRequestListCommentsOptions{
