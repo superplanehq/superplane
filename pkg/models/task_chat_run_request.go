@@ -56,13 +56,22 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 			if len(result) == 0 {
 				result = datatypes.JSON([]byte("{}"))
 			}
+			revision := any(input.Revision)
+			if len(input.Revision) == 0 {
+				revision = gorm.Expr("NULL")
+			}
 			if err := tx.Model(&existing).Updates(map[string]any{
 				"payload_hash":      input.PayloadHash,
 				"instructions":      input.Instructions,
 				"automation_id":     strings.TrimSpace(input.AutomationID),
 				"origin_message_id": input.OriginMessageID,
+				"acting_user_id":    input.ActingUserID,
+				"revision":          revision,
 				"result":            result,
+				"status":            "",
 				"run_id":            gorm.Expr("NULL"),
+				"canvas_id":         gorm.Expr("NULL"),
+				"action_message_id": gorm.Expr("NULL"),
 			}).Error; err != nil {
 				return nil, false, err
 			}

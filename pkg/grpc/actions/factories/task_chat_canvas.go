@@ -391,6 +391,10 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 }
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
+	if order != nil && order.TaskChatDiscussionAllowed() != nil {
+		_ = tx.Model(chat).Update("updated_at", time.Now())
+		return nil, nil
+	}
 	if err := chat.LockForUpdate(tx); err != nil {
 		return nil, err
 	}

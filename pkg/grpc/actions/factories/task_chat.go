@@ -119,6 +119,9 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if ensureErr != nil {
 			return ensureErr
 		}
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
+		}
 		message, findErr := chat.FindMessage(tx, messageID)
 		if findErr != nil {
 			return findErr
@@ -328,12 +331,18 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			expiredCard = true
 			return nil
 		}
-		if card.Type == models.TaskChatActionStartAutomation && choice != "stop_and_start" && choice != "queue" {
-			if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer && !slices.Contains(card.Choices, "queue") {
-				card.Choices = []string{"queue", "stop_and_start", "cancel"}
-				card.RunID = writerRun.String()
-				card.State = models.TaskChatActionProposed
-				return saveTaskChatCard(tx, &message, &card)
+		if card.Type == models.TaskChatActionStartAutomation && choice != "queue" && choice != "cancel" {
+			canvasID, _ := uuid.Parse(firstNonEmpty(card.CanvasID, card.Automation))
+			if canvasWritesPullRequest(tx, canvasID) {
+				if err := order.LockOpenTaskChatRuns(tx); err != nil {
+					return err
+				}
+				if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer && !slices.Contains(card.Choices, "queue") {
+					card.Choices = []string{"queue", "stop_and_start", "cancel"}
+					card.RunID = writerRun.String()
+					card.State = models.TaskChatActionProposed
+					return saveTaskChatCard(tx, &message, &card)
+				}
 			}
 		}
 		if choice == "queue" {

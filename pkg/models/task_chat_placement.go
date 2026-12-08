@@ -173,6 +173,11 @@ func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *
 	if err := dispatch.Reactivate(tx); err != nil {
 		return nil, err
 	}
+	if running, runErr := o.ExclusiveWriterStillRunning(tx, appID); runErr != nil {
+		return nil, runErr
+	} else if running {
+		return nil, ErrTaskChatAutomationActive
+	}
 	started, err := dispatch.EnqueueOrStartStep(tx, o, plan.Index)
 	if err != nil {
 		return nil, err
@@ -191,6 +196,9 @@ func (o *FactoryWorkOrder) placeBacklogAutomation(tx *gorm.DB, plan *taskChatSta
 	if dispatch != nil {
 		if plan.From != plan.Stage.Key {
 			if err := o.cancelPlacementWork(tx, dispatch, actor, result); err != nil {
+				return nil, err
+			}
+			if err := dispatch.EnterStage(tx, plan.Stage.Key); err != nil {
 				return nil, err
 			}
 		}
@@ -213,8 +221,12 @@ func (o *FactoryWorkOrder) placeBacklogAutomation(tx *gorm.DB, plan *taskChatSta
 // cancellation.
 func (o *FactoryWorkOrder) SettleTaskChatAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) ([]*RunCancellationResult, []*FactoryLineStepResult, error) {
 	plan, err := o.planTaskChatStart(tx, appID)
-	if err != nil || plan == nil || plan.Line == nil || plan.Dispatch == nil || plan.Index < 0 {
+	if err != nil || plan == nil {
 		return nil, nil, err
+	}
+	if plan.Index < 0 || plan.Line == nil || plan.Dispatch == nil {
+		cancelled, err := o.cancelOpenCanvasRuns(tx, appID, actor)
+		return cancelled, nil, err
 	}
 	dispatch, err := lockTaskChatPlacement(tx, o, plan.Line.ID, plan.Dispatch)
 	if err != nil {
@@ -499,18 +511,64 @@ func (o *FactoryWorkOrder) TaskChatAutomationActive(tx *gorm.DB, appID uuid.UUID
 
 // HasOpenCanvasRun reports a run of this canvas that has not finished for the task.
 func (o *FactoryWorkOrder) HasOpenCanvasRun(tx *gorm.DB, canvasID uuid.UUID) (bool, error) {
+	runs, err := o.OpenCanvasRuns(tx, canvasID)
+	return len(runs) > 0, err
+}
+
+// OpenCanvasRuns lists unfinished runs of this canvas for the task.
+func (o *FactoryWorkOrder) OpenCanvasRuns(tx *gorm.DB, canvasID uuid.UUID) ([]CanvasRun, error) {
 	if o == nil || tx == nil || canvasID == uuid.Nil {
-		return false, nil
+		return nil, nil
 	}
-	var count int64
-	err := tx.Model(&CanvasRun{}).
-		Where("workflow_id = ? AND state <> ?", canvasID, CanvasRunStateFinished).
+	var runs []CanvasRun
+	err := tx.Where("workflow_id = ? AND state <> ?", canvasID, CanvasRunStateFinished).
 		Where(`factory_context->>'workOrderId' = ? OR id IN (
 			SELECT author_run_id FROM task_chat_messages
 			WHERE author_run_id IS NOT NULL AND kind = ? AND chat_id IN (
 				SELECT id FROM task_chats WHERE work_order_id = ?
 			)
 		)`, o.ID.String(), TaskChatMessageRunEvent, o.ID).
+		Order("id").
+		Find(&runs).Error
+	return runs, err
+}
+
+// cancelOpenCanvasRuns stops the open runs of a column app. The task's runs
+// are locked first, in the same order as other chat actions.
+func (o *FactoryWorkOrder) cancelOpenCanvasRuns(tx *gorm.DB, canvasID uuid.UUID, actor *uuid.UUID) ([]*RunCancellationResult, error) {
+	if err := o.LockOpenTaskChatRuns(tx); err != nil {
+		return nil, err
+	}
+	runs, err := o.OpenCanvasRuns(tx, canvasID)
+	if err != nil {
+		return nil, err
+	}
+	cancelled := make([]*RunCancellationResult, 0, len(runs))
+	for i := range runs {
+		if runs[i].State == CanvasRunStateCancelling {
+			continue
+		}
+		result, err := runs[i].RequestCancellation(tx, actor)
+		if err != nil {
+			return nil, err
+		}
+		cancelled = append(cancelled, result)
+	}
+	return cancelled, nil
+}
+
+// ExclusiveWriterStillRunning reports an exclusive pull request writer of
+// this automation that has not been asked to stop.
+func (o *FactoryWorkOrder) ExclusiveWriterStillRunning(tx *gorm.DB, appID uuid.UUID) (bool, error) {
+	if o == nil || tx == nil || appID == uuid.Nil {
+		return false, nil
+	}
+	var count int64
+	err := tx.Model(&FactoryPullRequestRun{}).
+		Joins("JOIN factory_pull_requests ON factory_pull_requests.id = factory_pull_request_runs.pull_request_id").
+		Joins("JOIN workflow_runs ON workflow_runs.id = factory_pull_request_runs.run_id").
+		Where("factory_pull_requests.work_order_id = ? AND factory_pull_request_runs.access = ? AND workflow_runs.workflow_id = ? AND workflow_runs.state NOT IN ?",
+			o.ID, FactoryPullRequestAccessExclusive, appID, []string{CanvasRunStateFinished, CanvasRunStateCancelling}).
 		Count(&count).Error
 	return count > 0, err
 }

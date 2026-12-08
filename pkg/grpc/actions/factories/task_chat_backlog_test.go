@@ -51,6 +51,13 @@ func TestPlanningCancelsAnOpenTraversal(t *testing.T) {
 		_, _, err := line.Dispatch(tx, order)
 		return err
 	}))
+	_, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
+		ToState: models.FactoryWorkOrderStateOpen, Actor: &r.User,
+	})
+	require.NoError(t, err)
+	var step models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("work_order_id = ?", order.ID).First(&step).Error)
+	require.NotNil(t, step.RunID)
 
 	body, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
 		Automation: planning.ID.String(), Instructions: "Write the plan", RequestID: "plan-again",
@@ -66,9 +73,44 @@ func TestPlanningCancelsAnOpenTraversal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderLineDispatchStateFinished, dispatch.State)
 	assert.Equal(t, models.CanvasRunResultCancelled, dispatch.Result)
+	assert.Equal(t, models.CanvasColumnKeyBacklog, dispatch.CurrentStageKey)
+	var stepRun models.CanvasRun
+	require.NoError(t, db.First(&stepRun, "id = ?", *step.RunID).Error)
+	assert.Equal(t, models.CanvasRunStateCancelling, stepRun.State)
 	var runs int64
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planning.ID).Count(&runs).Error)
 	assert.Equal(t, int64(1), runs)
+}
+
+func TestStopAndStartCancelsTheFirstPlanningRun(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order, _, planning := planningChatLine(t, r)
+	_, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+		Automation: planning.ID.String(), Instructions: "Write the plan", RequestID: "plan-1",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var first models.CanvasRun
+	require.NoError(t, db.Where("workflow_id = ?", planning.ID).First(&first).Error)
+	body, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+		Automation: planning.ID.String(), Instructions: "Write the plan again", RequestID: "plan-2",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "proposed", body["status"])
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: body["card_id"].(string), Choice: "stop_and_start",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.First(&first, "id = ?", first.ID).Error)
+	assert.Equal(t, models.CanvasRunStateCancelling, first.State)
+	var open int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ? AND state NOT IN ?", planning.ID, []string{models.CanvasRunStateFinished, models.CanvasRunStateCancelling}).Count(&open).Error)
+	assert.Equal(t, int64(1), open)
 }
 
 func TestSecondPlanningStartAsksBeforeItPlacesAnotherRun(t *testing.T) {
@@ -93,6 +135,82 @@ func TestSecondPlanningStartAsksBeforeItPlacesAnotherRun(t *testing.T) {
 	var runs int64
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planning.ID).Count(&runs).Error)
 	assert.Equal(t, int64(1), runs)
+}
+
+func TestConfirmPlanningLeavesTheWriterRunning(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order, _, planning := planningChatLine(t, r)
+	implement, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Writer", "start")
+	preview, err := order.PreviewTaskChatStart(db, planning.ID)
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: planning.ID.String(), CanvasID: planning.ID.String(),
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/80"})
+	require.NoError(t, err)
+	writer, err := models.CreateCanvasRunInTransaction(db, implement.ID, entry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = pullRequest.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID: writer.ID, Access: models.FactoryPullRequestAccessExclusive,
+	})
+	require.NoError(t, err)
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.First(&writer, "id = ?", writer.ID).Error)
+	assert.Equal(t, models.CanvasRunStateStarted, writer.State)
+	var planningRuns int64
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planning.ID).Count(&planningRuns).Error)
+	assert.Equal(t, int64(1), planningRuns)
+}
+
+func TestSameAutomationCardDoesNotPlaceASecondWriter(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "One writer")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/81"})
+	require.NoError(t, err)
+	writer, err := models.CreateCanvasRunInTransaction(db, canvas.ID, entry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = pullRequest.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID: writer.ID, Access: models.FactoryPullRequestAccessExclusive,
+	})
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(),
+		Choices:     []string{"stop_and_start", "cancel"},
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Choice: "stop_and_start",
+	})
+	require.NoError(t, err)
+	stored := reloadCard(t, db, message.ID)
+	assert.Equal(t, models.TaskChatActionProposed, stored.State)
+	assert.Contains(t, stored.Choices, "queue")
+	require.NoError(t, db.First(&writer, "id = ?", writer.ID).Error)
+	assert.Equal(t, models.CanvasRunStateStarted, writer.State)
+	var executions int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("work_order_id = ?", order.ID).Count(&executions).Error)
+	assert.Zero(t, executions)
 }
 
 func TestConfirmSeesAWriterThatStartedAfterTheCard(t *testing.T) {
@@ -199,23 +317,61 @@ func TestNewTurnReusesARequestID(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
-	_, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+	pull, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/9"})
+	require.NoError(t, err)
+	firstBody, firstEffects, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
 		Automation: planning.ID.String(), Instructions: "Write the plan", RequestID: "start-planning",
 		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+		Revision: datatypes.JSON([]byte(`{"pull_request":"` + pull.URL + `"}`)),
 	})
 	require.NoError(t, err)
+	require.NotNil(t, firstEffects)
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planning.ID).Updates(map[string]any{
 		"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed,
 	}).Error)
 
-	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+	body, effects, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
 		Automation: planning.ID.String(), Instructions: "Revise the plan", RequestID: "start-planning",
 		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
 	})
 	require.NoError(t, err)
-	var runs int64
-	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", planning.ID).Count(&runs).Error)
-	assert.Equal(t, int64(2), runs)
+	require.NotNil(t, effects)
+	assert.NotEqual(t, firstBody["card_id"], body["card_id"])
+	var runs []models.CanvasRun
+	require.NoError(t, db.Where("workflow_id = ?", planning.ID).Order("created_at ASC").Find(&runs).Error)
+	require.Len(t, runs, 2)
+	text, err := models.TaskChatDispatchInstructions(db, runs[1].ID)
+	require.NoError(t, err)
+	assert.NotContains(t, text, pull.URL)
+	assert.Contains(t, text, "Revise the plan")
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var cards []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).Order("sequence ASC").Find(&cards).Error)
+	require.Len(t, cards, 2)
+	assert.Contains(t, string(cards[1].Data), runs[1].ID.String())
+}
+
+func TestArchivedTaskDoesNotWakeTheAssistant(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	_, order := taskChatFactoryOrder(t, r, "Archived discussion")
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Still here", AuthorUserID: &r.User, Delivered: false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(order).Updates(map[string]any{
+		"state": models.FactoryWorkOrderStateClosed, "result": models.FactoryWorkOrderResultArchived,
+	}).Error)
+
+	require.NoError(t, RetryIdleTaskChatWakes(t.Context(), taskChatDeps(r), db))
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Nil(t, chat.CanvasRunID)
 }
 
 func planningChatLine(t *testing.T, r *support.ResourceRegistry) (*models.Factory, *models.FactoryWorkOrder, *models.FactoryLine, *models.Canvas) {

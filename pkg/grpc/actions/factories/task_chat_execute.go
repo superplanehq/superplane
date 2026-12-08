@@ -105,9 +105,13 @@ func prepareTaskChatStart(
 			}
 			if err := tx.Model(request).Updates(map[string]any{
 				"origin_message_id": input.OriginID,
-				"status":            models.TaskChatActionProposed,
+				"acting_user_id":    input.Actor,
+				"status":            "",
 				"result":            datatypes.JSON([]byte("{}")),
+				"revision":          gorm.Expr("NULL"),
 				"run_id":            gorm.Expr("NULL"),
+				"canvas_id":         gorm.Expr("NULL"),
+				"action_message_id": gorm.Expr("NULL"),
 			}).Error; err != nil {
 				return nil, nil, err
 			}
