@@ -8,11 +8,11 @@ let handlesShutdown = false;
 
 class SuperPlane {
   constructor() {
-    const client = createClient();
-    // A script reading an image does not mean an agent inspected it.
-    client.recordInspection = false;
     const call = async (name, input = {}) => {
       try {
+        const client = createClient();
+        // A script reading an image does not mean an agent inspected it.
+        client.recordInspection = false;
         if (!input || typeof input !== "object" || Array.isArray(input)) {
           throw new SuperPlaneError(
             "invalid_input",
@@ -41,6 +41,10 @@ class SuperPlane {
     this.tasks = {
       list: (input) => call("list_tasks", input),
       get: (input) => call("get_task", input),
+      getCurrent: async () => {
+        const task = process.env.SUPERPLANE_TASK_ID?.trim();
+        return task ? call("get_task", { task }) : null;
+      },
       create: (input) => call("create_task", input),
       importPullRequest: (input) => call("import_pull_request", input),
       close: (input) => call("close_task", input),
@@ -73,4 +77,6 @@ class SuperPlane {
   }
 }
 
-module.exports = { SuperPlane, SuperPlaneError };
+const superplane = new SuperPlane();
+
+module.exports = { superplane, SuperPlane, SuperPlaneError };

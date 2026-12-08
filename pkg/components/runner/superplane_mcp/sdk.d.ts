@@ -183,6 +183,8 @@ declare module "@superplane/sdk" {
       }): Promise<{ tasks: Task[] }>;
       /** Find one task by its key, ID, origin, PR, or commit. */
       get(input: TaskSelector): Promise<TaskDetails>;
+      /** Read this run's task. Returns null when the run has no task. */
+      getCurrent(): Promise<TaskDetails | null>;
       /** Create a task. An existing task with the same origin returns created: false. */
       create(input: {
         title: string;
@@ -206,9 +208,7 @@ declare module "@superplane/sdk" {
       /** Link this workspace run to an eligible waiting task. Attach before moving it. */
       attach(input: { task: string }): Promise<TaskDetails>;
       /** Rank code owners for up to 10 repository-relative paths. Task runs only. */
-      suggestOwner(input?: {
-        paths?: string[];
-      }): Promise<{
+      suggestOwner(input?: { paths?: string[] }): Promise<{
         paths: string[];
         current_owners: Member[];
         code_owners: CodeOwner[];
@@ -294,4 +294,8 @@ declare module "@superplane/sdk" {
       ): Promise<{ merged: boolean; sha: string }>;
     };
   }
+
+  /** Ready-to-use client with the current run credentials and permissions. */
+  const superplane: SuperPlane;
+  export default superplane;
 }

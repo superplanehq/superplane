@@ -19,10 +19,9 @@ steps:
     bash: npm --prefix repo test
   - name: Record result
     javascript: |
-      import { SuperPlane } from "@superplane/sdk";
+      import superplane from "@superplane/sdk";
 
-      const plane = new SuperPlane();
-      await plane.artifacts.add({
+      await superplane.artifacts.add({
         type: "markdown",
         title: "Test result",
         body: "All tests passed.",
@@ -88,10 +87,11 @@ and the task CLI. A method does not grant permission to use its operation.
 ## SDK reference
 
 ```javascript
-import { SuperPlane, SuperPlaneError } from "@superplane/sdk";
-
-const plane = new SuperPlane();
+import superplane, { SuperPlaneError } from "@superplane/sdk";
 ```
+
+The default export is a ready-to-use client. You do not need a constructor.
+The named `SuperPlane` class remains available for existing scripts.
 
 Methods return promises with the existing runner tool result objects. List
 methods return objects such as `{ tasks: [...] }`, not bare arrays. Input field
@@ -102,6 +102,7 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | `members.list()`                                                                  | Returns `{ members }` with user IDs, names, roles, GitHub logins, and open task counts.                                                                                                   |
 | `tasks.list({ state, limit })`                                                    | Optional state: `draft`, `open`, or `closed`, or a list of states. Limit: 1–100. Returns `{ tasks }`.                                                                                     |
 | `tasks.get(input)`                                                                | Pass one selector: `task`, `pull_request` URL, PR `number` with optional `repository`, `commit`, or `origin`. Returns task details and stage information.                                 |
+| `tasks.getCurrent()`                                                              | Returns details for the task identified by `SUPERPLANE_TASK_ID`, or `null` when the run has no task.                                                                                       |
 | `tasks.create({ title, description, origin })`                                    | Requires title. Description and HTTP(S) origin URL are optional. Returns task identity and `created`. An existing task with the same origin returns `created: false`.                     |
 | `tasks.importPullRequest({ pull_request_url, line_id, owner_from_pr })`           | Workspace runs only. Requires a PR URL and line ID. Optional owner assignment uses the GitHub author, then assignees. Imports into Verify; returns task identity and `created`.           |
 | `tasks.close({ result })`                                                         | Closes the run's task. Result: `completed` (default), `rejected`, or `failed`. Returns the task.                                                                                          |
@@ -133,6 +134,13 @@ File uploads support PNG, JPEG, WebP, WebM, and MP4, up to 100 MiB. Screenshots
 and video posters retain the existing model inspection requirement. Reading an
 image through JavaScript does not count as model inspection.
 
+To read the current task:
+
+```javascript
+const task = await superplane.tasks.getCurrent();
+if (task) console.log(task.key, task.title);
+```
+
 ## Workspace task creation
 
 ```yaml
@@ -146,10 +154,9 @@ triggers:
 steps:
   - name: Open a task
     javascript: |
-      import { SuperPlane } from "@superplane/sdk";
+      import superplane from "@superplane/sdk";
 
-      const plane = new SuperPlane();
-      const task = await plane.tasks.create({
+      const task = await superplane.tasks.create({
         title: "Update dependencies",
         origin: "https://example.com/reports/dependencies",
       });
@@ -160,7 +167,7 @@ Created and imported tasks remain associated with the run in stage run history.
 To import a PR, replace the SDK call with:
 
 ```javascript
-const task = await plane.tasks.importPullRequest({
+const task = await superplane.tasks.importPullRequest({
   pull_request_url: "https://github.com/acme/api/pull/42",
   line_id: "YOUR_WORKSPACE_LINE_ID",
   owner_from_pr: true,
@@ -185,16 +192,15 @@ triggers:
 steps:
   - name: Request review
     javascript: |
-      import { SuperPlane } from "@superplane/sdk";
+      import superplane from "@superplane/sdk";
 
-      const plane = new SuperPlane();
-      const { candidates, head_sha } = await plane.pullRequests.listReviewCandidates();
+      const { candidates, head_sha } = await superplane.pullRequests.listReviewCandidates();
       if (candidates.length > 0) {
-        await plane.pullRequests.ensureReviewers({
+        await superplane.pullRequests.ensureReviewers({
           reviewers: [{ id: candidates[0].id, login: candidates[0].login }],
           expected_head_sha: head_sha,
         });
-        await plane.pullRequests.addComment({ body: "Requested a reviewer." });
+        await superplane.pullRequests.addComment({ body: "Requested a reviewer." });
       }
 ```
 
@@ -202,15 +208,15 @@ For a merge automation, grant `list_pull_request_review_candidates` and
 `merge_pull_request`, then use the current head:
 
 ```javascript
-const { head_sha } = await plane.pullRequests.listReviewCandidates();
-await plane.pullRequests.merge({
+const { head_sha } = await superplane.pullRequests.listReviewCandidates();
+await superplane.pullRequests.merge({
   method: "squash",
   expected_head_sha: head_sha,
 });
 ```
 
 To close instead, grant `close_pull_request` and call
-`await plane.pullRequests.close()`.
+`await superplane.pullRequests.close()`.
 
 ## Errors
 
@@ -223,11 +229,10 @@ SDK does not retry automatically. Before retrying a mutation, check whether it
 already succeeded. This applies especially to comments and PR operations.
 
 ```javascript
-import { SuperPlane, SuperPlaneError } from "@superplane/sdk";
+import superplane, { SuperPlaneError } from "@superplane/sdk";
 
-const plane = new SuperPlane();
 try {
-  await plane.tasks.move({ stage: "Done" });
+  await superplane.tasks.move({ stage: "Done" });
 } catch (error) {
   if (error instanceof SuperPlaneError && error.code === "conflict") {
     console.log(error.message);

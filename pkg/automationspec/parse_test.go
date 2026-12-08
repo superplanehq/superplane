@@ -24,10 +24,9 @@ const bashStep = `steps:
 `
 
 func TestJavaScriptStepsRoundTripWithSecretsAndInputReferences(t *testing.T) {
-	script := "import { SuperPlane } from \"@superplane/sdk\";\n" +
-		"const plane = new SuperPlane();\n" +
+	script := "import superplane from \"@superplane/sdk\";\n" +
 		"console.log(`Created ${process.env.PR_NUMBER}`);\n" +
-		"await plane.tasks.create({title: '{{ inputs.title }}'});\n"
+		"await superplane.tasks.create({title: '{{ inputs.title }}'});\n"
 	source := definitionHeader + "inputs: {title: {type: string}}\n" + manualTrigger +
 		"steps:\n  - name: Create\n    secrets: [TOKEN]\n    javascript: |\n      " + strings.ReplaceAll(strings.TrimSuffix(script, "\n"), "\n", "\n      ") + "\n"
 	document, err := automationspec.Parse(source)

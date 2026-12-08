@@ -143,7 +143,7 @@ it("creates a JavaScript step, saves its script and secrets, and reopens it", as
     const editor = screen.getByRole("textbox", { name: "JavaScript for Report" });
     expect(editor).toHaveValue(JAVASCRIPT_STEP_TEMPLATE);
     const script =
-      'import { SuperPlane } from "@superplane/sdk";\nawait new SuperPlane().artifacts.add({type: "markdown", body: "Done"});';
+      'import superplane from "@superplane/sdk";\nawait superplane.artifacts.add({type: "markdown", body: "Done"});';
     fireEvent.change(editor, { target: { value: script } });
     saveAutomation.mockClear();
     await user.click(screen.getByRole("button", { name: "Save" }));

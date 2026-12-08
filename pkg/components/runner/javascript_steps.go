@@ -26,7 +26,7 @@ func AppendJavaScriptSDK(steps []AgentStep, files []TaskFile) []TaskFile {
 		files = appendUniqueTaskFiles(files, GlobalMCPFiles()...)
 		return appendUniqueTaskFiles(files,
 			TaskFile{Path: "node_modules/@superplane/sdk/package.json", Content: `{"name":"@superplane/sdk","type":"module","exports":"./index.mjs"}`, Mode: "0644"},
-			TaskFile{Path: "node_modules/@superplane/sdk/index.mjs", Content: `export { SuperPlane, SuperPlaneError } from "../../../superplane_mcp/sdk.js";`, Mode: "0644"},
+			TaskFile{Path: "node_modules/@superplane/sdk/index.mjs", Content: `export { superplane as default, SuperPlane, SuperPlaneError } from "../../../superplane_mcp/sdk.js";`, Mode: "0644"},
 		)
 	}
 	return files

@@ -26,7 +26,7 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	httpServer := httptest.NewServer(server.Router)
 	defer httpServer.Close()
-	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	execution, factory, currentTask := mustTaskLinkedAgentRun(t, r)
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {
@@ -36,21 +36,23 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	environment = append(environment,
 		runner.TaskEnvironmentVariable{Name: "PR_NUMBER", Value: "42"},
 		runner.TaskEnvironmentVariable{Name: "REPORT_TOKEN", Value: "selected-secret"},
+		runner.TaskEnvironmentVariable{Name: "EXPECTED_CURRENT_TASK_ID", Value: currentTask.ID.String()},
 	)
-	const script = `import { SuperPlane, SuperPlaneError } from "@superplane/sdk";
+	const script = `import superplane, { SuperPlane, SuperPlaneError } from "@superplane/sdk";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 assert.equal(await readFile("order.txt", "utf8"), "before");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
-const plane = new SuperPlane();
-const task = await plane.tasks.create({title: ` + "`Review #${process.env.PR_NUMBER}`" + `, origin: "https://example.com/sdk"});
+assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
+assert.equal((await new SuperPlane().tasks.get({ task: process.env.SUPERPLANE_TASK_ID })).id, process.env.EXPECTED_CURRENT_TASK_ID);
+const task = await superplane.tasks.create({title: ` + "`Review #${process.env.PR_NUMBER}`" + `, origin: "https://example.com/sdk"});
 assert.equal(task.created, true);
-assert.equal((await plane.tasks.create({title: "Existing", origin: "https://example.com/sdk"})).created, false);
-assert.equal((await plane.tasks.get({task: task.key})).key, task.key);
-await plane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, max_score: 1, level: "positive", reason: "Passed."}]});
-assert.equal((await plane.checks.list()).checks[0].key, "sdk-check");
-await plane.checks.remove({keys: ["sdk-check"]});
-await assert.rejects(plane.pullRequests.merge({method: "squash", expected_head_sha: "head"}), error => error instanceof SuperPlaneError && error.code === "forbidden" && !error.retryable);
+assert.equal((await superplane.tasks.create({title: "Existing", origin: "https://example.com/sdk"})).created, false);
+assert.equal((await superplane.tasks.get({task: task.key})).key, task.key);
+await superplane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, max_score: 1, level: "positive", reason: "Passed."}]});
+assert.equal((await superplane.checks.list()).checks[0].key, "sdk-check");
+await superplane.checks.remove({keys: ["sdk-check"]});
+await assert.rejects(superplane.pullRequests.merge({method: "squash", expected_head_sha: "head"}), error => error instanceof SuperPlaneError && error.code === "forbidden" && !error.retryable);
 const tools = await fetch(process.env.SUPERPLANE_BASE_URL + "/api/v1/runner/tools", {headers: {Authorization: "Bearer " + process.env.SUPERPLANE_RUNNER_TOKEN}});
 assert.ok((await tools.json()).tools.includes("create_task"));
 console.log(task.key);

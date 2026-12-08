@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { SuperPlane, SuperPlaneError } = require("./sdk");
+const { superplane, SuperPlaneError } = require("./sdk");
 const { createClient } = require("./client");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -29,16 +29,15 @@ test("the SDK uses the run identity and returns the task API response", async (t
     });
     return new Response(JSON.stringify({ key: "SP-42", created: false }));
   });
-  const plane = new SuperPlane();
   assert.deepEqual(
-    await plane.tasks.create({
+    await superplane.tasks.create({
       title: "Review #42",
       origin: "https://example.com/42",
     }),
     { key: "SP-42", created: false },
   );
   await assert.rejects(
-    plane.tasks.create({}),
+    superplane.tasks.create({}),
     (error) =>
       error instanceof SuperPlaneError &&
       error.code === "invalid_input" &&
@@ -57,7 +56,6 @@ test("all linked PR methods preserve selectors and concurrency inputs", async (t
     });
     return new Response('{"status":"ok"}');
   });
-  const plane = new SuperPlane();
   const selected = { pull_request_id: "linked-pr" };
   const cases = [
     ["listReviewCandidates", "review-candidates", selected],
@@ -79,14 +77,16 @@ test("all linked PR methods preserve selectors and concurrency inputs", async (t
     ],
   ];
   for (const [method, route, input] of cases) {
-    assert.deepEqual(await plane.pullRequests[method](input), { status: "ok" });
+    assert.deepEqual(await superplane.pullRequests[method](input), {
+      status: "ok",
+    });
     assert.deepEqual(requests.pop(), {
       url: `https://superplane.test/api/v1/runner/task/pull-requests/${route}`,
       method: "POST",
       body: input,
     });
   }
-  await plane.tasks.importPullRequest({
+  await superplane.tasks.importPullRequest({
     pull_request_url: "https://github.com/acme/repo/pull/1",
     line_id: "line",
     owner_from_pr: true,
@@ -110,7 +110,6 @@ test("the SDK turns API failures into stable typed errors without retrying", asy
     "fetch",
     async () => new Response("Request failed", { status }),
   );
-  const plane = new SuperPlane();
   const cases = [
     [400, "invalid_input", false],
     [401, "unauthorized", false],
@@ -125,7 +124,7 @@ test("the SDK turns API failures into stable typed errors without retrying", asy
   for (const [httpStatus, code, retryable] of cases) {
     status = httpStatus;
     await assert.rejects(
-      plane.pullRequests.list(),
+      superplane.pullRequests.list(),
       (error) =>
         error instanceof SuperPlaneError &&
         error.code === code &&
@@ -192,13 +191,32 @@ test("reading an image in a script does not satisfy the model inspection require
   const fetchMock = t.mock.method(globalThis, "fetch", async () => {
     throw new Error("Upload must not start");
   });
-  const plane = new SuperPlane();
-  const image = await plane.artifacts.get({ path: "image.png" });
+  const image = await superplane.artifacts.get({ path: "image.png" });
   assert.ok(image.content.some((block) => block.type === "image"));
   await assert.rejects(
-    plane.artifacts.add({ type: "file", path: "image.png" }),
+    superplane.artifacts.add({ type: "file", path: "image.png" }),
     (error) =>
       error instanceof SuperPlaneError && error.code === "invalid_input",
   );
   assert.equal(fetchMock.mock.callCount(), 0);
 });
+
+for (const task of ["task-42", ""]) {
+  test(`the ready-to-use client reads the current task (${task || "workspace run"})`, async (t) => {
+    runEnvironment(t);
+    process.env.SUPERPLANE_TASK_ID = task;
+    const fetchMock = t.mock.method(globalThis, "fetch", async (url, init) => {
+      assert.equal(
+        url,
+        "https://superplane.test/api/v1/runner/task/get?task=task-42",
+      );
+      assert.equal(init.headers.Authorization, "Bearer run-token");
+      return new Response(JSON.stringify({ id: task, title: "Current task" }));
+    });
+    assert.deepEqual(
+      await superplane.tasks.getCurrent(),
+      task ? { id: task, title: "Current task" } : null,
+    );
+    assert.equal(fetchMock.mock.callCount(), task ? 1 : 0);
+  });
+}

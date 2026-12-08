@@ -371,7 +371,7 @@ describe("per-trigger run contexts", () => {
 describe("JavaScript steps", () => {
   it("round trips scripts, secrets, and PR grants through the visual draft", () => {
     const script =
-      'import { SuperPlane } from "@superplane/sdk";\nconst plane = new SuperPlane();\nawait plane.pullRequests.addComment({body: `Review ${process.env.PR_NUMBER}`});\n';
+      'import superplane from "@superplane/sdk";\nawait superplane.pullRequests.addComment({body: `Review ${process.env.PR_NUMBER}`});\n';
     const source = dump({
       ...newAutomationDefinition("verify"),
       github_pull_request_tools: ["add_pull_request_comment"],

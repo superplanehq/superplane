@@ -18,7 +18,7 @@ import {
 const automationId = factoryHistoryStoryCanvasId("custom-verify");
 const api = `/api/v1/factories/${factoryHistoryStoryFactory}/custom-automations`;
 const reportScript =
-  'import { SuperPlane } from "@superplane/sdk";\n\nconst plane = new SuperPlane();\nawait plane.artifacts.add({ type: "markdown", title: "Test result", body: "All tests passed." });';
+  'import superplane from "@superplane/sdk";\nawait superplane.artifacts.add({ type: "markdown", title: "Test result", body: "All tests passed." });';
 
 function customAutomationHandlers({
   empty = false,

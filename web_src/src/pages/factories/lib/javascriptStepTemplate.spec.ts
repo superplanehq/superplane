@@ -13,10 +13,10 @@ describe("JavaScript step starter", () => {
     const tasks = [{ key: "DEMO-1", title: "Example task" }];
     const listTasks = vi.fn(async () => ({ tasks }));
     const log = vi.fn();
-    class SuperPlane {
-      artifacts = { add: addArtifact };
-      tasks = { list: listTasks };
-    }
+    const superplane = {
+      artifacts: { add: addArtifact },
+      tasks: { list: listTasks },
+    };
     const compiled = ts.transpileModule(JAVASCRIPT_STEP_TEMPLATE, {
       compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.CommonJS },
     });
@@ -24,7 +24,7 @@ describe("JavaScript step starter", () => {
     await run(
       (name: string) => {
         if (name !== "@superplane/sdk") throw new Error(`Unexpected import: ${name}`);
-        return { SuperPlane };
+        return { __esModule: true, default: superplane };
       },
       {},
       { env: context === "task" ? { SUPERPLANE_TASK_ID: "task-1" } : {} },

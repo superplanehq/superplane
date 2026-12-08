@@ -24,7 +24,7 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	require.NoError(t, err)
 	editor := page.GetByRole("textbox", pw.PageGetByRoleOptions{Name: "JavaScript for Report result", Exact: pw.Bool(true)})
 	require.NoError(t, editor.WaitFor(pw.LocatorWaitForOptions{Timeout: pw.Float(30000)}))
-	const prefix = "import { SuperPlane } from \"@superplane/sdk\";\nconst sdk = new SuperPlane();\n"
+	const prefix = "import sdk from \"@superplane/sdk\";\n"
 	setScript := func(script string) {
 		t.Helper()
 		require.NoError(t, editor.Focus())
@@ -40,6 +40,8 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	}
 	setScript("sdk.")
 	suggest("artifacts")
+	setScript("sdk.tasks.")
+	suggest("getCurrent")
 	setScript("sdk.artifacts.")
 	suggest("add")
 	setScript("await sdk.artifacts.add({ type: \"markdown\", ")
