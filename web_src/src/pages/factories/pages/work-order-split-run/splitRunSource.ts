@@ -1,4 +1,5 @@
 import type { FactoriesAutomationRef, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
+import automationIcon from "@/assets/icons/automation.svg";
 import bitbucketIcon from "@/assets/icons/integrations/bitbucket.svg";
 import claudeIcon from "@/assets/icons/integrations/claude.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
@@ -69,6 +70,7 @@ type SplitRunSourceKind =
       name: string;
       iconSrc: string;
       iconAlt: string;
+      ticket?: { label: string; href: string };
       addedBy?: SplitRunAddedBy;
     }
   | {
@@ -184,12 +186,12 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
   const originHref = order.origin?.url?.trim();
   const automation = order.createdBy?.automation;
   if (originHref) {
-    // A link on a host that names no source shows the automation that made the task.
-    const source = intakeSourceFromHref(
-      originHref,
-      knownIntakeKindFromHref(originHref) ?? originIntakeKindForAutomation(automation),
-      order.origin?.label?.trim() || sourceTicketLabel(originHref),
-    );
+    const intakeKind = knownIntakeKindFromHref(originHref) ?? originIntakeKindForAutomation(automation);
+    const label = order.origin?.label?.trim() || sourceTicketLabel(originHref);
+    if (automation && !intakeKind) {
+      return { ...sourceForAutomation(automation), ticket: { label, href: originHref } };
+    }
+    const source = intakeSourceFromHref(originHref, intakeKind, label);
     return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
   }
 
@@ -250,7 +252,7 @@ export function isOriginTicketArtifact(artifact: FactoriesWorkOrderArtifact, sou
   if (artifact.id?.endsWith("-issue-link")) {
     return true;
   }
-  if (source?.kind !== "intake" || !source.ticket) {
+  if ((source?.kind !== "intake" && source?.kind !== "automation") || !source.ticket) {
     return false;
   }
   return extractArtifactUrl(toArtifactDataRecord(artifact.data)) === source.ticket.href;
@@ -276,7 +278,9 @@ const AUTOMATION_FALLBACK_NAME = "Automation";
  * Automations that are not intakes name themselves. Only ingest-style
  * automations without a known ticket type keep the GitHub issues default.
  */
-function sourceForAutomation(automation: FactoriesAutomationRef): SplitRunSourceKind {
+function sourceForAutomation(
+  automation: FactoriesAutomationRef,
+): Extract<SplitRunSourceKind, { kind: "intake" | "automation" }> {
   const intakeKind = intakeKindForAutomation(automation);
   if (intakeKind) {
     const source = intakeSourceFromKind(intakeKind);
@@ -286,8 +290,8 @@ function sourceForAutomation(automation: FactoriesAutomationRef): SplitRunSource
   return {
     kind: "automation",
     name,
-    iconSrc: superplaneMark,
-    iconAlt: "SuperPlane",
+    iconSrc: automationIcon,
+    iconAlt: "Automation",
     addedBy: { kind: "automation", name },
   };
 }
@@ -316,9 +320,8 @@ function originIntakeKindForAutomation(automation: FactoriesAutomationRef | unde
   if (!automation) {
     return "github-issues";
   }
-  // A custom automation gets such links from outside, such as a webhook request.
   if (automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
-    return "webhook";
+    return undefined;
   }
   return intakeKindForAutomation(automation);
 }
