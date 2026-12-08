@@ -69,13 +69,13 @@ stages:
         uses: '@superplane/implement'
         with:
           agent:
-            model: gpt-6.2-sol
             additional_instructions: |-
               - Avoid running expensive full unit tests
               - Any test run that takes more than 1 minute, should be stopped and run a smaller scope
               - Aim to finish your work under 15 minutes. It is better to finish and open a PR compared to failing on timeout of 30 minutes
               - use ponytail skill
               - in this stage, do not update the docs repo, we added a special stage for that
+            model: gpt-6.2-sol
             thinking_level: high
             timeout: 2h
   - id: verify
@@ -135,13 +135,14 @@ stages:
             publish_review_findings: true
             review_findings_body: false
             review_findings_comment: true
-  - id: update-docs
-    name: Update docs
+            review_threshold: critical
+  - id: review-docs
+    name: Review Docs
     auto_advance: true
     automations:
-      - id: update-docs
-        name: Update Docs
-        uses: automations/update-docs.yaml
+      - id: review-docs
+        name: Review docs
+        uses: automations/review-docs.yaml
   - id: done
     name: Done
     auto_advance: true

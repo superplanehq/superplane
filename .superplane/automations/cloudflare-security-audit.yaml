@@ -2,6 +2,8 @@ apiVersion: v2
 kind: Automation
 name: CloudFlare security audit
 icon: shield-check
+max_simultaneous_runs: 1
+fleet: e1-large-amd64
 agent:
   skip_repository_checkout: false
   skip_setup_commands: false
