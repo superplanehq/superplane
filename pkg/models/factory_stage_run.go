@@ -200,7 +200,21 @@ func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) erro
 		}
 	}
 	r.FactoryContext = factoryRunContext(context)
-	return tx.Model(r).Update("factory_context", r.FactoryContext).Error
+	if err := tx.Model(r).Update("factory_context", r.FactoryContext).Error; err != nil {
+		return err
+	}
+	if context.WorkOrderID == "" {
+		return nil
+	}
+	orderID, err := uuid.Parse(context.WorkOrderID)
+	if err != nil {
+		return nil
+	}
+	order := &FactoryWorkOrder{}
+	if err := tx.First(order, "id = ?", orderID).Error; err != nil {
+		return err
+	}
+	return RecordTaskChatRunEvent(tx, order, r, "started", context.AutomationName, context.StageName)
 }
 
 // SetFactoryStage captures the dispatch snapshot before the run has an event or execution.

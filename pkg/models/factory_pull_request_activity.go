@@ -101,6 +101,13 @@ func (p *FactoryPullRequest) CreateActivity(tx *gorm.DB, params FactoryPullReque
 	if err != nil {
 		return nil, err
 	}
+	run, err := FindUnscopedCanvasRun(tx, activity.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if err := RecordTaskChatRunEvent(tx, order, run, "started", "", ""); err != nil {
+		return nil, err
+	}
 
 	result.Activity = activity
 	result.Revision = revision

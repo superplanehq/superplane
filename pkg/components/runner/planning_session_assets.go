@@ -16,9 +16,6 @@ import (
 // in a read-only task-refinement mode. These assets keep the wait loop and MCP
 // contract identical for every supported agent CLI.
 
-//go:embed agent_message.js
-var agentMessageScript string
-
 //go:embed analysis_protocol.js
 var analysisProtocolScript string
 
@@ -37,10 +34,6 @@ var attachmentLimitScript string
 // FollowUpLoopScript waits on SuperPlane for the next user message and reruns
 // run.js --continue (or the runner's equivalent) for each one.
 func FollowUpLoopScript() string { return followUpLoopScript }
-
-func AgentMessageFile() TaskFile {
-	return TaskFile{Path: "agent_message.js", Content: agentMessageScript, Mode: "0644"}
-}
 
 func PlanningSessionProtocolFile() TaskFile {
 	return TaskFile{Path: "analysis_protocol.js", Content: analysisProtocolScript, Mode: "0644"}
@@ -79,7 +72,6 @@ func PlanningSessionReviewProtocolMarkdownFile() TaskFile {
 // publisher. The planning tools run on the global runner MCP server.
 func PlanningSessionMCPFiles() []TaskFile {
 	return []TaskFile{
-		AgentMessageFile(),
 		AttachmentLimitFile(),
 		PlanningSessionProtocolFile(),
 		PlanningSessionProtocolMarkdownFile(),

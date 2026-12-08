@@ -284,6 +284,9 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 		return err
 	}
 
+	if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+		return err
+	}
 	for i := range items {
 		dispatch, err := FindWorkOrderLineDispatch(tx, items[i].LineDispatchID)
 		if err != nil {
@@ -403,6 +406,11 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		result, err := dispatch.StartStep(tx, order, item.StepIndex)
 		if err != nil {
 			return nil, err
+		}
+		if result != nil && result.Run != nil {
+			if err := BindAdmittedTaskChatRequest(tx, order.ID, result.Run.WorkflowID, result.Run.ID, item.ID); err != nil {
+				return nil, err
+			}
 		}
 		admitted = append(admitted, result)
 	}

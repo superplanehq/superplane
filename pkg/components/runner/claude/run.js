@@ -31,6 +31,22 @@ function loadActivityStreamModule() {
   return { createActivityStream: () => createDisabledActivityStream() };
 }
 
+function loadTaskChatFinalReply() {
+  const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
+  const candidates = [];
+  if (taskDir) {
+    candidates.push(path.join(taskDir, "task_chat_final_reply.js"));
+  }
+  candidates.push(path.join(__dirname, "task_chat_final_reply.js"));
+  candidates.push(path.join(__dirname, "..", "task_chat_final_reply.js"));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return require(file);
+    }
+  }
+  throw new Error("task_chat_final_reply.js is missing");
+}
+
 function createDisabledActivityStream() {
   const noop = () => undefined;
   return {
@@ -438,16 +454,30 @@ async function runPrompt(promptFile, model, thinking) {
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planningMCPEnabled()) {
-    const result = JSON.parse(resultJSON);
-    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
-      result.result,
-    );
-  }
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
+  const reply = loadTaskChatFinalReply();
+  await reply.postFinalChatReply({
+    text: formatter.finalReply(),
+    lastPostedText: formatter.lastPostedText(),
+    writeError: writeStderr,
+  });
   return exitCode;
+}
+
+function lastPostMessageText(event) {
+  const reply = loadTaskChatFinalReply();
+  const message = event && event.message;
+  const content = message && Array.isArray(message.content) ? message.content : [];
+  let last = "";
+  for (const block of content) {
+    if (!block || block.type !== "tool_use") {
+      continue;
+    }
+    last = reply.notePostMessage(last, block.name, block.input);
+  }
+  return last;
 }
 
 function commandExists(name) {
@@ -520,6 +550,8 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
   let resultLine = "";
   let streamMessageId = "";
   let resultFailed = false;
+  let lastPostedText = "";
+  let finalReply = "";
   let apiRetryCount = 0;
   let sawRateLimit = false;
   let errorText = "";
@@ -588,6 +620,10 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           break;
         }
         case "assistant": {
+          const posted = lastPostMessageText(event);
+          if (posted) {
+            lastPostedText = posted;
+          }
           const ended = endTextStream(inText, textBuf);
           inText = ended.inText;
           textBuf = ended.textBuf;
@@ -632,6 +668,9 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           telemetry.applyBilledUsage(event);
           resultLine = line;
           resultFailed = Boolean(event.is_error);
+          if (typeof event.result === "string") {
+            finalReply = event.result.trim();
+          }
           errorText = claudeErrorText(event);
           formatResult(event);
           break;
@@ -715,6 +754,12 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
     // that failure from the rest of the pipeline.
     resultFailed() {
       return resultFailed;
+    },
+    lastPostedText() {
+      return lastPostedText;
+    },
+    finalReply() {
+      return finalReply;
     },
   };
 }
@@ -1405,6 +1450,21 @@ function truncateText(text) {
   return text;
 }
 
+function chatReplyFromClaudeLines(rawLines) {
+  const reply = loadTaskChatFinalReply();
+  const formatter = createFormatter();
+  for (const line of rawLines) {
+    formatter.handleLine(typeof line === "string" ? line : JSON.stringify(line));
+  }
+  const finalText = formatter.finalReply();
+  const lastPostedText = formatter.lastPostedText();
+  return {
+    finalText,
+    lastPostedText,
+    shouldPost: reply.shouldPostFinalReply(finalText, lastPostedText),
+  };
+}
+
 function formatStreamJsonLines(rawLines, options) {
   const formatter = createFormatter(
     undefined,
@@ -1443,6 +1503,8 @@ module.exports = {
   claudeSessionIDFromEvent,
   claudeModelCallOutcomes,
   formatStreamJsonLines,
+  chatReplyFromClaudeLines,
+  postFinalChatReply: loadTaskChatFinalReply().postFinalChatReply,
   planningSystemPrompt,
   thinkingArgs,
   workspaceMCPServers,
