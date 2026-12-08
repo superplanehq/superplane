@@ -3,29 +3,44 @@ import type { ReactNode } from "react";
 
 import type { FactoriesFactoryPullRequest } from "@/api-client";
 import { Button } from "@/components/ui/button";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { useFactoryPullRequestMergeability } from "@/hooks/useFactoryPullRequestMergeability";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 
 import { ReviewLinkButton, ReviewNoteCopy } from "./pullRequestReviewParts";
-import { STAGE_REVIEW_CARD } from "./redesign/stageBoardTone";
+import { STAGE_REVIEW_CARD_BY_TONE } from "./redesign/stageBoardTone";
 import { ContinueFixesButton, MultiPullRequestReviewNote } from "./SplitRunMultiPullRequestReview";
 import { SplitRunPullRequestStatus } from "./SplitRunPullRequestStatus";
 import type { SplitRunDecisionTone, SplitRunFooterAction, SplitRunFooterNote } from "./splitRunFooter";
 import {
-  isMergedPullRequest,
   openReviewPullRequests,
   PULL_REQUEST_REVIEW_COPY,
   pullRequestForReviewHref,
-  pullRequestReviewCopy,
   pullRequestReviewNote,
-  supportsPullRequestStatus,
   type PullRequestReviewCopy,
   type PullRequestReviewTarget,
+  type PullRequestReviewTone,
 } from "./splitRunPullRequestReview";
+import { usePullRequestReviewStatus } from "./usePullRequestReviewStatus";
 
-const MARK_CLASSNAME = "flex shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white";
+const MARK_CLASSNAME = "flex shrink-0 items-center justify-center rounded-full text-white";
+
+const STANDARD_TONE: Record<PullRequestReviewTone, { container: string; mark: string; button: string }> = {
+  ready: {
+    container: "border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)]",
+    mark: "bg-emerald-600",
+    button: "bg-emerald-600 text-white hover:bg-emerald-700",
+  },
+  waiting: {
+    container: "border-[color:var(--status-waiting-border)] bg-[color:var(--status-waiting-bg)]",
+    mark: "bg-amber-600",
+    button: "bg-amber-600 text-white hover:bg-amber-700",
+  },
+  failed: {
+    container: "border-[color:var(--status-failed-border)] bg-[color:var(--status-failed-bg)]",
+    mark: "bg-red-600",
+    button: "bg-red-600 text-white hover:bg-red-700",
+  },
+};
 
 /**
  * Decision strip for a task whose pull request is open. One message (the
@@ -59,10 +74,15 @@ export function SplitRunPullRequestReviewNote({
   ctaOnly?: boolean;
   children?: ReactNode;
 }) {
-  const copy = usePullRequestReviewCopy(organizationId, factoryId, trackedPullRequest);
+  const { copy, tone } = usePullRequestReviewStatus(organizationId, factoryId, trackedPullRequest);
   if (ctaOnly) {
     return (
-      <div className="flex flex-col gap-3" data-testid="split-run-attention-note" data-variant="pull-request">
+      <div
+        className="flex flex-col gap-3"
+        data-testid="split-run-attention-note"
+        data-variant="pull-request"
+        data-tone={tone}
+      >
         <h3 className="text-[14px] font-semibold leading-5 text-foreground">{copy.headline}</h3>
         {children}
         <ReviewCallToAction
@@ -71,6 +91,7 @@ export function SplitRunPullRequestReviewNote({
           trackedPullRequest={trackedPullRequest}
           organizationId={organizationId}
           factoryId={factoryId}
+          tone={tone}
           continueFixes={continueFixes}
           actionBusy={actionBusy}
         />
@@ -86,20 +107,23 @@ export function SplitRunPullRequestReviewNote({
         organizationId={organizationId}
         factoryId={factoryId}
         copy={copy}
+        tone={tone}
         continueFixes={continueFixes}
         actionBusy={actionBusy}
       />
     );
   }
 
+  const standardTone = STANDARD_TONE[tone];
   return (
     <div
-      className="border-t border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)] px-5 py-5"
+      className={cn("border-t px-5 py-5", standardTone.container)}
       data-testid="split-run-attention-note"
       data-variant="pull-request"
+      data-tone={tone}
     >
       <div className="flex items-start gap-3.5">
-        <span className={`${MARK_CLASSNAME} size-10`} aria-hidden>
+        <span className={cn(MARK_CLASSNAME, standardTone.mark, "size-10")} aria-hidden>
           <GitPullRequest className="size-5" />
         </span>
 
@@ -109,9 +133,15 @@ export function SplitRunPullRequestReviewNote({
             <Button
               asChild
               size="lg"
-              className="h-11 bg-emerald-600 px-6 text-[15px] font-semibold text-white shadow-sm hover:bg-emerald-700"
+              className={cn("h-11 px-6 text-[15px] font-semibold shadow-sm", standardTone.button)}
             >
-              <a href={pullRequest.href} target="_blank" rel="noreferrer" data-testid="split-run-pull-request-cta">
+              <a
+                href={pullRequest.href}
+                target="_blank"
+                rel="noreferrer"
+                data-testid="split-run-pull-request-cta"
+                data-tone={tone}
+              >
                 <GitPullRequest className="size-[18px]" aria-hidden />
                 {ctaLabel}
                 <ExternalLink className="size-4" aria-hidden />
@@ -131,31 +161,6 @@ export function SplitRunPullRequestReviewNote({
   );
 }
 
-/**
- * The checks state comes from the merge status, so the strip can say
- * "waits for checks" instead of "ready" while checks still run. Without
- * the status feature the gate is not fetched and the copy stays generic.
- */
-function usePullRequestReviewCopy(
-  organizationId: string | undefined,
-  factoryId: string | undefined,
-  pullRequest: FactoriesFactoryPullRequest | undefined,
-): PullRequestReviewCopy {
-  const { has } = useExperimentalFeature(organizationId);
-  const enabled = Boolean(
-    has(FEATURE_FACTORY_PULL_REQUEST_MERGE) &&
-      organizationId &&
-      factoryId &&
-      pullRequest?.id &&
-      supportsPullRequestStatus(pullRequest) &&
-      !isMergedPullRequest(pullRequest),
-  );
-  const mergeability = useFactoryPullRequestMergeability(organizationId ?? "", factoryId ?? "", pullRequest?.id ?? "", {
-    enabled,
-  });
-  return pullRequestReviewCopy(enabled ? mergeability.data : undefined);
-}
-
 function CompactPullRequestReviewNote({
   ctaLabel,
   pullRequest,
@@ -163,6 +168,7 @@ function CompactPullRequestReviewNote({
   organizationId,
   factoryId,
   copy,
+  tone,
   continueFixes,
   actionBusy,
 }: {
@@ -172,11 +178,17 @@ function CompactPullRequestReviewNote({
   organizationId?: string;
   factoryId?: string;
   copy: PullRequestReviewCopy;
+  tone: PullRequestReviewTone;
   continueFixes?: () => void;
   actionBusy: boolean;
 }) {
   return (
-    <div className={STAGE_REVIEW_CARD} data-testid="split-run-attention-note" data-variant="pull-request">
+    <div
+      className={STAGE_REVIEW_CARD_BY_TONE[tone]}
+      data-testid="split-run-attention-note"
+      data-variant="pull-request"
+      data-tone={tone}
+    >
       <div className="min-w-0">
         <ReviewNoteCopy copy={copy} />
         <div className="mt-3">
@@ -186,6 +198,7 @@ function CompactPullRequestReviewNote({
             trackedPullRequest={trackedPullRequest}
             organizationId={organizationId}
             factoryId={factoryId}
+            tone={tone}
             continueFixes={continueFixes}
             actionBusy={actionBusy}
           />
@@ -201,6 +214,7 @@ function ReviewCallToAction({
   trackedPullRequest,
   organizationId,
   factoryId,
+  tone,
   continueFixes,
   actionBusy,
 }: {
@@ -209,12 +223,13 @@ function ReviewCallToAction({
   trackedPullRequest?: FactoriesFactoryPullRequest;
   organizationId?: string;
   factoryId?: string;
+  tone: PullRequestReviewTone;
   continueFixes?: () => void;
   actionBusy: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <ReviewLinkButton href={pullRequest.href} label={ctaLabel} />
+      <ReviewLinkButton href={pullRequest.href} label={ctaLabel} tone={tone} />
       <ContinueFixesButton onContinue={continueFixes} disabled={actionBusy} />
       <SplitRunPullRequestStatus
         organizationId={organizationId}

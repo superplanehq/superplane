@@ -3,13 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { useState, type ReactNode } from "react";
 
-import type { FactoriesFactoryPullRequestMergeability } from "@/api-client";
+import type { FactoriesFactoryPullRequest, FactoriesFactoryPullRequestMergeability } from "@/api-client";
+import { Frame, FramePanel } from "@/components/reui/frame";
 
 import { ComponentStoryShell } from "../../__fixtures__/ComponentStoryShell";
 import { withFactoriesTheme } from "../../__fixtures__/factoriesStoryTheme";
 import { OPEN_WORK_ORDER } from "../../__fixtures__/factoryPageResponses";
+import { STAGE_PANEL } from "./redesign/stageBoardTone";
 import { SplitRunAttentionNote } from "./SplitRunAttentionNote";
 import { splitRunFixtureForWorkOrder } from "./splitRunMocks";
+import { SplitRunPullRequestReviewNote } from "./SplitRunPullRequestReviewNote";
 
 const meta = {
   title: "Factories/Pages/Task Split Run/Pull request review strip",
@@ -145,4 +148,118 @@ export const Conflicts: Story = {
     blockedReason: "BLOCKED_REASON_CONFLICTING",
     message: "The pull request has conflicts.",
   }),
+};
+
+export const CheckFailed: Story = {
+  ...MergeUnavailable,
+  name: "Status enabled — check failed",
+  parameters: statusParameters({
+    canMerge: false,
+    blockedReason: "BLOCKED_REASON_CHECK_FAILED",
+    message: "GitHub check failed: Semaphore CI.",
+  }),
+};
+
+const COMPACT_COMPARE_STATES: {
+  label: string;
+  pullRequest: FactoriesFactoryPullRequest;
+  mergeability: FactoriesFactoryPullRequestMergeability;
+}[] = [
+  {
+    label: "Ready",
+    pullRequest: {
+      id: "pr-ready",
+      provider: "PROVIDER_GITHUB",
+      state: "STATE_OPEN",
+      url: "https://github.com/acme/payments/pull/6812",
+      number: "6812",
+    },
+    mergeability: { canMerge: true },
+  },
+  {
+    label: "Checks running",
+    pullRequest: {
+      id: "pr-waiting",
+      provider: "PROVIDER_GITHUB",
+      state: "STATE_OPEN",
+      url: "https://github.com/acme/payments/pull/6813",
+      number: "6813",
+    },
+    mergeability: {
+      canMerge: false,
+      blockedReason: "BLOCKED_REASON_CHECKS_UNFINISHED",
+      message: "Checks are still running.",
+    },
+  },
+  {
+    label: "Check failed",
+    pullRequest: {
+      id: "pr-failed",
+      provider: "PROVIDER_GITHUB",
+      state: "STATE_OPEN",
+      url: "https://github.com/acme/payments/pull/6814",
+      number: "6814",
+    },
+    mergeability: {
+      canMerge: false,
+      blockedReason: "BLOCKED_REASON_CHECK_FAILED",
+      message: "GitHub check failed: Semaphore CI.",
+    },
+  },
+  {
+    label: "Conflicts",
+    pullRequest: {
+      id: "pr-conflicting",
+      provider: "PROVIDER_GITHUB",
+      state: "STATE_OPEN",
+      url: "https://github.com/acme/payments/pull/6815",
+      number: "6815",
+    },
+    mergeability: {
+      canMerge: false,
+      blockedReason: "BLOCKED_REASON_CONFLICTING",
+      message: "The pull request has conflicts.",
+    },
+  },
+];
+
+export const CompactCompareTones: Story = {
+  name: "Compact stage board — compare tones",
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/account/experimental-features", () =>
+          HttpResponse.json({ features: [{ id: "factory_pull_request_merge", released: true }] }),
+        ),
+        http.get("*/api/v1/organizations/org-1", () =>
+          HttpResponse.json({ organization: { metadata: { id: "org-1" } } }),
+        ),
+        http.get("*/api/v1/factories/factory-1/prs/:prId/mergeability", ({ params }) => {
+          const entry = COMPACT_COMPARE_STATES.find((state) => state.pullRequest.id === String(params.prId ?? ""));
+          return HttpResponse.json({ mergeability: entry?.mergeability ?? { canMerge: true } });
+        }),
+      ],
+    },
+  },
+  render: () => (
+    <div className="flex flex-wrap gap-4">
+      {COMPACT_COMPARE_STATES.map(({ label, pullRequest }) => (
+        <div key={pullRequest.id} className="flex w-[340px] flex-col gap-2">
+          <p className="text-[12px] font-medium text-muted-foreground">{label}</p>
+          <Frame variant="default" spacing="sm" stacked className={STAGE_PANEL}>
+            <FramePanel className="px-2 py-1.5">
+              <SplitRunPullRequestReviewNote
+                ctaLabel={`Review PR #${pullRequest.number}`}
+                pullRequest={{ href: pullRequest.url!, number: Number(pullRequest.number) }}
+                trackedPullRequest={pullRequest}
+                organizationId="org-1"
+                factoryId="factory-1"
+                compact
+              />
+            </FramePanel>
+          </Frame>
+        </div>
+      ))}
+    </div>
+  ),
 };

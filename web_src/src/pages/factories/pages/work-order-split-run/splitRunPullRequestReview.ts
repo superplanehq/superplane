@@ -104,6 +104,29 @@ export interface PullRequestReviewCopy {
   closing: string;
 }
 
+export type PullRequestReviewTone = "ready" | "waiting" | "failed";
+
+/**
+ * Visual tone for the pull-request review strip. Failed checks and conflicts
+ * read as failed; pending checks or other blockers read as waiting; ready or
+ * unknown status stays green.
+ */
+export function pullRequestReviewTone(mergeability?: FactoriesFactoryPullRequestMergeability): PullRequestReviewTone {
+  switch (mergeability?.blockedReason) {
+    case "BLOCKED_REASON_CHECK_FAILED":
+    case "BLOCKED_REASON_CONFLICTING":
+      return "failed";
+    case "BLOCKED_REASON_CHECKS_UNFINISHED":
+    case "BLOCKED_REASON_UNAVAILABLE":
+    case "BLOCKED_REASON_DRAFT":
+    case "BLOCKED_REASON_ACTIVE_RUN":
+    case "BLOCKED_REASON_MISSING_INTEGRATION":
+      return "waiting";
+    default:
+      return mergeability?.canMerge === false ? "waiting" : "ready";
+  }
+}
+
 /**
  * Headline and closing line for the review strip. The merge gate knows the
  * checks state, so while checks run or fail the strip says that instead of

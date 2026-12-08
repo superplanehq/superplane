@@ -1,3 +1,5 @@
+import type { PullRequestReviewTone } from "../splitRunPullRequestReview";
+
 /**
  * Colors and surfaces of the stage board design. Dark values come from the
  * design file. Light values use the nearest Tailwind tones.
@@ -55,8 +57,24 @@ export const STAGE_REVIEW_BUTTON =
   "w-full justify-start border border-emerald-700/30 bg-emerald-600/10 font-medium text-emerald-900 shadow-none hover:bg-emerald-600/15 " +
   "dark:border-[#365B4B] dark:bg-[#274737] dark:text-foreground dark:hover:bg-[#2D5240]";
 
+export const STAGE_REVIEW_BUTTON_BY_TONE: Record<PullRequestReviewTone, string> = {
+  ready: STAGE_REVIEW_BUTTON,
+  waiting:
+    "w-full justify-start border border-amber-700/30 bg-amber-600/10 font-medium text-amber-950 shadow-none hover:bg-amber-600/15 " +
+    "dark:border-[#63502F] dark:bg-[#3A301F] dark:text-foreground dark:hover:bg-[#463A26]",
+  failed:
+    "w-full justify-start border border-red-700/30 bg-red-600/10 font-medium text-red-900 shadow-none hover:bg-red-600/15 " +
+    "dark:border-[#6B3F3B] dark:bg-[#3E2423] dark:text-foreground dark:hover:bg-[#4B2B2A]",
+};
+
 export const STAGE_REVIEW_CARD =
   "rounded-[4px] border border-emerald-700/20 bg-emerald-500/5 p-3 dark:border-[#353A3D] dark:bg-[#202B26]";
+
+export const STAGE_REVIEW_CARD_BY_TONE: Record<PullRequestReviewTone, string> = {
+  ready: STAGE_REVIEW_CARD,
+  waiting: "rounded-[4px] border border-amber-700/25 bg-amber-500/[0.06] p-3 dark:border-[#5C4C30] dark:bg-[#2A251C]",
+  failed: `${STAGE_FAILED_PANEL} p-3`,
+};
 
 export const STAGE_CHECK_SQUARE: Record<"positive" | "neutral" | "caution" | "critical", string> = {
   positive: "bg-emerald-500 dark:bg-[#99CFAF]",

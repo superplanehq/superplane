@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { pullRequestReviewNote, supportsPullRequestStatus } from "./splitRunPullRequestReview";
+import { pullRequestReviewNote, pullRequestReviewTone, supportsPullRequestStatus } from "./splitRunPullRequestReview";
 
 describe("pullRequestReviewNote", () => {
   it("recognizes a note whose call to action opens a GitHub pull request", () => {
@@ -71,5 +71,31 @@ describe("supportsPullRequestStatus", () => {
 
   it("rejects other providers", () => {
     expect(supportsPullRequestStatus({ provider: "PROVIDER_UNSPECIFIED" })).toBe(false);
+  });
+});
+
+describe("pullRequestReviewTone", () => {
+  it("treats ready or unknown mergeability as ready", () => {
+    expect(pullRequestReviewTone(undefined)).toBe("ready");
+    expect(pullRequestReviewTone({})).toBe("ready");
+    expect(pullRequestReviewTone({ canMerge: true })).toBe("ready");
+  });
+
+  it("treats failed checks and merge conflicts as failed", () => {
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_CHECK_FAILED" })).toBe("failed");
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_CONFLICTING" })).toBe("failed");
+  });
+
+  it("treats pending checks and other blockers as waiting", () => {
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_CHECKS_UNFINISHED" })).toBe(
+      "waiting",
+    );
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_UNAVAILABLE" })).toBe("waiting");
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_DRAFT" })).toBe("waiting");
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_ACTIVE_RUN" })).toBe("waiting");
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_MISSING_INTEGRATION" })).toBe(
+      "waiting",
+    );
+    expect(pullRequestReviewTone({ canMerge: false, blockedReason: "BLOCKED_REASON_UNSPECIFIED" })).toBe("waiting");
   });
 });

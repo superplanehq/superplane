@@ -1,9 +1,15 @@
 import type { FactoriesFactoryPullRequest } from "@/api-client";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { useFactoryPullRequestMergeability } from "@/hooks/useFactoryPullRequestMergeability";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { cn } from "@/lib/utils";
 
-import { isMergedPullRequest, PULL_REQUEST_REVIEW_COPY, supportsPullRequestStatus } from "./splitRunPullRequestReview";
+import { STAGE_TONE } from "./redesign/stageBoardTone";
+import { PULL_REQUEST_REVIEW_COPY, type PullRequestReviewTone } from "./splitRunPullRequestReview";
+import { usePullRequestReviewStatus } from "./usePullRequestReviewStatus";
+
+const STATUS_TONE_CLASSNAME: Record<PullRequestReviewTone, string> = {
+  ready: "text-foreground/70",
+  waiting: STAGE_TONE.waiting,
+  failed: STAGE_TONE.failed,
+};
 
 export function SplitRunPullRequestStatus({
   organizationId,
@@ -16,24 +22,20 @@ export function SplitRunPullRequestStatus({
   pullRequest?: FactoriesFactoryPullRequest;
   compact?: boolean;
 }) {
-  const { has } = useExperimentalFeature(organizationId);
-  const supported = supportsPullRequestStatus(pullRequest) && Boolean(pullRequest?.id);
-  const merged = supported && isMergedPullRequest(pullRequest);
-  const enabled = supported && !merged && has(FEATURE_FACTORY_PULL_REQUEST_MERGE);
-  const mergeability = useFactoryPullRequestMergeability(organizationId ?? "", factoryId ?? "", pullRequest?.id ?? "", {
-    enabled,
-  });
-  let message = enabled && !mergeability.data?.canMerge ? mergeability.data?.message : undefined;
-  if (merged) {
-    message = PULL_REQUEST_REVIEW_COPY.merged;
-  }
+  const { merged, mergeability, tone } = usePullRequestReviewStatus(organizationId, factoryId, pullRequest);
+  const message = merged
+    ? PULL_REQUEST_REVIEW_COPY.merged
+    : mergeability && !mergeability.canMerge
+      ? mergeability.message
+      : undefined;
   if (!message) {
     return null;
   }
   return (
     <p
-      className={compact ? "text-[12px] leading-4 text-foreground/70" : "text-[13px] leading-5 text-foreground/70"}
+      className={cn(compact ? "text-[12px] leading-4" : "text-[13px] leading-5", STATUS_TONE_CLASSNAME[tone])}
       data-testid={merged ? "split-run-pr-merged" : "split-run-pr-status"}
+      data-tone={tone}
     >
       {message}
     </p>

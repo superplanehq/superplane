@@ -7,6 +7,7 @@ import { ReviewLinkButton, ReviewNoteCopy } from "./pullRequestReviewParts";
 import { STAGE_REVIEW_CARD } from "./redesign/stageBoardTone";
 import { SplitRunPullRequestStatus } from "./SplitRunPullRequestStatus";
 import { multiplePullRequestReviewCopy } from "./splitRunPullRequestReview";
+import { usePullRequestReviewStatus } from "./usePullRequestReviewStatus";
 
 /**
  * A task with pull requests in several repositories: one compact row per
@@ -58,14 +59,15 @@ function ReviewPullRequestRow({
   const href = safeExternalUrl(pullRequest.url);
   const label = pullRequestRepositoryLabel(pullRequest);
   const title = pullRequest.title?.trim();
+  const { tone } = usePullRequestReviewStatus(organizationId, factoryId, pullRequest);
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="split-run-review-pull-request">
+    <div className="flex min-w-0 flex-col gap-2" data-testid="split-run-review-pull-request" data-tone={tone}>
       <div className="min-w-0">
         <p className="truncate text-[12px] leading-4 text-muted-foreground">{label}</p>
         {title ? <p className="line-clamp-2 text-[13px] font-medium leading-5 text-foreground">{title}</p> : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {href ? <ReviewLinkButton href={href} label="Review" ariaLabel={`Review ${label}`} /> : null}
+        {href ? <ReviewLinkButton href={href} label="Review" ariaLabel={`Review ${label}`} tone={tone} /> : null}
         <SplitRunPullRequestStatus
           organizationId={organizationId}
           factoryId={factoryId}
