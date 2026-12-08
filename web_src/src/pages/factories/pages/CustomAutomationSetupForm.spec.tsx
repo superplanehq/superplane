@@ -8,6 +8,12 @@ import { Editor, SourceEditor } from "./customAutomationEditorTestSupport";
 import { flowRows, startStepDrag } from "./customAutomationStepTestSupport";
 
 const saveAutomation = vi.fn();
+const reviewSource = `apiVersion: v2
+kind: Automation
+name: Review
+triggers: [{uses: manual}]
+steps: [{name: Review, prompt: Review the changes.}]
+`;
 let sharedHostedId = false;
 let automation: FactoriesFactoryCustomAutomation = {
   automation: { id: "automation", name: "Repository review" },
@@ -33,6 +39,7 @@ vi.mock("@/hooks/useComponentData", () => ({
       runnerSuperPlane: "all",
       runnerCodex: "openai",
       runnerClaudeCode: "anthropic",
+      runnerOpenRouter: "openrouter",
     };
     const provider = providers[component];
     const model = { name: "model", type: "hosted-model", typeOptions: { hostedModel: { provider } } };
@@ -44,14 +51,20 @@ vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({ useOrganizationWorkspa
 vi.mock("@/hooks/useSelectableLLMModels", () => ({
   useSelectableLLMModels: (_organization: string, { sources }: { sources: SelectableLLMSourceID[] }) => ({
     data: sources.flatMap((source) => {
-      const id = source === "hosted" ? "anthropic/claude-test" : source + "-model";
-      const providers = source === "hosted" ? (sharedHostedId ? ["openai", "openrouter"] : ["openrouter"]) : ["openai"];
-      return providers.map((provider) => ({
-        provider: { id: provider },
-        model: { id, name: id },
-        key: source + "::" + provider + "::" + id,
-        label: provider + "/" + id,
-      }));
+      const providers = source === "subscription" ? ["openai"] : ["openrouter"];
+      if (source === "hosted" && sharedHostedId) providers.unshift("openai");
+      return providers.map((provider) => {
+        const portableId = source === "subscription" ? "subscription-model" : "gpt-6.2-sol";
+        const id = provider === "openrouter" ? "openai/" + portableId : portableId;
+        return {
+          source: { id: source },
+          provider: { id: provider },
+          model: { id, name: id },
+          portableId,
+          key: source + "::" + provider + "::" + id,
+          label: provider + "/" + id,
+        };
+      });
     }),
   }),
 }));
@@ -62,7 +75,10 @@ vi.mock("@/hooks/useSecrets", () => ({ useSecrets: () => ({ data: [] }) }));
 vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ canAct: () => false }) }));
 vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
 
-vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({}) }));
+const openRouterMetadata = { id: "openrouter", name: "openrouter", integrationName: "openrouter" };
+vi.mock("@/hooks/useIntegrations", () => ({
+  useConnectedIntegrations: () => ({ data: [{ metadata: openRouterMetadata, status: { state: "ready" } }] }),
+}));
 let onboarding: FactoriesFactoryOnboarding | undefined;
 vi.mock("../layout/factoriesLayoutContext", () => ({
   useFactoriesLayout: () => ({
@@ -74,22 +90,15 @@ vi.mock("../layout/factoriesLayoutContext", () => ({
 }));
 
 it.each([
-  { source: "hosted", initialModel: "", model: "anthropic/claude-test", label: "openrouter/anthropic/claude-test" },
-  {
-    source: "hosted",
-    initialModel: "hosted::openrouter::anthropic/claude-test",
-    model: "anthropic/claude-test",
-    label: "openrouter/anthropic/claude-test",
-  },
-  { source: "subscription", initialModel: "", model: "subscription-model", label: "subscription-model" },
-] as const)("saves and clears a $source model from '$initialModel'", async ({ source, initialModel, model, label }) => {
+  ["hosted", ""],
+  ["hosted", "hosted::openrouter::openai/gpt-6.2-sol"],
+  ["byok", "openrouter::openai/gpt-6.2-sol"],
+  ["subscription", ""],
+] as const)("saves and clears a %s model from '%s'", async (source, initialModel) => {
   onboarding = source === "hosted" ? { agentHarness: "AGENT_HARNESS_SUPERPLANE" } : { codexSubscription: true };
-  const yaml = `apiVersion: v2
-kind: Automation
-name: Review
-triggers: [{uses: manual}]
-steps: [{name: Review, prompt: Review the changes.}]
-`;
+  if (source === "byok") onboarding = { agentIntegrationId: "openrouter" };
+  const model = source === "subscription" ? "subscription-model" : "gpt-6.2-sol";
+  const label = source === "subscription" ? model : "openrouter/openai/" + model;
   const options =
     source === "subscription"
       ? {
@@ -101,51 +110,48 @@ steps: [{name: Review, prompt: Review the changes.}]
         }
       : undefined;
   const save = vi.fn();
-  const initial =
-    initialModel || options
-      ? yaml + "agent: " + JSON.stringify({ ...options, model: initialModel || undefined }) + "\n"
-      : yaml;
+  const initialAgent = { ...options, model: initialModel || undefined };
+  const initial = reviewSource + (initialModel || options ? "agent: " + JSON.stringify(initialAgent) + "\n" : "");
   const view = render(<SourceEditor source={initial} save={save} />);
   const user = userEvent.setup();
   const picker = screen.getByTestId("field-model-hosted-model");
-  await user.click(picker);
-  expect(screen.getAllByRole("menuitem")).toHaveLength(initialModel ? 2 : 1);
-  await user.click(screen.getByRole("menuitem", { name: label }));
+  // Reopening a legacy selection must normalize it without another model change.
+  if (!initialModel) {
+    await user.click(picker);
+    await user.click(screen.getByRole("menuitem", { name: label }));
+  }
   expect(picker).toHaveAccessibleName(label);
+  if (initialModel) {
+    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+    const yaml = screen.getByLabelText<HTMLTextAreaElement>("Automation YAML").value;
+    expect(load(yaml)).toEqual(expect.objectContaining({ agent: { model } }));
+  }
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenLastCalledWith({ ...(load(yaml) as object), agent: { ...options, model } });
+  expect(save).toHaveBeenLastCalledWith({ ...(load(reviewSource) as object), agent: { ...options, model } });
   view.unmount();
-  render(<SourceEditor source={yaml + "agent: " + JSON.stringify({ ...options, model }) + "\n"} save={save} />);
+  render(<SourceEditor source={reviewSource + "agent: " + JSON.stringify({ ...options, model }) + "\n"} save={save} />);
   await user.click(screen.getByRole("button", { name: label }));
   await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenLastCalledWith({ ...(load(yaml) as object), ...(options ? { agent: options } : {}) });
+  expect(save).toHaveBeenLastCalledWith({ ...(load(reviewSource) as object), ...(options ? { agent: options } : {}) });
   onboarding = undefined;
 });
 
-it("keeps the selected provider when two hosted providers offer the same model ID", async () => {
+it("saves one portable identity when hosted providers use different native model IDs", async () => {
   const previous = automation;
   sharedHostedId = true;
   automation = {
-    settings: { agent: { component: "runnerSuperPlane", model: "hosted::openai::anthropic/claude-test" } },
+    settings: { agent: { component: "runnerSuperPlane", model: "hosted::openai::gpt-6.2-sol" } },
   };
-  const yaml = `apiVersion: v2
-kind: Automation
-name: Review
-agent: {model: anthropic/claude-test}
-triggers: [{uses: manual}]
-steps: [{name: Review, prompt: Review the changes.}]
-`;
+  const yaml = reviewSource + "agent: {model: openai::gpt-6.2-sol}\n";
   const save = vi.fn();
   try {
     render(<SourceEditor source={yaml} save={save} automationId="saved" />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "openai/anthropic/claude-test" }));
-    await user.click(screen.getByRole("menuitem", { name: "openrouter/anthropic/claude-test" }));
+    await user.click(screen.getByRole("button", { name: "openai/gpt-6.2-sol" }));
+    await user.click(screen.getByRole("menuitem", { name: "openrouter/openai/gpt-6.2-sol" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(save).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agent: { model: "openrouter::anthropic/claude-test" } }),
-    );
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ agent: { model: "gpt-6.2-sol" } }));
   } finally {
     automation = previous;
     sharedHostedId = false;
@@ -156,13 +162,7 @@ it("keeps the saved automation's subscription when the workspace uses hosted mod
   onboarding = { agentHarness: "AGENT_HARNESS_SUPERPLANE" };
   const previous = automation;
   automation = { settings: { agent: { component: "runnerCodex", credentialSource: "subscription" } } };
-  const yaml = `apiVersion: v2
-kind: Automation
-name: Review
-agent: {harness: codex, credentials: {source: subscription}}
-triggers: [{uses: manual}]
-steps: [{name: Review, prompt: Review the changes.}]
-`;
+  const yaml = reviewSource + "agent: {harness: codex, credentials: {source: subscription}}\n";
   const save = vi.fn();
   render(<SourceEditor source={yaml} save={save} automationId="saved" />);
   const user = userEvent.setup();

@@ -97,6 +97,11 @@ func legacyFormPreservesCanvas(tx *gorm.DB, factory *models.Factory, canvas *mod
 	if err != nil {
 		return false
 	}
+	// The public form hides inherited routes; graph verification uses the saved selection.
+	settings.Agent = intakeAgentFromCanvasNodes(version.Nodes)
+	if settings.Agent == nil {
+		return false
+	}
 	settings.ColumnKey = *canvas.ColumnKey
 	expected, err := buildCustomAutomationCanvas(tx, factory, canvas.Name, settings)
 	if err != nil || preserveCustomAutomationIdentities(version, expected) != nil {
@@ -187,21 +192,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 
 	// Rebuild the supported graph and compare all execution settings and edges.
 	// Ignore presentation and metadata written by trigger setup.
-	if definition.Agent.Harness == automationspec.SuperPlane && definition.Agent.Model != "" {
-		settings.Agent.Model, err = resolveAutomationHostedModel(tx, factory, document, "")
-		if err != nil {
-			var diagnostic *automationspec.Diagnostic
-			if errors.As(err, &diagnostic) {
-				return "", unrepresentableAutomationCanvas()
-			}
-			return "", err
-		}
-	}
-	agent, err = customAutomationAgent(tx, factory, settings.Agent)
-	if err != nil || agent == nil {
-		return "", unrepresentableAutomationCanvas()
-	}
-	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent)
+	rebuild, err := automationCanvasSettings(*canvas.ColumnKey, document, agent, nil)
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()
 	}
@@ -220,7 +211,15 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	if workspace != nil && workspace.Component == agent.Component && reflect.DeepEqual(workspace.Credentials, agent.Credentials) {
 		definition.Agent.Harness = ""
 		definition.Agent.Credentials = nil
-		if definition.Agent.Model == workspace.Model || definition.Agent.Model == workspace.model() {
+		workspaceModel, err := models.PortableAutomationModelID(workspace.Model, automationAgentProvider(workspace))
+		if err != nil {
+			return "", err
+		}
+		workspaceDefault, err := models.PortableAutomationModelID(workspace.model(), automationAgentProvider(workspace))
+		if err != nil {
+			return "", err
+		}
+		if agent.RequestedModel == nil && (definition.Agent.Model == workspaceModel || definition.Agent.Model == workspaceDefault) {
 			definition.Agent.Model = ""
 		}
 		if definition.Agent.Model == "" && definition.Agent.SkipSetupCommands == nil && definition.Agent.SkipRepositoryCheckout == nil && definition.Agent.AdditionalInstructions == nil && definition.Agent.ThinkingLevel == "" && definition.Agent.Timeout == "" {
@@ -263,6 +262,10 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 				Config: &automationspec.TriggerConfig{Cron: trigger.schedule.GetCronExpression(), Timezone: strconv.FormatFloat(trigger.schedule.GetUtcOffset(), 'f', -1, 64)},
 			})
 		case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
+			if trigger.githubPullRequest != nil {
+				result = append(result, automationspec.Trigger{Uses: automationspec.GitHubPullRequest, Config: trigger.githubPullRequest})
+				continue
+			}
 			result = append(result, automationspec.Trigger{
 				Uses:   automationspec.Webhook,
 				Config: &automationspec.TriggerConfig{WebhookID: trigger.webhookID},

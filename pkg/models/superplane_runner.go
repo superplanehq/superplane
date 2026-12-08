@@ -174,6 +174,10 @@ func SyncDefaultHostedLLMModelAfterProviderChange(tx *gorm.DB) error {
 }
 
 func SuperPlaneRunnerReadinessError(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID) error {
+	return superPlaneRunnerReadinessError(tx, orgID, factoryID, "")
+}
+
+func superPlaneRunnerReadinessError(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, requested string) error {
 	if orgID == uuid.Nil {
 		return fmt.Errorf("organization is required for hosted LLM credit")
 	}
@@ -197,6 +201,13 @@ func SuperPlaneRunnerReadinessError(tx *gorm.DB, orgID uuid.UUID, factoryID *uui
 		return err
 	}
 
+	if requested != "" {
+		_, err := ResolveAutomationModel(tx, orgID, factoryID, uuid.Nil, SuperPlaneRunnerComponent, nil, requested)
+		if errors.Is(err, ErrAutomationModelUnavailable) || errors.Is(err, ErrAutomationModelAmbiguous) {
+			return ErrSuperPlaneRunnerModelNotAllowed
+		}
+		return err
+	}
 	_, err := ResolveRunnableHostedLLMModel(tx, orgID, factoryID)
 	return err
 }
@@ -286,19 +297,27 @@ func hostedModelProviderOrder(preferredProvider string) []string {
 }
 
 func AnnotateSuperPlaneRunnerNodes(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, nodes []Node) error {
-	var readiness error
+	var defaultReadiness error
 	checked := false
+	managed := factoryID != nil && FactoryAppTemplateID(nodes) != ""
 	for i := range nodes {
 		RewriteHostedProviderRunnerToSuperPlane(&nodes[i])
 		if nodes[i].ComponentName() != SuperPlaneRunnerComponent {
 			continue
 		}
-		if !checked {
-			readiness = SuperPlaneRunnerReadinessError(tx, orgID, factoryID)
-			checked = true
-			if readiness != nil && !isSuperPlaneReadinessError(readiness) {
-				return readiness
-			}
+		requested, err := requestedSuperPlaneAutomationModel(nodes[i].Configuration, managed)
+		if err != nil {
+			return err
+		}
+		readiness := defaultReadiness
+		if requested != "" {
+			readiness = superPlaneRunnerReadinessError(tx, orgID, factoryID, requested)
+		} else if !checked {
+			defaultReadiness = SuperPlaneRunnerReadinessError(tx, orgID, factoryID)
+			readiness, checked = defaultReadiness, true
+		}
+		if readiness != nil && !isSuperPlaneReadinessError(readiness) {
+			return readiness
 		}
 		if readiness != nil {
 			message := SuperPlaneRunnerReadinessMessage(readiness)
@@ -368,7 +387,23 @@ func (c *CanvasNode) RefreshHostedBillingReadiness(tx *gorm.DB, orgID uuid.UUID,
 		return nil
 	}
 
-	readiness := SuperPlaneRunnerReadinessError(tx, orgID, factoryID)
+	managed := false
+	if factoryID != nil {
+		if _, portable := c.Configuration.Data()[AutomationRequestedModelKey]; portable {
+			managed = true
+		} else {
+			version, err := FindLiveCanvasVersionInTransaction(tx, c.WorkflowID)
+			if err != nil {
+				return err
+			}
+			managed = FactoryAppTemplateID(version.Nodes) != ""
+		}
+	}
+	requested, err := requestedSuperPlaneAutomationModel(c.Configuration.Data(), managed)
+	if err != nil {
+		return err
+	}
+	readiness := superPlaneRunnerReadinessError(tx, orgID, factoryID, requested)
 	if readiness != nil && !isSuperPlaneReadinessError(readiness) && !isHostedBillingReadinessError(readiness) {
 		return readiness
 	}
@@ -474,4 +509,11 @@ func clearInstallationDefaultHostedLLMModel(tx *gorm.DB) error {
 			"default_hosted_provider": nil,
 			"default_hosted_model":    nil,
 		}).Error
+}
+
+func requestedSuperPlaneAutomationModel(configuration map[string]any, managed bool) (string, error) {
+	if _, portable := configuration[AutomationRequestedModelKey]; !portable && !managed {
+		return "", nil
+	}
+	return RequestedAutomationModel(SuperPlaneRunnerComponent, configuration)
 }

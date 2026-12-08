@@ -69,13 +69,13 @@ stages:
         uses: '@superplane/implement'
         with:
           agent:
+            model: gpt-6.2-sol
             additional_instructions: |-
               - Avoid running expensive full unit tests
               - Any test run that takes more than 1 minute, should be stopped and run a smaller scope
               - Aim to finish your work under 15 minutes. It is better to finish and open a PR compared to failing on timeout of 30 minutes
               - use ponytail skill
               - in this stage, do not update the docs repo
-            model: hosted::openrouter::openai/gpt-6.2-sol
             thinking_level: high
             timeout: 2h
   - id: verify
@@ -87,7 +87,7 @@ stages:
         uses: '@superplane/pr-discussion'
         with:
           agent:
-            model: hosted::openrouter::openai/gpt-6.2-sol
+            model: gpt-6.2-sol
           pr_feedback:
             allowed_bots:
               - greptile-apps
@@ -99,7 +99,7 @@ stages:
         uses: '@superplane/pr-checks'
         with:
           agent:
-            model: hosted::openrouter::openai/gpt-6.2-sol
+            model: gpt-6.2-sol
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
@@ -108,7 +108,7 @@ stages:
         uses: '@superplane/merge-confidence'
         with:
           agent:
-            model: hosted::openrouter::anthropic/claude-opus-5.5
+            model: claude-opus-5-5
           template:
             enabled_checks:
               - risk

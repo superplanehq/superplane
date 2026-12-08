@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
@@ -31,7 +32,11 @@ func TestCustomAutomationLaunchSelectsTheConnectedContext(t *testing.T) {
 			db := database.DB(t.Context())
 			factory := seedHandOffFactory(t, r, db)
 			integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
-			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
+			agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID, AgentIntegrationID: &agentID}))
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, []string{"claude-opus-5-5"})
+			require.NoError(t, err)
 			ctx, deps := onboardingContext(r), onboardingDeps(r)
 			triggers := []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL, RunContext: tc.contexts}}
 			if tc.schedule {

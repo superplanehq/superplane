@@ -445,6 +445,12 @@ test("each global tool command calls that tool", async () => {
       body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1" },
     },
     {
+      argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1", "--owner-from-pr"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1", owner_from_pr: true },
+    },
+    {
       argv: ["task", "close", "--result", "rejected"],
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",

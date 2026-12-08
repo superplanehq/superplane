@@ -530,6 +530,11 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/task/markdown", s.handleRunnerGlobalArtifactMarkdown).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerListPullRequests).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerOpenPullRequest).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/review-candidates", runnerGitHubPullRequestHandler(s, runner.ScopeReviewCandidates, listRunnerReviewCandidates)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/reviewers", runnerGitHubPullRequestHandler(s, runner.ScopeEnsureReviewers, ensureRunnerReviewers)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/comments", runnerGitHubPullRequestHandler(s, runner.ScopeCommentPullRequest, addRunnerPullRequestComment)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/close", runnerGitHubPullRequestHandler(s, runner.ScopeClosePullRequest, closeRunnerPullRequest)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/merge", runnerGitHubPullRequestHandler(s, runner.ScopeMergePullRequest, mergeRunnerPullRequest)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts", s.handleRunnerArtifactUpload).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/links", s.handleRunnerArtifactLink).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/markdown", s.handleRunnerArtifactMarkdown).Methods(http.MethodPost)
@@ -1608,6 +1613,7 @@ type AccountOrganizationPendingDeletion struct {
 }
 
 type AccountResponse struct {
+	AvailableSignupCreditCents   int64                                `json:"available_signup_credit_cents"`
 	ID                           string                               `json:"id"`
 	Name                         string                               `json:"name"`
 	Email                        string                               `json:"email"`
@@ -1756,6 +1762,10 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 			organizationCountForLicenseBanner(r.Context(), account.IsInstallationAdmin()),
 		),
 		BillingEnabled: billing.Enabled(),
+	}
+
+	if accountResponse.BillingEnabled && !account.HasReceivedWelcomeCredit() {
+		accountResponse.AvailableSignupCreditCents = billing.SignupCreditCents
 	}
 
 	if info, ok := middleware.GetSupportSessionFromContext(r.Context()); ok && info.Active {

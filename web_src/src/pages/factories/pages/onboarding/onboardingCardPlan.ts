@@ -32,6 +32,8 @@ export async function resumeOnboardingPlan(
   const billing = response.data;
   if (!billing) throw new Error("Could not verify billing. Try again.");
   if (billing.planCategory === "paid") {
+    if (billing.requirePaymentMethod && !billing.hasPaymentMethod)
+      throw new Error("No card was saved. Go back and add a card.");
     if (billing.catalogKey !== planKey)
       throw new Error("A different plan is active. Review your billing settings before continuing.");
     if (checkoutReturn && !["active", "trialing"].includes(billing.polarSubscriptionStatus ?? ""))

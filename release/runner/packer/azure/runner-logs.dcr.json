@@ -1,0 +1,44 @@
+{
+  "location": "eastus",
+  "kind": "Linux",
+  "properties": {
+    "streamDeclarations": {
+      "Custom-RunnerLogs": {
+        "columns": [
+          {"name": "TimeGenerated", "type": "datetime"},
+          {"name": "RawData", "type": "string"},
+          {"name": "FilePath", "type": "string"},
+          {"name": "Computer", "type": "string"}
+        ]
+      }
+    },
+    "dataSources": {
+      "syslog": [{
+        "name": "system",
+        "streams": ["Microsoft-Syslog"],
+        "facilityNames": ["*"],
+        "logLevels": ["Info", "Notice", "Warning", "Error", "Critical", "Alert", "Emergency"]
+      }],
+      "logFiles": [{
+        "name": "cloud-init",
+        "streams": ["Custom-RunnerLogs"],
+        "filePatterns": ["/var/log/cloud-init.log"],
+        "format": "text",
+        "settings": {"text": {"recordStartTimestampFormat": "YYYY-MM-DD HH:MM:SS"}}
+      }, {
+        "name": "cloud-init-output",
+        "streams": ["Custom-RunnerLogs"],
+        "filePatterns": ["/var/log/cloud-init-output.log"],
+        "format": "text",
+        "settings": {"text": {"recordStartTimestampFormat": "ISO 8601"}}
+      }]
+    },
+    "destinations": {
+      "logAnalytics": [{"name": "runner-workspace", "workspaceResourceId": "/subscriptions/SUBSCRIPTION/resourceGroups/RESOURCE_GROUP/providers/Microsoft.OperationalInsights/workspaces/WORKSPACE"}]
+    },
+    "dataFlows": [
+      {"streams": ["Microsoft-Syslog"], "destinations": ["runner-workspace"]},
+      {"streams": ["Custom-RunnerLogs"], "destinations": ["runner-workspace"], "transformKql": "source", "outputStream": "Custom-RunnerLogs_CL"}
+    ]
+  }
+}

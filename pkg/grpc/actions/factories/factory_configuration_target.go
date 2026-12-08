@@ -70,6 +70,7 @@ type factoryConfigurationAutomationTarget struct {
 	id              string
 	uses            string
 	settings        map[string]any
+	suppliedInputs  map[string]any
 	defaults        *models.CanvasVersion
 	defaultSettings map[string]any
 	source          string
@@ -436,6 +437,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				}
 			}
 			automation.id = owner.ManifestID
+			automation.suppliedInputs = storedAutomationInputs(owner)
 		}
 	}
 	for _, stage := range target.stages {

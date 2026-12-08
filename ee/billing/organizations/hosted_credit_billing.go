@@ -3,6 +3,7 @@ package organizations
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"strings"
 
@@ -23,20 +24,12 @@ func ListHostedCreditProducts(
 	orgID string,
 	_ *pb.ListHostedCreditProductsRequest,
 ) (*pb.ListHostedCreditProductsResponse, error) {
-	organizationID, err := organizationref.Resolve(ctx, orgID)
+	_, err := organizationref.Resolve(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
 	if !billingmodels.BillingEnabled() || !polar.Configured() {
 		return &pb.ListHostedCreditProductsResponse{}, nil
-	}
-
-	plan, err := billingmodels.ResolveOrganizationBillingPlan(database.DB(ctx), organizationID)
-	if err != nil {
-		return nil, grpcerrors.Internal(err, "failed to list hosted credit products")
-	}
-	if !plan.AllowsCreditPurchase() {
-		return &pb.ListHostedCreditProductsResponse{BillingEnabled: true}, nil
 	}
 
 	packs, err := availableHostedCreditPacks(ctx)
@@ -129,7 +122,7 @@ func QuoteHostedCreditCheckout(
 	orgID string,
 	req *pb.QuoteHostedCreditCheckoutRequest,
 ) (*pb.QuoteHostedCreditCheckoutResponse, error) {
-	_, err := hostedCreditPurchaseOrganization(ctx, orgID)
+	_, err := hostedCreditBillingOrganization(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,20 +141,13 @@ func QuoteHostedCreditCheckout(
 	}, nil
 }
 
-func hostedCreditPurchaseOrganization(ctx context.Context, orgID string) (uuid.UUID, error) {
+func hostedCreditBillingOrganization(ctx context.Context, orgID string) (uuid.UUID, error) {
 	organizationID, err := organizationref.Resolve(ctx, orgID)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	if !billingmodels.BillingEnabled() || !polar.Configured() {
 		return uuid.Nil, grpcerrors.FailedPrecondition(nil, "hosted billing is not configured")
-	}
-	plan, err := billingmodels.ResolveOrganizationBillingPlan(database.DB(ctx), organizationID)
-	if err != nil {
-		return uuid.Nil, grpcerrors.Internal(err, "failed to load hosted credit billing")
-	}
-	if !plan.AllowsCreditPurchase() {
-		return uuid.Nil, grpcerrors.FailedPrecondition(nil, "An active paid plan is required to purchase hosted credit.")
 	}
 	return organizationID, nil
 }
@@ -208,7 +194,18 @@ func CreateHostedCreditCheckout(
 	accountID string,
 	baseURL string,
 ) (*pb.CreateHostedCreditCheckoutResponse, error) {
-	organizationID, err := hostedCreditPurchaseOrganization(ctx, orgID)
+	organizationID, err := hostedCreditBillingOrganization(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := billingmodels.ResolveOrganizationBillingPlan(database.DB(ctx), organizationID)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to load hosted credit billing")
+	}
+	if !plan.AllowsCreditPurchase() {
+		return nil, grpcerrors.FailedPrecondition(nil, "An active paid plan is required to purchase hosted credit.")
+	}
+	successURL, err := checkoutReturnURL(hostedCreditCheckoutSuccessURL(baseURL, organizationID), req.GetReturnPath(), "credit=added")
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +254,7 @@ func CreateHostedCreditCheckout(
 	// client-supplied body field (CreateHostedCreditCheckoutRequest.customer_ip_address is ignored).
 	customerIP := clientIPFromContext(ctx)
 
-	session, err := client.CreateCreditCheckout(ctx, productID, organizationID.String(), hostedCreditCheckoutSuccessURL(baseURL, organizationID), customerIP, quote)
+	session, err := client.CreateCreditCheckout(ctx, productID, organizationID.String(), successURL, customerIP, quote)
 	if err != nil {
 		return nil, polarBillingError(err, "failed to create hosted credit checkout")
 	}
@@ -416,6 +413,27 @@ func hostedCreditCheckoutSuccessURL(baseURL string, organizationID uuid.UUID) st
 		origin = strings.TrimRight(strings.TrimSpace(os.Getenv("BASE_URL")), "/")
 	}
 	return origin + "/" + organizationID.String() + "/organization/billing?credit=added&checkout_id={CHECKOUT_ID}"
+}
+
+// Polar replaces the checkout ID placeholder in the success URL after payment.
+func checkoutReturnURL(defaultURL, returnPath, result string) (string, error) {
+	if returnPath == "" {
+		return defaultURL, nil
+	}
+	target, err := url.Parse(returnPath)
+	if err != nil || !strings.HasPrefix(returnPath, "/") || strings.HasPrefix(returnPath, "//") || strings.HasPrefix(target.Path, "//") || strings.Contains(returnPath, `\`) || strings.Contains(target.Path, `\`) || target.IsAbs() || target.Host != "" || target.Fragment != "" {
+		return "", grpcerrors.InvalidArgument(nil, "The checkout return path must be a local path.")
+	}
+	origin, err := url.Parse(defaultURL)
+	if err != nil {
+		return "", grpcerrors.Internal(err, "Could not start checkout.")
+	}
+	query := target.Query()
+	key, value, _ := strings.Cut(result, "=")
+	query.Set(key, value)
+	query.Del("checkout_id")
+	target.RawQuery = query.Encode() + "&checkout_id={CHECKOUT_ID}"
+	return origin.ResolveReference(target).String(), nil
 }
 
 func clientIPFromContext(ctx context.Context) string {

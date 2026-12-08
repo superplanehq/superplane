@@ -20,7 +20,8 @@ to one cloud. Keep the tool version defaults the same as
 
 Set `gcp.cloudLogging: true` and `gcp.serviceAccountEmail` to collect the
 system journal, runner output, and cloud-init logs through Ops Agent.
-Collection remains off by default. Grant the VM service account
+Collection remains off by default. Image builds validate the installed agent
+configuration and fail if it is invalid. Grant the VM service account
 `roles/logging.logWriter` and `roles/monitoring.metricWriter` for agent health
 metrics. Host metrics remain disabled. Fleet Manager needs
 `iam.serviceAccounts.actAs` for that account.

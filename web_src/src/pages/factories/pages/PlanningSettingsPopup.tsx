@@ -77,7 +77,7 @@ export function PlanningSettingsPopup({
   const { tab, setTab } = history;
 
   return (
-    <ColumnAutomationFooterSlotProvider slot={onDelete ? (confirmDelete ? null : footerSlot) : undefined}>
+    <ColumnAutomationFooterSlotProvider slot={selectPlanningFooterSlot(Boolean(onDelete), confirmDelete, footerSlot)}>
       <PopupShell testId="planning-settings" canvas fixed={fixed} onDismiss={onClose}>
         <PopupHeader
           title={title}
@@ -145,4 +145,14 @@ export function PlanningSettingsPopup({
       </PopupShell>
     </ColumnAutomationFooterSlotProvider>
   );
+}
+
+function selectPlanningFooterSlot(
+  canDelete: boolean,
+  confirmDelete: boolean,
+  footerSlot: HTMLDivElement | null,
+): HTMLDivElement | null | undefined {
+  if (!canDelete) return undefined;
+  if (confirmDelete) return null;
+  return footerSlot;
 }
