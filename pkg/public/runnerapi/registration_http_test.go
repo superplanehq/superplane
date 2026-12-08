@@ -22,6 +22,7 @@ import (
 
 func TestRegisterRunnerConsumesGrantAndReturnsCredential(t *testing.T) {
 	support.Setup(t)
+	db := database.DB(t.Context())
 	signer := jwt.NewSigner("registration-secret")
 	runner, registration, fleet := createRegistrationFixture(t)
 	otherRunner := &models.Runner{
@@ -82,15 +83,44 @@ func TestRegisterRunnerConsumesGrantAndReturnsCredential(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, reloadedOther.ConsumedAt)
 
+	consumedGrant, err := models.FindRunnerRegistration(db, runner.ID)
+	require.NoError(t, err)
+	require.NotNil(t, consumedGrant.ConsumedAt)
+	assert.Nil(t, consumedGrant.RevokedAt)
+	connectionID := uuid.New()
+	require.NoError(t, reloaded.OpenConnection(db, connectionID, time.Now()))
+
 	retry := executeRegistrationRequest(t, server, token, runner.RunnerVersion)
-	assert.Equal(t, http.StatusUnauthorized, retry.Code)
+	require.Equal(t, http.StatusUnauthorized, retry.Code)
+	unchanged, err := models.FindRunnerByAccessTokenHash(db, crypto.HashToken(body.AccessToken))
+	require.NoError(t, err)
+	assert.Equal(t, runner.ID, unchanged.ID)
+	assert.Equal(t, models.RunnerStateIdle, unchanged.State)
+	assert.Equal(t, &connectionID, unchanged.CurrentConnectionID)
+	assert.Nil(t, unchanged.TerminationReason)
+	assert.Nil(t, unchanged.TerminatedAt)
+	grantAfterRetry, err := models.FindRunnerRegistration(db, runner.ID)
+	require.NoError(t, err)
+	assert.Equal(t, consumedGrant, grantAfterRetry)
 }
 
 func TestRegisterRunnerRejectsVersionMismatchAndTerminatesRunner(t *testing.T) {
-	support.Setup(t)
+	resource := support.Setup(t)
+	db := database.DB(t.Context())
 	signer := jwt.NewSigner("registration-secret")
 	runner, registration, fleet := createRegistrationFixture(t)
-	token, err := MintRegistrationToken(signer, runner, registration, fleet.Slug, nil)
+	task := &models.RunnerTask{
+		ID:                uuid.New(),
+		OrganizationID:    resource.Organization.ID,
+		FleetID:           fleet.ID,
+		Backend:           models.RunnerTaskBackendIntegrated,
+		State:             models.RunnerTaskStateQueued,
+		PayloadCiphertext: []byte("{}"),
+		QueuedAt:          time.Now(),
+	}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, task.Reserve(db, runner.ID))
+	token, err := MintRegistrationToken(signer, runner, registration, fleet.Slug, &task.ID)
 	require.NoError(t, err)
 	server, err := NewServer(signer, &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
 	require.NoError(t, err)
@@ -98,14 +128,24 @@ func TestRegisterRunnerRejectsVersionMismatchAndTerminatesRunner(t *testing.T) {
 	response := executeRegistrationRequest(t, server, token, "different-version")
 	assert.Equal(t, http.StatusConflict, response.Code)
 
-	reloaded, err := models.FindRunnerRegistration(database.DB(t.Context()), runner.ID)
+	reloaded, err := models.FindRunnerRegistration(db, runner.ID)
 	require.NoError(t, err)
 	assert.Nil(t, reloaded.ConsumedAt)
 	assert.NotNil(t, reloaded.RevokedAt)
-	reloadedRunner, err := models.FindRunner(database.DB(t.Context()), runner.ID)
+	reloadedRunner, err := models.FindRunner(db, runner.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerStateTerminated, reloadedRunner.State)
-	assert.Equal(t, models.RunnerTerminationVersionMismatch, *reloadedRunner.TerminationReason)
+	reason := models.RunnerTerminationVersionMismatch
+	assert.Equal(t, &reason, reloadedRunner.TerminationReason)
+	assert.NotNil(t, reloadedRunner.TerminatedAt)
+
+	var credentialCount int64
+	require.NoError(t, db.Model(&models.RunnerCredential{}).Where("runner_id = ?", runner.ID).Count(&credentialCount).Error)
+	assert.Zero(t, credentialCount)
+	released, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateQueued, released.State)
+	assert.Nil(t, released.RunnerID)
 }
 
 func TestRegisterRunnerRejectsInvalidTagsBeforeConsumingGrant(t *testing.T) {
