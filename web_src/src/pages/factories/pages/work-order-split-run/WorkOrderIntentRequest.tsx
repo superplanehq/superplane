@@ -75,6 +75,7 @@ function PlanPanel({
             machineStatus="queued"
             runnerState={analysis.view.runnerState}
             blockedByParallelismLimit={analysis.view.blockedByParallelismLimit}
+            organizationId={analysis.organizationId}
           />
         ) : null}
         <AnalysisPlanControls analysis={analysis} chipsWorking={chipsWorking} position="conversation" />
