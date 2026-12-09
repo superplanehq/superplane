@@ -1,6 +1,4 @@
 import { useIntegrationResources } from "@/hooks/useIntegrations";
-import { useOrganization } from "@/hooks/useOrganizationData";
-import { FEATURE_GITHUB_ENTERPRISE, hasOrganizationEnterpriseFeature } from "@/lib/license";
 
 import { RepositoryBranchPromptLoader } from "../RepositoryBranchPromptLoader";
 import type { RepositoryBranchPrompt } from "../repositoryBranchPrompt";
@@ -135,15 +133,11 @@ function FirstRunVcsChoices({
   chrome,
   branchPrompt,
 }: FirstRunVcsScreenProps & { branchPrompt?: RepositoryBranchPrompt }) {
-  const { data: organization } = useOrganization(organizationId);
-  const githubEnterpriseLicensed = hasOrganizationEnterpriseFeature(organization, FEATURE_GITHUB_ENTERPRISE);
   const setup = model.setup;
   if (screen === "host") {
     return (
       <FirstRunHostScreen
-        selectedHost={flow.vcsHost}
-        githubEnterpriseSelected={flow.githubEnterprise}
-        githubEnterpriseLicensed={githubEnterpriseLicensed}
+        selectedHost={flow.githubEnterprise ? null : flow.vcsHost}
         chrome={chrome}
         sphere={sphereFor("host", setup.selectedRepo)}
         onChooseHost={flow.chooseVcsHost}

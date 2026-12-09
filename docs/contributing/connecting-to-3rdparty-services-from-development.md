@@ -78,9 +78,11 @@ GitHub Enterprise Cloud needs a SuperPlane Enterprise license that grants
 default. Set `SUPERPLANE_GITHUB_ENTERPRISE_ALLOWED_HOSTS` in `.env` if you
 want to limit hostnames. Empty allows any hostname that SuperPlane accepts.
 
-First-run then offers GitHub Enterprise Cloud. Create a GitHub App on the
-enterprise organization. SuperPlane does not use the hosted GitHub App for
-that host. The local tunnel must still reach GitHub webhooks.
+The first-run host chooser does not offer GitHub Enterprise Cloud. Open
+**Organization settings > Integrations** to set up the GitHub integration.
+Choose **GitHub Enterprise Cloud** and create a GitHub App in your GitHub
+organization. SuperPlane does not use the hosted GitHub App for that host.
+GitHub must be able to send webhooks through the local tunnel.
 
 ## Factory GitHub App (local workspace setup)
 
