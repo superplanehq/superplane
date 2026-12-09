@@ -242,5 +242,117 @@ try {
 }
 ```
 
-The SDK does not expose general integration calls or flow-specific planning,
-merge-confidence, and evidence-reporting methods in this release.
+## Installed integration connections
+
+Select a ready organization connection in the automation settings, or reference its unique name in YAML:
+
+```yaml
+integrations:
+  github:
+    uses: engineering-github
+  jira:
+    uses: engineering-jira
+```
+
+Publication resolves each name within the organization and pins that connection.
+Renames do not change published bindings. Update the YAML name before publishing again.
+Deleting a connection does not switch existing automations to a replacement with the same name.
+Select one connection per provider. Each selection enables all supported SDK actions that the connection permits.
+Connection credentials stay on the server. Calls use the existing run token.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const issue = await superplane.github.getIssue({ repository: "acme/api", issueNumber: "42" });
+await superplane.github.createIssueComment({ repository: "acme/api", issueNumber: "42", body: "Checks passed." });
+const created = await superplane.jira.createIssue({ project: "ENG", issueType: "Task", summary: issue.title });
+const details = await superplane.jira.getIssue({ project: "ENG", issueKey: created.key });
+console.log(details.key);
+```
+
+GitHub issue numbers use strings, matching the existing action inputs.
+GitHub comments can target issues or pull request conversations.
+Jira creation also accepts optional `description`, `assignee`, and initial `status`.
+Jira reads accept optional `expand`.
+These calls return the provider issue or comment object directly.
+Unselected connections and revoked permissions fail with `SuperPlaneError`.
+Existing `pullRequests` methods retain their separate task permissions and grants.
+
+The action catalog supports 28 GitHub actions and all six Jira actions. It reuses
+issue, comment, assignee, label, PR, review, release, check, status, deployment,
+repository permission, and billing operations. Jira supports create, get, update,
+delete, workflow discovery, and transitions. The editor completes method names,
+inputs, and result fields from the same catalog.
+
+```javascript
+const updated = await superplane.jira.updateIssue({
+  project: "ENG",
+  issueKey: created.key,
+  labels: [],
+  notifyUsers: false,
+});
+const workflow = await superplane.jira.getWorkflow({ project: "ENG", issueKey: updated.key });
+console.log(workflow.availableTransitions);
+```
+
+Omit optional update fields to keep their current values. Explicit `false` and
+Jira empty lists are preserved. When a Jira project is supplied, the action checks
+the issue's actual project before changing it. Input names and types match the
+existing integration actions. Provider responses are returned directly, including
+arrays and `null` when a PR search has no match. Unknown provider fields have the
+TypeScript type `unknown`.
+
+### Bash and prompt steps
+
+The same selected connections work in Bash and prompt steps. Discover the actions
+permitted for the current run, inspect their schemas, then call them with JSON:
+
+```bash
+superplane integrations list
+superplane integrations describe github.createIssueComment
+superplane integrations call github.createIssueComment --json \
+  '{"repository":"acme/api","issueNumber":"42","body":"Checks passed."}'
+superplane integrations call jira.updateIssue --file update.json
+cat update.json | superplane integrations call jira.updateIssue --file -
+```
+
+Use either `--json` or `--file`. Calls write the provider result as JSON to stdout.
+Failures write to stderr and exit with a nonzero status. Mutations are not retried.
+
+Prompt agents receive named MCP tools such as `github_create_issue_comment` and
+`jira_update_issue`, with typed input and output schemas. Discovery includes only
+ready, selected connections with the required capability. Each call checks the
+binding and permissions again. MCP structured results use `{ result: ... }` so
+arrays and `null` also satisfy the MCP object contract.
+
+Factory PR tools keep their separate task grants and merge checks. Bash supports:
+
+```bash
+superplane task pr review-candidates
+superplane task pr ensure-reviewers --reviewers-file reviewers.json --expected-head-sha "$HEAD_SHA"
+superplane task pr comment --body-file comment.md
+superplane task pr close
+superplane task pr merge --method squash --expected-head-sha "$HEAD_SHA"
+```
+
+`reviewers.json` contains selected reviewer identities, for example
+`[{"id":123,"login":"reviewer"}]`. Each command accepts `--pull-request-id` when
+needed. Raw `github.mergePullRequest` is not callable. Use the guarded task merge
+method, CLI command, or MCP tool.
+
+Other providers and actions that require durable scheduling or canvas publication
+state remain outside the synchronous catalog. This includes workflow dispatch,
+waiting for checks, and managed PR review/check publications. The SDK does not
+expose flow-specific planning, merge-confidence, or evidence-reporting methods.
+
+### Add an action to the catalog
+
+Implement `core.CallableAction` on a registered integration action. Put provider
+logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
+schema and read-only or partial-update semantics in `CallDefinition`. Configuration
+fields define the inputs. Run `make runner.integrations.gen` after changes.
+
+The generator produces ignored runner assets and editor declarations. Development
+setup, CI setup, and release builds regenerate them. API and dispatch workers need
+the updated application binary. There are no new environment variables or service
+credentials. Existing GitHub and Jira permissions still apply.

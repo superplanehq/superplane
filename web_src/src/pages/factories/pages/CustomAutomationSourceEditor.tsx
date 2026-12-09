@@ -1,3 +1,4 @@
+import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useId, useState } from "react";
@@ -136,6 +137,13 @@ export function CustomAutomationSourceEditor({
       factoryKey={routeSegment}
       columnKey={stage}
       asCode
+      integrationSettings={
+        <AutomationIntegrationSettings
+          organizationId={organizationId}
+          value={definition.integrations}
+          onChange={(integrations) => model.editCanvas({ integrations })}
+        />
+      }
       error={saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
