@@ -32,7 +32,7 @@ func validateCustomStageAutomation(tx *gorm.DB, factory *models.Factory, column 
 	return invalidArgument("Select a custom stage in this factory.")
 }
 
-// The line owns stage admission. Editing must not add event subscriptions.
+// The line owns task-entry admission. PR and webhook triggers subscribe separately.
 func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name string, settings *customAutomationSettings, provider string) (*yaml.Canvas, error) {
 	if err := validateCustomStageTriggers(settings); err != nil {
 		return nil, err
@@ -56,6 +56,10 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 				checkoutEnvironmentVar("BASE", "{{ order().default_branch }}"),
 			}), 80)}
 		doc.Spec.Edges = []yaml.Edge{{SourceID: "on-run", TargetID: customStageRunnerID, Channel: "default"}}
+	}
+	if settings.hasPullRequestTrigger() {
+		appendCustomAutomationPRBranches(tx, factory, settings, doc.Spec, githubHostForFactory(tx, factory),
+			strings.TrimSpace(factory.OnboardingConfigValue().VCSIntegrationID), provider)
 	}
 	if !settings.hasWebhookTrigger() {
 		return doc, nil
@@ -91,34 +95,31 @@ func validateCustomStageTriggers(settings *customAutomationSettings) error {
 		switch trigger.Mode {
 		case pb.FactoryCustomAutomation_START_MODE_AUTOMATIC:
 			automatic++
-		case pb.FactoryCustomAutomation_START_MODE_MANUAL, pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
+		case pb.FactoryCustomAutomation_START_MODE_MANUAL, pb.FactoryCustomAutomation_START_MODE_WEBHOOK,
+			pb.FactoryCustomAutomation_START_MODE_PR_OPENED, pb.FactoryCustomAutomation_START_MODE_PR_UPDATED:
 		default:
-			return invalidArgument("Custom stage automations support only Manual, task_enters_stage, and webhook triggers.")
+			return invalidArgument("Custom stage automations do not support this trigger.")
 		}
 	}
 	if automatic > 1 || len(settings.Triggers) == 0 || (settings.hasLineTrigger() && settings.runsWithoutTask()) {
-		return invalidArgument("Custom stage automations need a Manual trigger, one task_enters_stage trigger, or a webhook trigger.")
+		return invalidArgument("Custom stage automations need at least one supported trigger. Task triggers run on a task.")
 	}
 	return nil
 }
 
-// The on-run trigger holds only the task triggers. Webhook triggers have
-// their own nodes.
+// The on-run trigger holds only the line-dispatched triggers.
 func applyCustomStageTriggerMetadata(template map[string]any, settings *customAutomationSettings) {
 	kinds := make([]any, 0, len(settings.Triggers))
 	indexes := make([]any, 0, len(settings.Triggers))
 	for _, trigger := range settings.Triggers {
-		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
+		if trigger.Mode == pb.FactoryCustomAutomation_START_MODE_AUTOMATIC || trigger.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL {
 			kinds = append(kinds, customAutomationStartModeName(trigger.Mode))
 			indexes = append(indexes, trigger.Index)
 		}
 	}
-	mode := settings.StartMode
-	if mode == pb.FactoryCustomAutomation_START_MODE_WEBHOOK || mode == pb.FactoryCustomAutomation_START_MODE_UNSPECIFIED {
-		mode = pb.FactoryCustomAutomation_START_MODE_MANUAL
-		if settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_AUTOMATIC) {
-			mode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
-		}
+	mode := pb.FactoryCustomAutomation_START_MODE_MANUAL
+	if settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_AUTOMATIC) {
+		mode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
 	}
 	template["startMode"] = customAutomationStartModeName(mode)
 	template["triggerKinds"] = kinds
@@ -128,16 +129,16 @@ func applyCustomStageTriggerMetadata(template map[string]any, settings *customAu
 	}
 }
 
-// The line owns the task trigger and its runner. Webhook triggers and their
-// runner are generated, so they do not change the line-owned graph. A
-// webhook-only graph has no line-owned part.
+// Generated event branches do not change the line-owned graph.
 func legacyCustomStageGraph(canvas *models.Canvas, version *models.CanvasVersion) bool {
 	core := customStageCore(version)
 	if canvas.ColumnKey == nil || !strings.HasPrefix(*canvas.ColumnKey, "custom-") {
 		return false
 	}
 	if len(core.Nodes) == 0 && len(core.Edges) == 0 {
-		return savedCustomStageWebhookRunner(version.Nodes) != nil
+		return slices.ContainsFunc(version.Nodes, func(node models.Node) bool {
+			return isFactoryAgentHarness(node.ComponentName()) && (customStageWebhookPart(node) || customStagePRPart(node))
+		})
 	}
 	version = core
 	if len(version.Nodes) != 2 || len(version.Edges) != 1 {
@@ -247,7 +248,7 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	}
 }
 
-// Saved runner settings stay. The build supplies only new webhook nodes.
+// Preserve the line-owned nodes and refresh the independent event branches.
 func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomationSettings, built []models.Node, builtEdges []models.Edge) ([]models.Node, []models.Edge) {
 	var nodes []models.Node
 	var edges []models.Edge
@@ -266,7 +267,13 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		}
 	}
 	runnerID := customStageWebhookRunnerID
+	prParts := make(map[string]bool)
 	for _, node := range built {
+		if customStagePRPart(node) {
+			prParts[node.ID] = true
+			nodes = append(nodes, editCustomStagePRBranchNode(node, live.Nodes, settings))
+			continue
+		}
 		if !customStageWebhookPart(node) {
 			continue
 		}
@@ -282,12 +289,34 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		nodes = append(nodes, node)
 	}
 	for _, edge := range builtEdges {
+		if prParts[edge.SourceID] && prParts[edge.TargetID] {
+			edges = append(edges, edge)
+			continue
+		}
 		if edge.TargetID == customStageWebhookRunnerID {
 			edge.TargetID = runnerID
 			edges = append(edges, edge)
 		}
 	}
 	return nodes, edges
+}
+
+func editCustomStagePRBranchNode(built models.Node, live []models.Node, settings *customAutomationSettings) models.Node {
+	baseID := customStagePRRunnerBaseID(built)
+	if baseID == "" {
+		return built
+	}
+	saved := customAutomationAgentForRunner(live, baseID)
+	if saved == nil {
+		return built
+	}
+	node := *saved
+	editCustomStageRunner(&node, baseID, settings)
+	node.ID = built.ID // The rebuilt edges already use this ID.
+	if baseID == customAutomationPROpenedRunnerID {
+		appendCustomAutomationPromptInstructions(node.Configuration, pullRequestOpenedInstructions)
+	}
+	return node
 }
 
 // A webhook runs with no task, so the line trigger must not keep runsOnTask: true.
@@ -316,20 +345,41 @@ func savedCustomStageWebhookRunner(nodes []models.Node) *models.Node {
 
 func customStageCore(version *models.CanvasVersion) *models.CanvasVersion {
 	core := &models.CanvasVersion{}
-	webhookParts := map[string]bool{}
+	eventParts := map[string]bool{}
 	for _, node := range version.Nodes {
-		if customStageWebhookPart(node) {
-			webhookParts[node.ID] = true
+		if customStageWebhookPart(node) || customStagePRPart(node) {
+			eventParts[node.ID] = true
 			continue
 		}
 		core.Nodes = append(core.Nodes, node)
 	}
 	for _, edge := range version.Edges {
-		if !webhookParts[edge.SourceID] && !webhookParts[edge.TargetID] {
+		if !eventParts[edge.SourceID] && !eventParts[edge.TargetID] {
 			core.Edges = append(core.Edges, edge)
 		}
 	}
 	return core
+}
+
+func customStagePRPart(node models.Node) bool {
+	if isFactoryAgentHarness(node.ComponentName()) {
+		return customStagePRRunnerBaseID(node) != ""
+	}
+	template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	return node.Type == models.NodeTypeTrigger && (template["startMode"] == models.FactoryCustomAutomationPROpenedMode ||
+		template["startMode"] == models.FactoryCustomAutomationPRUpdatedMode)
+}
+
+func customStagePRRunnerBaseID(node models.Node) string {
+	if !isFactoryAgentHarness(node.ComponentName()) {
+		return ""
+	}
+	for _, baseID := range []string{customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID} {
+		if node.ID == baseID || strings.HasPrefix(node.ID, baseID+"-") {
+			return baseID
+		}
+	}
+	return ""
 }
 
 func customStageWebhookPart(node models.Node) bool {
