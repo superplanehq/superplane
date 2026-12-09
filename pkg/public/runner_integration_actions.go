@@ -3,6 +3,7 @@ package public
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -34,13 +35,8 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	}
 	provider, method := mux.Vars(r)["provider"], mux.Vars(r)["method"]
 	db := database.DB(r.Context())
-	id, err := runner.ActiveIntegrationBinding(db, scope, provider)
+	installation, err := runnerIntegrationInstallation(r, scope, provider)
 	if err != nil {
-		http.Error(w, "This run cannot use this integration", http.StatusForbidden)
-		return
-	}
-	installation, err := models.FindIntegrationInTransaction(db, scope.OrganizationID, id)
-	if err != nil || installation.AppName != provider || installation.State != models.IntegrationStateReady {
 		http.Error(w, "The selected integration is unavailable", http.StatusForbidden)
 		return
 	}
@@ -69,8 +65,10 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	storageContext, stopStorage := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 	defer stopStorage()
 	integration := contexts.NewIntegrationContext(db.WithContext(storageContext), nil, installation, s.encryptor, s.registry, nil)
+	logger := log.WithFields(log.Fields{"provider": provider, "action": method, "run_id": scope.CanvasRunID})
 	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration}
-	if err := call.Validate(action); err != nil {
+	call, err = call.Prepare(action, callable.CallDefinition())
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -78,15 +76,26 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	persistenceErr := integration.PersistMetadata()
 	contextErr := ctx.Err()
 	if callErr != nil || persistenceErr != nil || contextErr != nil {
-		logger := log.WithFields(log.Fields{
-			"provider": provider,
-			"action":   method,
-			"run_id":   scope.CanvasRunID,
-		})
 		writeRunnerIntegrationError(w, logger, callErr, persistenceErr, contextErr)
 		return
 	}
 	_ = writeJSON(w, http.StatusOK, result)
+}
+
+func runnerIntegrationInstallation(r *http.Request, scope *runner.RunnerScope, provider string) (*models.Integration, error) {
+	db := database.DB(r.Context())
+	id, err := runner.ActiveIntegrationBinding(db, scope, provider)
+	if err != nil {
+		return nil, err
+	}
+	installation, err := models.FindIntegrationInTransaction(db, scope.OrganizationID, id)
+	if err != nil {
+		return nil, err
+	}
+	if installation.AppName != provider || installation.State != models.IntegrationStateReady {
+		return nil, fmt.Errorf("integration unavailable")
+	}
+	return installation, nil
 }
 
 func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callErr, persistenceErr, contextErr error) {
