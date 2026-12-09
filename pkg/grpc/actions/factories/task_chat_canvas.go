@@ -281,10 +281,13 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 		return nil, err
 	}
 	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
-	if err != nil && taskChatBillingBlocked(err) {
+	if err != nil {
+		if !taskChatBillingBlocked(err) {
+			log.WithError(err).Warnf("failed to wake task chat %s", chat.ID)
+		}
 		return nil, nil
 	}
-	return events, err
+	return events, nil
 }
 
 func assistantDidNotStartReason(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder) string {

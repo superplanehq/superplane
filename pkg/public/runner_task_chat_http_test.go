@@ -17,8 +17,10 @@ import (
 	"github.com/superplanehq/superplane/pkg/billing"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -165,9 +167,18 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
 	assert.Contains(t, listed.Body.String(), app.ID.String())
 
+	var notice messages.FactoryWorkOrderNotificationMessage
+	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		notice = message
+		return nil
+	})
+	t.Cleanup(restore)
 	asked := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
 		`{"questions":[{"prompt":"Start implementation?","options":[{"label":"Start implementation","action":{"type":"start_automation","automation":"`+app.ID.String()+`"}}]}]}`)
 	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
+	assert.Equal(t, factoryevents.EventTypeOrderAgentQuestion, notice.EventType)
+	assert.Equal(t, "Start implementation?", notice.QuestionPrompt)
+	assert.Equal(t, order.ID.String(), notice.OrderID)
 
 	db := database.DB(t.Context())
 	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)

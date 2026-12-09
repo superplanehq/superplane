@@ -404,10 +404,8 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		// slipped through must not start a run. Abandon its traversal and
 		// try the next item in the queue.
 		if !order.IsOpen() {
-			if order.IsClosed() {
-				if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
-					return nil, err
-				}
+			if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
+				return nil, err
 			}
 			if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 				return nil, err

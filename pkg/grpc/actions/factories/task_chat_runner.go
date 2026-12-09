@@ -418,32 +418,7 @@ func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query s
 	if err != nil {
 		return nil, err
 	}
-	messages, err := chat.ListMessagesBefore(tx, before, query, limit)
-	if err != nil {
-		return nil, err
-	}
-	kept := make([]models.TaskChatMessage, 0, len(messages))
-	for _, message := range messages {
-		if taskChatAssistantSearchHit(message) {
-			continue
-		}
-		if !after.IsZero() && !message.CreatedAt.Before(after) {
-			continue
-		}
-		kept = append(kept, message)
-	}
-	return kept, nil
-}
-
-func taskChatAssistantSearchHit(message models.TaskChatMessage) bool {
-	if message.Kind != models.TaskChatMessageRunEvent {
-		return false
-	}
-	var payload struct {
-		Assistant bool `json:"assistant"`
-	}
-	_ = json.Unmarshal(message.Data, &payload)
-	return payload.Assistant
+	return chat.ListMessagesBefore(tx, before, after, query, limit)
 }
 
 // RecordTaskChatDecision pins a decision the user can see and remove.

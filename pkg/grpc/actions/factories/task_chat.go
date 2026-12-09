@@ -331,6 +331,20 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			expiredCard = true
 			return nil
 		}
+		if card.RequestID != "" {
+			request, findErr := findTaskChatRequest(tx, chat.ID, card.RequestID)
+			if findErr != nil && !errors.Is(findErr, gorm.ErrRecordNotFound) {
+				return findErr
+			}
+			if findErr == nil && !requestOwnedByCard(request, message.ID) {
+				card.State = models.TaskChatActionExpired
+				if err := saveTaskChatCard(tx, &message, &card); err != nil {
+					return err
+				}
+				expiredCard = true
+				return nil
+			}
+		}
 		if card.Type == models.TaskChatActionStartAutomation && choice != "queue" && choice != "cancel" {
 			canvasID, _ := uuid.Parse(firstNonEmpty(card.CanvasID, card.Automation))
 			if canvasWritesPullRequest(tx, canvasID) {
@@ -772,6 +786,9 @@ func executeConfirmedCard(
 		}
 		cancelled, err := run.RequestCancellation(tx, &actor)
 		if err != nil {
+			return nil, false, err
+		}
+		if err := models.StopRunningTaskChatAction(tx, run.ID); err != nil {
 			return nil, false, err
 		}
 		return &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}, false, nil

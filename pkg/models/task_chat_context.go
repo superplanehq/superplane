@@ -16,6 +16,19 @@ import (
 
 const taskChatInstructionPrecedence = "Later explicit user instructions and user-approved revisions override earlier wording on the same point."
 
+const legacyPlanningPromptPrefix = "Review and score this task"
+
+// FinitePlanningInstructions is the planning run text without the task line.
+// The saved prompt already includes the task. New templates insert that line.
+func FinitePlanningInstructions() string {
+	return "Read this task. Write a plan. Do not implement the task. Do not wait for a reply.\n\n" +
+		"Call get_task. Write the plan with add_artifact. The artifact key is spec: followed by the task id. The file name is plan.md. Put the plan markdown in the body.\n" +
+		"Publish three checks with add_checks. The keys are clarity, complexity, and verifiability. Each score is 1, 2, or 3. Each check has a one-sentence summary.\n" +
+		"When the task has no owner, call assign_task_owner with only_if_unassigned set.\n" +
+		"Ask at most two questions in one ask_user call. One option can start an automation. Call list_automations and set that option action type to start_automation. Set automation to an id from that list. Do not invent an automation id.\n" +
+		"Then stop."
+}
+
 // TaskChatArtifactBodyLimit is the maximum artifact body in one turn.
 const TaskChatArtifactBodyLimit = 2000
 
@@ -143,7 +156,63 @@ func TaskChatDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) 
 			parts = append(parts, context)
 		}
 	}
+	legacy, err := legacyPlanningDispatchInstructions(tx, runID)
+	if err != nil {
+		return "", err
+	}
+	if legacy != "" {
+		parts = append(parts, legacy)
+	}
 	return strings.Join(parts, "\n\n"), nil
+}
+
+func legacyPlanningDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) {
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, run.WorkflowID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || canvas.Name != "Planning" {
+		return "", nil
+	}
+	version, err := FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, node := range version.Nodes {
+		if strings.HasPrefix(strings.TrimSpace(nodePrompt(node.Configuration)), legacyPlanningPromptPrefix) {
+			return FinitePlanningInstructions(), nil
+		}
+	}
+	return "", nil
+}
+
+func nodePrompt(config map[string]any) string {
+	if config == nil {
+		return ""
+	}
+	if prompt, _ := config["prompt"].(string); strings.TrimSpace(prompt) != "" {
+		return prompt
+	}
+	steps, _ := config["steps"].([]any)
+	if len(steps) == 0 {
+		return ""
+	}
+	step, _ := steps[0].(map[string]any)
+	prompt, _ := step["prompt"].(string)
+	return prompt
 }
 
 // BuildTaskChatTurnContext is the server-built context for one assistant turn.

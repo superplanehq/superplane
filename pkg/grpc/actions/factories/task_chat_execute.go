@@ -352,7 +352,7 @@ func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskCha
 		}
 		updates["result"] = datatypes.JSON(encoded)
 	}
-	return tx.Model(request).Updates(updates).Error
+	return taskChatRequestUpdate(tx, request, input.CardMessageID).Updates(updates).Error
 }
 
 func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStartInput, runID uuid.UUID) error {
@@ -370,7 +370,14 @@ func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStart
 	if err != nil {
 		return err
 	}
-	return request.BindRun(tx, runID, "accepted", result)
+	request.RunID = &runID
+	request.Status = "accepted"
+	request.Result = result
+	return taskChatRequestUpdate(tx, request, input.CardMessageID).Updates(map[string]any{
+		"run_id": request.RunID,
+		"status": request.Status,
+		"result": request.Result,
+	}).Error
 }
 
 func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID string, messageID uuid.UUID, card *taskChatCard) error {
@@ -407,7 +414,18 @@ func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID strin
 	}
 	request.Status = card.State
 	request.Result = merged
-	return tx.Model(request).Updates(map[string]any{"status": request.Status, "result": request.Result}).Error
+	return taskChatRequestUpdate(tx, request, messageID).Updates(map[string]any{
+		"status": request.Status,
+		"result": request.Result,
+	}).Error
+}
+
+func taskChatRequestUpdate(tx *gorm.DB, request *models.TaskChatRunRequest, messageID uuid.UUID) *gorm.DB {
+	query := tx.Model(&models.TaskChatRunRequest{}).Where("id = ?", request.ID)
+	if messageID != uuid.Nil {
+		query = query.Where("action_message_id IS NULL OR action_message_id = ?", messageID)
+	}
+	return query
 }
 
 func requestOwnedByCard(request *models.TaskChatRunRequest, messageID uuid.UUID) bool {
@@ -419,7 +437,9 @@ func requestOwnedByCard(request *models.TaskChatRunRequest, messageID uuid.UUID)
 
 func findTaskChatRequest(tx *gorm.DB, chatID uuid.UUID, requestID string) (*models.TaskChatRunRequest, error) {
 	var request models.TaskChatRunRequest
-	err := tx.Where("chat_id = ? AND request_id = ?", chatID, strings.TrimSpace(requestID)).First(&request).Error
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("chat_id = ? AND request_id = ?", chatID, strings.TrimSpace(requestID)).
+		First(&request).Error
 	return &request, err
 }
 

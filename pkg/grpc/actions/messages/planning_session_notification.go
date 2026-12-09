@@ -89,6 +89,27 @@ func PublishPlanningRunnerStatus(tx *gorm.DB, task *models.RunnerTask) {
 	}
 }
 
+func PublishTaskChatAgentQuestion(order *models.FactoryWorkOrder, questions []models.TaskChatQuestionInput) {
+	if order == nil || len(questions) == 0 {
+		return
+	}
+	prompt := strings.TrimSpace(questions[0].Prompt)
+	if prompt == "" {
+		return
+	}
+	message := FactoryWorkOrderNotificationMessage{
+		OrganizationID: order.OrganizationID.String(),
+		FactoryID:      order.FactoryID.String(),
+		OrderID:        order.ID.String(),
+		EventType:      factory.EventTypeOrderAgentQuestion,
+		QuestionPrompt: prompt,
+		ActorName:      "Task chat",
+	}
+	if err := publishWorkOrderNotification(message); err != nil {
+		log.WithError(err).Warnf("Failed to publish agent question notification for task %s", order.ID)
+	}
+}
+
 func PublishPlanningAgentQuestion(session *models.FactoryPlanningSession) {
 	message, ok := planningAgentQuestionMessage(session)
 	if !ok {

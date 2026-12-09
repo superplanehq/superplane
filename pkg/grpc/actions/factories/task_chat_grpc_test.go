@@ -731,6 +731,109 @@ func TestOldProposedCardDoesNotChangeTheNewRequest(t *testing.T) {
 	assert.Equal(t, keptRun, *request.RunID)
 	assert.Equal(t, "Do the work", request.Instructions)
 	assert.NotEqual(t, models.TaskChatActionRejected, request.Status)
+
+	preview, err := order.PreviewTaskChatStart(db, canvas.ID)
+	require.NoError(t, err)
+	effects := models.TaskChatSideEffects{}
+	if preview != nil {
+		effects = preview.SideEffects
+	}
+	extra := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation,
+		Automation: canvas.ID.String(), CanvasID: canvas.ID.String(), RequestID: "r1",
+		Instructions: "Keep the first plan", Fingerprint: models.TaskChatSideEffectFingerprint(effects),
+		SideEffects: effects,
+	})
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: extra.ID.String(),
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.NoError(t, db.Where("request_id = ?", "r1").First(&request).Error)
+	require.NotNil(t, request.RunID)
+	assert.Equal(t, keptRun, *request.RunID)
+	assert.Equal(t, "Do the work", request.Instructions)
+	assert.Equal(t, models.TaskChatActionExpired, reloadCard(t, db, extra.ID).State)
+}
+
+func TestFailedWakeKeepsTheFinishedRunNotice(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Keep the finish notice")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Ship the helper", RequestID: "r-finish",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r-finish").First(&request).Error)
+	require.NotNil(t, request.RunID)
+
+	broken, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "other", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(factory).Update("assistant_canvas_id", broken.ID).Error)
+	_, _, _, err = WakeTaskChatForFinishedRun(taskChatUserContext(t, r), taskChatDeps(r), db, *request.RunID)
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var notice models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND text = ?", chat.ID, "A run the chat started has finished.").First(&notice).Error)
+	assert.False(t, notice.Delivered)
+
+	require.NoError(t, db.Model(factory).Update("assistant_canvas_id", gorm.Expr("NULL")).Error)
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, chat.CanvasRunID)
+}
+
+func TestConfirmStopCardMarksTheStartCardStopped(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Stop the start card")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Ship the helper", RequestID: "r-stop",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r-stop").First(&request).Error)
+	require.NotNil(t, request.RunID)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStopRun,
+		RunID: request.RunID.String(), Fingerprint: "stop",
+	})
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var started models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ? AND id <> ?", chat.ID, models.TaskChatMessageAction, message.ID).First(&started).Error)
+	assert.Contains(t, string(started.Data), `"state": "cancelled"`)
 }
 
 func TestMoveThatCancelsRunsRequiresStopPermission(t *testing.T) {
@@ -795,6 +898,36 @@ func TestSearchTaskChatMessagesSkipsTheAssistantRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, messages, 1)
 	assert.Equal(t, models.TaskChatMessageUser, messages[0].Kind)
+
+	older := time.Now().Add(-2 * time.Hour)
+	middle := time.Now().Add(-time.Hour)
+	newer := time.Now().Add(-time.Minute)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "older helper note", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	var rows []models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND text = ?", chat.ID, "older helper note").Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.NoError(t, db.Model(&rows[0]).Update("created_at", older).Error)
+	for i := range 2 {
+		_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageRunEvent, Text: "helper hidden", Delivered: true,
+			Data: datatypes.JSON([]byte(`{"assistant":true,"state":"started"}`)),
+		})
+		require.NoError(t, err, i)
+	}
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "helper hidden").Update("created_at", newer).Error)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "middle helper note", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "middle helper note").Update("created_at", middle).Error)
+
+	window, err := SearchTaskChatMessages(db, order, "helper", newer.Add(time.Second), older.Add(-time.Second), 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, window)
+	assert.Equal(t, "middle helper note", window[0].Text)
 }
 
 func taskChatFactoryOrder(t *testing.T, r *support.ResourceRegistry, title string) (*models.Factory, *models.FactoryWorkOrder) {

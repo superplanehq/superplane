@@ -651,7 +651,7 @@ func (c *TaskChat) ActingUserForOrigin(message *TaskChatMessage) (uuid.UUID, err
 	return *message.AuthorUserID, nil
 }
 
-func (c *TaskChat) ListMessagesBefore(tx *gorm.DB, before time.Time, query string, limit int) ([]TaskChatMessage, error) {
+func (c *TaskChat) ListMessagesBefore(tx *gorm.DB, before, after time.Time, query string, limit int) ([]TaskChatMessage, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
@@ -659,6 +659,10 @@ func (c *TaskChat) ListMessagesBefore(tx *gorm.DB, before time.Time, query strin
 	if !before.IsZero() {
 		db = db.Where("created_at < ?", before)
 	}
+	if !after.IsZero() {
+		db = db.Where("created_at > ?", after)
+	}
+	db = db.Where("NOT (kind = ? AND COALESCE(data->>'assistant', '') = 'true')", TaskChatMessageRunEvent)
 	needle := strings.TrimSpace(query)
 	if needle != "" {
 		db = db.Where("text ILIKE ?", "%"+needle+"%")
