@@ -579,7 +579,30 @@ type AgentResourcePatchRequest = FactoriesFactoryAgentResource & {
   vcsProvider?: string;
 };
 
+function resetMCPOAuthOnConnectionChange(
+  resource: FactoriesFactoryAgentResource,
+  request: AgentResourcePatchRequest,
+  previousUrl: string,
+  previousAuth: string,
+) {
+  if ((resource.kind ?? "KIND_MCP_SERVER") !== "KIND_MCP_SERVER") {
+    return;
+  }
+  const nextUrl = (resource.url ?? "").trim();
+  const nextAuth = resource.auth ?? "AUTH_HEADERS";
+  if (previousUrl === nextUrl && previousAuth === nextAuth) {
+    return;
+  }
+  resource.oauthStatus = nextAuth === "AUTH_OAUTH" ? "OAUTH_STATUS_NOT_CONNECTED" : undefined;
+  resource.oauthError = "";
+  if (!request.replaceDisabledTools) {
+    resource.disabledTools = [];
+  }
+}
+
 function patchAgentResourceBase(resource: FactoriesFactoryAgentResource, request: AgentResourcePatchRequest) {
+  const previousUrl = (resource.url ?? "").trim();
+  const previousAuth = resource.auth ?? "AUTH_HEADERS";
   if (typeof request.name === "string" && request.name.trim()) {
     resource.name = request.name.trim();
   }
@@ -587,7 +610,7 @@ function patchAgentResourceBase(resource: FactoriesFactoryAgentResource, request
     resource.enabled = request.enabled;
   }
   if (typeof request.url === "string") {
-    resource.url = request.url;
+    resource.url = request.url.trim();
   }
   if (request.auth) {
     resource.auth = request.auth;
@@ -598,6 +621,7 @@ function patchAgentResourceBase(resource: FactoriesFactoryAgentResource, request
   if (typeof request.markdown === "string") {
     resource.markdown = request.markdown;
   }
+  resetMCPOAuthOnConnectionChange(resource, request, previousUrl, previousAuth);
 }
 
 function patchAgentResourceSetupContext(resource: FactoriesFactoryAgentResource, request: AgentResourcePatchRequest) {

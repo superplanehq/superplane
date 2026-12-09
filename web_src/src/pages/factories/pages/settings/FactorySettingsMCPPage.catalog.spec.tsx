@@ -246,7 +246,7 @@ describe("FactorySettingsMCPPage catalog", () => {
     expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent("https://mcp.datadoghq.eu/v1/mcp");
   }, 10000);
 
-  it("opens a saved Datadog server on its site", async () => {
+  it("opens a saved Datadog server in the connection form with its URL", async () => {
     const user = userEvent.setup();
     const datadogResource = {
       ...OAUTH_NOT_CONNECTED_RESOURCE,
@@ -269,13 +269,16 @@ describe("FactorySettingsMCPPage catalog", () => {
     expect(await screen.findByTestId("mcp-connection-settings", {}, { timeout: 8000 })).toBeInTheDocument();
     expect(screen.getByText("https://mcp.us5.datadoghq.com/v1/mcp")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.edit }));
-    expect(await screen.findByTestId("mcp-catalog-setup-site")).toHaveTextContent("US5 (us5.datadoghq.com)");
-    await user.click(screen.getByTestId("mcp-catalog-setup-site"));
-    await user.click(screen.getByRole("option", { name: "EU (datadoghq.eu)" }));
-    await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.cancel }));
+    expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-catalog-setup-dialog")).not.toBeInTheDocument();
+    const urlInput = screen.getByTestId("agent-resource-url");
+    expect(urlInput).toHaveValue("https://mcp.us5.datadoghq.com/v1/mcp");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://mcp.datadoghq.eu/v1/mcp");
+    await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.cancel }));
+    expect(screen.queryByTestId("agent-resource-connection-dialog")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.edit }));
-    expect(await screen.findByTestId("mcp-catalog-setup-site")).toHaveTextContent("US5 (us5.datadoghq.com)");
+    expect(await screen.findByTestId("agent-resource-url")).toHaveValue("https://mcp.us5.datadoghq.com/v1/mcp");
   }, 10000);
 
   it("opens Sentry from the catalog with Sign in", async () => {

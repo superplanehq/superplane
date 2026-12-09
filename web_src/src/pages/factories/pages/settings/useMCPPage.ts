@@ -18,12 +18,7 @@ import { showErrorToast, showInfoToast, showSuccessToast } from "@/lib/toast";
 import type { AgentResourceConnectionDraft } from "./AgentResourceConnectionDialog";
 import { AGENT_RESOURCES_COPY } from "./agentResourceCopy";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
-import {
-  catalogEntryForResource,
-  catalogEntryIsConnected,
-  catalogOAuthResourceForEntry,
-  type MCPCatalogEntry,
-} from "./mcpCatalog";
+import { catalogEntryIsConnected, catalogOAuthResourceForEntry, type MCPCatalogEntry } from "./mcpCatalog";
 import { bearerAuthorizationValue, catalogHeaderSecretName, MCP_HEADER_SECRET_KEY } from "./mcpHeaderAuth";
 import { canonicalMCPServerURL, connectedMCPResourceForURL } from "./mcpServerMatch";
 
@@ -134,13 +129,6 @@ export function useMCPPage() {
       if (!resource) {
         closeCatalogSetup();
         closeConnection();
-        return;
-      }
-      const catalog = catalogEntryForResource(resource);
-      if (catalog?.auth === "AUTH_OAUTH") {
-        setConnectionOpen(false);
-        setEditResource(resource);
-        setCatalogEntry(catalog);
         return;
       }
       setCatalogEntry(undefined);
