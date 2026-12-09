@@ -22,7 +22,7 @@ FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=build /runner /usr/local/bin/runner
 ENTRYPOINT ["/usr/local/bin/runner"]
 
-FROM node:22.23.5-bookworm-slim AS local
+FROM node:22-bookworm-slim AS local
 
 ARG CLAUDE_CODE_VERSION=2.1.282
 ARG OPENCODE_VERSION=1.18.31
