@@ -17,6 +17,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { useId, useState } from "react";
+import { CustomAutomationPROpenedFields } from "./CustomAutomationPROpenedFields";
 
 import {
   AUTOMATION_ICONS,
@@ -114,6 +115,7 @@ export function TriggerEditor({
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
             onIncludeDraftsChange={(includeDrafts) => updateTrigger(trigger.id, { ...trigger, includeDrafts })}
+            onOnlyOrgMembersChange={(onlyOrgMembers) => updateTrigger(trigger.id, { ...trigger, onlyOrgMembers })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -194,6 +196,7 @@ function TriggerCard({
   onScheduleChange,
   onWebhookChange,
   onIncludeDraftsChange,
+  onOnlyOrgMembersChange,
   onContextsChange,
   organizationId,
   factoryId,
@@ -208,12 +211,12 @@ function TriggerCard({
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
   onIncludeDraftsChange: (includeDrafts: boolean) => void;
+  onOnlyOrgMembersChange: (onlyOrgMembers: boolean) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
   factoryId: string;
   factoryKey: string;
 }) {
-  const includeDraftsId = useId();
   const configurable = repeatableTriggerMode(trigger.mode);
   const stageLabel = useCustomAutomationStageLabel(columnKey);
   return (
@@ -257,16 +260,11 @@ function TriggerCard({
         </FactoryConfigurationReadOnlyFields>
       ) : null}
       {trigger.mode === "pr_opened" ? (
-        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
-          <Label htmlFor={includeDraftsId} className="flex items-center gap-2">
-            <Checkbox
-              id={includeDraftsId}
-              checked={trigger.includeDrafts ?? false}
-              onChange={(event) => onIncludeDraftsChange(event.target.checked)}
-            />
-            Include draft pull requests
-          </Label>
-        </FactoryConfigurationReadOnlyFields>
+        <CustomAutomationPROpenedFields
+          trigger={trigger}
+          onIncludeDraftsChange={onIncludeDraftsChange}
+          onOnlyOrgMembersChange={onOnlyOrgMembersChange}
+        />
       ) : null}
       {configurable && expanded ? (
         <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
