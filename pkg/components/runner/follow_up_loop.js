@@ -82,7 +82,7 @@ async function safeWaitRequest(doFetch) {
 async function requestJSON(method, urlPath) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
   const token = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
-  return safeWaitRequest(() =>
+  const send = (token) =>
     fetch(`${baseURL}${urlPath}`, {
       method,
       headers: {
@@ -91,8 +91,18 @@ async function requestJSON(method, urlPath) {
         "ngrok-skip-browser-warning": "1",
       },
       signal: AbortSignal.timeout(WAIT_FETCH_TIMEOUT_MS),
-    }),
-  );
+    });
+  return safeWaitRequest(async () => {
+    const response = await send(token);
+    if (response.status === 401 && process.env.SUPERPLANE_RUNNER_TOKEN_FILE) {
+      const currentToken = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+      if (currentToken !== token) {
+        await response.body?.cancel();
+        return send(currentToken);
+      }
+    }
+    return response;
+  });
 }
 
 function waitResponseMessage(parsed, text) {

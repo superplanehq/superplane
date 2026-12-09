@@ -24,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -47,6 +48,7 @@ type runnerConnection struct {
 	socket       *websocket.Conn
 	mu           sync.Mutex
 	capabilities []string
+	offeredTask  string
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -150,6 +152,17 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch envelope.Type {
+		case messageTypeTaskReceived:
+			var receipt taskControlMessage
+			if err := json.Unmarshal(raw, &receipt); err != nil || connection.offeredTask == "" || receipt.TaskID != connection.offeredTask {
+				s.writeConnectionError(connection, errInvalidRunnerMessage, "")
+				return
+			}
+			if err := s.reconcileRunnerConnection(r.Context(), connection, authenticatedRunner, connectionID, receipt.TaskID, fleet.Slug, fleetScope); err != nil {
+				s.writeConnectionError(connection, err, "")
+				return
+			}
+			connection.offeredTask = ""
 		case messageTypePong:
 			if err := authenticatedRunner.TouchConnection(
 				database.DB(r.Context()),
@@ -157,6 +170,9 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 				time.Now(),
 			); err != nil {
 				return
+			}
+			if connection.offeredTask != "" {
+				continue
 			}
 			if authenticatedRunner.State == models.RunnerStateBusy {
 				active, err := authenticatedRunner.FindActiveTask(database.DB(r.Context()))
@@ -292,13 +308,11 @@ func (s *Server) requestRunnerShutdown(
 			shouldShutdown = true
 			return nil
 		}
-		if runner.State != models.RunnerStateBusy || !runner.Ephemeral {
+		if reportedTaskID == nil || !runner.Ephemeral {
 			return errRunnerStateMismatch
 		}
 		task, err := runner.FindActiveTask(tx)
-		if err != nil ||
-			reportedTaskID == nil ||
-			task.ID != *reportedTaskID {
+		if err != nil || task.ID != *reportedTaskID {
 			return errRunnerStateMismatch
 		}
 		if err := task.RequestCancel(tx, time.Now()); err != nil {
@@ -327,6 +341,7 @@ func (s *Server) reconcileRunnerConnection(
 	var task *models.RunnerTask
 	var shouldSendTask bool
 	var shouldStartTask bool
+	var shouldConfirmStart bool
 	var shouldShutdown bool
 	var shouldCancel bool
 	var reservedTask *models.RunnerTask
@@ -377,6 +392,7 @@ func (s *Server) reconcileRunnerConnection(
 			if active.State == models.RunnerTaskStateReserved {
 				shouldStartTask = true
 			}
+			shouldConfirmStart = slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)
 			task = active
 			shouldCancel = active.CancelRequestedAt != nil
 			return nil
@@ -429,7 +445,8 @@ func (s *Server) reconcileRunnerConnection(
 			return errors.New("runner task payload is invalid")
 		}
 		managedCredentials = len(spec.Authorization) > 0
-		if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
+		if managedCredentials && (!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)) {
 			return errRunnerUpgradeRequired
 		}
 	}
@@ -445,7 +462,12 @@ func (s *Server) reconcileRunnerConnection(
 		return connection.write(typedMessage{Type: messageTypeShutdown})
 	}
 	if shouldCancel {
-		return connection.write(taskControlMessage{Type: messageTypeCancel, TaskID: task.ID.String()})
+		if err := connection.write(taskControlMessage{Type: messageTypeCancel, TaskID: task.ID.String()}); err != nil {
+			return err
+		}
+	}
+	if shouldConfirmStart {
+		return connection.write(taskControlMessage{Type: messageTypeTaskStarted, TaskID: task.ID.String()})
 	}
 	if !shouldSendTask {
 		return nil
@@ -458,19 +480,17 @@ func (s *Server) reconcileRunnerConnection(
 	if err != nil {
 		return err
 	}
-	// The runner can request its credential as soon as it receives the task.
-	if managedCredentials {
-		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID); err != nil {
-			return err
-		}
-	}
 	if err := connection.write(taskMessage{
-		Type: messageTypeTask,
-		Task: json.RawMessage(payload),
+		Type:           messageTypeTask,
+		Task:           json.RawMessage(payload),
+		ConfirmReceipt: managedCredentials,
 	}); err != nil {
 		return err
 	}
 	if managedCredentials {
+		// Keep the task reserved until the runner confirms receipt, so a lost
+		// delivery can be retried and the first token request sees a running task.
+		connection.offeredTask = task.ID.String()
 		return nil
 	}
 
@@ -485,7 +505,7 @@ func (s *Server) startRunnerTask(
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		currentRunner, err := models.FindRunner(tx, runner.ID)
+		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err
 		}

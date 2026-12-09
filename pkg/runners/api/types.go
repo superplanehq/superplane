@@ -10,6 +10,7 @@ import (
 )
 
 const RunnerTokenRotationCapability = "runner_token_rotation_v1"
+const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
 
 type RunnerAccessToken struct {
 	Token             string    `json:"token"`

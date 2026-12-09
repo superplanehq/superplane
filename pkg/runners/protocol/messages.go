@@ -8,6 +8,8 @@ const (
 	messageTypePong            = "pong"
 	messageTypeShutdownRequest = "shutdown_request"
 	messageTypeTask            = "task"
+	messageTypeTaskReceived    = "task_received"
+	messageTypeTaskStarted     = "task_started"
 	messageTypeCancel          = "cancel"
 	messageTypeShutdown        = "shutdown"
 	messageTypeReconnect       = "reconnect"
@@ -42,8 +44,9 @@ type CompleteMessage struct {
 }
 
 type taskMessage struct {
-	Type string          `json:"type"`
-	Task json.RawMessage `json:"task"`
+	Type           string          `json:"type"`
+	Task           json.RawMessage `json:"task"`
+	ConfirmReceipt bool            `json:"confirm_receipt,omitempty"`
 }
 
 type taskControlMessage struct {

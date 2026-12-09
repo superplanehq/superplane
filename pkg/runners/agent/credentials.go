@@ -60,6 +60,29 @@ func credentialExpiryError(credential *api.RunnerAccessToken) error {
 	return errCredentialRenewal
 }
 
+func (a *Agent) issueInitialTaskAccessToken(ctx context.Context, taskID string) (*api.RunnerAccessToken, error) {
+	const maxAttempts = 3
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		credential, retry, err := a.requestTaskAccessToken(ctx, taskID)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !retry || attempt == maxAttempts {
+			return credential, err
+		}
+		timer := time.NewTimer(time.Duration(attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func writeAccessToken(directory, token string) error {
 	file, err := os.CreateTemp(directory, ".token-*")
 	if err != nil {
@@ -82,7 +105,7 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	if len(task.Authorization) == 0 {
 		return ctx, func() {}, failures, nil
 	}
-	credential, _, err := a.requestTaskAccessToken(ctx, task.ID)
+	credential, err := a.issueInitialTaskAccessToken(ctx, task.ID)
 	if err != nil {
 		return ctx, func() {}, failures, err
 	}
