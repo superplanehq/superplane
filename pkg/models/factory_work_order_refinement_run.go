@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,27 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 		WorkOrderID: o.ID,
 		CreatedAt:   time.Now(),
 	}).Error
+}
+
+// FindRefinementWorkOrder returns the task linked to a planning run.
+func FindRefinementWorkOrder(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOrder, error) {
+	var link FactoryWorkOrderRefinementRun
+	err := tx.Where("run_id = ?", runID).First(&link).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var order FactoryWorkOrder
+	err = tx.Where("id = ?", link.WorkOrderID).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
 }
 
 // LatestBacklogRefinementRun also finds runs rejected before a planning session

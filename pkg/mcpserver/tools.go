@@ -115,7 +115,7 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task_agent",
-			Description: "Return the refinement agent for a task: session state, recent messages, and an open survey when one is waiting. If the task has no agent session, the tool reports that.",
+			Description: "Return the task chat: state, recent messages, and open questions. The chat exists for a task in any state.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -124,7 +124,7 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "send_task_message",
-			Description: "Send a message to the refinement agent on a draft task. This stores the message and may restart refinement. It does not wait for the agent. Call get_task_agent to read the reply. Use the same tool to answer a survey.",
+			Description: "Send a message to the task chat. This stores the message and wakes the assistant. It does not wait for the reply. Call get_task_agent to read it. The chat accepts a message for a task in any state except archived.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -445,17 +445,14 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 	if err != nil {
 		return ToolResult{}, err
 	}
-	resp, err := factories.FindPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+	resp, err := factories.GetTaskChat(toolContext(ctx, claims), claims.OrgID.String(), &pb.GetTaskChatRequest{
 		FactoryId:   factory.ID.String(),
 		WorkOrderId: orderID,
 	})
 	if err != nil {
-		if isNotFound(err) {
-			return ToolResult{}, ToolError("This task has no agent session.")
-		}
 		return ToolResult{}, actionError(err)
 	}
-	return TextResult(mustJSON(sessionSummary(resp.GetSession()))), nil
+	return TextResult(mustJSON(taskChatSummary(resp.GetChat()))), nil
 }
 
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
@@ -475,29 +472,19 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 	if err != nil {
 		return ToolResult{}, err
 	}
-	found, err := factories.FindPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+	resp, err := factories.SendTaskChatMessage(toolContext(ctx, claims), rt.Intake, claims.OrgID.String(), &pb.SendTaskChatMessageRequest{
 		FactoryId:   factory.ID.String(),
 		WorkOrderId: orderID,
-	})
-	if err != nil {
-		if isNotFound(err) {
-			return ToolResult{}, ToolError("This task has no agent session.")
-		}
-		return ToolResult{}, actionError(err)
-	}
-	resp, err := factories.SendPlanningSessionMessage(toolContext(ctx, claims), claims.OrgID.String(), &pb.SendPlanningSessionMessageRequest{
-		FactoryId: factory.ID.String(),
-		SessionId: found.GetSession().GetId(),
-		Text:      message,
+		Text:        message,
 	})
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
 	return TextResult(mustJSON(map[string]any{
-		"status":     "stored",
-		"session_id": resp.GetSession().GetId(),
-		"state":      resp.GetSession().GetState(),
-		"note":       "The message is stored. Call get_task_agent to read the agent reply.",
+		"status":  "stored",
+		"chat_id": resp.GetChat().GetId(),
+		"state":   resp.GetChat().GetState(),
+		"note":    "The message is stored. Call get_task_agent to read the assistant reply.",
 	})), nil
 }
 
@@ -909,6 +896,35 @@ func protoStateName(state pb.WorkOrder_State) string {
 		return "unspecified"
 	}
 	return name
+}
+
+func taskChatSummary(chat *pb.TaskChat) map[string]any {
+	if chat == nil {
+		return map[string]any{}
+	}
+	messages := make([]map[string]any, 0, len(chat.GetMessages()))
+	for _, message := range chat.GetMessages() {
+		messages = append(messages, map[string]any{
+			"id":   message.GetId(),
+			"kind": message.GetKind(),
+			"text": message.GetText(),
+		})
+	}
+	questions := make([]map[string]any, 0, len(chat.GetOpenQuestions()))
+	for _, question := range chat.GetOpenQuestions() {
+		questions = append(questions, map[string]any{
+			"id":   question.GetId(),
+			"text": question.GetText(),
+		})
+	}
+	return map[string]any{
+		"chat_id":         chat.GetId(),
+		"state":           chat.GetState(),
+		"actions_enabled": chat.GetActionsEnabled(),
+		"read_only":       chat.GetReadOnly(),
+		"messages":        messages,
+		"open_questions":  questions,
+	}
 }
 
 func sessionSummary(session *pb.PlanningSession) map[string]any {
