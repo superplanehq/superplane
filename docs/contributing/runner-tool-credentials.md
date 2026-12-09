@@ -7,7 +7,10 @@ The dispatch worker saves authorization metadata in the encrypted task payload.
 It does not send a long-lived tool token to the agent. Queue time does not
 consume the access token lifetime.
 
-The runner requests a token after the task starts. Each token lasts at most five
+The runner confirms task receipt before the server starts the task. Failed
+deliveries stay reserved so a reconnect can receive them again. The runner then
+requests its first token, with at most three attempts for temporary errors.
+Each token lasts at most five
 minutes and cannot outlive the task timeout. The runner renews it after three
 minutes. Only the runner process credential can request another token through
 `POST /runner/v1/tasks/{task_id}/access-token`.
@@ -39,7 +42,8 @@ must remain available to the server processes.
 2. Publish and deploy the updated runner image to each affected fleet.
 3. Deploy dispatch workers that create managed-credential tasks.
 
-The runner advertises `runner_token_rotation_v1` in its WebSocket handshake.
+The runner advertises `runner_token_rotation_v1` and `runner_task_receipt_v1`
+in its WebSocket handshake.
 Older runners receive an explicit upgrade error for new managed tasks. There is
 no fallback to a long-lived credential. Existing tasks retain their original
 credentials until they finish or expire, with active-run checks on older routes.
