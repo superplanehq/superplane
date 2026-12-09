@@ -434,6 +434,7 @@ export function invalidateFactoryWorkOrderQueries(
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSession(organizationId, factoryId, orderId),
   });
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskChat(organizationId, factoryId, orderId) });
 }
 
 export function useFactoryWebsocket(organizationId: string, factoryId: string, enabled = true): void {

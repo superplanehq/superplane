@@ -78,6 +78,11 @@ func factoryHasOnWorkOrderCanvas(tx *gorm.DB, factoryModel *models.Factory) (boo
 	}
 
 	for _, spec := range specs {
+		// The hidden task assistant uses On Task so it can wake, and it is
+		// not the Backlog automation.
+		if onWorkOrderNodeIDFromSpec(spec) == "on-task" {
+			continue
+		}
 		if onWorkOrderNodeIDFromSpec(spec) != "" {
 			return true, nil
 		}

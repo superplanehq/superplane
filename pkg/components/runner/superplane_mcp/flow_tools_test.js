@@ -71,7 +71,7 @@ test("add_artifact keeps only the latest file of a keyed artifact in the evidenc
   call("get_artifact", { path: value.screenshot }, value.client);
 
   await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout" }, value.client);
-  await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout" }, value.client);
+  await call("add_artifact", { type: "file", path: value.screenshot, key: "checkout", base_version: 1 }, value.client);
 
   assert.deepEqual(readManifest(value.client.env).artifacts, [{ artifact_id: "artifact-1", file_id: "file-2" }]);
 });
@@ -106,8 +106,6 @@ test("report_visual_evidence_unavailable needs a preview and a Playwright attemp
 test("flow tools reject invalid input before they call the backend", async () => {
   const value = taskFixture();
 
-  await assert.rejects(call("propose_plan", {}, value.client), /scores, spec, or survey is required/);
-  await assert.rejects(call("propose_plan", { scores: { clarity: { score: 3 } } }, value.client), /clarity summary is required/);
   await assert.rejects(call("report_merge_check", { check: "risk", score: 2 }, value.client), /summary is required/);
   assert.deepEqual(value.requests, []);
 });

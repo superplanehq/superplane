@@ -93,6 +93,9 @@ func (e *OrganizationSuspensionEvent) DiscardQueuedWork(tx *gorm.DB) error {
 		if err != nil {
 			return err
 		}
+		if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{current}); err != nil {
+			return err
+		}
 		if err := current.Delete(tx); err != nil {
 			return err
 		}

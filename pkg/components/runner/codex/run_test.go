@@ -21,6 +21,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCodexPostsTheRedactedFinalText(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { postCodexFinalReply } = require(process.argv[1]);
+const reply = require(process.argv[2]);
+(async () => {
+  const calls = [];
+  const request = async (method, path, body) => { calls.push(body); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const skipped = await postCodexFinalReply(reply, {
+    env,
+    rawResult: "token secret",
+    redactedResult: "token [redacted]",
+    lastPostedText: "token secret",
+    request,
+  });
+  const posted = await postCodexFinalReply(reply, {
+    env,
+    rawResult: "token secret and more",
+    redactedResult: "token [redacted] and more",
+    lastPostedText: "working",
+    request,
+  });
+  process.stdout.write(JSON.stringify({ skipped, posted, calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script, filepath.Join(filepath.Dir(script), "..", "task_chat_final_reply.js"))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Skipped bool `json:"skipped"`
+		Posted  bool `json:"posted"`
+		Calls   []struct {
+			Text string `json:"text"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.False(t, got.Skipped)
+	assert.True(t, got.Posted)
+	require.Len(t, got.Calls, 1)
+	assert.Equal(t, "token [redacted] and more", got.Calls[0].Text)
+}
+
 func TestThinkingArgsMapsReasoningEffort(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))
@@ -357,7 +400,7 @@ func TestCodexExecArgsStartsOnlyTheGlobalMCPWithARunnerToken(t *testing.T) {
 			assert.Contains(t, args, `mcp_servers.superplane_global.args=["/task/superplane_mcp/server.js"]`)
 			assert.Subset(t, globalMCPEnvVars(t, args), []string{"SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN", "SUPERPLANE_TASK_DIR", "SUPERPLANE_ANALYSIS_SPEC_FILE"})
 			for _, tool := range []string{
-				"list_members", "assign_task_owner", "add_checks", "get_artifact", "add_artifact", "propose_plan", "report_merge_check",
+				"list_members", "assign_task_owner", "add_checks", "get_artifact", "add_artifact", "report_merge_check",
 			} {
 				assert.Contains(t, args, fmt.Sprintf(`mcp_servers.superplane_global.tools.%s.approval_mode="approve"`, tool))
 			}
@@ -561,16 +604,15 @@ func TestCodexAnalysisRunPreservesFailedResultWhenMessageUploadFails(t *testing.
 	)
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
-	assert.Contains(t, string(output), "Planning message upload failed")
+	assert.NotContains(t, string(output), "Planning message upload failed")
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	content, err := os.ReadFile(result)
 	require.NoError(t, err)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(content, &payload))
-	assert.Equal(t, string(message), payload["result"])
+	assert.Equal(t, "I found useful context before the tool failed.", payload["result"])
 	assert.Equal(t, true, payload["is_error"])
 	assert.Equal(t, "Codex failed with exit code 1.", payload["error"])
 	assert.NotNil(t, payload["usage"])
@@ -956,13 +998,8 @@ const tool = (id, text) => emit({id, type: "command_execution", command: "cat " 
 						assert.Contains(t, persisted, "Useful tool output")
 						assert.Contains(t, persisted, "Useful final answer")
 					}
-					message, err := os.ReadFile(messagePath)
-					if removeAuth {
-						assert.ErrorIs(t, err, os.ErrNotExist, "unsafe assistant messages must not be saved")
-					} else {
-						require.NoError(t, err)
-						persisted += string(message)
-					}
+					_, err = os.Stat(messagePath)
+					assert.ErrorIs(t, err, os.ErrNotExist)
 				}
 				surfaces := string(restored) + string(output) + string(result) + persisted
 				for _, bundle := range []map[string]any{initial, rotated} {
@@ -1089,8 +1126,9 @@ func TestCodexExecArgsUsesDeveloperInstructionsForAnalysis(t *testing.T) {
 
 	joined := strings.Join(args, " ")
 	assert.Contains(t, joined, "developer_instructions=")
-	assert.Contains(t, joined, "propose_plan")
-	assert.Contains(t, joined, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
+	assert.Contains(t, joined, "add_artifact")
+	assert.NotContains(t, joined, "Call propose_plan")
+	assert.Contains(t, joined, "Do not call propose_plan, propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.NotContains(t, joined, "Call propose_spec")
 	assert.NotContains(t, joined, "Call propose_clarity")
 	assert.NotContains(t, joined, "Call propose_confidence")
