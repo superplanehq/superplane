@@ -299,7 +299,8 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout, maxSimultaneousRuns } =
+    settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -320,7 +321,7 @@ export function customAutomationDraft(
           skipSetupCommands: skipSetupCommands === true,
           skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
-        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
+        concurrency: { max: maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
   };
@@ -394,7 +395,7 @@ function customAutomationTimeout(value: unknown): number {
 function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReviewStep {
   return {
     name: step.name ?? "",
-    type: step.type === "TYPE_BASH" ? "bash" : "prompt",
+    type: step.type === "TYPE_BASH" ? "bash" : step.type === "TYPE_JAVASCRIPT" ? "javascript" : "prompt",
     prompt: step.prompt,
     command: step.command,
     secrets: step.secrets,
@@ -436,9 +437,24 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
 function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationStep {
   return {
     name: step.name,
-    type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
+    type: step.type === "bash" ? "TYPE_BASH" : step.type === "javascript" ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    command: step.type === "bash" ? (step.command ?? "") : undefined,
+    command: step.type !== "prompt" ? (step.command ?? "") : undefined,
     secrets: step.secrets,
   };
 }
+
+export const JAVASCRIPT_STEP_TEMPLATE = `import superplane from "@superplane/sdk";
+
+if (process.env.SUPERPLANE_TASK_ID) {
+  await superplane.artifacts.add({
+    type: "markdown",
+    title: "Automation result",
+    body: "The JavaScript step completed.",
+  });
+  console.log("Saved the task report.");
+} else {
+  const { tasks } = await superplane.tasks.list({ state: "open", limit: 10 });
+  console.log(tasks);
+}
+`;

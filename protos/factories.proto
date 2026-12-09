@@ -1572,6 +1572,7 @@ message FactoryCustomAutomation {
       TYPE_UNSPECIFIED = 0;
       TYPE_PROMPT = 1;
       TYPE_BASH = 2;
+      TYPE_JAVASCRIPT = 3;
     }
 
     string name = 1;
