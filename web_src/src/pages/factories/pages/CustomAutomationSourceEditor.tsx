@@ -59,21 +59,7 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
-
-  const isHosted = agent?.component === "runnerSuperPlane";
-  const modelSource = isHosted ? "hosted" : agent?.credentialSource === "subscription" ? "subscription" : "byok";
-  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
-    factoryId,
-    sources: [modelSource],
-    enabled: !!agent?.component && !model.isYamlOpen,
-  });
-  const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
-  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
-  useEffect(() => {
-    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
-      return;
-    model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
-  }, [model, definition, hostedModels, portableModel]);
+  const hosted = useAutomationHostedModels(model, agent);
 
   const save = () => {
     if (definition?.triggers.length === 0) {
@@ -146,6 +132,29 @@ export function CustomAutomationSourceEditor({
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
+}
+
+function useAutomationHostedModels(
+  model: ReturnType<typeof useCustomAutomationSourceDraft>,
+  agent: ReturnType<typeof useCustomAutomationEditorAgent>["agent"],
+): AutomationHostedModels {
+  const { organizationId, factoryId } = useFactoriesLayout();
+  const definition = model.definition;
+  const isHosted = agent?.component === "runnerSuperPlane";
+  const modelSource = isHosted ? "hosted" : agent?.credentialSource === "subscription" ? "subscription" : "byok";
+  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
+    factoryId,
+    sources: [modelSource],
+    enabled: !!agent?.component && !model.isYamlOpen,
+  });
+  const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
+  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
+  useEffect(() => {
+    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
+      return;
+    model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
+  }, [model, definition, hostedModels, portableModel]);
+  return hosted;
 }
 
 function settingsEdit(
