@@ -1,0 +1,298 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import type { FactoriesTaskChat } from "@/api-client";
+
+import { TaskChatTranscript } from "./TaskChatTranscript";
+
+function chat(messages: FactoriesTaskChat["messages"], extra: Partial<FactoriesTaskChat> = {}): FactoriesTaskChat {
+  return { id: "chat-1", state: "idle", actionsEnabled: true, readOnly: false, messages, ...extra };
+}
+
+const handlers = {
+  onAnswer: vi.fn(),
+  onConfirm: vi.fn(),
+  onReject: vi.fn(),
+  onUnpin: vi.fn(),
+  onStop: vi.fn(),
+  onStopAssistant: vi.fn(),
+};
+
+describe("TaskChatTranscript", () => {
+  it("shows a running action and stops it", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat(
+          [
+            {
+              id: "action-1",
+              kind: "action",
+              text: "Start Implement",
+              dataJson: JSON.stringify({
+                state: "running",
+                type: "start_automation",
+                side_effects: { entry_automation_ids: ["lint"], pull_request: "https://github.com/acme/app/pull/4" },
+              }),
+            },
+          ],
+          { state: "running" },
+        )}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("The assistant is working.")).toBeTruthy();
+    expect(screen.getByText("This action is running.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Stop the assistant" }));
+    expect(handlers.onStopAssistant).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(handlers.onStop).toHaveBeenCalledWith("action-1");
+  });
+
+  it("shows a queued action without confirm buttons", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "queued-1",
+            kind: "action",
+            text: "Queued",
+            dataJson: JSON.stringify({ state: "queued", type: "start_automation", choices: ["queue"] }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByText("This action is queued.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+  });
+
+  it("hides Stop on a running move", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "move-1",
+            kind: "action",
+            text: "Move",
+            dataJson: JSON.stringify({ state: "running", type: "move_task" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("shows every question and names the action it starts", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "q1",
+            kind: "question",
+            text: "Choose the next step",
+            dataJson: JSON.stringify({
+              state: "open",
+              automation_name: "Planning",
+              questions: [
+                { prompt: "Which copy?", options: [{ label: "Short" }, { label: "Long" }] },
+                {
+                  prompt: "Start implementation?",
+                  options: [{ label: "Implement", action: { type: "start_automation", automation: "implement" } }],
+                },
+              ],
+            }),
+          },
+          {
+            id: "action-3",
+            kind: "action",
+            text: "Start the automation",
+            dataJson: JSON.stringify({
+              state: "proposed",
+              type: "start_automation",
+              automation_name: "Lint",
+              side_effects: { to_stage_name: "Implement" },
+            }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("Planning: Which copy?")).toBeTruthy();
+    expect(screen.getByText("Planning: Start implementation?")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Start Implement" }));
+    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement", 1);
+    await user.click(screen.getByRole("button", { name: "Start Lint" }));
+    expect(handlers.onConfirm).toHaveBeenCalledWith("action-3", undefined);
+  });
+
+  it("answers a discussion question when actions are disabled", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat(
+          [
+            {
+              id: "q1",
+              kind: "question",
+              text: "Choose the next step",
+              dataJson: JSON.stringify({
+                state: "open",
+                automation_name: "Planning",
+                questions: [
+                  { prompt: "Which copy?", options: [{ label: "Short" }] },
+                  {
+                    prompt: "Start implementation?",
+                    options: [{ label: "Implement", action: { type: "start_automation", automation: "implement" } }],
+                  },
+                ],
+              }),
+            },
+          ],
+          { actionsEnabled: false },
+        )}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Short" }));
+    expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Short", 0);
+    expect(screen.getByRole("button", { name: "Start Implement" })).toBeDisabled();
+  });
+
+  it("shows a rejected action without a confirm button", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "action-2",
+            kind: "action",
+            text: "Start Implement",
+            dataJson: JSON.stringify({ state: "rejected", type: "start_automation" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("This action was rejected.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  it("shows a pinned decision when the transcript is empty", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByRole("region", { name: "Pinned decisions" })).toBeTruthy();
+    expect(screen.getByText("No messages yet. Ask about this task.")).toBeTruthy();
+  });
+
+  it("expands a finished run to the log, checks, artifact version, and run link", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "r1",
+            kind: "run_event",
+            text: "Implement failed",
+            dataJson: JSON.stringify({
+              state: "failed",
+              result: "failed",
+              run_id: "run-1",
+              canvas_id: "canvas-1",
+              failure_reason: "The build did not pass.",
+              checks: [{ name: "Build", level: "error" }],
+              artifact_versions: [{ key: "plan", version: 2 }],
+            }),
+          },
+        ])}
+        canUpdate
+        runHref={(runId, canvasId) => `/runs/${canvasId}/${runId}`}
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByText("Implement failed"));
+    expect(screen.getByText("Log: The build did not pass.")).toBeTruthy();
+    expect(screen.getByText("Build (error)")).toBeTruthy();
+    expect(screen.getByText("plan version 2")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toBe("/runs/canvas-1/run-1");
+  });
+
+  it("shows live activity while a run is active", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "r1",
+            kind: "run_event",
+            text: "Implement started",
+            dataJson: JSON.stringify({
+              state: "started",
+              run_id: "run-1",
+              automation_name: "Implement",
+              activity: ["Implement is in progress."],
+            }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("Implement is running")).toBeTruthy();
+    expect(screen.getByText("Live activity")).toBeTruthy();
+    expect(screen.getByText("Implement is in progress.")).toBeTruthy();
+  });
+
+  it("shows an expired action without a confirm button", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "action-4",
+            kind: "action",
+            text: "Start Implement",
+            dataJson: JSON.stringify({ state: "expired", type: "start_automation" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("This action expired. Ask again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  it("removes a pinned decision", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Keep the helper · Remove" }));
+    expect(handlers.onUnpin).toHaveBeenCalledWith("d1");
+  });
+});

@@ -174,31 +174,44 @@ func TestTaskLinkedRunOwnsTaskWithoutVisualEvidence(t *testing.T) {
 		rec := assignRunnerOwner(t, server, invalidToken, `{"user":"implementation-dev","reason":"Owns pkg."}`)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	}
-	for _, route := range []string{"/api/v1/runner/tasks/owner", "/api/v1/runner/planning-sessions/owner", "/api/v1/runner/artifacts/links", "/api/v1/runner/artifacts/markdown"} {
+	for _, route := range []string{"/api/v1/runner/tasks/owner", "/api/v1/runner/artifacts/links", "/api/v1/runner/artifacts/markdown"} {
 		rec := postPlanningRunner(t, server, token, route, `{}`)
 		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	}
+	rec = postPlanningRunner(t, server, token, "/api/v1/runner/planning-sessions/owner", `{}`)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	eventsAfter, err := persisted.ListEvents(db, 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, eventsBefore, eventsAfter)
-	for _, result := range []string{models.FactoryWorkOrderResultManualRejected, models.FactoryWorkOrderResultArchived} {
-		require.NoError(t, db.Model(persisted).Updates(map[string]any{"state": models.FactoryWorkOrderStateClosed, "result": result}).Error)
-		eventsBefore, err := persisted.ListEvents(db, 0, nil)
-		require.NoError(t, err)
-		for _, rec := range []*httptest.ResponseRecorder{
-			assignRunnerOwner(t, server, token, `{"user":"implementation-dev","reason":"Owns pkg."}`),
-			suggestRunnerOwners(t, server, token, `{}`),
-		} {
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		}
-		assert.False(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, nil, 60)))
-		eventsAfter, err := persisted.ListEvents(db, 0, nil)
-		require.NoError(t, err)
-		assert.Equal(t, eventsBefore, eventsAfter)
-		unchanged, err := factory.FindWorkOrder(db, order.ID)
-		require.NoError(t, err)
-		assert.Equal(t, []uuid.UUID{owner.ID}, unchanged.AssigneeIDs())
-	}
+	require.NoError(t, db.Model(persisted).Updates(map[string]any{
+		"state": models.FactoryWorkOrderStateClosed, "result": models.FactoryWorkOrderResultManualRejected,
+	}).Error)
+	eventsBefore, err = persisted.ListEvents(db, 0, nil)
+	require.NoError(t, err)
+	closedAssign := assignRunnerOwner(t, server, token, `{"user":"implementation-dev","reason":"Owns pkg."}`)
+	require.Equal(t, http.StatusConflict, closedAssign.Code, closedAssign.Body.String())
+	closedRead := suggestRunnerOwners(t, server, token, `{}`)
+	require.Equal(t, http.StatusOK, closedRead.Code, closedRead.Body.String())
+	assert.False(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, nil, 60)))
+	eventsAfter, err = persisted.ListEvents(db, 0, nil)
+	require.NoError(t, err)
+	assert.Equal(t, eventsBefore, eventsAfter)
+
+	require.NoError(t, db.Model(persisted).Update("result", models.FactoryWorkOrderResultArchived).Error)
+	eventsBefore, err = persisted.ListEvents(db, 0, nil)
+	require.NoError(t, err)
+	archivedAssign := assignRunnerOwner(t, server, token, `{"user":"implementation-dev","reason":"Owns pkg."}`)
+	require.Equal(t, http.StatusConflict, archivedAssign.Code, archivedAssign.Body.String())
+	assert.Contains(t, archivedAssign.Body.String(), "Task is closed or archived")
+	archivedRead := suggestRunnerOwners(t, server, token, `{}`)
+	require.Equal(t, http.StatusConflict, archivedRead.Code, archivedRead.Body.String())
+	assert.Contains(t, archivedRead.Body.String(), "Task is archived")
+	eventsAfter, err = persisted.ListEvents(db, 0, nil)
+	require.NoError(t, err)
+	assert.Equal(t, eventsBefore, eventsAfter)
+	unchanged, err := factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{owner.ID}, unchanged.AssigneeIDs())
 	ctx.RunID = uuid.New()
 	assert.False(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, nil, 60)))
 }
