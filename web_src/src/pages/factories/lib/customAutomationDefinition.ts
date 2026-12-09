@@ -491,14 +491,8 @@ export function automationDefinitionTriggers(
     const previous = original.get(id);
     if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
     if (mode === "pr_opened") {
-      return {
-        ...fields,
-        uses: "pull_request_opened",
-        config: pullRequestOpenedConfig(
-          trigger,
-          previous?.uses === "pull_request_opened" ? previous.config : undefined,
-        ),
-      };
+      const previousConfig = previous?.uses === "pull_request_opened" ? previous.config : undefined;
+      return { ...fields, uses: "pull_request_opened", config: pullRequestOpenedConfig(trigger, previousConfig) };
     }
     if (mode === "scheduled") {
       return {
