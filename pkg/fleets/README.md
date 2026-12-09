@@ -1,8 +1,9 @@
 # Fleet Manager
 
 This process reconciles SuperPlane runner demand with configured infrastructure
-providers. A fleet can use AWS, Azure, GCP, or Docker. One Fleet Manager manages
-installation fleets or fleets in one organization. It cannot mix these scopes.
+providers. A fleet can use AWS, Azure, GCP, Docker, or Daytona. One Fleet
+Manager manages installation fleets or fleets in one organization.
+It cannot mix these scopes.
 
 Omit the top-level `organization` to manage installation fleets. Set it to an
 organization slug or UUID to manage only that organization's fleets. Each fleet
@@ -260,6 +261,60 @@ docker:
 The init process runs as root. The runner and task commands use the image's
 `node` user. This configuration uses the released runner image without
 building another image.
+
+### Daytona fleets
+
+Fleet Manager creates one ephemeral Daytona v2 sandbox per runner.
+Import a pinned SuperPlane runner image into your Daytona project.
+Use the Daytona image ID and region that match the imported image.
+The image entrypoint must start the runner, and the binary version must match
+the fleet's `runnerVersion`. The released SuperPlane runner image includes
+the entrypoint and tools for host-mode tasks.
+
+```yaml
+fleets:
+  - id: sandbox-amd64
+    runnerVersion: v1.2.3
+    provider: daytona
+    warmCapacity: 0
+    maxCapacity: 1
+    spec:
+      operatingSystem: linux
+      architecture: amd64
+      cpuMillicores: 2000
+      memoryMb: 4096
+      diskGb: 10
+      capabilities: []
+    daytona:
+      imageId: img_replaceWithYourImageID
+      architecture: amd64
+      region: us-east
+      lifetimeSeconds: 7200
+```
+
+Match the fleet spec to the resources available in your Daytona project.
+Daytona applies its default sandbox size. Set a lifetime that covers runner
+startup, idle time, and task execution. Daytona deletes the sandbox at the
+deadline, even if a task is active. The project's limits apply.
+Start with zero warm capacity for runners that must have their full lifetime
+available when they take a task.
+
+Allow outbound HTTPS from the sandbox to the Runner API and the services
+that its tasks use. For local development, use a SuperPlane URL that Daytona
+can reach. Docker execution also requires a Docker daemon inside the sandbox.
+
+Set `DAYTONA_API_KEY` only on the Fleet Manager process. Use a project API key
+with `read:sandboxes`, `write:sandboxes`, and `delete:sandboxes`.
+For Helm, set `daytona.apiKeySecretRef` to the name and key of an existing
+Secret in the release namespace. See the
+[chart configuration](../../release/fleet-manager-chart/README.md#daytona-authentication).
+For a binary or local Compose process, set `DAYTONA_V2_API_URL` if you use a
+Daytona v2 API endpoint other than `https://api.daytona.com`.
+
+Queue a host-mode task on the fleet. Confirm that the runner registers, the
+task returns logs and a result, and Daytona removes the sandbox afterward.
+
+### Runner registration and capacity
 
 The runner sends OS, architecture, and hostname as registration fields. The
 server records the registration request's IP in the runner's `ip` field when available.
