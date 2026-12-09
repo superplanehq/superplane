@@ -28,6 +28,14 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
       "additionalProperties": { "$ref": "#/$defs/input" }
     },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "github": { "$ref": "#/$defs/integrationBinding" },
+        "jira": { "$ref": "#/$defs/integrationBinding" }
+      }
+    },
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {
       "type": "array", "uniqueItems": true,
@@ -49,6 +57,10 @@
     "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
   },
   "$defs": {
+    "integrationBinding": {
+      "type": "object", "additionalProperties": false, "required": ["uses"],
+      "properties": { "uses": { "$ref": "#/$defs/nonblank" } }
+    },
     "input": {
       "type": "object",
       "additionalProperties": false,
@@ -91,7 +103,7 @@
           "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
           "else": {
             "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
-            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } } } } },
             "else": { "properties": { "config": false } }
           }
         }
@@ -140,12 +152,17 @@
       "properties": {
         "name": { "$ref": "#/$defs/nonblank" },
         "bash": { "$ref": "#/$defs/nonblank" },
+        "javascript": { "$ref": "#/$defs/nonblank" },
         "prompt": { "$ref": "#/$defs/nonblank" },
         "secrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/nonblank" } }
       },
       "if": { "required": ["bash"] },
-      "then": { "properties": { "prompt": false } },
-      "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      "then": { "properties": { "prompt": false, "javascript": false } },
+      "else": {
+        "if": { "required": ["javascript"] },
+        "then": { "properties": { "prompt": false } },
+        "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      }
     },
     "agent": {
       "type": "object",

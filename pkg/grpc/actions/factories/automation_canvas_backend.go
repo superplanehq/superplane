@@ -148,6 +148,10 @@ func (b CanvasAutomationBackend) Remove(_ context.Context, tx *gorm.DB, placemen
 func (b CanvasAutomationBackend) compile(
 	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID, resolvedInputs map[string]string,
 ) ([]models.Node, []models.Edge, error) {
+	bindings, bindingErr := resolveAutomationIntegrations(tx, placement.OrganizationID, source)
+	if bindingErr != nil {
+		return nil, nil, bindingErr
+	}
 	if err := validateAutomationCanvasPlacement(source, placement.Stage); err != nil {
 		return nil, nil, err
 	}
@@ -178,6 +182,11 @@ func (b CanvasAutomationBackend) compile(
 		return nil, nil, err
 	}
 	for i, trigger := range source.Triggers {
+		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
+			if err := validatePROpenedMembershipWorkspace(tx, factory); err != nil {
+				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
+			}
+		}
 		if trigger.Uses != automationspec.GitHubPullRequest {
 			continue
 		}
@@ -217,6 +226,7 @@ func (b CanvasAutomationBackend) compile(
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
 	if legacy && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
+		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
 	}
 	graph, err := buildCustomAutomationCanvas(tx, factory, strings.TrimSpace(source.Name), settings)
@@ -260,6 +270,7 @@ func (b CanvasAutomationBackend) compile(
 	if legacy {
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
+	setAutomationIntegrationBindings(nodes, bindings)
 	return nodes, edges, nil
 }
 
@@ -385,6 +396,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 			if trigger.Config != nil {
 				start.IncludeDrafts = trigger.Config.IncludeDrafts
+				start.OnlyOrgMembers = trigger.Config.OnlyOrgMembers
 			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
@@ -426,6 +438,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
 			command := automationspec.BindInputText(step.Bash, inputs, automationInputLiteral)
+			translated.Command = &command
+		} else if step.JavaScript != "" {
+			translated.Type = runner.AgentStepJavaScript
+			command := automationspec.BindInputText(step.JavaScript, inputs, automationJavaScriptInputLiteral)
 			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
@@ -508,4 +524,11 @@ func automationInputLiteral(value string) string {
 	// Hide closing braces from the template scanner. The expression evaluates
 	// to a string, which the resolver does not scan a second time.
 	return "{{ " + strings.ReplaceAll(strconv.Quote(value), "}", `\x7d`) + " }}"
+}
+
+func automationJavaScriptInputLiteral(value string) string {
+	quoted, _ := json.Marshal(value)
+	// Preserve input text inside single, double, and template string delimiters.
+	escaped := strings.NewReplacer("'", `\u0027`, "`", `\u0060`, "$", `\u0024`).Replace(string(quoted[1 : len(quoted)-1]))
+	return automationInputLiteral(escaped)
 }

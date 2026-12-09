@@ -9,6 +9,7 @@ import {
   Grid3x3,
   Key,
   KeyRound,
+  MousePointer2,
   Plug,
   Receipt,
   Server,
@@ -25,6 +26,7 @@ export type FactorySettingsSection =
   | "security"
   | "notifications"
   | "codex-usage"
+  | "cursor"
   | "repository"
   | "superplane-mcp-server"
   | "mcp"
@@ -133,6 +135,14 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         scope: "account",
         section: "codex-usage",
         keywords: ["chatgpt", "subscription", "quota", "remaining", "limits"],
+      },
+      {
+        id: "account-cursor",
+        label: "Cursor",
+        Icon: MousePointer2,
+        scope: "account",
+        section: "cursor",
+        keywords: ["personal connection", "subscription", "sign-in"],
       },
     ],
   },

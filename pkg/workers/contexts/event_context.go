@@ -24,6 +24,12 @@ type EventContext struct {
 	maxPayloadSize int
 	onNewEvents    func([]models.CanvasEvent)
 	sourceRunID    *uuid.UUID
+	membership     PullRequestMembershipCheck
+}
+
+func (s *EventContext) WithPullRequestMembershipCheck(check PullRequestMembershipCheck) *EventContext {
+	s.membership = check
+	return s
 }
 
 // WithSourceRun records trusted broadcast provenance outside the message payload.
@@ -45,12 +51,16 @@ func (s *EventContext) EmitDeduplicated(payloadType string, payload any, dedupKe
 }
 
 func (s *EventContext) emit(payloadType string, payload any, dedupKey string) error {
-	if dedupKey == "" {
+	if dedupKey == "" || s.isPullRequestOpened(payloadType) {
 		var suppress bool
 		var err error
-		payload, dedupKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload)
+		var policyKey string
+		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.membership)
 		if err != nil || suppress {
 			return err
+		}
+		if policyKey != "" {
+			dedupKey = policyKey
 		}
 	}
 	event, err := s.buildEvent(payloadType, payload)
@@ -88,7 +98,15 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	return nil
 }
 
-func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any) (any, string, bool, error) {
+func (s *EventContext) isPullRequestOpened(payloadType string) bool {
+	if s.node == nil || (payloadType != "github.pullRequest" && payloadType != "bitbucket.pullRequest") {
+		return false
+	}
+	template, _ := s.node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["id"] == models.FactoryAppTemplateCustomAutomationID && template["startMode"] == models.FactoryCustomAutomationPROpenedMode
+}
+
+func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, membership PullRequestMembershipCheck) (any, string, bool, error) {
 	if payloadType == "github.pullRequestActivity" {
 		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
 		return payload, key, suppress, nil
@@ -106,7 +124,8 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	}
 	if startMode == models.FactoryCustomAutomationPROpenedMode {
 		includeDrafts, _ := template["includeDrafts"].(bool)
-		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts)
+		onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
+		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, membership)
 	}
 	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil

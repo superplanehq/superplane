@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
+import { Code, GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
 import type { MouseEvent, MutableRefObject, ReactNode } from "react";
 import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
@@ -99,14 +99,17 @@ export function AutomationFlow({
 }
 
 export function FlowBadge({ kind }: { kind: PlanningReviewStepKind | "trigger" }) {
-  const Icon = kind === "trigger" ? Zap : kind === "prompt" ? MessageSquareText : Terminal;
-  const label = kind === "trigger" ? "Trigger" : kind === "prompt" ? "Prompt" : "Bash";
+  const Icon =
+    kind === "trigger" ? Zap : kind === "prompt" ? MessageSquareText : kind === "javascript" ? Code : Terminal;
+  const label =
+    kind === "trigger" ? "Trigger" : kind === "prompt" ? "Prompt" : kind === "javascript" ? "JavaScript" : "Bash";
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
         kind === "trigger" && "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
         kind === "prompt" && "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-400",
+        kind === "javascript" && "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
         kind === "bash" && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
       )}
     >

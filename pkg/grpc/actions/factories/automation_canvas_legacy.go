@@ -88,6 +88,9 @@ type AutomationFormFallback struct{ LiveVersionID uuid.UUID }
 func (*AutomationFormFallback) Error() string { return "automation requires the form editor" }
 
 func legacyFormPreservesCanvas(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) bool {
+	if len(exportedAutomationIntegrations(version.Nodes)) > 0 {
+		return false
+	}
 	saved, err := serializeCustomAutomationVersion(factory, canvas, version)
 	if err != nil || saved.Settings.RunsOnTask == nil {
 		// The legacy form infers a single run context when this setting is absent.
@@ -142,7 +145,8 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	}
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
-		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
+		Integrations: exportedAutomationIntegrations(version.Nodes),
+		Name:         canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
 		Fleet: settings.GetFleetId(), MaxSimultaneousRuns: int(settings.GetMaxSimultaneousRuns()),
 	}
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
@@ -172,6 +176,8 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		item := automationspec.Step{Name: step.GetName(), Secrets: step.GetSecrets()}
 		if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_BASH {
 			item.Bash = step.GetCommand()
+		} else if step.GetType() == pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT {
+			item.JavaScript = step.GetCommand()
 		} else {
 			item.Prompt = step.GetPrompt()
 		}
@@ -252,8 +258,8 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 			result = append(result, automationspec.Trigger{Uses: automationspec.TaskLeavesStage})
 		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
 			opened := automationspec.Trigger{Uses: automationspec.PullRequestOpened}
-			if trigger.includeDrafts != nil {
-				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts}
+			if trigger.includeDrafts != nil || trigger.onlyOrgMembers != nil {
+				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers}
 			}
 			result = append(result, opened)
 		case pb.FactoryCustomAutomation_START_MODE_PR_UPDATED:
@@ -395,6 +401,8 @@ func executionNode(node models.Node) models.Node {
 	}
 
 	node.Metadata = maps.Clone(node.Metadata)
+	// Bindings are exported separately from the execution graph.
+	delete(node.Metadata, runner.IntegrationBindingsMetadataKey)
 	if node.Type == models.NodeTypeTrigger {
 		delete(node.Metadata, "appSubscriptionID")
 		if node.ComponentName() == "bitbucket.onPullRequest" || node.ComponentName() == "github.onPullRequest" {

@@ -72,11 +72,15 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 			return nil, document.Diagnostic("name", "Use a unique automation name in this workspace.")
 		}
 	}
+	bindings, err := resolveAutomationIntegrations(tx, factory.OrganizationID, document)
+	if err != nil {
+		return nil, err
+	}
 	changed, err := factoryConfigurationCustomChanged(current, document.Definition)
 	if err != nil {
 		return nil, err
 	}
-	if !changed && current.placement == placement && !factoryConfigurationSuppliedInputsChanged(current, supplied) {
+	if !changed && !automationIntegrationBindingsChanged(current, bindings) && current.placement == placement && !factoryConfigurationSuppliedInputsChanged(current, supplied) {
 		return document, nil
 	}
 	// Configuration requests check feature access before loading their read inputs.
