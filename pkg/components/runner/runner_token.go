@@ -26,14 +26,15 @@ type RunnerScope struct {
 	FactoryID      uuid.UUID
 	// WorkOrderID is uuid.Nil in planning. The draft task of a session can
 	// change, so the backend reads it from the session on every request.
-	WorkOrderID       uuid.UUID
-	PlanningSessionID uuid.UUID
-	CanvasID          uuid.UUID
-	CanvasRunID       uuid.UUID
-	NodeExecutionID   uuid.UUID
-	NodeID            string
-	Flow              RunnerFlow
-	Scopes            []RunnerToolScope
+	WorkOrderID         uuid.UUID
+	PlanningSessionID   uuid.UUID
+	CanvasID            uuid.UUID
+	CanvasRunID         uuid.UUID
+	NodeExecutionID     uuid.UUID
+	NodeID              string
+	Flow                RunnerFlow
+	Scopes              []RunnerToolScope
+	IntegrationBindings map[string]PublishedIntegrationBinding
 	// MergeChecks and MergeCheckLabels come from the merge confidence scope.
 	// The backend reports a merge check only when its id is in MergeChecks.
 	MergeChecks      []string
@@ -89,6 +90,13 @@ func MintRunnerToken(signer *jwt.Signer, scope RunnerScope, ttl time.Duration) (
 		"merge_checks":        strings.Join(scope.MergeChecks, ","),
 		"merge_repository":    scope.MergeRepository,
 	}
+	if len(scope.IntegrationBindings) > 0 {
+		encoded, err := json.Marshal(scope.IntegrationBindings)
+		if err != nil {
+			return "", fmt.Errorf("integration bindings: %w", err)
+		}
+		claims["integration_bindings"] = string(encoded)
+	}
 	if len(scope.MergeCheckLabels) > 0 {
 		encoded, err := json.Marshal(scope.MergeCheckLabels)
 		if err != nil {
@@ -126,6 +134,11 @@ func ParseRunnerToken(signer *jwt.Signer, token string) (*RunnerScope, error) {
 		*destination, err = parseOptionalUUIDClaim(claims, name)
 		if err != nil {
 			return nil, err
+		}
+	}
+	if raw, _ := claims["integration_bindings"].(string); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &scope.IntegrationBindings); err != nil {
+			return nil, fmt.Errorf("invalid integration bindings: %w", err)
 		}
 	}
 	scope.NodeID, _ = claims["node_id"].(string)

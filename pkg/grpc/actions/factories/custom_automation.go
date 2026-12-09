@@ -257,6 +257,9 @@ func UpdateFactoryCustomAutomation(
 		}
 		if authored != nil {
 			document, _, err := automationspec.ParseStored(authored.Source)
+			if err == nil && len(document.Integrations) > 0 {
+				return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep its integration connections.")
+			}
 			if err == nil && len(document.Inputs) > 0 {
 				return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep its input declarations and references.")
 			}

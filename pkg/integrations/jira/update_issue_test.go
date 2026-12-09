@@ -100,6 +100,7 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 	t.Run("successful update + refetch", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
+				{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(``))},
 				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"summary":"New"}}`))},
 			},
@@ -120,10 +121,10 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, execCtx.Passed)
 		assert.Equal(t, UpdateIssuePayloadType, execCtx.Type)
-		require.Len(t, httpContext.Requests, 2)
-		assert.Equal(t, http.MethodPut, httpContext.Requests[0].Method)
+		require.Len(t, httpContext.Requests, 3)
+		assert.Equal(t, http.MethodPut, httpContext.Requests[1].Method)
 
-		body, _ := io.ReadAll(httpContext.Requests[0].Body)
+		body, _ := io.ReadAll(httpContext.Requests[1].Body)
 		payload := map[string]any{}
 		require.NoError(t, json.Unmarshal(body, &payload))
 		fields, ok := payload["fields"].(map[string]any)
@@ -134,6 +135,7 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 	t.Run("update with assignee unassign", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
+				{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(``))},
 				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1"}`))},
 			},
@@ -153,7 +155,7 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 
 		require.NoError(t, err)
 
-		body, _ := io.ReadAll(httpContext.Requests[0].Body)
+		body, _ := io.ReadAll(httpContext.Requests[1].Body)
 		payload := map[string]any{}
 		require.NoError(t, json.Unmarshal(body, &payload))
 		fields := payload["fields"].(map[string]any)
@@ -164,6 +166,7 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 	t.Run("notifyUsers param forwarded", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
+				{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(``))},
 				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1"}`))},
 			},
@@ -183,12 +186,13 @@ func Test__UpdateIssue__Execute(t *testing.T) {
 		})
 
 		require.NoError(t, err)
-		assert.Contains(t, httpContext.Requests[0].URL.String(), "notifyUsers=false")
+		assert.Contains(t, httpContext.Requests[1].URL.String(), "notifyUsers=false")
 	})
 
 	t.Run("update failure -> error", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
+				{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{
 					StatusCode: http.StatusBadRequest,
 					Body:       io.NopCloser(strings.NewReader(`{"errorMessages":["bad"]}`)),
