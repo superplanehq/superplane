@@ -955,6 +955,47 @@ func TestRunnerPlanningWaitRestoresResultAfterConsumeCommitDrop(t *testing.T) {
 	assert.Equal(t, "Add refund retries.", delivered["text"])
 }
 
+func TestOpenPlanningWaitSurvivesAccessTokenExpiry(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, _, planningToken := mustPlanningRunnerSession(t, r)
+	issued := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
+	signer := jwt.NewSigner("test")
+	scope, err := runneraction.ParseRunnerToken(signer, issued)
+	require.NoError(t, err)
+	token, err := runneraction.MintRunnerToken(signer, *scope, 2*time.Second)
+	require.NoError(t, err)
+	claims, err := signer.ValidateAndGetClaims(token)
+	require.NoError(t, err)
+	expires := time.Unix(int64(claims["exp"].(float64)), 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=10", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { server.Router.ServeHTTP(rec, req); close(done) }()
+	db := database.DB(t.Context())
+	requirePlanningWaitPending(t, db, session)
+	timer := time.NewTimer(time.Until(expires.Add(1100 * time.Millisecond)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not start")
+	}
+	require.NoError(t, session.SendUserMessage(db, "Continue after token rotation", uuid.Nil))
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not deliver the next message")
+	}
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var delivered map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &delivered))
+	require.Equal(t, "Continue after token rotation", delivered["text"])
+}
+
 func TestConsumeResolvedWaitTreatsDoubleConsumeAsMiss(t *testing.T) {
 	r := support.Setup(t)
 	_, session, _, _ := mustPlanningRunnerSession(t, r)

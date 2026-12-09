@@ -22,6 +22,10 @@ func TestRunnerRotatesCredentialsAndStopsAtExpiry(t *testing.T) {
 		require.Equal(t, "/runner/v1/tasks/task/access-token", r.URL.Path)
 		require.Equal(t, "Bearer runner-process-credential", r.Header.Get("Authorization"))
 		number := calls.Add(1)
+		if number == 2 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		if number <= 2 || number > 4 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
