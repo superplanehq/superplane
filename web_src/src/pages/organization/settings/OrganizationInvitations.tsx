@@ -55,6 +55,7 @@ export function InviteMemberDialog({
   const [role, setRole] = useState(draft?.role ?? "org_operator");
   const selectedRole = manager.canAssignRoles ? role : "org_operator";
   const duration = manager.invitations.data?.invitationDurationDays ?? 7;
+  const emailDeliveryEnabled = manager.invitations.data?.invitationEmailEnabled !== false;
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (rolesLoading || !email.trim()) return;
@@ -68,7 +69,7 @@ export function InviteMemberDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Invite member</DialogTitle>
-          <DialogDescription>Send an invitation by email, then copy its link to share it.</DialogDescription>
+          <DialogDescription>{invitationDialogDescription(emailDeliveryEnabled)}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-2">
@@ -113,6 +114,7 @@ export function InviteMemberDialog({
           <p className="text-sm text-muted-foreground">
             Invitations expire after {duration} {duration === 1 ? "day" : "days"}.
           </p>
+          {!emailDeliveryEnabled && <InvitationEmailNotice message={invitationEmailWarning} />}
           <InvitationCapacityNotice
             manager={manager}
             organizationId={organizationId}
@@ -136,13 +138,34 @@ export function InviteMemberDialog({
               className="h-11 sm:h-8"
               disabled={manager.sendingBlocked || manager.busy || rolesLoading || !email.trim()}
             >
-              {manager.createPending ? "Sending invitation..." : "Send invitation"}
+              {invitationSubmitLabel(emailDeliveryEnabled, manager.createPending)}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   );
+}
+
+const invitationEmailWarning =
+  "SuperPlane cannot send invitation email. An installation admin configures email in Installation Admin, Settings, Email.";
+
+function invitationDialogDescription(emailEnabled: boolean) {
+  if (emailEnabled) return "Send an invitation by email, then copy its link to share it.";
+  return "Email is not configured. Create the invitation, then copy the link and send it.";
+}
+
+function InvitationEmailNotice({ message }: { message: string }) {
+  return (
+    <p role="status" aria-label="Email delivery" className="text-sm text-amber-700 dark:text-amber-400">
+      {message}
+    </p>
+  );
+}
+
+function invitationSubmitLabel(emailEnabled: boolean, pending: boolean): string {
+  if (!emailEnabled) return pending ? "Creating invitation..." : "Create invitation";
+  return pending ? "Sending invitation..." : "Send invitation";
 }
 
 export function InvitationErrors({ manager }: { manager: InvitationManager }) {
@@ -260,6 +283,9 @@ export function InvitationLinkDialog({
           <DialogTitle>Invitation link</DialogTitle>
           <DialogDescription className="break-all">Only {link?.email} can accept this invitation.</DialogDescription>
         </DialogHeader>
+        {manager.invitations.data?.invitationEmailEnabled === false && (
+          <InvitationEmailNotice message="Email is not configured. Copy this link and send it to the member." />
+        )}
         <Label htmlFor="invitation-link" className="sr-only">
           Invitation link for {link?.email}
         </Label>

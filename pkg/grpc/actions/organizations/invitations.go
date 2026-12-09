@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/mail"
+	"os"
 	"strings"
 	"time"
 
@@ -127,6 +128,11 @@ func (s *InvitationService) List(ctx context.Context, orgID string) (*pb.ListInv
 			return err
 		}
 		response.InvitationDurationDays = int32(settings.InvitationDurationDays)
+		emailEnabled, err := invitationEmailEnabled(tx)
+		if err != nil {
+			return err
+		}
+		response.InvitationEmailEnabled = &emailEnabled
 		response.Invitations = make([]*pb.OrganizationInvitation, 0, len(invitations))
 		for i := range invitations {
 			response.Invitations = append(response.Invitations, invitationToProto(&invitations[i]))
@@ -367,6 +373,18 @@ func prepareInvitation(tx *gorm.DB, invitation *models.OrganizationInvitation, n
 	invitation.SentAt = now
 	invitation.ExpiresAt = now.Add(time.Duration(settings.InvitationDurationDays) * 24 * time.Hour)
 	return token, nil
+}
+
+func invitationEmailEnabled(tx *gorm.DB) (bool, error) {
+	// Self-host mail needs saved SMTP settings. Hosted mail uses Resend.
+	if os.Getenv("OWNER_SETUP_ENABLED") != "yes" {
+		return true, nil
+	}
+	_, err := models.FindEmailSettingsInTransaction(tx, models.EmailProviderSMTP)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *InvitationService) acceptanceURL(token string) string {
