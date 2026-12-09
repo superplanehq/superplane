@@ -12,6 +12,7 @@ triggers:
   - uses: pull_request_opened
     config:
       include_drafts: false
+      only_org_members: true
 steps:
   - name: Import the pull request
     bash: |-
