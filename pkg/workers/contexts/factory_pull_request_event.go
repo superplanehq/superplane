@@ -116,19 +116,10 @@ func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType st
 		return nil, "", true, nil
 	}
 	canvas, err := models.FindUnscopedCanvasInTransaction(tx, node.WorkflowID)
-	if err != nil || canvas.FactoryID == nil || canvas.ColumnKey == nil || *canvas.ColumnKey != models.CanvasColumnKeyVerify {
+	if err != nil || canvas.FactoryID == nil || canvas.ColumnKey == nil || !models.ValidCanvasColumnKey(*canvas.ColumnKey) {
 		return nil, "", true, err
 	}
-	factory, err := models.FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
-	if err != nil {
-		return nil, "", true, err
-	}
-	config := factory.OnboardingConfigValue()
-	if config.EffectiveVCSProvider() != provider || node.ComponentName() != provider+".onPullRequest" ||
-		node.AppInstallationID == nil || node.AppInstallationID.String() != strings.TrimSpace(config.VCSIntegrationID) {
-		return nil, "", true, nil
-	}
-	allowed, err := factory.IsWorkspaceRepository(tx, repository)
+	allowed, err := workspacePullRequestAllowed(tx, canvas, node, provider, repository)
 	if !allowed || err != nil {
 		return nil, "", true, err
 	}
@@ -156,6 +147,19 @@ func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType st
 		"url": url, "title": title, "description": description,
 	}
 	return context, fmt.Sprintf("%s%s|%s|%d", models.FactoryPROpenedEventKeyPrefix, provider, canonical, number), false, nil
+}
+
+func workspacePullRequestAllowed(tx *gorm.DB, canvas *models.Canvas, node *models.CanvasNode, provider, repository string) (bool, error) {
+	factory, err := models.FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return false, err
+	}
+	config := factory.OnboardingConfigValue()
+	if config.EffectiveVCSProvider() != provider || node.ComponentName() != provider+".onPullRequest" ||
+		node.AppInstallationID == nil || node.AppInstallationID.String() != strings.TrimSpace(config.VCSIntegrationID) {
+		return false, nil
+	}
+	return factory.IsWorkspaceRepository(tx, repository)
 }
 
 func pullRequestMembershipSkipReason(provider, repository string, repo, pr map[string]any, check PullRequestMembershipCheck) string {
