@@ -1565,6 +1565,7 @@ message FactoryCustomAutomation {
     START_MODE_ON_LEAVE = 4;
     START_MODE_WEBHOOK = 5;
     START_MODE_PR_OPENED = 6;
+    START_MODE_PR_UPDATED = 7;
   }
 
   message Step {
