@@ -34,7 +34,7 @@ export function CustomAutomationPROpenedFields({
         <Label htmlFor={onlyOrgMembersId} className="flex items-center gap-2">
           <Checkbox
             id={onlyOrgMembersId}
-            aria-describedby={descriptionId}
+            aria-describedby={unsupported ? descriptionId : undefined}
             checked={trigger.onlyOrgMembers ?? false}
             disabled={unsupported && !trigger.onlyOrgMembers}
             onChange={(event) => onOnlyOrgMembersChange(event.target.checked)}
@@ -45,12 +45,7 @@ export function CustomAutomationPROpenedFields({
           <p id={descriptionId} className="text-sm text-muted-foreground">
             This filter is unavailable for this provider. It requires a GitHub repository.
           </p>
-        ) : (
-          <p id={descriptionId} className="text-sm text-muted-foreground">
-            Only PRs from people with triage or higher access start runs. Someone with access can approve a PR by
-            labeling or reopening it.
-          </p>
-        )}
+        ) : null}
         {trigger.onlyOrgMembers && trigger.orgMembershipWarning ? (
           <p role="status" className="text-sm text-muted-foreground">
             {trigger.orgMembershipWarning}
