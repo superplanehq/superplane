@@ -22,12 +22,12 @@ func TestRunnerRotatesCredentialsAndStopsAtExpiry(t *testing.T) {
 		require.Equal(t, "/runner/v1/tasks/task/access-token", r.URL.Path)
 		require.Equal(t, "Bearer runner-process-credential", r.Header.Get("Authorization"))
 		number := calls.Add(1)
-		if number > 2 {
+		if number <= 2 || number > 4 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		token := "first"
-		if number == 2 {
+		if number == 4 {
 			token = "second"
 		}
 		_ = json.NewEncoder(w).Encode(api.RunnerAccessToken{Token: token, ExpiresAt: time.Now().Add(time.Second)})
@@ -35,7 +35,7 @@ func TestRunnerRotatesCredentialsAndStopsAtExpiry(t *testing.T) {
 	defer server.Close()
 	agent := &Agent{HTTP: server.Client(), Config: Config{BaseURL: server.URL, Registration: protocol.Registration{AccessToken: "runner-process-credential"}}}
 	task := &api.TaskPayload{ID: "task", Authorization: json.RawMessage(`{}`)}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	execution, cleanup, failures, err := agent.taskCredentials(ctx, task)
 	require.NoError(t, err)
@@ -52,6 +52,19 @@ func TestRunnerRotatesCredentialsAndStopsAtExpiry(t *testing.T) {
 	require.Error(t, execution.Err())
 	cleanup()
 	require.NoDirExists(t, directory)
+}
+
+func TestInitialCredentialIssuanceStopsOnRejection(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	agent := &Agent{HTTP: server.Client(), Config: Config{BaseURL: server.URL}}
+	_, _, _, err := agent.taskCredentials(t.Context(), &api.TaskPayload{ID: "task", Authorization: json.RawMessage(`{}`)})
+	require.ErrorIs(t, err, errCredentialRenewal)
+	require.EqualValues(t, 1, calls.Load())
 }
 
 func TestRunnerDoesNotFollowCredentialRedirects(t *testing.T) {
