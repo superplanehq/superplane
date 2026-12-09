@@ -458,10 +458,10 @@ test("interpretWaitResponse throws on 401", () => {
   assert.throws(() => interpretWaitResponse(401, { message: "unauthorized" }), /unauthorized/);
 });
 
-test("interpretWaitResponse retries 404 and 403 as idle pending", () => {
+test("interpretWaitResponse ends on revocation and retries transient routing failures", () => {
   assert.deepEqual(interpretWaitResponse(404, { message: "ngrok" }), { status: "pending" });
   assert.deepEqual(interpretWaitResponse(404, {}, "ERR_NGROK_3200"), { status: "pending" });
-  assert.deepEqual(interpretWaitResponse(403, { message: "forbidden" }), { status: "pending" });
+  assert.deepEqual(interpretWaitResponse(403, { message: "forbidden" }), { status: "ended" });
 });
 
 test("interpretWaitResponse ends when the planning session is gone", () => {

@@ -146,7 +146,8 @@ func TestRunnerGitHubPullRequestGrants(t *testing.T) {
 	call := func(operation, body string) *httptest.ResponseRecorder {
 		return runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests/"+operation, body)
 	}
-	assert.NotContains(t, listRunnerTools(t, server, token), "close_pull_request", "pending executions cannot use the tool")
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStatePending).Error)
+	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "").Code, "pending executions cannot discover tools")
 	assert.Equal(t, http.StatusForbidden, call("close", "{}").Code)
 	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	assert.Contains(t, listRunnerTools(t, server, token), "close_pull_request")
