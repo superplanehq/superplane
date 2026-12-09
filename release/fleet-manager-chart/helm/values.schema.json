@@ -23,6 +23,21 @@
     "organization": {"type": "string", "pattern": "^(?:|[a-z0-9]+(?:-[a-z0-9]+)*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", "not": {"const": "00000000-0000-0000-0000-000000000000"}},
     "apiToken": {"type": "string"},
     "installationAdminToken": {"type": "string"},
+    "daytona": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiKeySecretRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "key"],
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "key": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
     "runner": {
       "type": "object",
       "additionalProperties": false,
@@ -88,6 +103,11 @@
     {"required": ["apiToken"], "properties": {"apiToken": {"minLength": 1}}},
     {"required": ["installationAdminToken"], "properties": {"installationAdminToken": {"minLength": 1}}}
   ],
+  "if": {"properties": {"fleets": {"contains": {"properties": {"provider": {"const": "daytona"}}}}}},
+  "then": {
+    "required": ["daytona"],
+    "properties": {"daytona": {"required": ["apiKeySecretRef"]}}
+  },
   "definitions": {
     "spec": {
       "type": "object",
@@ -112,16 +132,29 @@
         "warmCapacity": {"type": "integer", "minimum": 0},
         "maxCapacity": {"type": "integer", "minimum": 0},
         "spec": {"$ref": "#/definitions/spec"},
-        "provider": {"enum": ["aws", "gcp", "azure"]},
+        "provider": {"enum": ["aws", "gcp", "azure", "daytona"]},
         "aws": {"$ref": "#/definitions/aws"},
         "gcp": {"$ref": "#/definitions/gcp"},
-        "azure": {"$ref": "#/definitions/azure"}
+        "azure": {"$ref": "#/definitions/azure"},
+        "daytona": {"$ref": "#/definitions/daytona"}
       },
       "allOf": [
         {"if": {"properties": {"provider": {"const": "aws"}}}, "then": {"required": ["aws"]}},
         {"if": {"properties": {"provider": {"const": "gcp"}}}, "then": {"required": ["gcp"]}},
-        {"if": {"properties": {"provider": {"const": "azure"}}}, "then": {"required": ["azure"]}}
+        {"if": {"properties": {"provider": {"const": "azure"}}}, "then": {"required": ["azure"]}},
+        {"if": {"properties": {"provider": {"const": "daytona"}}}, "then": {"required": ["daytona"]}}
       ]
+    },
+    "daytona": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["imageId", "architecture", "region", "lifetimeSeconds"],
+      "properties": {
+        "imageId": {"type": "string", "pattern": "^img_.+$"},
+        "architecture": {"enum": ["amd64", "arm64"]},
+        "region": {"type": "string", "minLength": 1},
+        "lifetimeSeconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+      }
     },
     "aws": {
       "type": "object",
