@@ -44,7 +44,7 @@ endif
 
 COMPOSE=docker compose $(COMPOSE_FILES)
 COMPOSE_RUNNER=$(COMPOSE) --profile local-runner --profile local-runner-image
-GENERATED_ARTIFACT_PATHS := pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
+GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
 OPENAPI_GENERATOR_IMAGE := openapitools/openapi-generator-cli:v7.13.0
 
 #
@@ -175,6 +175,7 @@ dev.setup.npm:
 
 dev.setup.go:
 	@$(COMPOSE) exec app bash /app/scripts/go-mod-download
+	$(MAKE) runner.integrations.gen
 	@$(COMPOSE) exec app go build cmd/server/main.go
 
 # CI jobs prepare only the tools, generated code, and services they use.
@@ -193,9 +194,13 @@ ci.setup.go:
 	$(MAKE) openapi.spec.gen
 	$(MAKE) openapi.client.gen
 	$(MAKE) ci.setup.modules
+	$(MAKE) runner.integrations.gen
 
 ci.setup.ui:
 	$(MAKE) ci.app.up
+	$(MAKE) pb.gen.go
+	$(MAKE) ci.setup.modules
+	$(MAKE) runner.integrations.gen
 	$(MAKE) dev.setup.npm
 	$(MAKE) openapi.spec.gen
 	$(MAKE) openapi.web.client.gen
@@ -737,6 +742,7 @@ image.ci.up: ci.app.up
 
 image.prepare:
 	$(MAKE) pb.gen
+	$(MAKE) runner.integrations.gen
 	mkdir -p "$(IMAGE_BUILD_DIR)"
 	$(COMPOSE) exec -T app bash /app/scripts/with-host-owned-output "$(IMAGE_BUILD_DIR)" bash -lec '\
 	  test "$$(go env GOOS)/$$(go env GOARCH)" = "$(IMAGE_PLATFORM)" || { \
@@ -774,3 +780,7 @@ image.auth:
 image.push:
 	docker tag $(IMAGE):$(IMAGE_TAG) $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
 	docker push $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+
+.PHONY: runner.integrations.gen
+runner.integrations.gen:
+	$(COMPOSE) exec -T app go run ./cmd/runner-integrations
