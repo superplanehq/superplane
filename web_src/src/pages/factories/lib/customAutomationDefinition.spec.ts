@@ -409,3 +409,24 @@ it.each([
   const source = dump({ ...newAutomationDefinition("verify"), github_pull_request_tools: tools });
   expect(() => parseAutomationForCanvas(source, "verify")).toThrow("github_pull_request_tools");
 });
+
+it("keeps named integration bindings through visual edits and YAML serialization", () => {
+  const source = `apiVersion: v2
+kind: Automation
+name: Read issues
+integrations:
+  github: {uses: engineering-github}
+  jira: {uses: engineering-jira}
+triggers: [{uses: manual}]
+steps: [{name: Read, javascript: 'console.log("ready")'}]
+`;
+  const parsed = parseAutomationForCanvas(source, "verify");
+  const edited = { ...parsed, name: "Updated name" };
+  expect(parseAutomationForCanvas(automationDefinitionYaml(edited), "verify").integrations).toEqual({
+    github: { uses: "engineering-github" },
+    jira: { uses: "engineering-jira" },
+  });
+  expect(() =>
+    parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),
+  ).toThrow();
+});

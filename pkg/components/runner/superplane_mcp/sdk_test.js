@@ -220,3 +220,46 @@ for (const task of ["task-42", ""]) {
     assert.equal(fetchMock.mock.callCount(), task ? 1 : 0);
   });
 }
+
+test("integration methods use the run token without connection credentials", async (t) => {
+  runEnvironment(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({
+      url,
+      authorization: init.headers.Authorization,
+      body: JSON.parse(init.body),
+    });
+    return new Response(JSON.stringify({ id: "provider-result" }));
+  });
+  for (const [provider, method, input] of [
+    ["github", "getIssue", { repository: "acme/api", issueNumber: "42" }],
+    ["github", "updateRelease", { repository: "acme/api", tagName: "v1", draft: false }],
+    [
+      "github",
+      "createIssueComment",
+      { repository: "acme/api", issueNumber: "42", body: "Ready" },
+    ],
+    ["jira", "getIssue", { project: "ENG", issueKey: "ENG-1" }],
+    ["jira", "updateIssue", { project: "ENG", issueKey: "ENG-1", labels: [], notifyUsers: false }],
+    [
+      "jira",
+      "createIssue",
+      { project: "ENG", issueType: "Task", summary: "Test" },
+    ],
+  ]) {
+    assert.deepEqual(await superplane[provider][method](input), {
+      id: "provider-result",
+    });
+    assert.deepEqual(calls.pop(), {
+      url: `https://superplane.test/api/v1/runner/integrations/${provider}/actions/${method}`,
+      authorization: "Bearer run-token",
+      body: input,
+    });
+  }
+  await assert.rejects(
+    superplane.github.getIssue(null),
+    (error) =>
+      error instanceof SuperPlaneError && error.code === "invalid_input",
+  );
+});

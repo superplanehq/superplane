@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const { createClient } = require("./superplane_mcp/client");
 const registry = require("./superplane_mcp/registry");
+const integrations = require("./superplane_mcp/modules/integrations");
 
 const labelFlags = ["name", "title", "key"];
 const labelAlias = { name: "title" };
@@ -186,6 +187,46 @@ const COMMANDS = [
     tool: "list_pull_requests",
   },
   {
+    words: ["task", "pr", "review-candidates"],
+    usage: "superplane task pr review-candidates [--pull-request-id ID]",
+    flags: ["pull-request-id"],
+    alias: { "pull-request-id": "pull_request_id" },
+    tool: "list_pull_request_review_candidates",
+  },
+  {
+    words: ["task", "pr", "ensure-reviewers"],
+    usage: "superplane task pr ensure-reviewers --reviewers-file PATH [--expected-head-sha SHA] [--pull-request-id ID]",
+    flags: ["reviewers-file", "expected-head-sha", "pull-request-id"],
+    alias: { "reviewers-file": "reviewersFile", "expected-head-sha": "expected_head_sha", "pull-request-id": "pull_request_id" },
+    required: ["reviewersFile"],
+    prepare: ({ reviewersFile, ...input }) => ({ ...input, reviewers: readJSON(reviewersFile) }),
+    tool: "ensure_pull_request_reviewers",
+  },
+  {
+    words: ["task", "pr", "comment"],
+    usage: "superplane task pr comment --body-file PATH [--pull-request-id ID]",
+    flags: ["body-file", "pull-request-id"],
+    alias: { "body-file": "bodyFile", "pull-request-id": "pull_request_id" },
+    required: ["bodyFile"],
+    prepare: pullRequestInput,
+    tool: "add_pull_request_comment",
+  },
+  {
+    words: ["task", "pr", "close"],
+    usage: "superplane task pr close [--pull-request-id ID]",
+    flags: ["pull-request-id"],
+    alias: { "pull-request-id": "pull_request_id" },
+    tool: "close_pull_request",
+  },
+  {
+    words: ["task", "pr", "merge"],
+    usage: "superplane task pr merge --method merge|squash|rebase --expected-head-sha SHA [--pull-request-id ID]",
+    flags: ["method", "expected-head-sha", "pull-request-id"],
+    alias: { "expected-head-sha": "expected_head_sha", "pull-request-id": "pull_request_id" },
+    required: ["method", "expected_head_sha"],
+    tool: "merge_pull_request",
+  },
+  {
     words: ["task", "move"],
     usage: "superplane task move [--task TASK] (--stage STAGE | --next | --previous)",
     flags: ["task", "stage", "column", "next", "previous"],
@@ -203,7 +244,11 @@ const COMMANDS = [
 ];
 
 function usage() {
-  return ["usage:", ...COMMANDS.map((command) => `  ${command.usage}`)].join("\n");
+  return ["usage:", ...COMMANDS.map((command) => `  ${command.usage}`),
+    "  superplane integrations list",
+    "  superplane integrations describe PROVIDER.METHOD",
+    "  superplane integrations call PROVIDER.METHOD [--json JSON | --file PATH|-]",
+  ].join("\n");
 }
 
 function findCommand(args) {
@@ -327,12 +372,36 @@ async function callTool(name, input, env, fetchImpl) {
   return tool.handler(input, client);
 }
 
+async function integrationCommand(argv, client) {
+  const [group, operation, name, ...flags] = argv;
+  if (group !== "integrations" || !["list", "describe", "call"].includes(operation)) throw new Error(usage());
+  if (operation === "list" && name !== undefined) throw new Error(usage());
+  if (operation !== "list" && !name) throw new Error(usage());
+  if (operation === "describe" && flags.length) throw new Error(usage());
+  let input = {};
+  if (operation === "call" && flags.length) {
+    if (flags.length !== 2 || !["--json", "--file"].includes(flags[0])) throw new Error(usage());
+    input = flags[0] === "--json" ? JSON.parse(flags[1]) : readJSON(flags[1] === "-" ? 0 : flags[1]);
+  }
+  const actions = await integrations.available(client);
+  if (operation === "list") return actions.map(({ name, description, readOnly }) => ({ name, description, readOnly }));
+  const action = actions.find((action) => action.name === name);
+  if (!action) throw new Error(`Action is unavailable for this run: ${name}`);
+  if (operation === "describe") return action;
+  return integrations.call(action, input, client);
+}
+
 async function main(argv, env = process.env, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr) {
-  if (Array.isArray(argv) && argv[0] === "task" && ["help", "--help", "-h"].includes(argv[1])) {
+  if (Array.isArray(argv) && ["task", "integrations"].includes(argv[0]) && ["help", "--help", "-h"].includes(argv[1])) {
     stdout.write(`${usage()}\n`);
     return 0;
   }
   try {
+    if (argv?.[0] === "integrations") {
+      const result = await integrationCommand(argv, createClient(env, fetchImpl));
+      stdout.write(`${JSON.stringify(result)}\n`);
+      return 0;
+    }
     const { command, input } = parseCommand(argv, env);
     if (!command.tool) {
       throw new Error(`superplane ${command.words.join(" ")} is not available yet`);
