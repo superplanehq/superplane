@@ -11,10 +11,12 @@ import {
   validAutomationRunLimit,
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
+  pullRequestOpenedConfig,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
   type CustomAutomationRunContext,
+  type PROpenedConfig,
 } from "./customAutomation";
 
 type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
@@ -33,7 +35,7 @@ type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
   | { id?: string; uses: "manual" | "task_enters_stage" | "task_leaves_stage" | "pull_request_updated" }
   | { id?: string; uses: "schedule"; config: { cron: string; timezone?: string } }
   | { id?: string; uses: "webhook"; config: { webhook_id: string } }
-  | { id?: string; uses: "pull_request_opened"; config?: { include_drafts?: boolean } }
+  | { id?: string; uses: "pull_request_opened"; config?: PROpenedConfig }
 );
 type AutomationStep = {
   name: string;
@@ -184,11 +186,13 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
 
 function parsePullRequestOpenedConfig(value: unknown, path: string) {
   if (value === undefined) return undefined;
-  const { include_drafts } = mapping(value, `${path}.config`, ["include_drafts"]);
-  if (include_drafts !== undefined && typeof include_drafts !== "boolean") {
-    problem(`${path}.config.include_drafts`, "Use true or false.");
+  const keys = ["include_drafts", "only_org_members"];
+  const config = mapping(value, `${path}.config`, keys);
+  for (const key of keys) {
+    if (config[key] !== undefined && typeof config[key] !== "boolean")
+      problem(`${path}.config.${key}`, "Use true or false.");
   }
-  return { include_drafts };
+  return config as PROpenedConfig;
 }
 
 function parseTriggerContexts(
@@ -446,7 +450,9 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
-    ...(trigger.uses === "pull_request_opened" ? { includeDrafts: trigger.config?.include_drafts } : {}),
+    ...(trigger.uses === "pull_request_opened"
+      ? { includeDrafts: trigger.config?.include_drafts, onlyOrgMembers: trigger.config?.only_org_members }
+      : {}),
   };
 }
 
@@ -455,16 +461,14 @@ export function automationDefinitionTriggers(
   stage: CustomAutomationColumn,
   original: ReadonlyMap<string, AutomationTrigger> = new Map(),
 ): AutomationTrigger[] {
-  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext, includeDrafts }) => {
+  return triggers.map((trigger) => {
+    const { id, publicId, mode, schedule, webhookId, runContext } = trigger;
     const fields = { id: publicId, run_context: runContext };
     const previous = original.get(id);
     if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
     if (mode === "pr_opened") {
-      return {
-        ...fields,
-        uses: "pull_request_opened",
-        config: pullRequestOpenedConfig(includeDrafts, previous),
-      };
+      const previousConfig = previous?.uses === "pull_request_opened" ? previous.config : undefined;
+      return { ...fields, uses: "pull_request_opened", config: pullRequestOpenedConfig(trigger, previousConfig) };
     }
     if (mode === "scheduled") {
       return {
@@ -483,11 +487,6 @@ export function automationDefinitionTriggers(
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
     return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
   });
-}
-
-function pullRequestOpenedConfig(includeDrafts: boolean | undefined, previous?: AutomationTrigger) {
-  if (includeDrafts !== undefined) return { include_drafts: includeDrafts };
-  return previous?.uses === "pull_request_opened" ? previous.config : undefined;
 }
 
 export function automationDefinitionSteps(steps: PlanningReviewStep[]): AutomationStep[] {

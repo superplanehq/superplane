@@ -10,6 +10,8 @@ apiToken: ""
 # Compatibility input for existing installation deployments.
 installationAdminToken: ""
 
+daytona: {}
+
 runner:
   releaseBaseUrl: https://github.com/superplanehq/superplane/releases/download/runner%2F{version}
 
