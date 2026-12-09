@@ -39,19 +39,22 @@ func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 	execution, err := models.FindNodeExecutionInTransaction(db, run.WorkflowID, ctx.ID)
 	require.NoError(t, err)
 
-	var token string
-	for _, variable := range runneraction.AttachArtifactUploadEnv(ctx, nil, 60, true) {
-		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-			token = variable.Value
+	artifactToken := func(ctx core.ExecutionContext) string {
+		for _, variable := range runneraction.AttachArtifactUploadEnv(ctx, nil, 60, true) {
+			if variable.Name == runneraction.EnvSuperplaneArtifactToken {
+				return variable.Value
+			}
 		}
+		return ""
 	}
+	token := artifactToken(ctx)
 	require.NotEmpty(t, token, "issuance must allow a pending execution")
 	globalToken := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, globalToken)
 	global := runnerRequest(t, server, http.MethodPost, globalToken, "/api/v1/runner/task/markdown", `{"body":"Note"}`)
 	assert.Equal(t, http.StatusForbidden, global.Code, global.Body.String())
 
-	assertDenied := func(t *testing.T) {
+	assertDenied := func(t *testing.T, token string, order *models.FactoryWorkOrder) {
 		t.Helper()
 		requests := []*http.Request{
 			httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts/markdown", bytes.NewBufferString(`{"body":"Note"}`)),
@@ -70,7 +73,9 @@ func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, artifacts)
 	}
-	t.Run("pending execution", assertDenied)
+	t.Run("pending execution", func(t *testing.T) {
+		assertDenied(t, token, order)
+	})
 	require.NoError(t, execution.StartInTransaction(db))
 
 	for _, test := range []struct {
@@ -83,26 +88,37 @@ func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require.NoError(t, db.Model(run).Update("state", test.state).Error)
-			assertDenied(t)
+			assertDenied(t, token, order)
 		})
 	}
 	require.NoError(t, run.Start(db))
 	t.Run("cancelling execution", func(t *testing.T) {
 		require.NoError(t, execution.RequestCancellation(db, nil))
-		assertDenied(t)
+		assertDenied(t, token, order)
 	})
 	t.Run("finished execution", func(t *testing.T) {
 		require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 		_, err := execution.Pass(nil)
 		require.NoError(t, err)
-		assertDenied(t)
+		assertDenied(t, token, order)
 	})
 	t.Run("completion requested", func(t *testing.T) {
+		ctx, _, order := mustTaskLinkedAgentRun(t, r)
+		startArtifactTestExecution(t, ctx)
+		token := artifactToken(ctx)
+		require.NotEmpty(t, token)
+		run, err := models.FindUnscopedCanvasRun(db, ctx.RunID)
+		require.NoError(t, err)
+		require.Equal(t, models.CanvasRunStateStarted, run.State)
+
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 			_, err := run.RequestCompletion(tx, nil)
 			return err
 		}))
-		assertDenied(t)
+		run, err = models.FindUnscopedCanvasRun(db, ctx.RunID)
+		require.NoError(t, err)
+		require.Equal(t, models.CanvasRunStateCancelling, run.State)
+		assertDenied(t, token, order)
 	})
 }
 
