@@ -51,7 +51,7 @@ assert.equal((await superplane.tasks.create({title: "Existing", origin: "https:/
 assert.equal((await superplane.tasks.get({task: task.key})).key, task.key);
 await superplane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, max_score: 1, level: "positive", reason: "Passed."}]});
 assert.equal((await superplane.checks.list()).checks[0].key, "sdk-check");
-await superplane.checks.remove({keys: ["sdk-check"]});
+assert.deepEqual(await superplane.checks.remove({keys: ["sdk-check"]}), {removed: ["sdk-check"]});
 await assert.rejects(superplane.pullRequests.merge({method: "squash", expected_head_sha: "head"}), error => error instanceof SuperPlaneError && error.code === "forbidden" && !error.retryable);
 const tools = await fetch(process.env.SUPERPLANE_BASE_URL + "/api/v1/runner/tools", {headers: {Authorization: "Bearer " + process.env.SUPERPLANE_RUNNER_TOKEN}});
 assert.ok((await tools.json()).tools.includes("create_task"));

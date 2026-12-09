@@ -231,7 +231,7 @@ declare module "@superplane/sdk" {
       /** Add or replace up to 20 checks on this run's task. */
       add(input: { checks: Check[] }): Promise<{ checks: Check[] }>;
       /** Remove up to 20 checks created through runner tools. */
-      remove(input: { keys: string[] }): Promise<{ removed: number }>;
+      remove(input: { keys: string[] }): Promise<{ removed: string[] }>;
     };
     artifacts: {
       /** List artifacts on this run's task, optionally filtered by type. */

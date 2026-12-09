@@ -42,6 +42,8 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	suggest("artifacts")
 	setScript("sdk.tasks.")
 	suggest("getCurrent")
+	setScript("const { removed } = await sdk.checks.remove({ keys: [\"sdk-check\"] });\nremoved.fil")
+	suggest("filter")
 	setScript("sdk.artifacts.")
 	suggest("add")
 	setScript("await sdk.artifacts.add({ type: \"markdown\", ")
