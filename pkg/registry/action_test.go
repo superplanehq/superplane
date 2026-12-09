@@ -42,6 +42,38 @@ func (p *panickingAction) HandleWebhook(ctx core.WebhookRequestContext) (int, *c
 }
 func (p *panickingAction) Cancel(ctx core.ExecutionContext) error { panic("cancel panic") }
 func (p *panickingAction) Cleanup(ctx core.SetupContext) error    { panic("cleanup panic") }
+func (p *panickingAction) Call(ctx core.ActionCallContext) (any, error) {
+	panic("call panic")
+}
+func (p *panickingAction) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("", map[string]any{})}
+}
+
+func TestRegistryCallableActionOptInAndPanicRecovery(t *testing.T) {
+	r := &Registry{Integrations: map[string]core.Integration{
+		"unitapp": NewPanicableIntegration(impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+			Actions: []core.Action{
+				&panickingAction{name: "unitapp.call"},
+				impl.NewDummyAction(impl.DummyActionOptions{Name: "unitapp.async"}),
+			},
+		})),
+	}}
+	callable, err := r.GetCallableAction("unitapp.call")
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	require.Len(t, catalog, 1)
+	require.Equal(t, "unitapp.call", catalog[0].Name)
+	require.Equal(t, "unitapp_call", catalog[0].ToolName)
+	var callErr error
+	require.NotPanics(t, func() { _, callErr = callable.Call(core.ActionCallContext{}) })
+	require.ErrorContains(t, callErr, "call panic")
+	for _, name := range []string{"unitapp.async", "missing"} {
+		callable, err := r.GetCallableAction(name)
+		require.Error(t, err, name)
+		require.Nil(t, callable, name)
+	}
+}
 
 func TestPanicableAction_Setup_CatchesPanic(t *testing.T) {
 	action := &panickingAction{name: "panicking-action"}

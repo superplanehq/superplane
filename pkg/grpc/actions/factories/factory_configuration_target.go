@@ -547,6 +547,9 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 	dependencies := []any{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
+			if len(automation.integrationBindings) > 0 {
+				dependencies = append(dependencies, automation.integrationBindings)
+			}
 			if automation.prepared != nil {
 				console := ""
 				if template, exists := lookupFactoryAppTemplate(automation.prepared.TemplateID, factoryVCSProviderOrDefault(target.factory)); exists {

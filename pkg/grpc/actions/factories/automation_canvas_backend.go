@@ -148,6 +148,10 @@ func (b CanvasAutomationBackend) Remove(_ context.Context, tx *gorm.DB, placemen
 func (b CanvasAutomationBackend) compile(
 	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID, resolvedInputs map[string]string,
 ) ([]models.Node, []models.Edge, error) {
+	bindings, bindingErr := resolveAutomationIntegrations(tx, placement.OrganizationID, source)
+	if bindingErr != nil {
+		return nil, nil, bindingErr
+	}
 	if err := validateAutomationCanvasPlacement(source, placement.Stage); err != nil {
 		return nil, nil, err
 	}
@@ -222,6 +226,7 @@ func (b CanvasAutomationBackend) compile(
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
 	if legacy && !settings.hasWebhookTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
+		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
 	}
 	graph, err := buildCustomAutomationCanvas(tx, factory, strings.TrimSpace(source.Name), settings)
@@ -265,6 +270,7 @@ func (b CanvasAutomationBackend) compile(
 	if legacy {
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
+	setAutomationIntegrationBindings(nodes, bindings)
 	return nodes, edges, nil
 }
 
