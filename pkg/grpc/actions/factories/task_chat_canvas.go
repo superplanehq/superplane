@@ -280,8 +280,26 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 	}); err != nil {
 		return nil, err
 	}
-	events, err := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
+	previousCanvasID := chat.CanvasID
+	previousRunID := chat.CanvasRunID
+	previousState := chat.State
+	var previousAssistantID *uuid.UUID
+	if factoryModel != nil {
+		previousAssistantID = factoryModel.AssistantCanvasID
+	}
+	var events []models.CanvasEvent
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		woke, wakeErr := wakeTaskChatAssistant(ctx, deps, inner, factoryModel, order, chat)
+		events = woke
+		return wakeErr
+	})
 	if err != nil {
+		chat.CanvasID = previousCanvasID
+		chat.CanvasRunID = previousRunID
+		chat.State = previousState
+		if factoryModel != nil {
+			factoryModel.AssistantCanvasID = previousAssistantID
+		}
 		if !taskChatBillingBlocked(err) {
 			log.WithError(err).Warnf("failed to wake task chat %s", chat.ID)
 		}
@@ -449,10 +467,14 @@ func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gor
 	}
 	if len(events) == 0 {
 		reason := assistantDidNotStartReason(tx, factoryModel, order)
-		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
+		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind: models.TaskChatMessageNotice, Text: reason, Delivered: true,
-		})
-		_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
+		}); err != nil {
+			return nil, err
+		}
+		if err := models.MarkTaskChatWakeFailed(tx, chat.ID); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
 	run, err := models.FindCanvasRunByRootEventInTransaction(tx, events[len(events)-1].ID)
@@ -536,13 +558,17 @@ func retryFailedAssistantRun(ctx context.Context, deps IntakeDependencies, tx *g
 	if count >= models.TaskChatAssistantFailureCap {
 		origin, originErr := chat.FindMessage(tx, *chat.WaitMessageID)
 		if originErr == nil {
-			_ = models.MarkTaskChatWakeFailedThrough(tx, chat.ID, origin.Sequence)
-		} else {
-			_ = models.MarkTaskChatWakeFailed(tx, chat.ID)
+			if err := models.MarkTaskChatWakeFailedThrough(tx, chat.ID, origin.Sequence); err != nil {
+				return nil, nil, nil, err
+			}
+		} else if err := models.MarkTaskChatWakeFailed(tx, chat.ID); err != nil {
+			return nil, nil, nil, err
 		}
-		_, _ = chat.AppendMessage(tx, models.TaskChatMessageInput{
+		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
 			Kind: models.TaskChatMessageNotice, Text: assistantRunFailedNotice, Delivered: true,
-		})
+		}); err != nil {
+			return nil, nil, nil, err
+		}
 		return nil, factoryModel, order, nil
 	}
 	if err := tx.Model(&models.TaskChatMessage{}).Where("id = ? AND chat_id = ?", *chat.WaitMessageID, chat.ID).Update("delivered", false).Error; err != nil {

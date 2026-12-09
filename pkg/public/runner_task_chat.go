@@ -134,7 +134,7 @@ func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	factoryactions.PublishTaskChatEffects(factoryModel, order, nil)
-	messages.PublishTaskChatAgentQuestion(order, body.Questions)
+	messages.PublishTaskChatAgentQuestion(db, order, scope.CanvasRunID, body.Questions)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
 }
 

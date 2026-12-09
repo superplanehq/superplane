@@ -16,9 +16,11 @@ import (
 	"google.golang.org/grpc/metadata"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	eebilling "github.com/superplanehq/superplane/ee/billing"
 	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -796,6 +798,148 @@ func TestFailedWakeKeepsTheFinishedRunNotice(t *testing.T) {
 	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, chat.CanvasRunID)
+}
+
+func TestBacklogTemplateLegacyPromptGetsFiniteInstructions(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	created, err := CreateFactoryAutomation(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.CreateFactoryAutomationRequest{
+		FactoryId: factory.ID.String(), TemplateId: models.FactoryAppTemplateBacklogID,
+	})
+	require.NoError(t, err)
+	canvasID, err := uuid.Parse(created.GetAutomation().GetId())
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, canvasID)
+	require.NoError(t, err)
+	assert.Equal(t, "Backlog", canvas.Name)
+
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, backlogRefinementNodeID, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	before, err := models.TaskChatDispatchInstructions(db, run.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, before, "Call get_task")
+
+	nodes := setRefineTaskPrompt(t, version.Nodes, "Review and score this task\n\n{{ root().data.workOrder }}")
+	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
+	text, err := models.TaskChatDispatchInstructions(db, run.ID)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Call get_task")
+	assert.Contains(t, text, "ask_user")
+	assert.NotContains(t, text, "{{ root().data.workOrder }}")
+
+	editedNodes := setRefineTaskPrompt(t, nodes, "Use my own planning prompt.")
+	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(editedNodes)).Error)
+	edited, err := models.TaskChatDispatchInstructions(db, run.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, edited, "Call get_task")
+}
+
+func setRefineTaskPrompt(t *testing.T, nodes []models.Node, prompt string) []models.Node {
+	t.Helper()
+	found := false
+	for i := range nodes {
+		if nodes[i].ID != backlogRefinementNodeID {
+			continue
+		}
+		encoded, err := json.Marshal(nodes[i].Configuration)
+		require.NoError(t, err)
+		var config map[string]any
+		require.NoError(t, json.Unmarshal(encoded, &config))
+		steps, ok := config["steps"].([]any)
+		require.True(t, ok)
+		for stepIndex, raw := range steps {
+			step, ok := raw.(map[string]any)
+			require.True(t, ok)
+			if step["name"] != "Refine Task" {
+				continue
+			}
+			step["prompt"] = prompt
+			steps[stepIndex] = step
+			found = true
+		}
+		config["steps"] = steps
+		nodes[i].Configuration = config
+	}
+	require.True(t, found)
+	return nodes
+}
+
+func TestWakeSavepointKeepsTheNoticeWhenTheFactoryRowIsLocked(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Keep the finish notice")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Ship the helper", RequestID: "r-lock",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r-lock").First(&request).Error)
+	require.NotNil(t, request.RunID)
+
+	release := make(chan struct{})
+	locked := make(chan struct{})
+	holderErr := make(chan error, 1)
+	go func() {
+		holderErr <- db.Transaction(func(tx *gorm.DB) error {
+			var row models.Factory
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", factory.ID).Error; err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	select {
+	case <-locked:
+	case err := <-holderErr:
+		require.NoError(t, err)
+		require.Fail(t, "the factory lock ended before the wake")
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for the factory lock")
+	}
+
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec("SET lock_timeout = '500ms'").Error)
+		defer conn.Exec("SET lock_timeout = '0'")
+		_, _, _, err := WakeTaskChatForFinishedRun(taskChatUserContext(t, r), taskChatDeps(r), conn, *request.RunID)
+		return err
+	}))
+
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	var notice models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND text = ?", chat.ID, "A run the chat started has finished.").First(&notice).Error)
+	assert.False(t, notice.Delivered)
+	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.Nil(t, reloaded.AssistantCanvasID)
+	var assistants int64
+	require.NoError(t, db.Model(&models.Canvas{}).Where("factory_id = ? AND name = ?", factory.ID, "Task assistant").Count(&assistants).Error)
+	assert.Zero(t, assistants)
 }
 
 func TestConfirmStopCardMarksTheStartCardStopped(t *testing.T) {

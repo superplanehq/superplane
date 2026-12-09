@@ -39,6 +39,14 @@ type taskChatRevision struct {
 	Branch      string `json:"branch,omitempty"`
 }
 
+// FactoryAssistantConfig is the optional assistant block of a workspace manifest.
+type FactoryAssistantConfig struct {
+	Agent        string `json:"agent,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	Confirm      string `json:"confirm,omitempty"`
+}
+
 // NormalizeTaskChatRevision accepts a pull request on this task and a branch.
 // It returns the stored JSON and the text the run receives.
 func NormalizeTaskChatRevision(tx *gorm.DB, order *FactoryWorkOrder, raw datatypes.JSON) (datatypes.JSON, string, error) {
@@ -71,40 +79,6 @@ func NormalizeTaskChatRevision(tx *gorm.DB, order *FactoryWorkOrder, raw datatyp
 	}
 	text, err := taskChatRevisionText(encoded)
 	return encoded, text, err
-}
-
-func parseTaskChatRevision(raw datatypes.JSON) (taskChatRevision, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
-		return taskChatRevision{}, nil
-	}
-	if len(raw) > taskChatRevisionLimit {
-		return taskChatRevision{}, ErrTaskChatRevision
-	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	decoder.DisallowUnknownFields()
-	var revision taskChatRevision
-	if err := decoder.Decode(&revision); err != nil {
-		return taskChatRevision{}, ErrTaskChatRevision
-	}
-	revision.PullRequest = strings.TrimSpace(revision.PullRequest)
-	revision.Branch = strings.TrimSpace(revision.Branch)
-	return revision, nil
-}
-
-func taskChatRevisionText(raw datatypes.JSON) (string, error) {
-	revision, err := parseTaskChatRevision(raw)
-	if err != nil || (revision.PullRequest == "" && revision.Branch == "") {
-		return "", err
-	}
-	var lines []string
-	if revision.PullRequest != "" {
-		lines = append(lines, "Pull request: "+revision.PullRequest)
-	}
-	if revision.Branch != "" {
-		lines = append(lines, "Branch: "+revision.Branch)
-	}
-	return strings.Join(lines, "\n"), nil
 }
 
 // TaskChatDispatchInstructions is the text added to one run's dispatch copy.
@@ -166,55 +140,6 @@ func TaskChatDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) 
 	return strings.Join(parts, "\n\n"), nil
 }
 
-func legacyPlanningDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) {
-	run, err := FindUnscopedCanvasRun(tx, runID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, run.WorkflowID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || canvas.Name != "Planning" {
-		return "", nil
-	}
-	version, err := FindLiveCanvasVersionInTransaction(tx, canvas.ID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	for _, node := range version.Nodes {
-		if strings.HasPrefix(strings.TrimSpace(nodePrompt(node.Configuration)), legacyPlanningPromptPrefix) {
-			return FinitePlanningInstructions(), nil
-		}
-	}
-	return "", nil
-}
-
-func nodePrompt(config map[string]any) string {
-	if config == nil {
-		return ""
-	}
-	if prompt, _ := config["prompt"].(string); strings.TrimSpace(prompt) != "" {
-		return prompt
-	}
-	steps, _ := config["steps"].([]any)
-	if len(steps) == 0 {
-		return ""
-	}
-	step, _ := steps[0].(map[string]any)
-	prompt, _ := step["prompt"].(string)
-	return prompt
-}
-
 // BuildTaskChatTurnContext is the server-built context for one assistant turn.
 func BuildTaskChatTurnContext(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat) (string, error) {
 	if order == nil || chat == nil {
@@ -260,6 +185,124 @@ func BuildTaskChatTurnContext(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskCh
 		}
 	}
 	return body.String(), nil
+}
+
+// AssistantConfig reads the stored assistant block. An empty block uses the
+// workspace default agent and the inferred confirmation mode.
+func (f *Factory) AssistantConfig() FactoryAssistantConfig {
+	var config FactoryAssistantConfig
+	if f == nil || len(f.Assistant) == 0 {
+		return config
+	}
+	_ = json.Unmarshal(f.Assistant, &config)
+	return config
+}
+
+// AssistantConfirmMode returns a valid confirmation mode. Invalid stored
+// values fall back to inferred.
+func (f *Factory) AssistantConfirmMode() string {
+	mode := f.AssistantConfig().Confirm
+	if !ValidTaskChatConfirm(mode) {
+		return TaskChatConfirmInferred
+	}
+	return mode
+}
+
+func parseTaskChatRevision(raw datatypes.JSON) (taskChatRevision, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return taskChatRevision{}, nil
+	}
+	if len(raw) > taskChatRevisionLimit {
+		return taskChatRevision{}, ErrTaskChatRevision
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	var revision taskChatRevision
+	if err := decoder.Decode(&revision); err != nil {
+		return taskChatRevision{}, ErrTaskChatRevision
+	}
+	revision.PullRequest = strings.TrimSpace(revision.PullRequest)
+	revision.Branch = strings.TrimSpace(revision.Branch)
+	return revision, nil
+}
+
+func taskChatRevisionText(raw datatypes.JSON) (string, error) {
+	revision, err := parseTaskChatRevision(raw)
+	if err != nil || (revision.PullRequest == "" && revision.Branch == "") {
+		return "", err
+	}
+	var lines []string
+	if revision.PullRequest != "" {
+		lines = append(lines, "Pull request: "+revision.PullRequest)
+	}
+	if revision.Branch != "" {
+		lines = append(lines, "Branch: "+revision.Branch)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func legacyPlanningDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) {
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, run.WorkflowID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// A canvas that already belongs to another column is not the Backlog
+	// automation. Skip the live version lookup. A nil column can still be
+	// the managed Backlog canvas, so that case loads the version.
+	if canvas.ColumnKey != nil && *canvas.ColumnKey != CanvasColumnKeyBacklog {
+		return "", nil
+	}
+	version, err := FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	onBacklogColumn := canvas.ColumnKey != nil && *canvas.ColumnKey == CanvasColumnKeyBacklog
+	if !onBacklogColumn && FactoryAppTemplateID(version.Nodes) != FactoryAppTemplateBacklogID {
+		return "", nil
+	}
+	for _, node := range version.Nodes {
+		if refineTaskPromptIsLegacy(node.Configuration) {
+			return FinitePlanningInstructions(), nil
+		}
+	}
+	return "", nil
+}
+
+func refineTaskPromptIsLegacy(config map[string]any) bool {
+	if config == nil {
+		return false
+	}
+	encoded, err := json.Marshal(config["steps"])
+	if err != nil {
+		return false
+	}
+	var steps []struct {
+		Name   string `json:"name"`
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(encoded, &steps); err != nil {
+		return false
+	}
+	for _, step := range steps {
+		if step.Name == "Refine Task" && strings.HasPrefix(strings.TrimSpace(step.Prompt), legacyPlanningPromptPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat) (string, error) {
@@ -568,33 +611,4 @@ func (c *TaskChat) messagesByKind(tx *gorm.DB, kind, state string) ([]TaskChatMe
 	}
 	err := query.Order("sequence ASC").Find(&messages).Error
 	return messages, err
-}
-
-// FactoryAssistantConfig is the optional assistant block of a workspace manifest.
-type FactoryAssistantConfig struct {
-	Agent        string `json:"agent,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Instructions string `json:"instructions,omitempty"`
-	Confirm      string `json:"confirm,omitempty"`
-}
-
-// AssistantConfig reads the stored assistant block. An empty block uses the
-// workspace default agent and the inferred confirmation mode.
-func (f *Factory) AssistantConfig() FactoryAssistantConfig {
-	var config FactoryAssistantConfig
-	if f == nil || len(f.Assistant) == 0 {
-		return config
-	}
-	_ = json.Unmarshal(f.Assistant, &config)
-	return config
-}
-
-// AssistantConfirmMode returns a valid confirmation mode. Invalid stored
-// values fall back to inferred.
-func (f *Factory) AssistantConfirmMode() string {
-	mode := f.AssistantConfig().Confirm
-	if !ValidTaskChatConfirm(mode) {
-		return TaskChatConfirmInferred
-	}
-	return mode
 }

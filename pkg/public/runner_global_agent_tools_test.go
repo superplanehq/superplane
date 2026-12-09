@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -179,6 +181,38 @@ func TestRunnerMarkdownSpecKeyStoresPlanName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, artifacts, 1)
 	assert.Contains(t, string(artifacts[0].Data), "plan.md")
+}
+
+func TestRunnerMarkdownSpecKeyPublishesPlanReady(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "plan-actor", PayloadHash: "hash", Status: "accepted", ActingUserID: &r.User,
+	})
+	require.NoError(t, err)
+	require.NoError(t, request.BindRun(db, ctx.RunID, "accepted", nil))
+
+	var notice messages.FactoryWorkOrderNotificationMessage
+	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		if message.EventType == factoryevents.EventTypeOrderPlanReady {
+			notice = message
+		}
+		return nil
+	})
+	t.Cleanup(restore)
+
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan","key":"`+key+`"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, notice.EventType)
+	assert.Equal(t, order.ID.String(), notice.OrderID)
+	assert.Equal(t, r.User.String(), notice.SessionStarterUserID)
 }
 
 func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {

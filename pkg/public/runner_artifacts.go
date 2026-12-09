@@ -465,6 +465,9 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	if err := messages.PublishFactoryWorkOrderUpdated(scope.FactoryID.String(), scope.WorkOrderID.String(), reason); err != nil {
 		log.WithError(err).Warn("failed to publish runner markdown artifact update")
 	}
+	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() {
+		messages.PublishTaskChatPlanReady(db, artifactContext.Order, scope.CanvasRunID)
+	}
 	logger.WithField("artifact_id", artifact.ID).Info("stored runner markdown artifact")
 	status := http.StatusOK
 	if created {

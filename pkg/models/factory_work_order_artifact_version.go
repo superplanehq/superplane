@@ -28,29 +28,6 @@ func (FactoryWorkOrderArtifactVersion) TableName() string {
 	return "factory_work_order_artifact_versions"
 }
 
-func recordArtifactVersion(tx *gorm.DB, artifact *FactoryWorkOrderArtifact, run *factory.RunRef) error {
-	if artifact == nil || artifact.Key == nil || *artifact.Key == "" {
-		return nil
-	}
-	version, err := artifact.LatestVersion(tx)
-	if err != nil {
-		return err
-	}
-	var runID *uuid.UUID
-	if run != nil && run.ID != uuid.Nil {
-		runID = &run.ID
-	}
-	return tx.Create(&FactoryWorkOrderArtifactVersion{
-		ID:          uuid.New(),
-		ArtifactID:  artifact.ID,
-		WorkOrderID: artifact.WorkOrderID,
-		Version:     version + 1,
-		RunID:       runID,
-		Data:        artifact.Data,
-		CreatedAt:   time.Now(),
-	}).Error
-}
-
 // LatestVersion is the newest stored version. Zero means the key has no history yet.
 func (artifact *FactoryWorkOrderArtifact) LatestVersion(tx *gorm.DB) (int64, error) {
 	var version int64
@@ -116,4 +93,27 @@ func ChatRevisionRequiresArtifactBase(tx *gorm.DB, runID uuid.UUID) (bool, error
 	}
 	raw := strings.TrimSpace(string(request.Revision))
 	return raw != "" && raw != "null" && raw != "{}", nil
+}
+
+func recordArtifactVersion(tx *gorm.DB, artifact *FactoryWorkOrderArtifact, run *factory.RunRef) error {
+	if artifact == nil || artifact.Key == nil || *artifact.Key == "" {
+		return nil
+	}
+	version, err := artifact.LatestVersion(tx)
+	if err != nil {
+		return err
+	}
+	var runID *uuid.UUID
+	if run != nil && run.ID != uuid.Nil {
+		runID = &run.ID
+	}
+	return tx.Create(&FactoryWorkOrderArtifactVersion{
+		ID:          uuid.New(),
+		ArtifactID:  artifact.ID,
+		WorkOrderID: artifact.WorkOrderID,
+		Version:     version + 1,
+		RunID:       runID,
+		Data:        artifact.Data,
+		CreatedAt:   time.Now(),
+	}).Error
 }

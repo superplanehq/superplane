@@ -167,6 +167,15 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
 	assert.Contains(t, listed.Body.String(), app.ID.String())
 
+	db := database.DB(t.Context())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "ask-actor", PayloadHash: "hash", Status: "accepted", ActingUserID: &r.User,
+	})
+	require.NoError(t, err)
+	require.NoError(t, request.BindRun(db, ctx.RunID, "accepted", nil))
+
 	var notice messages.FactoryWorkOrderNotificationMessage
 	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
 		notice = message
@@ -179,9 +188,9 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	assert.Equal(t, factoryevents.EventTypeOrderAgentQuestion, notice.EventType)
 	assert.Equal(t, "Start implementation?", notice.QuestionPrompt)
 	assert.Equal(t, order.ID.String(), notice.OrderID)
+	assert.Equal(t, r.User.String(), notice.SessionStarterUserID)
 
-	db := database.DB(t.Context())
-	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	chat, err = models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	messages, err := chat.ListMessages(db, 10)
 	require.NoError(t, err)
