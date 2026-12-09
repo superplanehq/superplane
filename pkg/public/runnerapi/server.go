@@ -179,7 +179,7 @@ func (s *Server) wakeConnections(notification runnercontrol.Notification) {
 			continue
 		}
 		task, taskErr := runner.FindActiveTask(database.Conn())
-		if taskErr == nil && task.CancelRequestedAt != nil {
+		if taskErr == nil && task.State == models.RunnerTaskStateRunning && task.CancelRequestedAt != nil {
 			_ = connection.write(taskControlMessage{
 				Type:   messageTypeCancel,
 				TaskID: task.ID.String(),

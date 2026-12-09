@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	runnerlogsfs "github.com/superplanehq/superplane/pkg/runners/logs/fs"
+	"github.com/superplanehq/superplane/pkg/runners/protocol"
 	"github.com/superplanehq/superplane/test/support"
 	"go.opentelemetry.io/otel"
 )
@@ -76,7 +77,7 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	}
 	defer socket.Close()
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
-	require.NoError(t, socket.WriteJSON(helloMessage{Type: messageTypeHello, RunnerID: runner.ID.String(), FleetID: fleet.Slug, Version: runner.RunnerVersion, Capabilities: []string{api.RunnerTokenRotationCapability}}))
+	require.NoError(t, socket.WriteJSON(helloMessage{Type: messageTypeHello, RunnerID: runner.ID.String(), FleetID: fleet.Slug, Version: runner.RunnerVersion, Capabilities: []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability}}))
 	var delivered taskMessage
 	require.NoError(t, socket.ReadJSON(&delivered))
 	require.Equal(t, messageTypeTask, delivered.Type)
@@ -86,6 +87,29 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 		rec := httptest.NewRecorder()
 		server.Handler().ServeHTTP(rec, req)
 		return rec
+	}
+	// Drop the first delivery without confirming it. A reconnect with no
+	// current task must redeliver it, and only then may the runner get a token.
+	require.NoError(t, socket.Close())
+	require.Equal(t, http.StatusForbidden, request(identity.AccessToken).Code)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, err := protocol.NewSession(protocol.SessionConfig{
+		BaseURL: httpServer.URL, Version: runner.RunnerVersion,
+		Registration: protocol.Registration{RunnerID: runner.ID.String(), FleetID: fleet.Slug, AccessToken: identity.AccessToken},
+	})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- session.Run(ctx) }()
+	select {
+	case raw := <-session.Tasks():
+		var received api.TaskPayload
+		require.NoError(t, json.Unmarshal(raw, &received))
+		require.Equal(t, task.ID.String(), received.ID)
+	case err := <-done:
+		t.Fatalf("runner stopped before redelivery: %v", err)
+	case <-ctx.Done():
+		t.Fatal("runner did not receive the reserved task")
 	}
 	issued := request(identity.AccessToken)
 	require.Equal(t, http.StatusOK, issued.Code, issued.Body.String())
