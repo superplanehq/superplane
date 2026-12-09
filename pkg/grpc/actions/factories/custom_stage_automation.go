@@ -271,7 +271,7 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 	for _, node := range built {
 		if customStagePRPart(node) {
 			prParts[node.ID] = true
-			nodes = append(nodes, node)
+			nodes = append(nodes, editCustomStagePRBranchNode(node, live.Nodes, settings))
 			continue
 		}
 		if !customStageWebhookPart(node) {
@@ -299,6 +299,24 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		}
 	}
 	return nodes, edges
+}
+
+func editCustomStagePRBranchNode(built models.Node, live []models.Node, settings *customAutomationSettings) models.Node {
+	baseID := customStagePRRunnerBaseID(built)
+	if baseID == "" {
+		return built
+	}
+	saved := customAutomationAgentForRunner(live, baseID)
+	if saved == nil {
+		return built
+	}
+	node := *saved
+	editCustomStageRunner(&node, baseID, settings)
+	node.ID = built.ID // The rebuilt edges already use this ID.
+	if baseID == customAutomationPROpenedRunnerID {
+		appendCustomAutomationPromptInstructions(node.Configuration, pullRequestOpenedInstructions)
+	}
+	return node
 }
 
 // A webhook runs with no task, so the line trigger must not keep runsOnTask: true.
@@ -345,12 +363,23 @@ func customStageCore(version *models.CanvasVersion) *models.CanvasVersion {
 
 func customStagePRPart(node models.Node) bool {
 	if isFactoryAgentHarness(node.ComponentName()) {
-		return node.ID == customAutomationPROpenedRunnerID || strings.HasPrefix(node.ID, customAutomationPROpenedRunnerID+"-") ||
-			node.ID == customAutomationPRUpdatedRunnerID || strings.HasPrefix(node.ID, customAutomationPRUpdatedRunnerID+"-")
+		return customStagePRRunnerBaseID(node) != ""
 	}
 	template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 	return node.Type == models.NodeTypeTrigger && (template["startMode"] == models.FactoryCustomAutomationPROpenedMode ||
 		template["startMode"] == models.FactoryCustomAutomationPRUpdatedMode)
+}
+
+func customStagePRRunnerBaseID(node models.Node) string {
+	if !isFactoryAgentHarness(node.ComponentName()) {
+		return ""
+	}
+	for _, baseID := range []string{customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID} {
+		if node.ID == baseID || strings.HasPrefix(node.ID, baseID+"-") {
+			return baseID
+		}
+	}
+	return ""
 }
 
 func customStageWebhookPart(node models.Node) bool {

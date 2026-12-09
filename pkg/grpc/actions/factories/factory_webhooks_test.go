@@ -415,13 +415,13 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	require.NoError(t, err)
 	canvasID := uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId())
 	saved := checkoutEnvironmentVar("KEEP", "1")
-	keepOn := func(runnerID string) {
+	keepOn := func(runnerIDs ...string) {
 		canvas, err := models.FindCanvasWithoutOrgScope(canvasID)
 		require.NoError(t, err)
 		version, err := models.FindLiveCanvasVersionInTransaction(db, canvasID)
 		require.NoError(t, err)
 		for i := range version.Nodes {
-			if version.Nodes[i].ID == runnerID {
+			if slices.Contains(runnerIDs, version.Nodes[i].ID) {
 				version.Nodes[i].Configuration["environment"] = append(version.Nodes[i].Configuration["environment"].([]any), saved)
 			}
 		}
@@ -444,14 +444,27 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Nil(t, updated.GetCustomAutomation().GetSettings().RunsOnTask, "a webhook clears the saved task run context")
-	keepOn(customStageWebhookRunnerID)
+	keepOn(customStageWebhookRunnerID, customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID)
+
+	settings.Steps[0].Prompt = "Inspect the pull request."
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "QA review", Settings: settings,
+	})
+	require.NoError(t, err)
+	for _, runnerID := range []string{customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID} {
+		node, err := models.FindCanvasNode(db, canvasID, runnerID)
+		require.NoError(t, err)
+		assert.Contains(t, node.Configuration.Data()["environment"], saved, "the form keeps saved values on %s", runnerID)
+		prompt := node.Configuration.Data()["steps"].([]any)[0].(map[string]any)["prompt"]
+		assert.Contains(t, prompt, "Inspect the pull request.")
+	}
 
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
 	read, err := service.Read(ctx, r.Organization.ID, canvasID)
 	require.NoError(t, err)
 	assert.Contains(t, read.YAML, "webhook_id: "+webhookID)
 	assert.NotContains(t, read.YAML, "run_context")
-	source := strings.Replace(read.YAML, "Check the changes.", "Review the changes.", 1)
+	source := strings.Replace(read.YAML, "Inspect the pull request.", "Review the changes.", 1)
 	document, err := automationspec.Parse(source)
 	require.NoError(t, err)
 	instructions := "Include webhook details."
@@ -475,9 +488,7 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 		prompts[node.ID] = node.Configuration["steps"].([]any)[0].(map[string]any)["prompt"].(string)
 		assert.Equal(t, instructions, node.Configuration["additionalInstructions"])
 		assert.Equal(t, "low", node.Configuration["thinkingLevel"])
-		if node.ID == customStageRunnerID || node.ID == customStageWebhookRunnerID {
-			assert.Contains(t, node.Configuration["environment"], saved, "an edit keeps saved values on %s", node.ID)
-		}
+		assert.Contains(t, node.Configuration["environment"], saved, "a YAML edit keeps saved values on %s", node.ID)
 		if node.ID == customStageWebhookRunnerID {
 			template := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 			assert.Equal(t, "scheduled", template["startMode"], "the webhook runner needs the task tools")
@@ -486,6 +497,7 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(prompts[customStageWebhookRunnerID], "webhook started this run"))
 	assert.Contains(t, prompts[customStageWebhookRunnerID], "Review the changes.")
 	assert.NotContains(t, prompts[customStageRunnerID], "webhook started this run")
+	assert.Contains(t, prompts[customAutomationPROpenedRunnerID], pullRequestOpenedInstructions)
 
 	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, strings.Replace(source, "  - uses: task_enters_stage\n", "", 1), nil)
 	require.NoError(t, err)
