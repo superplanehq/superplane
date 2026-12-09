@@ -188,6 +188,9 @@ func DescribeFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to describe custom automation")
 	}
+	if err := describePROpenedMembershipWarning(db, canvas, version, automation); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to describe custom automation")
+	}
 	return &pb.DescribeFactoryCustomAutomationResponse{CustomAutomation: automation}, nil
 }
 
@@ -352,6 +355,7 @@ type customAutomationTrigger struct {
 	WebhookID         string
 	RunContext        []string
 	IncludeDrafts     *bool
+	OnlyOrgMembers    *bool
 	GitHubPullRequest *automationspec.TriggerConfig
 }
 
@@ -481,6 +485,9 @@ func parseCustomAutomationSettings(
 		return nil, err
 	}
 	if err := validateCustomAutomationWebhooks(tx, factory, triggers); err != nil {
+		return nil, err
+	}
+	if err := validatePROpenedMembership(tx, factory, triggers); err != nil {
 		return nil, err
 	}
 
@@ -678,7 +685,10 @@ func parseCustomAutomationTriggers(
 		if trigger != nil && trigger.IncludeDrafts != nil && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
 			return nil, 0, nil, invalidArgument("Only On PR opened can include drafts.")
 		}
-		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts, IncludeDrafts: trigger.IncludeDrafts})
+		if trigger.OnlyOrgMembers != nil && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
+			return nil, 0, nil, invalidArgument("Only On PR opened can filter by GitHub organization membership.")
+		}
+		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts, IncludeDrafts: trigger.IncludeDrafts, OnlyOrgMembers: trigger.OnlyOrgMembers})
 	}
 	if manualCount > 1 || automaticCount > 1 || leaveCount > 1 || openedCount > 1 {
 		return nil, 0, nil, invalidArgument("Choose each event trigger once.")
@@ -1287,6 +1297,9 @@ func buildPullRequestOpenedBranch(tx *gorm.DB, factory *models.Factory, settings
 			if opened.IncludeDrafts != nil {
 				template["includeDrafts"] = *opened.IncludeDrafts
 			}
+			if opened.OnlyOrgMembers != nil {
+				template["onlyOrgMembers"] = *opened.OnlyOrgMembers
+			}
 		}),
 		Position: yaml.Position{X: 120, Y: 80},
 	}
@@ -1790,6 +1803,7 @@ type decodedCustomAutomationTrigger struct {
 	webhookID         string
 	RunContext        []string
 	includeDrafts     *bool
+	onlyOrgMembers    *bool
 	githubPullRequest *automationspec.TriggerConfig
 }
 
@@ -1803,13 +1817,16 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 		mode, _ := template["startMode"].(string)
 		if mode == models.FactoryCustomAutomationPROpenedMode {
-			var includeDrafts *bool
+			var includeDrafts, onlyOrgMembers *bool
 			if include, ok := template["includeDrafts"].(bool); ok {
 				includeDrafts = &include
 			}
+			if only, ok := template["onlyOrgMembers"].(bool); ok {
+				onlyOrgMembers = &only
+			}
 			decoded = append(decoded, decodedCustomAutomationTrigger{
 				index: configInt(template, "triggerIndex"), mode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED,
-				RunContext: []string{"workspace"}, includeDrafts: includeDrafts,
+				RunContext: []string{"workspace"}, includeDrafts: includeDrafts, onlyOrgMembers: onlyOrgMembers,
 			})
 			continue
 		}
@@ -2036,7 +2053,7 @@ func readCustomAutomationVersion(
 		scheduled := 0
 		for _, trigger := range triggers {
 			settings.Triggers = append(settings.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
-				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts,
+				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers,
 			})
 			switch trigger.mode {
 			case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
@@ -2067,7 +2084,7 @@ func readCustomAutomationVersion(
 	if len(settings.Triggers) == 0 {
 		settings.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: triggers[0].mode, Schedule: triggers[0].schedule,
-			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts,
+			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts, OnlyOrgMembers: triggers[0].onlyOrgMembers,
 		}}
 	}
 	if credentials, ok := agent.Configuration["credentials"].(map[string]any); ok {

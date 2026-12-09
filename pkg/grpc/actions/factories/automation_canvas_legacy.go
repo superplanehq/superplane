@@ -254,8 +254,8 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 			result = append(result, automationspec.Trigger{Uses: automationspec.TaskLeavesStage})
 		case pb.FactoryCustomAutomation_START_MODE_PR_OPENED:
 			opened := automationspec.Trigger{Uses: automationspec.PullRequestOpened}
-			if trigger.includeDrafts != nil {
-				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts}
+			if trigger.includeDrafts != nil || trigger.onlyOrgMembers != nil {
+				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers}
 			}
 			result = append(result, opened)
 		case pb.FactoryCustomAutomation_START_MODE_SCHEDULED:
