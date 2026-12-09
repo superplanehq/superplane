@@ -31,6 +31,10 @@ type recordingIntegrationAction struct {
 	updateMetadata func(core.IntegrationContext)
 }
 
+func (a *recordingIntegrationAction) CallDefinition() core.ActionCallDefinition {
+	return a.Action.(core.CallableAction).CallDefinition()
+}
+
 func (a *recordingIntegrationAction) Call(ctx core.ActionCallContext) (any, error) {
 	a.connection, a.callContext = ctx.Integration.ID(), ctx.Context
 	a.calls++
@@ -67,6 +71,14 @@ func TestRunnerIntegrationBindingAuthorization(t *testing.T) {
 		t.Helper()
 		response := runnerRequest(t, server, http.MethodPost, token, path, body)
 		require.Equal(t, status, response.Code, response.Body.String())
+		discovery := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+		require.Equal(t, http.StatusOK, discovery.Code, discovery.Body.String())
+		if status == http.StatusForbidden && path == "/api/v1/runner/integrations/github/actions/getIssue" {
+			require.NotContains(t, discovery.Body.String(), "github_get_issue")
+		}
+		if status == http.StatusOK {
+			require.Contains(t, discovery.Body.String(), "github_get_issue")
+		}
 	}
 	const path = "/api/v1/runner/integrations/github/actions/getIssue"
 	const input = `{"repository":"acme/api","issueNumber":"42"}`

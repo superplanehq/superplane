@@ -1,6 +1,8 @@
 import type { Monaco } from "@monaco-editor/react";
 import sdkDeclarations from "../../../pkg/components/runner/superplane_mcp/sdk.d.ts?raw";
 
+import integrationDeclarations from "../../../pkg/components/runner/superplane_mcp/generated/integrations.d.ts?raw";
+
 const configured = new WeakSet<Monaco>();
 
 const runnerGlobals = `declare const process: {
@@ -25,6 +27,7 @@ export function configureAutomationJavaScript(monaco: Monaco): void {
     allowNonTsExtensions: true,
   });
   javascriptDefaults.addExtraLib(sdkDeclarations, "file:///node_modules/@superplane/sdk/index.d.ts");
+  javascriptDefaults.addExtraLib(integrationDeclarations, "file:///node_modules/@superplane/sdk/integrations.d.ts");
   javascriptDefaults.addExtraLib(runnerGlobals, "file:///automation-runner/globals.d.ts");
   configured.add(monaco);
 }

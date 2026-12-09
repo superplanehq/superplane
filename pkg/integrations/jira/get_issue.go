@@ -131,11 +131,11 @@ func (c *GetIssue) Execute(ctx core.ExecutionContext) error {
 func (c *GetIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := GetIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return nil, fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if strings.TrimSpace(spec.IssueKey) == "" {
-		return nil, fmt.Errorf("issueKey is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issueKey is required")}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
@@ -148,6 +148,10 @@ func (c *GetIssue) Call(ctx core.ActionCallContext) (any, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get issue: %w", err)
+	}
+
+	if err := validateIssueProject(issue, spec.Project); err != nil {
+		return nil, err
 	}
 
 	return issue, nil

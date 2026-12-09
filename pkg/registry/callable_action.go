@@ -23,6 +23,10 @@ func (r *Registry) GetCallableAction(name string) (core.CallableAction, error) {
 
 type panicableCallableAction struct{ underlying core.CallableAction }
 
+func (a *panicableCallableAction) CallDefinition() core.ActionCallDefinition {
+	return a.underlying.CallDefinition()
+}
+
 func (a *panicableCallableAction) Call(ctx core.ActionCallContext) (result any, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

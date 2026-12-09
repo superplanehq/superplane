@@ -54,8 +54,22 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	const script = `import superplane, { SuperPlane, SuperPlaneError } from "@superplane/sdk";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 assert.equal(await readFile("order.txt", "utf8"), "before");
 assert.equal((await superplane.github.getIssue({repository:"acme/api",issueNumber:"42"})).number,42);
+const cli = spawnSync("node", [process.env.SUPERPLANE_TASK_DIR+"/task_cli.js", "integrations", "call", "github.getIssue", "--file", "-"], {input: JSON.stringify({repository:"acme/api",issueNumber:"42"}), encoding:"utf8"});
+assert.equal(cli.status,0,cli.stderr);
+assert.equal(JSON.parse(cli.stdout).number,42);
+const require = createRequire(process.env.SUPERPLANE_TASK_DIR+"/runner-check.cjs");
+const handle = require("./superplane_mcp/server").createHandler();
+const replies = [];
+const transport = {sendResult: (id,result) => replies.push({id,result}), sendError: (_id,_code,message) => {throw new Error(message)}};
+await handle({id:1,method:"tools/list"},transport);
+assert.ok(replies[0].result.tools.some(tool => tool.name === "github_get_issue"));
+assert.ok(!replies[0].result.tools.some(tool => tool.name === "jira_get_issue"));
+await handle({id:2,method:"tools/call",params:{name:"github_get_issue",arguments:{repository:"acme/api",issueNumber:"42"}}},transport);
+assert.equal(replies[1].result.structuredContent.result.number,42);
 await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
@@ -87,6 +101,7 @@ console.log(task.key);
 				task := claude.BuildBrokerTask(claude.RunClaudeCodeSpec{Steps: steps}, "", nil)
 				commands, files = task.Commands, task.Files
 			}
+			files = runner.AppendGlobalMCP(environment, files)
 			require.Empty(t, api.ValidateFiles(files))
 			work := t.TempDir()
 			var live bytes.Buffer
