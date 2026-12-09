@@ -487,20 +487,21 @@ func TestInvitationListReportsEmailDelivery(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 	ctx := context.Background()
-	s := InvitationService{AuthService: r.AuthService, BaseURL: "https://example.com"}
-	list := func() bool {
+	list := func(mail services.EmailService) bool {
 		t.Helper()
+		s := InvitationService{AuthService: r.AuthService, EmailService: mail, BaseURL: "https://example.com"}
 		listed, err := s.List(ctx, r.Organization.ID.String())
 		require.NoError(t, err)
 		return listed.GetInvitationEmailEnabled()
 	}
 
-	t.Setenv("OWNER_SETUP_ENABLED", "no")
-	require.True(t, list())
+	require.False(t, list(nil))
+	require.False(t, list(services.NewNoopEmailService()))
+	require.True(t, list(services.NewResendEmailService("re_test", "SuperPlane", "noreply@example.com", t.TempDir())))
 
-	t.Setenv("OWNER_SETUP_ENABLED", "yes")
 	require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
-	require.False(t, list())
+	smtp := services.NewSMTPEmailService(nil, t.TempDir())
+	require.False(t, list(smtp))
 
 	require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{
 		Provider:      models.EmailProviderSMTP,
@@ -511,5 +512,5 @@ func TestInvitationListReportsEmailDelivery(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
 	})
-	require.True(t, list())
+	require.True(t, list(smtp))
 }

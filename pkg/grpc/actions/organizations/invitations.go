@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/mail"
-	"os"
 	"strings"
 	"time"
 
@@ -128,7 +127,7 @@ func (s *InvitationService) List(ctx context.Context, orgID string) (*pb.ListInv
 			return err
 		}
 		response.InvitationDurationDays = int32(settings.InvitationDurationDays)
-		emailEnabled, err := invitationEmailEnabled(tx)
+		emailEnabled, err := s.invitationEmailEnabled(tx)
 		if err != nil {
 			return err
 		}
@@ -375,16 +374,20 @@ func prepareInvitation(tx *gorm.DB, invitation *models.OrganizationInvitation, n
 	return token, nil
 }
 
-func invitationEmailEnabled(tx *gorm.DB) (bool, error) {
-	// Self-host mail needs saved SMTP settings. Hosted mail uses Resend.
-	if os.Getenv("OWNER_SETUP_ENABLED") != "yes" {
+func (s *InvitationService) invitationEmailEnabled(tx *gorm.DB) (bool, error) {
+	// Noop and a missing service do not deliver mail. SMTP delivers only after settings are saved.
+	switch s.EmailService.(type) {
+	case *services.SMTPEmailService:
+		_, err := models.FindEmailSettingsInTransaction(tx, models.EmailProviderSMTP)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	case *services.ResendEmailService:
 		return true, nil
-	}
-	_, err := models.FindEmailSettingsInTransaction(tx, models.EmailProviderSMTP)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	default:
 		return false, nil
 	}
-	return err == nil, err
 }
 
 func (s *InvitationService) acceptanceURL(token string) string {
