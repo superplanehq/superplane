@@ -234,12 +234,14 @@ test("integration methods use the run token without connection credentials", asy
   });
   for (const [provider, method, input] of [
     ["github", "getIssue", { repository: "acme/api", issueNumber: "42" }],
+    ["github", "updateRelease", { repository: "acme/api", tagName: "v1", draft: false }],
     [
       "github",
       "createIssueComment",
       { repository: "acme/api", issueNumber: "42", body: "Ready" },
     ],
     ["jira", "getIssue", { project: "ENG", issueKey: "ENG-1" }],
+    ["jira", "updateIssue", { project: "ENG", issueKey: "ENG-1", labels: [], notifyUsers: false }],
     [
       "jira",
       "createIssue",

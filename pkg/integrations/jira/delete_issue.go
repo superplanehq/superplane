@@ -126,35 +126,43 @@ func (c *DeleteIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *DeleteIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, DeleteIssuePayloadType, []any{result})
+}
+
+func (c *DeleteIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := DeleteIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueKey := strings.TrimSpace(spec.IssueKey)
 	if issueKey == "" {
-		return fmt.Errorf("issueKey is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issueKey is required")}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	issue, err := client.GetIssue(issueKey)
 	if err != nil {
-		return fmt.Errorf("failed to fetch issue before delete: %v", err)
+		return nil, fmt.Errorf("failed to fetch issue before delete: %w", err)
+	}
+
+	if err := validateIssueProject(issue, spec.Project); err != nil {
+		return nil, err
 	}
 
 	if err := client.DeleteIssue(issueKey, DeleteIssueOptions{DeleteSubtasks: spec.DeleteSubtasks}); err != nil {
-		return fmt.Errorf("failed to delete issue: %v", err)
+		return nil, fmt.Errorf("failed to delete issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		DeleteIssuePayloadType,
-		[]any{DeleteIssueOutput{ID: issue.ID, Key: issue.Key, Deleted: true}},
-	)
+	return DeleteIssueOutput{ID: issue.ID, Key: issue.Key, Deleted: true}, nil
 }
 
 func (c *DeleteIssue) Cancel(ctx core.ExecutionContext) error {
