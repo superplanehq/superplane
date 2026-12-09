@@ -353,14 +353,14 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 				card.State = models.TaskChatActionQueued
 				card.ActingUserID = userID.String()
 				card.RunID = writerRun.String()
-				if err := rememberTaskChatRequest(tx, chat, card.RequestID, &card); err != nil {
+				if err := rememberTaskChatRequest(tx, chat, card.RequestID, message.ID, &card); err != nil {
 					return err
 				}
 				return saveTaskChatCard(tx, &message, &card)
 			}
 			choice = "start"
 		}
-		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start"
+		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start" || len(card.SideEffects.CancelsRunIDs) > 0
 		if card.Type == models.TaskChatActionStopRun {
 			if err := order.TaskChatActionsAllowed(); err != nil {
 				return err
@@ -371,7 +371,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		} else if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, cancels); err != nil {
 			return err
 		}
-		effects, queued, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, userID, choice)
+		effects, queued, err := executeConfirmedCard(ctx, deps, tx, factoryModel, order, chat, &card, &message, userID, choice)
 		if err != nil {
 			return err
 		}
@@ -661,7 +661,7 @@ func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskCh
 	if !terminalTaskChatCardState(card.State) {
 		return nil
 	}
-	return models.SetTaskChatRequestStatus(tx, message.ChatID, card.RequestID, card.State)
+	return models.SetTaskChatRequestStatus(tx, message.ChatID, card.RequestID, card.State, message.ID)
 }
 
 func terminalTaskChatCardState(state string) bool {
@@ -711,6 +711,7 @@ func executeConfirmedCard(
 	order *models.FactoryWorkOrder,
 	chat *models.TaskChat,
 	card *taskChatCard,
+	message *models.TaskChatMessage,
 	actor uuid.UUID,
 	choice string,
 ) (*TaskChatEffects, bool, error) {
@@ -727,14 +728,15 @@ func executeConfirmedCard(
 		originID, _ := uuid.Parse(card.OriginMessageID)
 		writerRun, _ := uuid.Parse(card.RunID)
 		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
-			Automation:   card.Automation,
-			Instructions: card.Instructions,
-			RequestID:    card.RequestID,
-			Intent:       card.Intent,
-			OriginID:     originID,
-			Actor:        actor,
-			NamedByUser:  card.NamedByUser,
-			Choice:       choice,
+			Automation:    card.Automation,
+			Instructions:  card.Instructions,
+			RequestID:     card.RequestID,
+			Intent:        card.Intent,
+			OriginID:      originID,
+			Actor:         actor,
+			NamedByUser:   card.NamedByUser,
+			Choice:        choice,
+			CardMessageID: message.ID,
 		}, writerRun, choice)
 		if err != nil {
 			return nil, false, err

@@ -823,7 +823,7 @@ func lineStepExecutionResults(results ...*FactoryLineStepResult) []*FactoryLineS
 // parallelism slots let in. The caller must publish the returned runs
 // after commit.
 func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkFrom(tx *gorm.DB, stepIndex int) ([]*FactoryLineStepResult, error) {
-	if err := l.settleOpenWorkRange(tx, stepIndex, len(l.Steps)); err != nil {
+	if err := l.settleOpenWorkRange(tx, stepIndex, len(l.Steps), map[uuid.UUID]bool{}); err != nil {
 		return nil, err
 	}
 
@@ -844,10 +844,11 @@ func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkFrom(tx *gorm.DB, stepInde
 // open because it could advance the traversal independently of the retry.
 func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkForCustomRetry(tx *gorm.DB, stepIndex int) ([]*FactoryLineStepResult, error) {
 	_, stageEnd := l.StageStepRange(stepIndex)
-	if err := l.settleOpenWorkRange(tx, stepIndex, stepIndex+1); err != nil {
+	notified := map[uuid.UUID]bool{}
+	if err := l.settleOpenWorkRange(tx, stepIndex, stepIndex+1, notified); err != nil {
 		return nil, err
 	}
-	if err := l.settleOpenWorkRange(tx, stageEnd, len(l.Steps)); err != nil {
+	if err := l.settleOpenWorkRange(tx, stageEnd, len(l.Steps), notified); err != nil {
 		return nil, err
 	}
 
@@ -867,7 +868,7 @@ func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkForCustomRetry(tx *gorm.DB
 	return started, nil
 }
 
-func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, end int) error {
+func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, end int, notified map[uuid.UUID]bool) error {
 	if start >= end {
 		return nil
 	}
@@ -875,7 +876,7 @@ func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, e
 	if err := tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).Find(&items).Error; err != nil {
 		return err
 	}
-	if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+	if err := cancelTaskChatCardsNotified(tx, items, notified); err != nil {
 		return err
 	}
 	if err := tx.

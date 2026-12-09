@@ -341,6 +341,102 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 	assert.Equal(t, int64(1), notices)
 }
 
+func TestCanvasDeletionCancelsAQueuedChatStart(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, occupies, waiting, canvas, _ := queuedChatStart(t, r, db, "r-delete")
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return canvas.CancelQueuedFactoryDispatches(tx)
+	}))
+	assertQueuedCardCancelled(t, db, waiting.ID)
+	_, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Start after the canvas queue is gone", RequestID: "r-delete",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r-delete").First(&request).Error)
+	assert.Equal(t, "Start after the canvas queue is gone", request.Instructions)
+	_ = occupies
+}
+
+func TestClosedOrderAdmissionCancelsAQueuedChatStart(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, occupies, waiting, canvas, line := queuedChatStart(t, r, db, "r-closed")
+	require.NoError(t, db.Model(waiting).Update("state", models.FactoryWorkOrderStateClosed).Error)
+	dispatch, err := occupies.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var execution models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ?", dispatch.ID).First(&execution).Error)
+	require.NoError(t, execution.MarkFinished(db, models.CanvasRunResultPassed))
+	var queued models.FactoryWorkOrderQueueItem
+	require.NoError(t, db.Where("work_order_id = ?", waiting.ID).First(&queued).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, admitErr := models.AdmitQueuedForStep(tx, line.ID, canvas.ID, queued.StageKey)
+		return admitErr
+	}))
+	assertQueuedCardCancelled(t, db, waiting.ID)
+	waiting, err = factory.FindWorkOrder(db, waiting.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(waiting).Update("state", models.FactoryWorkOrderStateOpen).Error)
+	waiting.State = models.FactoryWorkOrderStateOpen
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Start after the closed admission", RequestID: "r-closed",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r-closed").First(&request).Error)
+	assert.Equal(t, "Start after the closed admission", request.Instructions)
+}
+
+func queuedChatStart(t *testing.T, r *support.ResourceRegistry, db *gorm.DB, requestID string) (*models.Factory, *models.FactoryWorkOrder, *models.FactoryWorkOrder, *models.Canvas, *models.FactoryLine) {
+	t.Helper()
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	occupies, err := factory.CreateWorkOrder(db, "Occupies the stage", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	waiting, err := factory.CreateWorkOrder(db, "Waits in the queue", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	limit := 1
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry, MaxParallelism: &limit,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := occupies.PlaceAutomation(tx, canvas.ID, &r.User)
+		return placeErr
+	}))
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Wait for a slot", RequestID: requestID,
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	return factory, occupies, waiting, canvas, line
+}
+
+func assertQueuedCardCancelled(t *testing.T, db *gorm.DB, orderID uuid.UUID) {
+	t.Helper()
+	var queued int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderQueueItem{}).Where("work_order_id = ?", orderID).Count(&queued).Error)
+	assert.Zero(t, queued)
+	chat, err := models.FindTaskChatByWorkOrder(db, orderID)
+	require.NoError(t, err)
+	var card models.TaskChatMessage
+	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&card).Error)
+	assert.Contains(t, string(card.Data), `"state": "cancelled"`)
+}
+
 func TestAssistantRunEventStaysOutOfTheTranscript(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

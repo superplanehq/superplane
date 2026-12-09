@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -691,6 +692,109 @@ func taskChatWithoutPaymentMethod(t *testing.T) (*support.ResourceRegistry, *mod
 	t.Setenv("POLAR_API_BASE_URL", server.URL)
 	factory, order := taskChatFactoryOrder(t, r, "Payment")
 	return r, factory, order
+}
+
+func TestOldProposedCardDoesNotChangeTheNewRequest(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Keep the new turn")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	first, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Keep the first plan", RequestID: "r1",
+		Intent: models.TaskChatActionIntentInferred, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Do the work", RequestID: "r1",
+		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+	})
+	require.NoError(t, err)
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "r1").First(&request).Error)
+	require.NotNil(t, request.RunID)
+	keptRun := *request.RunID
+	_, err = RejectTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.RejectTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: first["card_id"].(string),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Where("request_id = ?", "r1").First(&request).Error)
+	require.NotNil(t, request.RunID)
+	assert.Equal(t, keptRun, *request.RunID)
+	assert.Equal(t, "Do the work", request.Instructions)
+	assert.NotEqual(t, models.TaskChatActionRejected, request.Status)
+}
+
+func TestMoveThatCancelsRunsRequiresStopPermission(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Move needs stop permission")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, placeErr := order.PlaceAutomation(tx, canvas.ID, &r.User)
+		return placeErr
+	}))
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	var execution models.FactoryWorkOrderExecution
+	require.NoError(t, db.Where("line_dispatch_id = ?", dispatch.ID).First(&execution).Error)
+	require.NotNil(t, execution.RunID)
+	preview, err := order.PreviewTaskChatMove(db, models.FactoryLineStageBacklog)
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.SideEffects.CancelsRunIDs)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State:       models.TaskChatActionProposed,
+		Type:        models.TaskChatActionMoveTask,
+		Stage:       models.FactoryLineStageBacklog,
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+		SideEffects: preview.SideEffects,
+	})
+	operator := support.CreateUser(t, r, r.Organization.ID)
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-user-id", operator.ID.String()))
+	_, err = ConfirmTaskChatAction(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	var run models.CanvasRun
+	require.NoError(t, db.First(&run, "id = ?", *execution.RunID).Error)
+	assert.NotEqual(t, models.CanvasRunStateFinished, run.State)
+}
+
+func TestSearchTaskChatMessagesSkipsTheAssistantRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Search skips the assistant")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Assistant", "start")
+	require.NoError(t, db.Model(factory).Update("assistant_canvas_id", canvas.ID).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "Where is the helper", AuthorUserID: &r.User, Delivered: true,
+	})
+	require.NoError(t, err)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, entry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, models.RecordTaskChatRunEvent(db, order, run, "started", "Assistant", ""))
+
+	messages, err := SearchTaskChatMessages(db, order, "helper", time.Time{}, time.Time{}, 20)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, models.TaskChatMessageUser, messages[0].Kind)
 }
 
 func taskChatFactoryOrder(t *testing.T, r *support.ResourceRegistry, title string) (*models.Factory, *models.FactoryWorkOrder) {

@@ -47,6 +47,13 @@ func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
 		if err != nil {
 			return err
 		}
+		var items []FactoryWorkOrderQueueItem
+		if err := tx.Where("line_dispatch_id = ?", id).Find(&items).Error; err != nil {
+			return err
+		}
+		if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+			return err
+		}
 		if err := tx.Where("line_dispatch_id = ?", id).Delete(&FactoryWorkOrderQueueItem{}).Error; err != nil {
 			return err
 		}
@@ -397,6 +404,11 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		// slipped through must not start a run. Abandon its traversal and
 		// try the next item in the queue.
 		if !order.IsOpen() {
+			if order.IsClosed() {
+				if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
+					return nil, err
+				}
+			}
 			if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 				return nil, err
 			}
@@ -406,6 +418,11 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		result, err := dispatch.StartStep(tx, order, item.StepIndex)
 		if err != nil {
 			return nil, err
+		}
+		if result != nil && result.Run == nil {
+			if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
+				return nil, err
+			}
 		}
 		if result != nil && result.Run != nil {
 			if err := BindAdmittedTaskChatRequest(tx, order.ID, result.Run.WorkflowID, result.Run.ID, item.ID); err != nil {

@@ -457,8 +457,7 @@ async function runPrompt(promptFile, model, thinking) {
   if (failed) {
     return exitCode !== 0 ? exitCode : 1;
   }
-  const reply = loadTaskChatFinalReply();
-  await reply.postFinalChatReply({
+  await postClaudeFinalReply({
     text: formatter.finalReply(),
     lastPostedText: formatter.lastPostedText(),
     writeError: writeStderr,
@@ -1495,8 +1494,25 @@ if (require.main === module) {
   main();
 }
 
+// postClaudeFinalReply saves the turn text after the same redaction the log uses.
+async function postClaudeFinalReply(options) {
+  const activity = loadActivityStreamModule();
+  const raw = String((options && options.text) || "");
+  const safe = activity.sanitizeLogText ? activity.sanitizeLogText(raw, options && options.env) : raw;
+  const reply = loadTaskChatFinalReply();
+  return reply.postFinalChatReply({
+    text: raw,
+    postText: safe,
+    lastPostedText: options && options.lastPostedText,
+    writeError: options && options.writeError,
+    env: options && options.env,
+    request: options && options.request,
+  });
+}
+
 module.exports = {
   allowedClaudeTools,
+  postClaudeFinalReply,
   disallowedClaudeTools,
   claudeContinuationArgs,
   claudePermissionMode,

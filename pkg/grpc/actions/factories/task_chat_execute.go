@@ -43,15 +43,16 @@ type TaskChatEffects struct {
 }
 
 type taskChatStartInput struct {
-	Automation   string
-	Instructions string
-	RequestID    string
-	Intent       string
-	OriginID     uuid.UUID
-	Revision     datatypes.JSON
-	Actor        uuid.UUID
-	NamedByUser  bool
-	Choice       string
+	Automation    string
+	Instructions  string
+	RequestID     string
+	Intent        string
+	OriginID      uuid.UUID
+	Revision      datatypes.JSON
+	Actor         uuid.UUID
+	NamedByUser   bool
+	Choice        string
+	CardMessageID uuid.UUID
 }
 
 // prepareTaskChatStart classifies a start and either runs it or stores a card.
@@ -176,14 +177,14 @@ func prepareTaskChatStart(
 		if err := markTaskChatRequestQueued(tx, chat, input, canvas.ID, nil); err != nil {
 			return nil, nil, err
 		}
-		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, input.CardMessageID, &card); err != nil {
 			return nil, nil, err
 		}
 		return &card, nil, nil
 	}
 	if !models.TaskChatActionRunsImmediately(class) {
 		card.State = models.TaskChatActionProposed
-		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, input.CardMessageID, &card); err != nil {
 			return nil, nil, err
 		}
 		return &card, nil, nil
@@ -194,7 +195,7 @@ func prepareTaskChatStart(
 	}
 	if started.queued {
 		card.State = models.TaskChatActionQueued
-		if err := rememberTaskChatRequest(tx, chat, input.RequestID, &card); err != nil {
+		if err := rememberTaskChatRequest(tx, chat, input.RequestID, input.CardMessageID, &card); err != nil {
 			return nil, nil, err
 		}
 		return &card, nil, nil
@@ -329,6 +330,9 @@ func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskCha
 	if err != nil {
 		return err
 	}
+	if !requestOwnedByCard(request, input.CardMessageID) {
+		return nil
+	}
 	request.Status = models.TaskChatActionQueued
 	request.CanvasID = &canvasID
 	updates := map[string]any{
@@ -359,6 +363,9 @@ func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStart
 	if err != nil {
 		return err
 	}
+	if !requestOwnedByCard(request, input.CardMessageID) {
+		return nil
+	}
 	result, err := json.Marshal(map[string]string{"status": "accepted", "run_id": runID.String()})
 	if err != nil {
 		return err
@@ -366,13 +373,16 @@ func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStart
 	return request.BindRun(tx, runID, "accepted", result)
 }
 
-func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID string, card *taskChatCard) error {
+func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID string, messageID uuid.UUID, card *taskChatCard) error {
 	if chat == nil || strings.TrimSpace(requestID) == "" || card == nil {
 		return nil
 	}
 	request, err := findTaskChatRequest(tx, chat.ID, requestID)
 	if err != nil {
 		return err
+	}
+	if !requestOwnedByCard(request, messageID) {
+		return nil
 	}
 	result, err := json.Marshal(card)
 	if err != nil {
@@ -398,6 +408,13 @@ func rememberTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, requestID strin
 	request.Status = card.State
 	request.Result = merged
 	return tx.Model(request).Updates(map[string]any{"status": request.Status, "result": request.Result}).Error
+}
+
+func requestOwnedByCard(request *models.TaskChatRunRequest, messageID uuid.UUID) bool {
+	if messageID == uuid.Nil || request == nil || request.ActionMessageID == nil {
+		return true
+	}
+	return *request.ActionMessageID == messageID
 }
 
 func findTaskChatRequest(tx *gorm.DB, chatID uuid.UUID, requestID string) (*models.TaskChatRunRequest, error) {
@@ -766,7 +783,7 @@ func runningTaskChatCanvasRun(tx *gorm.DB, orderID, canvasID uuid.UUID) (uuid.UU
 	return uuid.Nil, nil
 }
 
-func bindTaskChatCardRequest(tx *gorm.DB, chatID uuid.UUID, requestID string, runID uuid.UUID) error {
+func bindTaskChatCardRequest(tx *gorm.DB, chatID uuid.UUID, requestID string, messageID, runID uuid.UUID) error {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" || runID == uuid.Nil {
 		return nil
@@ -779,7 +796,7 @@ func bindTaskChatCardRequest(tx *gorm.DB, chatID uuid.UUID, requestID string, ru
 	if err != nil {
 		return err
 	}
-	if request.RunID != nil {
+	if request.RunID != nil || !requestOwnedByCard(&request, messageID) {
 		return nil
 	}
 	return request.BindRun(tx, runID, "accepted", nil)
@@ -879,7 +896,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			if err := saveTaskChatCard(tx, &message, &card); err != nil {
 				return err
 			}
-			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, existing); err != nil {
+			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, message.ID, existing); err != nil {
 				return err
 			}
 			waitingRun = existing.String()
@@ -887,13 +904,14 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		}
 		origin, _ := uuid.Parse(card.OriginMessageID)
 		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
-			Automation:   card.Automation,
-			Instructions: card.Instructions,
-			RequestID:    card.RequestID,
-			Intent:       card.Intent,
-			OriginID:     origin,
-			Actor:        actor,
-			NamedByUser:  card.NamedByUser,
+			Automation:    card.Automation,
+			Instructions:  card.Instructions,
+			RequestID:     card.RequestID,
+			Intent:        card.Intent,
+			OriginID:      origin,
+			Actor:         actor,
+			NamedByUser:   card.NamedByUser,
+			CardMessageID: message.ID,
 		}, uuid.Nil, "")
 		if errors.Is(err, models.ErrTaskChatAutomationActive) {
 			existing, findErr := runningTaskChatCanvasRun(tx, order.ID, canvas.ID)
@@ -921,7 +939,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			if err := saveTaskChatCard(tx, &message, &card); err != nil {
 				return err
 			}
-			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, existing); err != nil {
+			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, message.ID, existing); err != nil {
 				return err
 			}
 			waitingRun = existing.String()

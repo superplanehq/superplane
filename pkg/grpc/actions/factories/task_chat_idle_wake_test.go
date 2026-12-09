@@ -139,6 +139,12 @@ func TestFailedWakeStopsAfterTwoAttempts(t *testing.T) {
 	require.NoError(t, json.Unmarshal(message.Data, &payload))
 	assert.Equal(t, true, payload["wake_failed"])
 	assert.Equal(t, float64(2), payload["wake_attempts"])
+	var notices int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, assistantRunFailedNotice).Count(&notices).Error)
+	assert.Equal(t, int64(1), notices)
+	require.NoError(t, RetryIdleTaskChatWakes(taskChatUserContext(t, r), taskChatDeps(r), db))
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, assistantRunFailedNotice).Count(&notices).Error)
+	assert.Equal(t, int64(1), notices)
 }
 
 func TestFailedWakeTouchDoesNotStopTheSweep(t *testing.T) {

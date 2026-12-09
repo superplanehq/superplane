@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -227,7 +228,19 @@ func assistantNodeCurrent(node *models.CanvasNode, desired yaml.Node) bool {
 		return false
 	}
 	current := node.Configuration.Data()
-	return assistantPrompt(current) == assistantPrompt(desired.Configuration) && assistantConfigString(current, "model") == assistantConfigString(desired.Configuration, "model")
+	return assistantPrompt(current) == assistantPrompt(desired.Configuration) &&
+		assistantConfigString(current, "model") == assistantConfigString(desired.Configuration, "model") &&
+		assistantConfigJSON(current, "credentials") == assistantConfigJSON(desired.Configuration, "credentials") &&
+		assistantConfigJSON(current, "environmentFrom") == assistantConfigJSON(desired.Configuration, "environmentFrom") &&
+		assistantConfigString(current, "llmProvider") == assistantConfigString(desired.Configuration, "llmProvider")
+}
+
+func assistantConfigJSON(config map[string]any, key string) string {
+	encoded, err := json.Marshal(config[key])
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
 }
 
 func assistantPrompt(config map[string]any) string {
@@ -385,8 +398,19 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 		})
 		if err != nil {
 			log.WithError(err).Warnf("failed to wake idle task chat %s", id)
-			if markErr := models.RecordTaskChatWakeAttempt(db, id); markErr != nil {
+			gaveUp, markErr := models.RecordTaskChatWakeAttempt(db, id)
+			if markErr != nil {
 				log.WithError(markErr).Warnf("failed to record the wake attempt for task chat %s", id)
+			}
+			if gaveUp {
+				chat := &models.TaskChat{ID: id}
+				if _, noticeErr := chat.AppendMessage(db, models.TaskChatMessageInput{
+					Kind:      models.TaskChatMessageNotice,
+					Text:      assistantRunFailedNotice,
+					Delivered: true,
+				}); noticeErr != nil {
+					log.WithError(noticeErr).Warnf("failed to record the wake notice for task chat %s", id)
+				}
 			}
 			if touchErr := db.Model(&models.TaskChat{}).Where("id = ?", id).Update("updated_at", time.Now()).Error; touchErr != nil {
 				log.WithError(touchErr).Warnf("failed to move idle task chat %s back in the sweep", id)

@@ -315,9 +315,9 @@ func MarkTaskChatWakeFailedThrough(tx *gorm.DB, chatID uuid.UUID, through int64)
 // RecordTaskChatWakeAttempt counts a failed idle wake. The second failure
 // marks the pending rows so the sweep does not retry them. A later message
 // is tried again.
-func RecordTaskChatWakeAttempt(tx *gorm.DB, chatID uuid.UUID) error {
+func RecordTaskChatWakeAttempt(tx *gorm.DB, chatID uuid.UUID) (bool, error) {
 	if tx == nil || chatID == uuid.Nil {
-		return nil
+		return false, nil
 	}
 	var messages []TaskChatMessage
 	err := tx.Where(
@@ -326,8 +326,9 @@ func RecordTaskChatWakeAttempt(tx *gorm.DB, chatID uuid.UUID) error {
 		[]string{TaskChatMessageUser, TaskChatMessageAnswer, TaskChatMessageNotice},
 	).Find(&messages).Error
 	if err != nil {
-		return err
+		return false, err
 	}
+	gaveUp := false
 	for i := range messages {
 		payload := map[string]any{}
 		if len(messages[i].Data) > 0 {
@@ -342,16 +343,17 @@ func RecordTaskChatWakeAttempt(tx *gorm.DB, chatID uuid.UUID) error {
 		payload["wake_attempts"] = count
 		if count >= TaskChatAssistantFailureCap {
 			payload["wake_failed"] = true
+			gaveUp = true
 		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := tx.Model(&messages[i]).Update("data", datatypes.JSON(encoded)).Error; err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return gaveUp, nil
 }
 
 // MarkTaskChatWakeFailed records that the assistant could not start for the

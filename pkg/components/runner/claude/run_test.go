@@ -80,6 +80,38 @@ const { codexReplyFromLines } = require(process.argv[2]);
 	assert.Equal(t, "The build passed.", got.Calls[1].Body.Text)
 }
 
+func TestPostClaudeFinalReplyRedactsSecrets(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { postClaudeFinalReply } = require(process.argv[1]);
+(async () => {
+  const calls = [];
+  const request = async (method, path, body) => { calls.push(body); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const posted = await postClaudeFinalReply({
+    env,
+    text: "the key is sk-abcdefghijklmnop",
+    request,
+  });
+  process.stdout.write(JSON.stringify({ posted, calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Posted bool `json:"posted"`
+		Calls  []struct {
+			Text string `json:"text"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.True(t, got.Posted)
+	require.Len(t, got.Calls, 1)
+	assert.NotContains(t, got.Calls[0].Text, "sk-abcdefghijklmnop")
+	assert.Contains(t, got.Calls[0].Text, "[REDACTED]")
+}
+
 func TestThinkingArgsMapsEffortFlags(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))

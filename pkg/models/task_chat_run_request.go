@@ -153,7 +153,12 @@ func (request *TaskChatRunRequest) stillOpen(tx *gorm.DB) (bool, error) {
 		return false, err
 	}
 	if queuedCard {
-		return true, nil
+		// A queued card with no queue item is waiting for a pull request writer.
+		// A line queue item that was deleted must not keep the request id busy.
+		if requestQueueItemID(request.Result) == uuid.Nil {
+			return true, nil
+		}
+		return request.queueItemExists(tx)
 	}
 	if request.Status != TaskChatActionQueued {
 		return false, nil
@@ -212,24 +217,32 @@ func requestQueueItemID(result datatypes.JSON) uuid.UUID {
 
 // SetTaskChatRequestStatus records a terminal card state on the request.
 // An empty request id is a card that did not start work.
-func SetTaskChatRequestStatus(tx *gorm.DB, chatID uuid.UUID, requestID, status string) error {
+func SetTaskChatRequestStatus(tx *gorm.DB, chatID uuid.UUID, requestID, status string, messageID uuid.UUID) error {
 	requestID = strings.TrimSpace(requestID)
 	if tx == nil || chatID == uuid.Nil || requestID == "" || status == "" {
 		return nil
 	}
-	return tx.Model(&TaskChatRunRequest{}).
-		Where("chat_id = ? AND request_id = ?", chatID, requestID).
-		Update("status", status).Error
+	query := tx.Model(&TaskChatRunRequest{}).Where("chat_id = ? AND request_id = ?", chatID, requestID)
+	if messageID != uuid.Nil {
+		query = query.Where("action_message_id IS NULL OR action_message_id = ?", messageID)
+	}
+	return query.Update("status", status).Error
 }
 
 // CancelTaskChatCardsForQueueItems closes chat cards that waited on queue
-// items the line is about to drop. Admission deletes an item only after the
-// run is bound, so this is for a move, a close, or a cancelled placement.
+// items the caller is about to drop. Admission also deletes an item before
+// the run is bound, and cancels the card when that admission does not start.
 func CancelTaskChatCardsForQueueItems(tx *gorm.DB, items []FactoryWorkOrderQueueItem) error {
+	return cancelTaskChatCardsNotified(tx, items, map[uuid.UUID]bool{})
+}
+
+func cancelTaskChatCardsNotified(tx *gorm.DB, items []FactoryWorkOrderQueueItem, notified map[uuid.UUID]bool) error {
 	if tx == nil || len(items) == 0 {
 		return nil
 	}
-	notified := map[uuid.UUID]bool{}
+	if notified == nil {
+		notified = map[uuid.UUID]bool{}
+	}
 	for i := range items {
 		var requests []TaskChatRunRequest
 		err := tx.Where(
