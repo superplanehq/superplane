@@ -135,6 +135,18 @@ func validPlanningActivityStatus(status string) bool {
 
 func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *http.Request) (*runneraction.PlanningSessionScope, bool) {
 	token := bearerToken(r.Header.Get("Authorization"))
+	if _, err := runneraction.ParseRunnerToken(s.jwt, token); err == nil {
+		scope, ok := s.authenticateRunner(w, r, runneraction.ScopePlanWrite)
+		if !ok {
+			return nil, false
+		}
+		planning, ok := scope.PlanningSessionScope()
+		if !ok {
+			writeRunnerFlowMismatch(w)
+			return nil, false
+		}
+		return planning, true
+	}
 	if token == "" {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return nil, false
@@ -142,6 +154,23 @@ func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *htt
 	scope, err := runneraction.ParsePlanningSessionToken(s.jwt, token)
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	db := database.DB(r.Context())
+	isPlanningWait := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/wait")
+	run, runErr := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
+	session, sessionErr := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.SessionID)
+	if r.Context().Err() != nil && isPlanningWait {
+		_ = writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
+		return nil, false
+	}
+	if runErr != nil || sessionErr != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+		return nil, false
+	}
+	// An ended session may report its terminal wait status, but cannot write more data.
+	if session.State == models.PlanningSessionStateEnded && !isPlanningWait {
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
 		return nil, false
 	}
 	return scope, true
@@ -192,6 +221,9 @@ func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request
 		}
 		if session.State == models.PlanningSessionStateEnded {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ended"})
+			return
+		}
+		if _, ok := s.authenticatePlanningSessionRunner(w, r); !ok {
 			return
 		}
 		if session.WaitState == models.PlanningWaitResolved {

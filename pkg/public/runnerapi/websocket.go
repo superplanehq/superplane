@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/datatypes"
@@ -42,8 +44,9 @@ var runnerUpgrader = websocket.Upgrader{
 }
 
 type runnerConnection struct {
-	socket *websocket.Conn
-	mu     sync.Mutex
+	socket       *websocket.Conn
+	mu           sync.Mutex
+	capabilities []string
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -92,6 +95,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fleetScope string
+	connection.capabilities = hello.Capabilities
 	if telemetry.MetricsEnabled() {
 		fleetScope, err = fleet.MetricScope(database.DB(r.Context()))
 		if err != nil {
@@ -307,8 +311,9 @@ func (s *Server) requestRunnerShutdown(
 }
 
 var (
-	errInvalidRunnerMessage = errors.New("runner message is invalid")
-	errRunnerStateMismatch  = errors.New("runner state does not match durable state")
+	errInvalidRunnerMessage  = errors.New("runner message is invalid")
+	errRunnerUpgradeRequired = errors.New("runner upgrade required")
+	errRunnerStateMismatch   = errors.New("runner state does not match durable state")
 )
 
 func (s *Server) reconcileRunnerConnection(
@@ -412,6 +417,22 @@ func (s *Server) reconcileRunnerConnection(
 		}
 	}
 
+	var payload []byte
+	managedCredentials := false
+	if shouldSendTask {
+		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
+		if err != nil {
+			return fmt.Errorf("decrypt runner task payload: %w", err)
+		}
+		var spec api.TaskPayload
+		if json.Unmarshal(payload, &spec) != nil {
+			return errors.New("runner task payload is invalid")
+		}
+		managedCredentials = len(spec.Authorization) > 0
+		if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
+			return errRunnerUpgradeRequired
+		}
+	}
 	if shouldStartTask {
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
@@ -433,22 +454,24 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
-	payload, err := s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
-	if err != nil {
-		return fmt.Errorf("decrypt runner task payload: %w", err)
-	}
-	if !json.Valid(payload) {
-		return errors.New("runner task payload is invalid")
-	}
 	payload, err = s.refreshCodexSubscriptionTaskToken(ctx, task, payload)
 	if err != nil {
 		return err
+	}
+	// The runner can request its credential as soon as it receives the task.
+	if managedCredentials {
+		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID); err != nil {
+			return err
+		}
 	}
 	if err := connection.write(taskMessage{
 		Type: messageTypeTask,
 		Task: json.RawMessage(payload),
 	}); err != nil {
 		return err
+	}
+	if managedCredentials {
+		return nil
 	}
 
 	return s.startRunnerTask(ctx, runner, task.ID, connectionID)
@@ -672,6 +695,9 @@ func (s *Server) writeConnectionError(
 	code := "internal_error"
 	message := "runner operation failed"
 	switch {
+	case errors.Is(err, errRunnerUpgradeRequired):
+		code = "runner_upgrade_required"
+		message = "Upgrade the runner to support short-lived tool credentials"
 	case errors.Is(err, errInvalidRunnerMessage):
 		code = "invalid_message"
 		message = "runner message is invalid"
