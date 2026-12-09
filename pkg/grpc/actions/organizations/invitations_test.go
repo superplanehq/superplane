@@ -482,3 +482,34 @@ func TestInvitationEmailRoleLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestInvitationListReportsEmailDelivery(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	ctx := context.Background()
+	s := InvitationService{AuthService: r.AuthService, BaseURL: "https://example.com"}
+	list := func() bool {
+		t.Helper()
+		listed, err := s.List(ctx, r.Organization.ID.String())
+		require.NoError(t, err)
+		return listed.GetInvitationEmailEnabled()
+	}
+
+	t.Setenv("OWNER_SETUP_ENABLED", "no")
+	require.True(t, list())
+
+	t.Setenv("OWNER_SETUP_ENABLED", "yes")
+	require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	require.False(t, list())
+
+	require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{
+		Provider:      models.EmailProviderSMTP,
+		SMTPHost:      "smtp.example.com",
+		SMTPPort:      587,
+		SMTPFromEmail: "noreply@example.com",
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	})
+	require.True(t, list())
+}
