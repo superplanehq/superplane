@@ -39,17 +39,11 @@ export function CustomAutomationPROpenedFields({
             disabled={unsupported && !trigger.onlyOrgMembers}
             onChange={(event) => onOnlyOrgMembersChange(event.target.checked)}
           />
-          Only PRs from GitHub organization members
+          Only authors with repository access
         </Label>
         {unsupported ? (
           <p id={descriptionId} className="text-sm text-muted-foreground">
-            This filter is unavailable for this provider. It requires a GitHub organization repository.
-          </p>
-        ) : null}
-        {!unsupported && trigger.onlyOrgMembers ? (
-          <p className="text-sm text-muted-foreground">
-            Grant and accept GitHub App Members: Read access. If you use a token, allow it to read organization
-            membership.
+            This filter is unavailable for this provider. It requires a GitHub repository.
           </p>
         ) : null}
         {trigger.onlyOrgMembers && trigger.orgMembershipWarning ? (

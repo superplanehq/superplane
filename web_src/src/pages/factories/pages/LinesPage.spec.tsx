@@ -1951,7 +1951,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=backlog");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeEnabled();
-    expect(screen.queryByRole("menuitem", { name: /Every pull request commit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Every pull request commit/ })).toBeEnabled();
   });
 
   it("opens the created scheduled intake in the board automation view", async () => {
