@@ -178,6 +178,11 @@ func (b CanvasAutomationBackend) compile(
 		return nil, nil, err
 	}
 	for i, trigger := range source.Triggers {
+		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
+			if err := validatePROpenedMembershipWorkspace(tx, factory); err != nil {
+				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
+			}
+		}
 		if trigger.Uses != automationspec.GitHubPullRequest {
 			continue
 		}
@@ -383,6 +388,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 			if trigger.Config != nil {
 				start.IncludeDrafts = trigger.Config.IncludeDrafts
+				start.OnlyOrgMembers = trigger.Config.OnlyOrgMembers
 			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE

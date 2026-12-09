@@ -411,6 +411,35 @@ steps:
 	}
 }
 
+func TestParseOnlyOrgMembers(t *testing.T) {
+	for _, tc := range []struct {
+		uses, value string
+		want        *bool
+	}{
+		{"pull_request_opened", "true", new(true)},
+		{"pull_request_opened", "false", new(false)},
+		{"pull_request_opened", "'true'", nil},
+		{"pull_request_updated", "true", nil},
+		{"manual", "false", nil},
+	} {
+		t.Run(tc.uses+"/"+tc.value, func(t *testing.T) {
+			doc, err := automationspec.Parse(definitionHeader + "triggers:\n  - uses: " + tc.uses + "\n    config:\n      only_org_members: " + tc.value + "\n" + bashStep)
+			if tc.want == nil {
+				if err == nil {
+					t.Fatal("invalid membership filter reached the parsed document")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(doc.Triggers[0].Config.OnlyOrgMembers, tc.want) {
+				t.Fatalf("only_org_members did not retain %s", tc.value)
+			}
+		})
+	}
+}
+
 func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	for _, test := range []struct {
 		name, triggers, path string

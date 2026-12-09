@@ -201,7 +201,7 @@
               "config": {
                 "type": "object",
                 "description": "A schedule uses cron and timezone. A webhook uses webhook_id. A pull_request_opened trigger can include drafts.",
-                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false } }
+                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } }
               }
             }
           }

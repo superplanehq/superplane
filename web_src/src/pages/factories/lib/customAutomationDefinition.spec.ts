@@ -242,14 +242,19 @@ describe("webhook trigger conversion", () => {
 });
 
 describe("per-trigger run contexts", () => {
-  it.each([undefined, false, true])("preserves PR-opened draft inclusion %s alongside PR updates", (includeDrafts) => {
+  it.each([
+    undefined,
+    { only_org_members: false },
+    { include_drafts: false, only_org_members: true },
+    { include_drafts: true },
+  ])("preserves PR-opened configuration %j alongside PR updates", (config) => {
     const source = dump({
       ...newAutomationDefinition("verify"),
       triggers: [
         {
           id: "opened",
           uses: "pull_request_opened",
-          config: includeDrafts === undefined ? undefined : { include_drafts: includeDrafts },
+          config,
         },
         { id: "updated", uses: "pull_request_updated" },
       ],

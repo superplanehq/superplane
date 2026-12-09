@@ -66,7 +66,22 @@ export type CustomAutomationTrigger = {
   schedule: CustomAutomationSchedule;
   webhookId?: string;
   includeDrafts?: boolean;
+  onlyOrgMembers?: boolean;
+  orgMembershipWarning?: string;
 };
+
+export type PROpenedConfig = { include_drafts?: boolean; only_org_members?: boolean };
+
+export function pullRequestOpenedConfig(
+  { includeDrafts, onlyOrgMembers }: CustomAutomationTrigger,
+  saved?: PROpenedConfig,
+): PROpenedConfig | undefined {
+  if (includeDrafts === undefined && onlyOrgMembers === undefined) return saved;
+  return {
+    include_drafts: includeDrafts ?? saved?.include_drafts,
+    only_org_members: onlyOrgMembers ?? saved?.only_org_members,
+  };
+}
 
 export function newCustomAutomationTrigger(
   mode: CustomAutomationMode = "manual",
@@ -93,6 +108,8 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
         apiTriggerRunContexts(trigger, automation?.settings),
       ),
       includeDrafts: trigger.includeDrafts,
+      onlyOrgMembers: trigger.onlyOrgMembers,
+      orgMembershipWarning: trigger.orgMembershipWarning,
     }));
   }
   return [
@@ -429,7 +446,9 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
     runContext: customAutomationTriggerContexts(trigger),
     schedule: trigger.mode === "scheduled" ? trigger.schedule : undefined,
     ...(trigger.mode === "webhook" ? { webhookId: trigger.webhookId ?? "" } : {}),
-    ...(trigger.mode === "pr_opened" ? { includeDrafts: trigger.includeDrafts } : {}),
+    ...(trigger.mode === "pr_opened"
+      ? { includeDrafts: trigger.includeDrafts, onlyOrgMembers: trigger.onlyOrgMembers }
+      : {}),
   };
 }
 

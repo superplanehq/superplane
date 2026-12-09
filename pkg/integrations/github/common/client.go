@@ -116,6 +116,10 @@ func (c *Client) GetRepository(ctx context.Context, repository string) (*github.
 	return c.underlying.Repositories.Get(ctx, owner, name)
 }
 
+func (c *Client) GetOrganizationMembership(ctx context.Context, organization, login string) (*github.Membership, *github.Response, error) {
+	return c.underlying.Organizations.GetOrgMembership(ctx, login, organization)
+}
+
 // ownerAndName accepts either "repo" (scoped to the integration owner) or
 // "owner/repo". Claude components need the latter; GitHub components historically
 // stored the short name.

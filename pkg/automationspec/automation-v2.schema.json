@@ -91,7 +91,7 @@
           "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
           "else": {
             "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
-            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } } } } },
             "else": { "properties": { "config": false } }
           }
         }
