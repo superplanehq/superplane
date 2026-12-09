@@ -1,0 +1,288 @@
+import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
+
+export type TaskChatActionCard = {
+  state: string;
+  type: string;
+  stage: string;
+  stageName: string;
+  automationName: string;
+  runId: string;
+  canvasId: string;
+  choices: string[];
+  sideEffects: string[];
+};
+
+export type TaskChatQuestionOption = {
+  label: string;
+  startsWork: boolean;
+};
+
+export type TaskChatQuestion = {
+  prompt: string;
+  options: TaskChatQuestionOption[];
+  answered: string;
+};
+
+export type TaskChatQuestionCard = {
+  state: string;
+  automationName: string;
+  questions: TaskChatQuestion[];
+};
+
+export type TaskChatTranscriptItem =
+  | { kind: "message"; message: FactoriesTaskChatMessage }
+  | { kind: "completed-runs"; messages: FactoriesTaskChatMessage[] };
+
+const finishedRunStates = new Set(["finished", "failed", "cancelled"]);
+
+export function mergeNewestTaskChatPage(
+  current: FactoriesTaskChat | null | undefined,
+  newest: FactoriesTaskChat | null | undefined,
+) {
+  if (!newest) return current ?? null;
+  const fresh = newest.messages ?? [];
+  if (!current?.messages?.length || fresh.length === 0) return newest;
+  const freshIds = new Set(fresh.map((message) => message.id).filter(Boolean));
+  const oldestFresh = fresh.reduce((oldest, message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return sequence > 0 && sequence < oldest ? sequence : oldest;
+  }, Number.POSITIVE_INFINITY);
+  const kept = current.messages.filter((message) => {
+    const sequence = Number(message.sequence ?? 0);
+    return Boolean(message.id) && !freshIds.has(message.id) && sequence > 0 && sequence < oldestFresh;
+  });
+  return { ...newest, messages: [...kept, ...fresh] };
+}
+
+export function parseTaskChatData(dataJson?: string): Record<string, unknown> {
+  if (!dataJson) return {};
+  try {
+    const value = JSON.parse(dataJson) as unknown;
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function taskChatActionCard(message: FactoriesTaskChatMessage): TaskChatActionCard | null {
+  if (message.kind !== "action") return null;
+  const data = parseTaskChatData(message.dataJson);
+  const effects = data.side_effects;
+  return {
+    state: stringField(data.state),
+    type: stringField(data.type),
+    stage: stringField(data.stage),
+    stageName: stageName(data),
+    automationName: stringField(data.automation_name),
+    runId: stringField(data.run_id),
+    canvasId: stringField(data.canvas_id),
+    choices: stringList(data.choices),
+    sideEffects: sideEffectLines(effects),
+  };
+}
+
+export function taskChatQuestionCard(message: FactoriesTaskChatMessage): TaskChatQuestionCard | null {
+  if (message.kind !== "question") return null;
+  const data = parseTaskChatData(message.dataJson);
+  const questions = Array.isArray(data.questions) ? data.questions : [];
+  return {
+    state: stringField(data.state) || "open",
+    automationName: stringField(data.automation_name),
+    questions: questions.map(questionOptions).filter((question) => question.prompt || question.options.length > 0),
+  };
+}
+
+function questionOptions(value: unknown): TaskChatQuestion {
+  if (!value || typeof value !== "object") return { prompt: "", answered: "", options: [] };
+  const question = value as { prompt?: unknown; options?: unknown; answer?: unknown };
+  const options = Array.isArray(question.options) ? question.options : [];
+  return {
+    prompt: stringField(question.prompt),
+    answered: stringField(question.answer),
+    options: options
+      .map((option) => {
+        if (!option || typeof option !== "object") return null;
+        const item = option as { label?: unknown; action?: unknown };
+        const label = stringField(item.label);
+        if (!label) return null;
+        const action = item.action && typeof item.action === "object" ? (item.action as { type?: unknown }) : null;
+        return { label, startsWork: stringField(action?.type) === "start_automation" };
+      })
+      .filter((option): option is TaskChatQuestionOption => option !== null),
+  };
+}
+
+export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): TaskChatTranscriptItem[] {
+  const items: TaskChatTranscriptItem[] = [];
+  let completed: FactoriesTaskChatMessage[] = [];
+  const flush = () => {
+    if (completed.length === 0) return;
+    items.push({ kind: "completed-runs", messages: completed });
+    completed = [];
+  };
+  for (const message of messages) {
+    if (isAssistantRunEvent(message)) continue;
+    const runID = runEventID(message);
+    if (runID) {
+      flush();
+      const previous = items.findIndex(
+        (item) => item.kind === "completed-runs" && item.messages.some((entry) => runEventID(entry) === runID),
+      );
+      if (previous >= 0 && items[previous]?.kind === "completed-runs") {
+        items[previous] = { kind: "completed-runs", messages: [message] };
+      } else {
+        items.push({ kind: "completed-runs", messages: [message] });
+      }
+      continue;
+    }
+    if (isFinishedRunEvent(message)) {
+      completed.push(message);
+      continue;
+    }
+    flush();
+    items.push({ kind: "message", message });
+  }
+  flush();
+  return items;
+}
+
+export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {
+  const data = parseTaskChatData(message.dataJson);
+  return stringField(data.result) === "failed" || stringField(data.state) === "failed";
+}
+
+export type TaskChatRunCheck = { name: string; level: string };
+export type TaskChatRunArtifact = { name: string; version: string };
+
+export type TaskChatRunCard = {
+  runId: string;
+  canvasId: string;
+  state: string;
+  active: boolean;
+  failed: boolean;
+  automationName: string;
+  stage: string;
+  failureReason: string;
+  checks: TaskChatRunCheck[];
+  artifacts: TaskChatRunArtifact[];
+  activity: string[];
+};
+
+export function taskChatRunCard(message: FactoriesTaskChatMessage): TaskChatRunCard | null {
+  if (message.kind !== "run_event") return null;
+  const data = parseTaskChatData(message.dataJson);
+  const state = stringField(data.state);
+  return {
+    runId: stringField(data.run_id),
+    canvasId: stringField(data.canvas_id),
+    state,
+    active: state !== "" && !finishedRunStates.has(state),
+    failed: taskChatRunFailed(message),
+    automationName: stringField(data.automation_name),
+    stage: stringField(data.stage),
+    failureReason: stringField(data.failure_reason),
+    checks: runChecks(data.checks),
+    artifacts: runArtifacts(data.artifact_versions),
+    activity: stringList(data.activity),
+  };
+}
+
+function runChecks(value: unknown): TaskChatRunCheck[] {
+  return objectRecords(value)
+    .map((item) => ({
+      name: stringField(item.name) || stringField(item.key),
+      level: stringField(item.level),
+    }))
+    .filter((item) => item.name !== "");
+}
+
+function runArtifacts(value: unknown): TaskChatRunArtifact[] {
+  return objectRecords(value)
+    .map((item) => ({
+      name: stringField(item.key) || stringField(item.artifact_id),
+      version: versionField(item.version),
+    }))
+    .filter((item) => item.name !== "");
+}
+
+function versionField(value: unknown): string {
+  if (typeof value === "number") return String(value);
+  return stringField(value);
+}
+
+function objectRecords(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
+}
+
+function runEventID(message: FactoriesTaskChatMessage): string {
+  if (message.kind !== "run_event") return "";
+  return stringField(parseTaskChatData(message.dataJson).run_id);
+}
+
+function isAssistantRunEvent(message: FactoriesTaskChatMessage): boolean {
+  if (message.kind !== "run_event") return false;
+  return parseTaskChatData(message.dataJson).assistant === true;
+}
+
+function isFinishedRunEvent(message: FactoriesTaskChatMessage): boolean {
+  if (message.kind !== "run_event") return false;
+  return finishedRunStates.has(stringField(parseTaskChatData(message.dataJson).state));
+}
+
+function sideEffectLines(value: unknown): string[] {
+  if (!value || typeof value !== "object") return [];
+  const effects = value as Record<string, unknown>;
+  return [...sideEffectMoveLines(effects), ...sideEffectFollowLines(effects)];
+}
+
+function sideEffectMoveLines(effects: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const from = stringField(effects.from_stage_name) || stringField(effects.from_stage);
+  const to = stringField(effects.to_stage_name) || stringField(effects.to_stage);
+  if (from && to && from !== to) lines.push(`Move from ${from} to ${to}`);
+  const cancels = stringList(effects.cancels_run_ids);
+  if (cancels.length > 0) lines.push(`Stop ${cancels.length} open run${cancels.length === 1 ? "" : "s"}`);
+  const entry = namedOrCount(effects, "entry_automation_names", "entry_automation_ids");
+  if (entry) lines.push(`Start ${entry} when the task enters the stage`);
+  const leave = namedOrCount(effects, "leave_automation_names", "leave_automation_ids");
+  if (leave) lines.push(`Start ${leave} when the task leaves the stage`);
+  return lines;
+}
+
+function sideEffectFollowLines(effects: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const later = namedOrCount(effects, "auto_advance_automation_names", "auto_advance_automation_ids");
+  if (later) lines.push(`Start ${later} after this run`);
+  const laterStage = stringField(effects.auto_advance_stage_name) || stringField(effects.auto_advance_stage);
+  if (laterStage) lines.push(`Advance to ${laterStage} after the run`);
+  if (effects.auto_advance_closes === true) lines.push("Close the task after the run");
+  const pullRequest = stringField(effects.pull_request);
+  if (pullRequest) lines.push(`Update pull request ${pullRequest}`);
+  const branch = stringField(effects.branch);
+  if (branch) lines.push(`Update branch ${branch}`);
+  return lines;
+}
+
+function stageName(data: Record<string, unknown>): string {
+  const effects = data.side_effects;
+  if (!effects || typeof effects !== "object") return "";
+  return stringField((effects as { to_stage_name?: unknown }).to_stage_name);
+}
+
+function namedOrCount(effects: Record<string, unknown>, namesKey: string, idsKey: string): string {
+  const names = stringList(effects[namesKey]);
+  if (names.length > 0) return names.join(", ");
+  const ids = stringList(effects[idsKey]);
+  if (ids.length === 0) return "";
+  return `${ids.length} automation${ids.length === 1 ? "" : "s"}`;
+}
+
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item !== "");
+}

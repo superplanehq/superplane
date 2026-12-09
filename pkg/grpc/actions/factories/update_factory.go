@@ -45,6 +45,8 @@ func UpdateFactory(ctx context.Context, organizationID string, req *pb.UpdateFac
 		if err := rejectAutoStartLineOutsideFactory(db, factory, planning.AutoStartLineID); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to update factory")
 		}
+		// A saved line no longer starts implementation when Planning finishes.
+		planning.AutoStartLineID = nil
 		if err := factory.UpdatePlanning(db, planning); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to update factory")
 		}

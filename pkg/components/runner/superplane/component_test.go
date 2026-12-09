@@ -65,13 +65,7 @@ func TestRunSuperPlaneDispatchesAdditionalInstructions(t *testing.T) {
 				assert.Contains(t, prompt, "managed planning and scoring rules")
 				assert.NotContains(t, prompt, "Additional instructions for this implementation")
 			}
-			if strings.TrimSpace(instructions) != "" {
-				context := requireTaskFile(t, req.Files, "planning_additional_instructions.md").Content
-				assert.Contains(t, context, instructions)
-				assert.Contains(t, context, "managed planning and scoring rules")
-			} else {
-				assert.False(t, hasTaskFile(req.Files, "planning_additional_instructions.md"))
-			}
+			assert.False(t, hasTaskFile(req.Files, "planning_additional_instructions.md"))
 			assert.Contains(t, requireTaskFile(t, req.Files, "prompts/04-plan-task.txt").Content, planningPrompt)
 			assert.Equal(t, "git push", requireTaskFile(t, req.Files, "steps/02-push.sh").Content)
 			assert.Equal(t, instructions, resolved["additionalInstructions"])
@@ -305,11 +299,11 @@ func TestBuildSuperPlaneTaskOpenRouterShipsPlanningMCP(t *testing.T) {
 		nil,
 	)
 	require.NoError(t, err)
-	assert.True(t, hasTaskFile(files, "agent_message.js"))
+	assert.False(t, hasTaskFile(files, "agent_message.js"))
 	assert.False(t, hasTaskFile(files, "planning_session_mcp.js"))
 	assert.False(t, hasTaskFile(files, "mcp.json"))
-	assert.True(t, hasTaskFile(files, "analysis_protocol.js"))
-	assert.True(t, hasTaskFile(files, "analysis_protocol_review.md"))
+	assert.False(t, hasTaskFile(files, "analysis_protocol.js"))
+	assert.False(t, hasTaskFile(files, "analysis_protocol_review.md"))
 	assert.False(t, hasTaskFile(files, "analysis_protocol.md"))
 	assert.False(t, hasTaskFile(files, "openrouter_models.json"))
 }

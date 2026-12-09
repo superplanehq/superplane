@@ -445,6 +445,41 @@ func (s *FactoryService) FindPlanningSessionByWorkOrder(ctx context.Context, req
 	return actions.FindPlanningSessionByWorkOrder(ctx, organizationID, req)
 }
 
+func (s *FactoryService) GetTaskChat(ctx context.Context, req *pb.GetTaskChatRequest) (*pb.GetTaskChatResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.GetTaskChat(ctx, organizationID, req)
+}
+
+func (s *FactoryService) SendTaskChatMessage(ctx context.Context, req *pb.SendTaskChatMessageRequest) (*pb.SendTaskChatMessageResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.SendTaskChatMessage(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) AnswerTaskChatQuestion(ctx context.Context, req *pb.AnswerTaskChatQuestionRequest) (*pb.AnswerTaskChatQuestionResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.AnswerTaskChatQuestion(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) ConfirmTaskChatAction(ctx context.Context, req *pb.ConfirmTaskChatActionRequest) (*pb.ConfirmTaskChatActionResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ConfirmTaskChatAction(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) RejectTaskChatAction(ctx context.Context, req *pb.RejectTaskChatActionRequest) (*pb.RejectTaskChatActionResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.RejectTaskChatAction(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) UnpinTaskChatDecision(ctx context.Context, req *pb.UnpinTaskChatDecisionRequest) (*pb.UnpinTaskChatDecisionResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.UnpinTaskChatDecision(ctx, organizationID, req)
+}
+
+func (s *FactoryService) StopTaskChatAssistant(ctx context.Context, req *pb.StopTaskChatAssistantRequest) (*pb.StopTaskChatAssistantResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.StopTaskChatAssistant(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) EndPlanningSession(ctx context.Context, req *pb.EndPlanningSessionRequest) (*pb.EndPlanningSessionResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.EndPlanningSession(ctx, organizationID, req)

@@ -33,6 +33,7 @@ type factoryConfigurationManifest struct {
 	APIVersion  string                               `yaml:"apiVersion"`
 	Kind        string                               `yaml:"kind"`
 	Name        string                               `yaml:"name"`
+	Assistant   *factoryAssistantBlock               `yaml:"assistant,omitempty"`
 	Stages      []factoryConfigurationStage          `yaml:"stages"`
 	Sources     map[string]string                    `yaml:"-" json:"-"`
 	Definitions map[string]automationspec.Definition `yaml:"-" json:"definitions,omitempty"`
@@ -126,12 +127,17 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 	if field := workspaceconfig.RestrictedSettingsField(rootNode); field != nil {
 		return nil, configurationDiagnostic(field.Field, field.Message)
 	}
-	root, diagnostic := configurationFields(document.Content[0], "", []string{"apiVersion", "kind", "name", "stages"}, []string{"apiVersion", "kind", "name", "stages"})
+	root, diagnostic := configurationFields(document.Content[0], "", []string{"apiVersion", "kind", "name", "stages", "assistant"}, []string{"apiVersion", "kind", "name", "stages"})
 	if diagnostic != nil {
 		return nil, diagnostic
 	}
 	for _, field := range []string{"apiVersion", "kind", "name"} {
 		if diagnostic := configurationStringNode(root[field], field); diagnostic != nil {
+			return nil, diagnostic
+		}
+	}
+	if node := root["assistant"]; node != nil {
+		if _, diagnostic := configurationFields(node, "assistant", []string{"agent", "model", "instructions", "confirm"}, nil); diagnostic != nil {
 			return nil, diagnostic
 		}
 	}
@@ -321,7 +327,7 @@ func configurationSourceDiagnostic(filePath string, err error) *pb.FactoryConfig
 }
 
 func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) factoryConfigurationManifest {
-	manifest := factoryConfigurationManifest{ManifestPath: factoryConfigurationManifestPath, APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
+	manifest := factoryConfigurationManifest{ManifestPath: factoryConfigurationManifestPath, APIVersion: "v2", Kind: "Factory", Name: target.factory.Name, Assistant: loadFactoryAssistant(target.factory), Stages: []factoryConfigurationStage{}, Sources: map[string]string{}, Definitions: map[string]automationspec.Definition{}}
 	for _, stage := range target.stages {
 		autoAdvance := stage.stage.AutoAdvanceEnabled()
 		entry := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Key: stage.key, Name: stage.stage.Name, Run: stage.run, AutoAdvance: &autoAdvance, Automations: []factoryConfigurationAutomation{}}
@@ -376,6 +382,9 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 		return configurationDiagnostic("name", models.ErrFactoryNameRequired.Error()), nil
 	}
 	manifest.Name = strings.TrimSpace(manifest.Name)
+	if diagnostic := validateFactoryAssistant(manifest.Assistant); diagnostic != nil {
+		return diagnostic, nil
+	}
 
 	for _, check := range []struct{ field, value, want string }{{"apiVersion", manifest.APIVersion, "v2"}, {"kind", manifest.Kind, "Factory"}} {
 		if check.value != check.want {
