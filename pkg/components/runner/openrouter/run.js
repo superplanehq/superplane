@@ -201,7 +201,7 @@ function planningAnalysisEnabled(env = process.env) {
 }
 
 function artifactEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN");
+  return (envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") || envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE"));
 }
 
 function visualEvidenceEnabled(env = process.env) {
@@ -929,7 +929,7 @@ function buildOpenCodeConfig({
       }
     }
   }
-  if (envFlag(env, "SUPERPLANE_RUNNER_TOKEN") && taskDir) {
+  if ((envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE")) && taskDir) {
     config.mcp = {
       [GLOBAL_MCP_SERVER]: {
         type: "local",
