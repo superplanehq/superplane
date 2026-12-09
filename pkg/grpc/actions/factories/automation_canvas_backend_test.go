@@ -481,7 +481,10 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 				{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}},
 				{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL},
 			},
-			Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the e2e tests."}},
+			Steps: []*pb.FactoryCustomAutomation_Step{
+				{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Inspect the e2e tests."},
+				{Name: "Report", Type: pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT, Command: "console.log(`Reported ${process.env.REPO}`);\n"},
+			},
 		},
 	})
 	require.NoError(t, err)
@@ -496,6 +499,7 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	require.Equal(t, []string{"workspace"}, document.Triggers[0].ResolvedRunContext())
 	require.Equal(t, []string{"task"}, document.Triggers[1].ResolvedRunContext())
 	require.Len(t, document.Triggers, 2)
+	require.Equal(t, "console.log(`Reported ${process.env.REPO}`);\n", document.Steps[1].JavaScript)
 	current, err := models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	require.Equal(t, before.ID, current.ID, "opening must not publish a canvas")
@@ -504,6 +508,10 @@ func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
 	reopened, err := service.Read(ctx, r.Organization.ID, id)
 	require.NoError(t, err)
 	require.Contains(t, reopened.YAML, "Review the e2e tests.")
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+	require.NoError(t, err)
+	require.Equal(t, pb.FactoryCustomAutomation_Step_TYPE_JAVASCRIPT, form.CustomAutomation.Settings.Steps[1].Type)
+	require.Equal(t, document.Steps[1].JavaScript, form.CustomAutomation.Settings.Steps[1].Command)
 	current, err = models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	require.Len(t, current.Nodes, 3)
@@ -545,7 +553,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 		{"verify PR and schedule", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
 		{"verify PR and leave", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE}}},
 		{"verify leave and PR", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC}}},
-		{"verify updated and opened", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, IncludeDrafts: new(false)}}},
+		{"verify updated and opened", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, IncludeDrafts: new(false), OnlyOrgMembers: new(true)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -624,7 +632,19 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			updatedTrigger := customAutomationNode(version.Nodes, customAutomationTriggerID)
 			if opened != nil {
 				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
+				require.Equal(t, new(true), doc.Triggers[1].Config.OnlyOrgMembers)
+				runtime, err := models.FindCanvasNode(db, id, opened.ID)
+				require.NoError(t, err)
+				const warning = "Skipped acme/app PR #42. Check GitHub membership permissions."
+				require.NoError(t, runtime.SetPROpenedMembershipWarning(db, warning))
+				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+				require.NoError(t, err)
+				require.Equal(t, warning, described.GetCustomAutomation().GetSettings().GetTriggers()[1].GetOrgMembershipWarning())
+				_, err = ResetOrganizationBuiltInAutomations(ctx, r.Organization.ID, deps)
+				require.NoError(t, err)
+				require.Equal(t, version.ID, resetTestLiveVersion(t, &models.Canvas{ID: id, OrganizationID: r.Organization.ID}).ID)
 				source = strings.Replace(source, "include_drafts: false", "include_drafts: true", 1)
+				source = strings.Replace(source, "only_org_members: true", "only_org_members: false", 1)
 			}
 			adopted, err := service.Update(ctx, r.Organization.ID, id, r.User, source, nil)
 			require.NoError(t, err)
@@ -636,6 +656,12 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				changed := customAutomationNode(version.Nodes, opened.ID)
 				require.NotNil(t, changed, "draft edits must keep the opened trigger ID")
 				require.Equal(t, false, changed.Configuration["ignoreDrafts"])
+				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+				require.NoError(t, err)
+				require.Equal(t, new(false), described.GetCustomAutomation().GetSettings().GetTriggers()[1].OnlyOrgMembers)
+				runtime, err := models.FindCanvasNode(db, id, opened.ID)
+				require.NoError(t, err)
+				require.NotContains(t, runtime.Metadata.Data(), models.PROpenedMembershipWarningKey)
 				require.Equal(t, updatedTrigger.Configuration, customAutomationNode(version.Nodes, updatedTrigger.ID).Configuration)
 			}
 			for _, node := range version.Nodes {

@@ -23,6 +23,34 @@ const bashStep = `steps:
     bash: git status --short
 `
 
+func TestJavaScriptStepsRoundTripWithSecretsAndInputReferences(t *testing.T) {
+	script := "import superplane from \"@superplane/sdk\";\n" +
+		"console.log(`Created ${process.env.PR_NUMBER}`);\n" +
+		"await superplane.tasks.create({title: '{{ inputs.title }}'});\n"
+	source := definitionHeader + "inputs: {title: {type: string}}\n" + manualTrigger +
+		"steps:\n  - name: Create\n    secrets: [TOKEN]\n    javascript: |\n      " + strings.ReplaceAll(strings.TrimSuffix(script, "\n"), "\n", "\n      ") + "\n"
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil || !reflect.DeepEqual(document.Steps, roundTrip.Steps) {
+		t.Fatalf("JavaScript steps changed on round trip: %s (%v)", encoded, err)
+	}
+	for _, action := range []string{"bash: pwd", "prompt: Summarize"} {
+		if _, err := automationspec.Parse(source + "    " + action + "\n"); err == nil {
+			t.Fatalf("accepted JavaScript with %s", action)
+		}
+	}
+	if _, err := automationspec.Parse(strings.Replace(source, "inputs.title", "inputs.missing", 1)); err == nil {
+		t.Fatal("accepted an unknown JavaScript input reference")
+	}
+}
+
 func TestParseValidatesInputDeclarationsAndReferences(t *testing.T) {
 	for _, test := range []struct{ name, declaration, text, field string }{
 		{"missing type", "  branch: {}\n", bashStep, "inputs.branch.type"},
@@ -408,6 +436,35 @@ steps:
 	}
 	if !reflect.DeepEqual(reparsed.Triggers, document.Triggers) || reparsed.Triggers[0].RunContext != nil || reparsed.Triggers[2].RunContext != nil || strings.Contains(encoded, "timezone:") {
 		t.Fatalf("trigger fields changed during round trip: %s", encoded)
+	}
+}
+
+func TestParseOnlyOrgMembers(t *testing.T) {
+	for _, tc := range []struct {
+		uses, value string
+		want        *bool
+	}{
+		{"pull_request_opened", "true", new(true)},
+		{"pull_request_opened", "false", new(false)},
+		{"pull_request_opened", "'true'", nil},
+		{"pull_request_updated", "true", nil},
+		{"manual", "false", nil},
+	} {
+		t.Run(tc.uses+"/"+tc.value, func(t *testing.T) {
+			doc, err := automationspec.Parse(definitionHeader + "triggers:\n  - uses: " + tc.uses + "\n    config:\n      only_org_members: " + tc.value + "\n" + bashStep)
+			if tc.want == nil {
+				if err == nil {
+					t.Fatal("invalid membership filter reached the parsed document")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(doc.Triggers[0].Config.OnlyOrgMembers, tc.want) {
+				t.Fatalf("only_org_members did not retain %s", tc.value)
+			}
+		})
 	}
 }
 

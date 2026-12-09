@@ -213,7 +213,7 @@ func NewServer(
 	// Initialize OAuth providers from environment variables
 	passwordLoginEnabled := os.Getenv("ENABLE_PASSWORD_LOGIN") == "yes"
 	magicCodeEnabled := os.Getenv("ENABLE_MAGIC_CODE_LOGIN") == "yes"
-	authHandler := authentication.NewHandler(jwtSigner, encryptor, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
+	authHandler := authentication.NewHandler(jwtSigner, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
 	if sso != nil {
 		authHandler.SetSSO(authenticationSSOHooks{sso: sso})
 	}
@@ -1622,6 +1622,7 @@ type AccountResponse struct {
 	HasPassword                  bool                                 `json:"has_password"`
 	Providers                    []AccountProviderResponse            `json:"providers"`
 	LinkedAccounts               []AccountLinkedAccountResponse       `json:"linked_accounts"`
+	LinkableProviders            []string                             `json:"linkable_providers"`
 	OrganizationsPendingDeletion []AccountOrganizationPendingDeletion `json:"organizations_pending_deletion"`
 	SupportSession               *AccountSupportSession               `json:"support_session,omitempty"`
 	License                      AccountLicense                       `json:"license"`
@@ -1755,6 +1756,7 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 		HasPassword:                  hasPassword,
 		Providers:                    accountProviderResponses(providers),
 		LinkedAccounts:               accountLinkedAccountResponses(linkedAccounts),
+		LinkableProviders:            accountLinkableProviders(),
 		OrganizationsPendingDeletion: accountOrganizationsPendingDeletion(pendingOrgs),
 		License: accountLicense(
 			s.licenseStatus(),
@@ -2164,9 +2166,10 @@ type lazyWebhookFactory struct {
 	inner       *contexts.FactoryContext
 	err         error
 	onNewEvents func([]models.CanvasEvent)
+	membership  contexts.PullRequestMembershipCheck
 }
 
-func newLazyWebhookFactory(tx *gorm.DB, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) core.FactoryContext {
+func newLazyWebhookFactory(tx *gorm.DB, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) *lazyWebhookFactory {
 	return &lazyWebhookFactory{tx: tx, node: node, onNewEvents: onNewEvents}
 }
 
@@ -2303,7 +2306,10 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 }
 
 func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
-	tx := database.Conn()
+	tx := database.DB(ctx)
+	if delivery := headers.Get("X-GitHub-Delivery"); delivery != "" {
+		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
+	}
 	skip, err := contexts.SkipPausedIntakeFeed(tx, node.WorkflowID)
 	if err != nil {
 		return http.StatusInternalServerError, nil, "", err
@@ -2323,14 +2329,24 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 	if node.AppInstallationID != nil {
 		loaded, integrationErr := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)
 		if integrationErr != nil {
-			return http.StatusInternalServerError, nil, "", integrationErr
+			template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["id"] != models.FactoryAppTemplateCustomAutomationID || template["startMode"] != models.FactoryCustomAutomationPROpenedMode || template["onlyOrgMembers"] != true || !errors.Is(integrationErr, gorm.ErrRecordNotFound) {
+				return http.StatusInternalServerError, nil, "", integrationErr
+			}
+		} else {
+			integration = loaded
+			integrationCtx = contexts.NewIntegrationContext(tx, &node, integration, s.encryptor, s.registry, onNewEvents)
 		}
-
-		integration = loaded
-		integrationCtx = contexts.NewIntegrationContext(tx, &node, integration, s.encryptor, s.registry, onNewEvents)
 	}
 
-	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents))
+	httpContext := s.registry.HTTPContextInTransaction(tx)
+	var membership contexts.PullRequestMembershipCheck
+	if integration != nil && integration.AppName == models.ProviderGitHub && integration.State == models.IntegrationStateReady {
+		membership = contexts.NewPullRequestMembershipCheck(ctx, integrationCtx, httpContext)
+	}
+	factory := newLazyWebhookFactory(tx, &node, onNewEvents)
+	factory.membership = membership
+	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestMembershipCheck(membership))
 	if track := linearWebhookTrackFrom(ctx); track != nil {
 		events = &linearReceiptEvents{inner: events, track: track}
 	}
@@ -2348,7 +2364,7 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 		Webhook:       contexts.NewNodeWebhookContext(ctx, tx, s.encryptor, &node, s.BaseURL+s.BasePath),
 		Events:        events,
 		Integration:   integrationCtx,
-		Factory:       newLazyWebhookFactory(tx, &node, onNewEvents),
+		Factory:       factory,
 	})
 	return code, response, integrationOrganizationID(integration), err
 }
@@ -2665,7 +2681,7 @@ func makeOriginChecker(allowed []string) func(*http.Request) bool {
 
 func (l *lazyWebhookFactory) EmitPullRequestEvent(nodeID, payloadType string, payload any) error {
 	if nodeID == l.node.NodeID {
-		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents)
+		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents, l.membership)
 	}
 	inner, err := l.load()
 	if err != nil {

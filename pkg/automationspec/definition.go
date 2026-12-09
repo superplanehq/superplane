@@ -87,19 +87,21 @@ func (trigger Trigger) defaultRunContext() string {
 
 // TriggerConfig holds settings that the schema restricts by trigger type.
 type TriggerConfig struct {
-	Cron          string   `yaml:"cron,omitempty" json:"cron,omitempty"`
-	Timezone      string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	WebhookID     string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
-	IncludeDrafts *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
-	Repository    string   `yaml:"repository,omitempty" json:"repository,omitempty"`
-	Actions       []string `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Cron           string   `yaml:"cron,omitempty" json:"cron,omitempty"`
+	Timezone       string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	WebhookID      string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
+	IncludeDrafts  *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
+	OnlyOrgMembers *bool    `yaml:"only_org_members,omitempty" json:"only_org_members,omitempty"`
+	Repository     string   `yaml:"repository,omitempty" json:"repository,omitempty"`
+	Actions        []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
 type Step struct {
-	Name    string   `yaml:"name" json:"name"`
-	Bash    string   `yaml:"bash,omitempty" json:"bash,omitempty"`
-	Prompt  string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Secrets []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	Name       string   `yaml:"name" json:"name"`
+	Bash       string   `yaml:"bash,omitempty" json:"bash,omitempty"`
+	JavaScript string   `yaml:"javascript,omitempty" json:"javascript,omitempty"`
+	Prompt     string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Secrets    []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 type Agent struct {

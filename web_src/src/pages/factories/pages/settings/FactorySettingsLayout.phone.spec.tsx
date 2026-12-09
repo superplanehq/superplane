@@ -73,6 +73,15 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(await screen.findByTestId("factory-settings-mobile-index")).toBeInTheDocument();
   }, 15000);
 
+  it("opens Cursor from the mobile Account settings", async () => {
+    const user = userEvent.setup();
+    render(<FactoriesHarness pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`} />);
+
+    const index = await screen.findByTestId("factory-settings-mobile-index");
+    await user.click(within(index).getByRole("link", { name: "Cursor" }));
+    expect(await screen.findByRole("heading", { name: "Cursor" })).toBeInTheDocument();
+  });
+
   it("shows Agent instead of Repository in the mobile index", async () => {
     render(<FactoriesHarness pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`} />);
 

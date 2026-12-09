@@ -50,6 +50,9 @@ export function CustomAutomationSourceEditor({
   const yamlId = useId();
   const definition = model.definition;
   const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
+  const membershipWarning = live.data?.settings?.triggers?.find(
+    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
+  )?.orgMembershipWarning;
   const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
@@ -124,7 +127,9 @@ export function CustomAutomationSourceEditor({
     <CustomAutomationSetupForm
       {...form}
       {...visual}
-      triggers={triggers}
+      triggers={triggers.map((trigger) =>
+        trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
+      )}
       showModel={ready}
       organizationId={organizationId}
       factoryId={factoryId}

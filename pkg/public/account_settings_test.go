@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markbates/goth"
+	"github.com/markbates/goth/providers/github"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,29 @@ func TestGetAccount_ListsProviders(t *testing.T) {
 	require.NotEmpty(t, resp.Providers)
 	assert.Equal(t, models.ProviderGitHub, resp.Providers[0].Provider)
 	assert.False(t, resp.HasPassword)
+}
+
+func TestGetAccount_ListsOnlyProvidersThatCanLink(t *testing.T) {
+	r := support.Setup(t)
+	server, _, token := setupTestServer(r, t)
+	goth.ClearProviders()
+	t.Cleanup(goth.ClearProviders)
+
+	linkableProviders := func() []string {
+		req, _ := http.NewRequest(http.MethodGet, "/account", nil)
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+		res := httptest.NewRecorder()
+		server.Router.ServeHTTP(res, req)
+		require.Equal(t, http.StatusOK, res.Code)
+		var resp AccountResponse
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &resp))
+		return resp.LinkableProviders
+	}
+
+	assert.Empty(t, linkableProviders())
+
+	goth.UseProviders(github.New("client-id", "client-secret", "https://superplane.example/auth/github/callback"))
+	assert.Equal(t, []string{models.ProviderGitHub}, linkableProviders())
 }
 
 func TestGetAccount_ListsOrganizationsPendingDeletion(t *testing.T) {

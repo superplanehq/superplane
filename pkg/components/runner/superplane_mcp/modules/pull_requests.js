@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { SuperPlaneError } = require("../errors");
 
 const LEFTOVER_COMMIT_MESSAGE = "fix: implement task via SuperPlane";
 const MAX_TITLE_LENGTH = 256;
@@ -56,9 +57,9 @@ function git(directory, args, env, timeoutMs) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
     const timer = setTimeout(() => {
       killProcessGroup(child);
-      settle(reject, new Error(`git ${args[0]} did not finish in ${timeoutMs / 1000}s and was stopped`));
+      settle(reject, new SuperPlaneError("timeout", `git ${args[0]} did not finish in ${timeoutMs / 1000}s and was stopped`));
     }, timeoutMs);
-    child.on("error", (error) => settle(reject, new Error(`git ${args[0]} failed: ${error.message}`)));
+    child.on("error", (error) => settle(reject, new SuperPlaneError("provider_error", `git ${args[0]} failed: ${error.message}`, { cause: error })));
     child.on("close", (status) => settle(resolve, { status, stdout: stdout.trim(), stderr: stderr.trim() }));
   });
 }
@@ -82,11 +83,11 @@ async function gitOutput(directory, args, env, timeoutMs) {
   const result = await git(directory, args, env, timeoutMs);
   if (result.status === 0) return result.stdout;
   if (AUTHENTICATION_FAILURE.test(result.stderr)) {
-    throw new Error(
+    throw new SuperPlaneError("provider_error",
       `git ${args[0]} could not authenticate to the remote. No usable credential is available to the SuperPlane tool. ${NO_RETRY}`,
     );
   }
-  throw new Error(`git ${args.join(" ")} failed: ${result.stderr || `exit ${result.status}`}`);
+  throw new SuperPlaneError("provider_error", `git ${args.join(" ")} failed: ${result.stderr || `exit ${result.status}`}`);
 }
 
 // A rejected request does not change on retry. Server errors and timeouts can.

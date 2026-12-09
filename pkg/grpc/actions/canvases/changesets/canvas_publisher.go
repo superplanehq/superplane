@@ -171,6 +171,10 @@ func (p *CanvasPublisher) Publish(ctx context.Context) error {
 
 	finalNodes := make([]models.Node, 0, len(p.finalNodes))
 	for _, node := range p.finalNodes {
+		if _, ok := node.Metadata[models.PROpenedMembershipWarningKey]; ok {
+			node.Metadata = maps.Clone(node.Metadata)
+			delete(node.Metadata, models.PROpenedMembershipWarningKey)
+		}
 		finalNodes = append(finalNodes, node)
 	}
 
@@ -407,9 +411,14 @@ func (p *CanvasPublisher) updateNode(ctx context.Context, change *Change) error 
 	existingNode.Type = updatedNode.Type
 	existingNode.Ref = datatypes.NewJSONType(updatedNode.Ref)
 	existingNode.Configuration = datatypes.NewJSONType(updatedNode.Configuration)
-	existingNode.Metadata = datatypes.NewJSONType(withoutAppSubscriptionID(
+	metadata := withoutAppSubscriptionID(
 		mergeNodeMetadata(existingNode.Metadata.Data(), updatedNode.Metadata),
-	))
+	)
+	template, _ := metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	if template["onlyOrgMembers"] != true {
+		delete(metadata, models.PROpenedMembershipWarningKey)
+	}
+	existingNode.Metadata = datatypes.NewJSONType(metadata)
 	existingNode.Position = datatypes.NewJSONType(updatedNode.Position)
 	existingNode.IsCollapsed = updatedNode.IsCollapsed
 	existingNode.SetConcurrencySpec(updatedNode.Concurrency)

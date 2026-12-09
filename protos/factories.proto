@@ -1572,6 +1572,7 @@ message FactoryCustomAutomation {
       TYPE_UNSPECIFIED = 0;
       TYPE_PROMPT = 1;
       TYPE_BASH = 2;
+      TYPE_JAVASCRIPT = 3;
     }
 
     string name = 1;
@@ -1594,6 +1595,9 @@ message FactoryCustomAutomation {
     // Resolved launch contexts: task, workspace, or both entries.
     repeated string run_context = 4;
     optional bool include_drafts = 5;
+    optional bool only_org_members = 6;
+    // Latest skipped membership check. Set in responses only.
+    string org_membership_warning = 7;
   }
 
   message Settings {

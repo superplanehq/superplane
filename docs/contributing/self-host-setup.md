@@ -49,9 +49,14 @@ Owner setup then opens workspace setup.
    the app on the organization when SuperPlane asks. SuperPlane does
    not ask for a second repository on an installation wizard.
 
-Do not set `GITHUB_CLIENT_ID`. A self-hosted GitHub App does not offer
-Sign in with GitHub. Linear, Jira, and Sentry hosted apps are not part
-of this flow.
+The GitHub App does not supply a GitHub sign-in client. Without
+`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, SuperPlane does not show
+Continue with GitHub or Link GitHub. To turn on GitHub sign-in and
+account linking, create a GitHub OAuth App with the callback URL
+`{BASE_URL}/auth/github/callback`, set both values on the API process,
+and restart SuperPlane. When you set them, workspace setup also asks each
+member to link a GitHub account. Linear, Jira, and Sentry hosted apps are
+not part of this flow.
 
 For GitHub Enterprise Cloud (`ghe.com`), install an Enterprise license that
 grants `github_enterprise` and set the hostname allowlist. See
