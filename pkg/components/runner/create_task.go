@@ -54,6 +54,23 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		ExecutionTimeoutSeconds: &timeout,
 		WebhookPayloadSizeLimit: limit,
 	}
+	if raw, ok := environmentValue(params.Environment, EnvSuperplaneRunnerAuthorization); ok {
+		var scope RunnerScope
+		if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+			return "", fmt.Errorf("invalid runner authorization: %w", err)
+		}
+		if err := scope.complete(); err != nil {
+			return "", err
+		}
+		scope.RunnerTaskID = id
+		payload.Authorization, err = json.Marshal(scope)
+		if err != nil {
+			return "", err
+		}
+		for _, name := range []string{EnvSuperplaneRunnerAuthorization, EnvSuperplaneRunnerToken, EnvSuperplaneRunToken, EnvSuperplaneArtifactToken, "SUPERPLANE_RUNNER_TOKEN_FILE"} {
+			payload.Environment = withoutEnvironmentName(payload.Environment, name)
+		}
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal integrated runner task: %w", err)

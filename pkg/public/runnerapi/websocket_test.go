@@ -35,7 +35,7 @@ import (
 )
 
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "queued subscription"} {
+	for _, scenario := range []string{"complete", "cancel", "queued subscription", "runner upgrade required"} {
 		t.Run(scenario, func(t *testing.T) {
 			cancelOnHeartbeat := scenario == "cancel"
 			resource := support.Setup(t)
@@ -63,6 +63,9 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				document["environment"] = []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: expired}}
 				document["execution_timeout_seconds"] = 30
+			}
+			if scenario == "runner upgrade required" {
+				document["authorization"] = map[string]any{"RunnerTaskID": taskID.String()}
 			}
 			payload, err := json.Marshal(document)
 			require.NoError(t, err)
@@ -132,6 +135,12 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				Version:  runner.RunnerVersion,
 			}))
 
+			if scenario == "runner upgrade required" {
+				var denied protocolErrorMessage
+				require.NoError(t, socket.ReadJSON(&denied))
+				require.Equal(t, "runner_upgrade_required", denied.Code)
+				return
+			}
 			var delivered taskMessage
 			require.NoError(t, socket.ReadJSON(&delivered))
 			assert.Equal(t, messageTypeTask, delivered.Type)
