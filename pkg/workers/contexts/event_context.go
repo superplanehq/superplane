@@ -24,11 +24,11 @@ type EventContext struct {
 	maxPayloadSize int
 	onNewEvents    func([]models.CanvasEvent)
 	sourceRunID    *uuid.UUID
-	membership     PullRequestMembershipCheck
+	accessCheck    PullRequestAccessCheck
 }
 
-func (s *EventContext) WithPullRequestMembershipCheck(check PullRequestMembershipCheck) *EventContext {
-	s.membership = check
+func (s *EventContext) WithPullRequestAccessCheck(check PullRequestAccessCheck) *EventContext {
+	s.accessCheck = check
 	return s
 }
 
@@ -55,7 +55,7 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 		var suppress bool
 		var err error
 		var policyKey string
-		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.membership)
+		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.accessCheck)
 		if err != nil || suppress {
 			return err
 		}
@@ -106,7 +106,7 @@ func (s *EventContext) isPullRequestOpened(payloadType string) bool {
 	return template["id"] == models.FactoryAppTemplateCustomAutomationID && template["startMode"] == models.FactoryCustomAutomationPROpenedMode
 }
 
-func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, membership PullRequestMembershipCheck) (any, string, bool, error) {
+func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
 	if payloadType == "github.pullRequestActivity" {
 		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
 		return payload, key, suppress, nil
@@ -124,8 +124,9 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	}
 	if startMode == models.FactoryCustomAutomationPROpenedMode {
 		includeDrafts, _ := template["includeDrafts"].(bool)
+		// Retain the saved key for existing automations; the filter now checks repository access.
 		onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
-		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, membership)
+		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, accessCheck)
 	}
 	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil

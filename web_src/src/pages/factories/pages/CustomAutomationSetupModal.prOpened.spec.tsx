@@ -23,7 +23,7 @@ function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvid
   return { ...view, onClose };
 }
 
-const membershipLabel = "Only PRs from GitHub organization members";
+const membershipLabel = "Only authors with repository access";
 
 it.each([
   ["backlog", true],
@@ -85,6 +85,7 @@ it.each([true, false])("saves and reopens both PR-opened filters in Verify (draf
   const members = screen.getByRole("checkbox", { name: membershipLabel });
   expect(members).not.toBeChecked();
   await user.click(members);
+  expect(screen.queryByText(/Members: Read/)).not.toBeInTheDocument();
   await user.click(drafts);
   if (!includeDrafts) await user.click(drafts);
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -116,7 +117,7 @@ it.each([true, false])("saves and reopens both PR-opened filters in Verify (draf
   ).toBeInTheDocument();
 });
 
-it("explains why GitHub organization membership is unavailable for Bitbucket", async () => {
+it("explains why repository access checks are unavailable for Bitbucket", async () => {
   const yaml = savedYaml.replace("task_enters_stage", "pull_request_opened");
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json({ ...savedAutomation, stage: "verify", yaml }),
@@ -128,7 +129,7 @@ it("explains why GitHub organization membership is unavailable for Bitbucket", a
 });
 
 it("shows the latest verification warning when editing YAML-backed settings", async () => {
-  const warning = "Skipped acme/app PR #42. GitHub denied access to organization membership.";
+  const warning = "Skipped acme/app PR #42. GitHub denied access to repository permissions.";
   hooks.describe.mockReturnValue({
     data: { settings: { triggers: [{ startMode: "START_MODE_PR_OPENED", orgMembershipWarning: warning }] } },
   });

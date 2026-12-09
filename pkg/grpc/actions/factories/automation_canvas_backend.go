@@ -183,7 +183,7 @@ func (b CanvasAutomationBackend) compile(
 	}
 	for i, trigger := range source.Triggers {
 		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
-			if err := validatePROpenedMembershipWorkspace(tx, factory); err != nil {
+			if err := validatePROpenedRepositoryAccessWorkspace(tx, factory); err != nil {
 				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
 			}
 		}

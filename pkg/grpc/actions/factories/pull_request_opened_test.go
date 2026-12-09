@@ -227,7 +227,7 @@ func TestCustomAutomationPullRequestUpdateRequiresTaskInStage(t *testing.T) {
 	}
 }
 
-func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
+func TestCustomAutomationPullRequestOpenedRepositoryAccess(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
@@ -251,10 +251,10 @@ func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
 		CurrentProperties: map[string]any{common.PropertyAuthMethod: common.AuthMethodPAT, common.PropertyOwner: "acme", common.PropertyOwnerType: common.OwnerTypeOrganization},
 		CurrentSecrets:    map[string]core.IntegrationSecret{common.SecretPAT: {Name: common.SecretPAT, Value: []byte("test-token")}},
 	}
-	deliver := func(t *testing.T, number int, repository, ownerType, author, sender, association string, draft bool, check contexts.PullRequestMembershipCheck) {
+	deliver := func(t *testing.T, number int, action, repository, ownerType, author, sender, association string, draft bool, check contexts.PullRequestAccessCheck) {
 		t.Helper()
 		owner, _, _ := strings.Cut(repository, "/")
-		body := fmt.Appendf(nil, `{"action":"opened","repository":{"full_name":%q,"owner":{"login":%q,"type":%q}},"sender":{"login":%q},"pull_request":{"number":%d,"draft":%t,"html_url":"https://github.com/%s/pull/%d","user":{"login":%q},"author_association":%q,"head":{"repo":{"full_name":"fork-owner/app"}},"base":{"repo":{"full_name":%q}}}}`, repository, owner, ownerType, sender, number, draft, repository, number, author, association, repository)
+		body := fmt.Appendf(nil, `{"action":%q,"repository":{"full_name":%q,"owner":{"login":%q,"type":%q}},"sender":{"login":%q},"pull_request":{"number":%d,"state":"open","draft":%t,"html_url":"https://github.com/%s/pull/%d","user":{"login":%q},"author_association":%q,"head":{"repo":{"full_name":"fork-owner/app"}},"base":{"repo":{"full_name":%q}}}}`, action, repository, owner, ownerType, sender, number, draft, repository, number, author, association, repository)
 		mac := hmac.New(sha256.New, []byte("test-secret"))
 		mac.Write(body)
 		headers := http.Header{}
@@ -265,7 +265,8 @@ func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
 		code, _, err := (&pulls.OnPullRequest{}).HandleWebhook(core.WebhookRequestContext{
 			NodeID: node.NodeID, Configuration: map[string]any{"actions": []string{"opened"}}, Headers: headers, Body: body,
 			Logger: log.NewEntry(log.New()), Webhook: &testcontexts.NodeWebhookContext{Secret: "test-secret"},
-			Events: contexts.NewEventContext(db, loaded, nil, nil).WithPullRequestMembershipCheck(check),
+			Events:   contexts.NewEventContext(db, loaded, nil, nil).WithPullRequestAccessCheck(check),
+			Metadata: contexts.NewNodeMetadataContext(db, loaded),
 		})
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
@@ -284,15 +285,14 @@ func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
 		name, repo, ownerType, author, association, body, warning string
 		code                                                      int
 	}{
-		{"external author", "acme/app", "Organization", "external", "NONE", `{}`, "did not confirm", 404},
-		{"outside collaborator", "acme/app", "Organization", "outside", "COLLABORATOR", `{}`, "did not confirm", 404},
-		{"pending", "acme/app", "Organization", "invited", "NONE", `{"state":"pending","user":{"login":"invited"},"organization":{"login":"acme"}}`, "pending", 200},
+		{"external author", "acme/app", "Organization", "external", "NONE", `{"permission":"none"}`, "triage or higher", 200},
+		{"public read access", "acme/app", "Organization", "outside", "COLLABORATOR", `{"permission":"read","role_name":"read"}`, "triage or higher", 200},
+		{"member without repository access", "acme/app", "Organization", "member", "MEMBER", `{"permission":"none"}`, "triage or higher", 200},
 		{"missing author", "acme/app", "Organization", "", "NONE", "", "no valid GitHub login", 0},
-		{"personal owner", "personal/app", "User", "member", "OWNER", "", "Personal GitHub repositories", 0},
-		{"permissions", "acme/app", "Organization", "member", "MEMBER", `{}`, "Members: Read", 403},
+		{"permissions", "acme/app", "Organization", "member", "MEMBER", `{}`, "repository permissions", 403},
 		{"rate limit", "acme/app", "Organization", "member", "MEMBER", `{}`, "rate limit", 429},
 		{"upstream", "acme/app", "Organization", "member", "MEMBER", `{}`, "request failed", 502},
-		{"invalid response", "acme/app", "Organization", "member", "MEMBER", `{"state":"active"}`, "invalid membership response", 200},
+		{"invalid response", "acme/app", "Organization", "member", "MEMBER", `{}`, "request failed", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			number := 42 + i
@@ -300,7 +300,7 @@ func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
 			if tc.code != 0 {
 				httpContext.Responses = []*http.Response{response(tc.code, tc.body)}
 			}
-			deliver(t, number, tc.repo, tc.ownerType, tc.author, "member", tc.association, false, contexts.NewPullRequestMembershipCheck(t.Context(), integration, httpContext))
+			deliver(t, number, "opened", tc.repo, tc.ownerType, tc.author, "member", tc.association, false, contexts.NewPullRequestAccessCheck(t.Context(), integration, httpContext))
 			assertCounts(t, 0)
 			loaded, err := models.FindCanvasNode(db, canvas.ID, node.NodeID)
 			require.NoError(t, err)
@@ -311,50 +311,83 @@ func TestCustomAutomationPullRequestOpenedMembership(t *testing.T) {
 				return
 			}
 			require.Len(t, httpContext.Requests, 1)
-			assert.Equal(t, "/orgs/acme/memberships/"+tc.author, httpContext.Requests[0].URL.Path)
+			assert.Equal(t, "/repos/acme/app/collaborators/"+tc.author+"/permission", httpContext.Requests[0].URL.Path)
 		})
 	}
-	deliver(t, 42, "acme/app", "Organization", "member", "external", "MEMBER", false, nil)
+	deliver(t, 42, "opened", "acme/app", "Organization", "member", "external", "MEMBER", false, nil)
 	assertCounts(t, 0)
-	deliver(t, 42, "acme/app", "Organization", "member", "external", "MEMBER", false,
-		contexts.NewPullRequestMembershipCheck(t.Context(), integration, membershipTimeoutHTTP{}))
+	deliver(t, 42, "opened", "acme/app", "Organization", "member", "external", "MEMBER", false,
+		contexts.NewPullRequestAccessCheck(t.Context(), integration, repositoryPermissionTimeoutHTTP{}))
 	assertCounts(t, 0)
 	timedOut, err := models.FindCanvasNode(db, canvas.ID, node.NodeID)
 	require.NoError(t, err)
 	assert.Contains(t, timedOut.Metadata.Data()[models.PROpenedMembershipWarningKey], "timed out")
-	active := `{"state":"active","user":{"login":"member"},"organization":{"login":"acme"}}`
-	httpContext := &testcontexts.HTTPContext{Responses: []*http.Response{
-		response(200, `{"owner":{"login":"acme","type":"Organization"}}`), response(200, active), response(200, active),
-	}}
-	check := contexts.NewPullRequestMembershipCheck(t.Context(), integration, httpContext)
-	deliver(t, 42, "acme/app", "Organization", "member", "external", "MEMBER", true, check)
+	for i, tc := range []struct {
+		name, repository, ownerType, author, association, permission string
+	}{
+		{"outside collaborator", "acme/app", "Organization", "outside", "COLLABORATOR", `{"permission":"write"}`},
+		{"triage role", "acme/app", "Organization", "triager", "NONE", `{"permission":"read","role_name":"triage"}`},
+		{"maintain role", "acme/app", "Organization", "maintainer", "NONE", `{"permission":"maintain"}`},
+		{"personal repository", "personal/app", "User", "personal", "OWNER", `{"permission":"admin"}`},
+		{"unknown owner type", "acme/app", "", "outside", "NONE", `{"permission":"triage"}`},
+		{"bot with access", "acme/app", "Organization", "automation[bot]", "NONE", `{"permission":"write"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpContext := &testcontexts.HTTPContext{Responses: []*http.Response{response(200, tc.permission)}}
+			check := contexts.NewPullRequestAccessCheck(t.Context(), integration, httpContext)
+			deliver(t, 60+i, "opened", tc.repository, tc.ownerType, tc.author, "external", tc.association, false, check)
+			assertCounts(t, i+1)
+			loaded, err := models.FindCanvasNode(db, canvas.ID, node.NodeID)
+			require.NoError(t, err)
+			assert.NotContains(t, loaded.Metadata.Data(), models.PROpenedMembershipWarningKey)
+			require.Len(t, httpContext.Requests, 1)
+			assert.Equal(t, "/repos/"+tc.repository+"/collaborators/"+tc.author+"/permission", httpContext.Requests[0].URL.Path)
+		})
+	}
+	httpContext := &testcontexts.HTTPContext{Responses: []*http.Response{response(200, `{"permission":"write"}`)}}
+	check := contexts.NewPullRequestAccessCheck(t.Context(), integration, httpContext)
+	deliver(t, 70, "opened", "acme/app", "Organization", "member", "external", "NONE", true, check)
 	assert.Empty(t, httpContext.Requests, "excluded drafts must not call GitHub")
-	deliver(t, 42, "acme/app", "", "member", "external", "NONE", false, check)
-	assertCounts(t, 1)
-	loaded, err := models.FindCanvasNode(db, canvas.ID, node.NodeID)
-	require.NoError(t, err)
-	assert.NotContains(t, loaded.Metadata.Data(), models.PROpenedMembershipWarningKey)
-	assert.Equal(t, template, loaded.Metadata.Data()[models.FactoryAppTemplateMetadataKey])
 	template["includeDrafts"] = true
 	require.NoError(t, db.Save(&node).Error)
-	deliver(t, 70, "acme/app", "Organization", "member", "external", "NONE", true, check)
-	assertCounts(t, 2)
+	deliver(t, 70, "opened", "acme/app", "Organization", "member", "external", "NONE", true, check)
+	assertCounts(t, 7)
+
+	for i, action := range []string{"labeled", "reopened"} {
+		httpContext := &testcontexts.HTTPContext{Responses: []*http.Response{
+			response(200, `{"permission":"read"}`), response(200, `{"permission":"read"}`),
+			response(200, `{"permission":"read"}`), response(200, `{"permission":"read","role_name":"triage"}`),
+			response(200, `{"permission":"read"}`), response(200, `{"permission":"write"}`),
+		}}
+		check := contexts.NewPullRequestAccessCheck(t.Context(), integration, httpContext)
+		deliver(t, 80+i, action, "acme/app", "Organization", "external", "reader", "NONE", false, check)
+		assertCounts(t, 7+i)
+		deliver(t, 80+i, action, "acme/app", "Organization", "external", "maintainer", "NONE", false, check)
+		assertCounts(t, 8+i)
+		deliver(t, 80+i, action, "acme/app", "Organization", "external", "maintainer", "NONE", false, check)
+		assertCounts(t, 8+i) // Repeated approvals cannot create another run.
+		require.Len(t, httpContext.Requests, 6)
+		assert.Equal(t, "/repos/acme/app/collaborators/maintainer/permission", httpContext.Requests[3].URL.Path)
+	}
+	deliver(t, 90, "synchronize", "acme/app", "Organization", "member", "member", "MEMBER", false, check)
+	assertCounts(t, 9)
+
 	template["onlyOrgMembers"] = false
 	require.NoError(t, db.Save(&node).Error)
-	deliver(t, 71, "acme/app", "Organization", "external", "external", "NONE", false, check)
-	assertCounts(t, 3)
-	require.Len(t, httpContext.Requests, 3)
-	assert.Equal(t, "/repos/acme/app", httpContext.Requests[0].URL.Path)
-	assert.Equal(t, "/orgs/acme/memberships/member", httpContext.Requests[1].URL.Path)
+	deliver(t, 71, "opened", "acme/app", "Organization", "external", "external", "NONE", false, check)
+	assertCounts(t, 10)
+	require.Len(t, httpContext.Requests, 1)
+	deliver(t, 91, "labeled", "acme/app", "Organization", "external", "member", "NONE", false, check)
+	assertCounts(t, 10)
 }
 
-type membershipTimeoutHTTP struct{}
+type repositoryPermissionTimeoutHTTP struct{}
 
-func (membershipTimeoutHTTP) Do(*http.Request) (*http.Response, error) {
+func (repositoryPermissionTimeoutHTTP) Do(*http.Request) (*http.Response, error) {
 	return nil, context.DeadlineExceeded
 }
 
-func TestCustomAutomationPullRequestOpenedRejectsMembershipFilterOnBitbucket(t *testing.T) {
+func TestCustomAutomationPullRequestOpenedRejectsAccessFilterOnBitbucket(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory := seedHandOffFactory(t, r, db)
@@ -363,16 +396,16 @@ func TestCustomAutomationPullRequestOpenedRejectsMembershipFilterOnBitbucket(t *
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSProvider: &provider, VCSIntegrationID: &integrationID}))
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
 	_, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(), ColumnKey: models.CanvasColumnKeyVerify, Name: "Members only",
+		FactoryId: factory.ID.String(), ColumnKey: models.CanvasColumnKeyVerify, Name: "Repository access only",
 		Settings: &pb.FactoryCustomAutomation_Settings{Triggers: []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, OnlyOrgMembers: new(true),
 		}}},
 	})
-	require.ErrorContains(t, err, "Only GitHub organization repositories support this filter")
+	require.ErrorContains(t, err, "Only GitHub repositories support this filter")
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
 	_, err = service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}, r.User, `apiVersion: v2
 kind: Automation
-name: Members only
+name: Repository access only
 triggers:
   - uses: pull_request_opened
     config: {only_org_members: true}
@@ -380,5 +413,5 @@ steps:
   - name: Inspect
     bash: pwd
 `)
-	require.ErrorContains(t, err, "Only GitHub organization repositories support this filter")
+	require.ErrorContains(t, err, "Only GitHub repositories support this filter")
 }

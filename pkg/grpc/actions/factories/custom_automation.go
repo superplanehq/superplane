@@ -190,7 +190,7 @@ func DescribeFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to describe custom automation")
 	}
-	if err := describePROpenedMembershipWarning(db, canvas, version, automation); err != nil {
+	if err := describePROpenedAccessWarning(db, canvas, version, automation); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to describe custom automation")
 	}
 	return &pb.DescribeFactoryCustomAutomationResponse{CustomAutomation: automation}, nil
@@ -497,7 +497,7 @@ func parseCustomAutomationSettings(
 	if err := validateCustomAutomationWebhooks(tx, factory, triggers); err != nil {
 		return nil, err
 	}
-	if err := validatePROpenedMembership(tx, factory, triggers); err != nil {
+	if err := validatePROpenedRepositoryAccess(tx, factory, triggers); err != nil {
 		return nil, err
 	}
 
@@ -1356,6 +1356,9 @@ func buildPullRequestOpenedBranch(tx *gorm.DB, factory *models.Factory, settings
 	}
 	if provider == models.ProviderGitHub {
 		configuration["ignoreDrafts"] = opened.IncludeDrafts == nil || !*opened.IncludeDrafts
+		if opened.OnlyOrgMembers != nil && *opened.OnlyOrgMembers {
+			configuration["actions"] = []any{"opened", "labeled", "reopened"}
+		}
 	}
 	y := 960
 	if settings.ColumnKey == models.CanvasColumnKeyVerify {

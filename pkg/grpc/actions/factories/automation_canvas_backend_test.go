@@ -668,9 +668,10 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			if opened != nil {
 				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
 				require.Equal(t, new(true), doc.Triggers[1].Config.OnlyOrgMembers)
+				require.Equal(t, []any{"opened", "labeled", "reopened"}, opened.Configuration["actions"])
 				runtime, err := models.FindCanvasNode(db, id, opened.ID)
 				require.NoError(t, err)
-				const warning = "Skipped acme/app PR #42. Check GitHub membership permissions."
+				const warning = "Skipped acme/app PR #42. Check GitHub repository permissions."
 				require.NoError(t, runtime.SetPROpenedMembershipWarning(db, warning))
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
@@ -691,6 +692,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				changed := customAutomationNode(version.Nodes, opened.ID)
 				require.NotNil(t, changed, "draft edits must keep the opened trigger ID")
 				require.Equal(t, false, changed.Configuration["ignoreDrafts"])
+				require.Equal(t, []any{"opened"}, changed.Configuration["actions"])
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
 				require.Equal(t, new(false), described.GetCustomAutomation().GetSettings().GetTriggers()[1].OnlyOrgMembers)
