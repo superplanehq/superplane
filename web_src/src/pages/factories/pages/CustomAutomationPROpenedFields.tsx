@@ -34,18 +34,18 @@ export function CustomAutomationPROpenedFields({
         <Label htmlFor={onlyOrgMembersId} className="flex items-center gap-2">
           <Checkbox
             id={onlyOrgMembersId}
-            aria-describedby={descriptionId}
+            aria-describedby={unsupported ? descriptionId : undefined}
             checked={trigger.onlyOrgMembers ?? false}
             disabled={unsupported && !trigger.onlyOrgMembers}
             onChange={(event) => onOnlyOrgMembersChange(event.target.checked)}
           />
           Only PRs from GitHub organization members
         </Label>
-        <p id={descriptionId} className="text-sm text-muted-foreground">
-          {unsupported
-            ? "This filter is unavailable for this provider. It requires a GitHub organization repository."
-            : "Only active members of the repository's GitHub organization qualify. Personal repositories and outside collaborators do not qualify."}
-        </p>
+        {unsupported ? (
+          <p id={descriptionId} className="text-sm text-muted-foreground">
+            This filter is unavailable for this provider. It requires a GitHub organization repository.
+          </p>
+        ) : null}
         {!unsupported && trigger.onlyOrgMembers ? (
           <p className="text-sm text-muted-foreground">
             Grant and accept GitHub App Members: Read access. If you use a token, allow it to read organization
