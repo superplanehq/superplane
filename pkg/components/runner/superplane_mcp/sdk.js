@@ -37,30 +37,7 @@ class SuperPlane {
       }
     };
 
-    const integrationCall = (provider, method, input) => {
-      if (!input || typeof input !== "object" || Array.isArray(input)) {
-        return Promise.reject(
-          new SuperPlaneError(
-            "invalid_input",
-            "Pass an object with the action inputs.",
-          ),
-        );
-      }
-      return createClient().request(
-        "POST",
-        `/api/v1/runner/integrations/${provider}/actions/${method}`,
-        input,
-      );
-    };
-    this.github = {
-      getIssue: (input) => integrationCall("github", "getIssue", input),
-      createIssueComment: (input) =>
-        integrationCall("github", "createIssueComment", input),
-    };
-    this.jira = {
-      getIssue: (input) => integrationCall("jira", "getIssue", input),
-      createIssue: (input) => integrationCall("jira", "createIssue", input),
-    };
+    Object.assign(this, require("./modules/integrations").sdk(createClient));
 
     this.members = { list: () => call("list_members") };
     this.tasks = {

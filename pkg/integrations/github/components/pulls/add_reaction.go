@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -171,52 +170,52 @@ func (c *AddReaction) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddReaction) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.reaction", []any{result})
+}
+
+func (c *AddReaction) Call(ctx core.ActionCallContext) (any, error) {
 	var config AddReactionConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if config.Target != ReactionTargetIssueComment && config.Target != ReactionTargetReviewComment {
-		return fmt.Errorf("invalid target: %s", config.Target)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("invalid target: %s", config.Target)}
 	}
 
 	if strings.TrimSpace(config.CommentID) == "" {
-		return ctx.ExecutionState.Emit(
-			core.DefaultOutputChannel.Name,
-			"github.reaction",
-			[]any{map[string]any{}},
-		)
+		return map[string]any{}, nil
 	}
 
 	commentID, err := parseCommentID(config.CommentID)
 	if err != nil {
-		return fmt.Errorf("comment ID is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("comment ID is not a number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	reaction := &github.Reaction{}
 	switch config.Target {
 	case ReactionTargetIssueComment:
-		reaction, _, err = client.CreateIssueReaction(context.Background(), config.Repository, commentID, config.Content)
+		reaction, _, err = client.CreateIssueReaction(ctx.Context, config.Repository, commentID, config.Content)
 		if err != nil {
-			return fmt.Errorf("failed to create issue reaction: %w", err)
+			return nil, fmt.Errorf("failed to create issue reaction: %w", err)
 		}
 	case ReactionTargetReviewComment:
-		reaction, _, err = client.CreateReviewCommentReaction(context.Background(), config.Repository, commentID, config.Content)
+		reaction, _, err = client.CreateReviewCommentReaction(ctx.Context, config.Repository, commentID, config.Content)
 		if err != nil {
-			return fmt.Errorf("failed to create review comment reaction: %w", err)
+			return nil, fmt.Errorf("failed to create review comment reaction: %w", err)
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.reaction",
-		[]any{reaction},
-	)
+	return reaction, nil
 }
 
 func (c *AddReaction) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

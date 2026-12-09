@@ -168,58 +168,9 @@ declare module "@superplane/sdk" {
     reason?: string;
   }
 
-  export interface GitHubIssue {
-    id: number;
-    number: number;
-    title: string;
-    body?: string;
-    html_url: string;
-    state: string;
-  }
-  export interface GitHubComment {
-    id: number;
-    body: string;
-    html_url: string;
-  }
-  export interface JiraIssue {
-    id: string;
-    key: string;
-    self: string;
-    fields: Record<string, unknown>;
-  }
-
   /** Uses the current run credentials and permissions. No token or installation is required. */
   export class SuperPlane {
     constructor();
-    /** Uses the GitHub connection selected under integrations.github. */
-    github: {
-      getIssue(input: {
-        repository: string;
-        issueNumber: string;
-      }): Promise<GitHubIssue>;
-      /** Add a conversation comment to a GitHub issue or pull request. */
-      createIssueComment(input: {
-        repository: string;
-        issueNumber: string;
-        body: string;
-      }): Promise<GitHubComment>;
-    };
-    /** Uses the Jira connection selected under integrations.jira. */
-    jira: {
-      getIssue(input: {
-        project: string;
-        issueKey: string;
-        expand?: string;
-      }): Promise<JiraIssue>;
-      createIssue(input: {
-        project: string;
-        issueType: string;
-        summary: string;
-        description?: string;
-        assignee?: string;
-        status?: string;
-      }): Promise<JiraIssue>;
-    };
     members: {
       /** List workspace members, roles, GitHub logins, and open task counts. */
       list(): Promise<{ members: Member[] }>;
