@@ -175,14 +175,7 @@ function AddTriggerMenu({
           <DropdownMenuItem
             key={mode}
             className="py-2.5"
-            disabled={
-              !repeatableTriggerMode(mode) &&
-              triggers.some(
-                (trigger) =>
-                  trigger.mode === mode ||
-                  (columnKey === "verify" && mode === "automatic" && trigger.mode === "pr_updated"),
-              )
-            }
+            disabled={hasNonRepeatableTrigger(mode, columnKey, triggers)}
             onSelect={() => onAdd(mode)}
           >
             <TriggerOption mode={mode} columnKey={columnKey} />
@@ -402,6 +395,18 @@ function availableTriggerModes(columnKey: CustomAutomationColumn): CustomAutomat
 /** Schedules and webhooks can repeat with different settings. Event triggers cannot. */
 function repeatableTriggerMode(mode: CustomAutomationMode): boolean {
   return mode === "scheduled" || mode === "webhook";
+}
+
+function hasNonRepeatableTrigger(
+  mode: CustomAutomationMode,
+  columnKey: CustomAutomationColumn,
+  triggers: CustomAutomationTrigger[],
+): boolean {
+  if (repeatableTriggerMode(mode)) return false;
+
+  // In Verify, both modes run after each new pull request commit.
+  const isVerifyCommitTrigger = columnKey === "verify" && mode === "automatic";
+  return triggers.some((trigger) => trigger.mode === mode || (isVerifyCommitTrigger && trigger.mode === "pr_updated"));
 }
 
 function removeTriggerLabel(
