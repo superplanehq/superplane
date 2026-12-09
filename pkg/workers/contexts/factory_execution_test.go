@@ -15,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
@@ -124,8 +123,9 @@ func TestFactoryAgentStartupResolvesEnvironmentOnce(t *testing.T) {
 				assert.Equal(t, "agent-key", variables[provider.apiKey])
 				assert.NotContains(t, variables, runner.EnvSuperplaneMergeConfidenceOrderID)
 				assert.NotContains(t, variables, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN")
-				scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), variables[runner.EnvSuperplaneRunnerToken])
-				require.NoError(t, err)
+				var scope runner.RunnerScope
+				require.NoError(t, json.Unmarshal(payload.Authorization, &scope))
+				assert.NotContains(t, variables, runner.EnvSuperplaneRunnerToken)
 				assert.Equal(t, order.ID, scope.WorkOrderID)
 				assert.Equal(t, execution.ID, scope.NodeExecutionID)
 				if marker == "ordinary" {
