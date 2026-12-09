@@ -270,17 +270,19 @@ it.each([
   expect(installFactory).not.toHaveBeenCalled();
 });
 
-it("ignores stale subscriptions on hosted onboarding even when BYOK is allowed", async () => {
+it.each(["subscription", "factory fallback"])("ignores stale %s on hosted onboarding with BYOK", async (source) => {
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
     organizationWorkspaceUsage: HOSTED_DEFAULT_USAGE_REPORT,
   });
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: true } };
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID
-      ? { ...factory, onboarding: { ...factory.onboarding, codexSubscription: true } }
+      ? { ...factory, onboarding: { ...factory.onboarding, codexSubscription: source === "factory fallback" } }
       : factory,
   );
-  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "subscription");
+  if (source === "subscription") {
+    localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "subscription");
+  }
   render(
     <FactoriesHarness
       mode="app"
@@ -301,5 +303,44 @@ it("ignores stale subscriptions on hosted onboarding even when BYOK is allowed",
     expect(saved.data?.factory?.onboarding?.completedAt).toBeTruthy();
     expect(saved.data?.factory?.onboarding?.codexSubscription).toBe(false);
     expect(saved.data?.factory?.onboarding?.agentHarness).toBe("AGENT_HARNESS_SUPERPLANE");
+  });
+});
+
+it("keeps a saved hosted choice ahead of a stored subscription when subscriptions are offered", async () => {
+  const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
+    organizationWorkspaceUsage: NO_GRANT_USAGE_REPORT,
+  });
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
+  fixture.codexConnection = { eligible: true, status: "ready", availableModels: ["subscription-model"] };
+  fixture.factories = fixture.factories.map((factory) =>
+    factory.id === PRIMARY_FACTORY_ID
+      ? { ...factory, lines: [], onboarding: { ...factory.onboarding, codexSubscription: true } }
+      : factory,
+  );
+  fixture.appsByFactoryId = { [PRIMARY_FACTORY_ID]: [] };
+  fixture.intakesByFactoryId = { [PRIMARY_FACTORY_ID]: [] };
+  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "hosted");
+  render(
+    <FactoriesHarness
+      mode="app"
+      billingEnabled={false}
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
+      factoriesFixture={fixture}
+      orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+      pageOverrides={{ onboarding: OnboardingPage }}
+    />,
+  );
+
+  const subscription = await screen.findByRole("button", { name: /Codex subscription/ });
+  expect(subscription).toHaveAttribute("aria-pressed", "false");
+  const user = userEvent.setup();
+  await user.click(subscription);
+  const finish = screen.getByTestId("first-run-finish-setup");
+  await waitFor(() => expect(finish).toBeEnabled());
+  await user.click(finish);
+  await waitFor(async () => {
+    const saved = await factoriesDescribeFactory({ path: { id: PRIMARY_FACTORY_ID } });
+    expect(saved.data?.factory?.onboarding?.completedAt).toBeTruthy();
+    expect(saved.data?.factory?.onboarding?.codexSubscription).toBe(true);
   });
 });
