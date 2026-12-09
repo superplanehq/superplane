@@ -254,10 +254,10 @@ func TestAnalysisContinuationTextUsesProposeUpdateWhenReviewIsOn(t *testing.T) {
 
 	text, err := AnalysisContinuationText(db, session)
 	require.NoError(t, err)
-	assert.Contains(t, text, "Call propose_plan with scores and any updated spec in one call")
+	assert.Contains(t, text, "Call add_artifact with the plan and add_checks with the scores")
 	assert.Contains(t, text, "When every required score is 3")
-	assert.Contains(t, text, "include spec on propose_plan")
-	assert.Contains(t, text, "Omit survey when you do not ask a necessary question")
+	assert.Contains(t, text, "include the plan body on add_artifact")
+	assert.Contains(t, text, "Ask with ask_user only when you need a decision")
 	assert.Contains(t, text, "Current Clarity: 3/3")
 	assert.Contains(t, text, "Current Complexity: 2/3")
 	assert.Contains(t, text, "Current Verifiability: 3/3")

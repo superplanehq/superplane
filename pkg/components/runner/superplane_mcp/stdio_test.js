@@ -156,7 +156,7 @@ function flowTaskDir() {
 }
 
 test("server.js serves the flow tools with the runner token", async (t) => {
-  const tools = ["get_artifact", "add_artifact", "propose_plan", "report_visual_evidence_unavailable", "report_merge_check"];
+  const tools = ["get_artifact", "add_artifact", "report_visual_evidence_unavailable", "report_merge_check"];
   const api = await fakeRunnerAPI(t, tools);
   const { taskDir, specFile } = flowTaskDir();
   const request = startServer(t, api.baseURL, framings.ndjson, {
@@ -177,10 +177,6 @@ test("server.js serves the flow tools with the runner token", async (t) => {
   assert.equal(attachment.result.content[1].data, PNG.toString("base64"));
   assert.equal(attachment.result.structuredContent.mimeType, "image/png");
 
-  const plan = await request("tools/call", { name: "propose_plan", arguments: { spec: "# Plan" } });
-  assert.equal(plan.result.isError, undefined);
-  assert.equal(fs.readFileSync(specFile, "utf8"), "# Plan");
-
   await request("tools/call", { name: "get_artifact", arguments: { path: "evidence/checkout.png" } });
   const upload = await request("tools/call", {
     name: "add_artifact",
@@ -199,14 +195,12 @@ test("server.js serves the flow tools with the runner token", async (t) => {
   assert.deepEqual(
     calls.map((req) => [req.method, req.url, req.auth]),
     [
-      ["PUT", "/api/v1/runner/task/plan", "Bearer runner-token"],
       ["POST", "/api/v1/runner/task/artifacts", "Bearer runner-token"],
       ["POST", "/api/v1/runner/task/links", "Bearer runner-token"],
       ["POST", "/api/v1/runner/task/merge-checks", "Bearer runner-token"],
     ],
   );
-  assert.deepEqual(JSON.parse(calls[0].body), { spec: "# Plan" });
-  assert.deepEqual(calls[1].raw, PNG);
-  assert.deepEqual(JSON.parse(calls[2].body), { url: "https://staging.example.com", title: "Staging", key: "" });
-  assert.deepEqual(JSON.parse(calls[3].body), { check: "risk", score: 2, summary: "Small change." });
+  assert.deepEqual(calls[0].raw, PNG);
+  assert.deepEqual(JSON.parse(calls[1].body), { url: "https://staging.example.com", title: "Staging", key: "" });
+  assert.deepEqual(JSON.parse(calls[2].body), { check: "risk", score: 2, summary: "Small change." });
 });

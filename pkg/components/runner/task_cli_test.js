@@ -90,7 +90,6 @@ test("superplane task artifact add-markdown attaches a markdown file", async () 
     { write: (chunk) => { stdout += chunk; } },
     { write() {} },
   );
-  fs.unlinkSync(file);
   assert.equal(code, 0);
   assert.equal(stdout, "Preview login\n");
   assert.equal(requests[0].url, "https://app.example/api/v1/runner/task/markdown");
@@ -99,6 +98,21 @@ test("superplane task artifact add-markdown attaches a markdown file", async () 
     title: "Preview login",
     key: "preview-login",
   });
+
+  requests.length = 0;
+  const revised = await main(
+    ["task", "artifact", "add-markdown", "--file", file, "--name", "Preview login", "--key", "preview-login", "--base-version", "3"],
+    env,
+    async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, status: 201, text: async () => JSON.stringify({ title: "Preview login" }) };
+    },
+    { write() {} },
+    { write() {} },
+  );
+  fs.unlinkSync(file);
+  assert.equal(revised, 0);
+  assert.equal(requests[0].body.base_version, 3);
 });
 
 test("superplane task artifact add-markdown reports a missing file", async () => {
@@ -332,7 +346,6 @@ test("task help lists a command for every global tool", async () => {
     "superplane task get",
     "superplane task create",
     "superplane task close",
-    "superplane task plan",
     "superplane task evidence unavailable",
     "superplane task artifact list",
     "superplane task artifact get",
@@ -366,19 +379,8 @@ test("task attach sends the task through the runner API", async () => {
 
 test("each global tool command calls that tool", async () => {
   const taskDir = fs.mkdtempSync(path.join(os.tmpdir(), "task-cli-"));
-  const specFile = path.join(taskDir, "spec.md");
-  const scoresFile = path.join(taskDir, "scores.json");
   const attemptsFile = path.join(taskDir, "attempts.json");
   const attachment = path.join(taskDir, "attachments", "shot.png");
-  fs.writeFileSync(specFile, "# Spec\n");
-  fs.writeFileSync(
-    scoresFile,
-    JSON.stringify({
-      clarity: { score: 2, summary: "Clear enough." },
-      complexity: { score: 2, summary: "Small change." },
-      verifiability: { score: 2, summary: "A test covers it." },
-    }),
-  );
   fs.writeFileSync(
     attemptsFile,
     JSON.stringify([
@@ -455,19 +457,6 @@ test("each global tool command calls that tool", async () => {
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",
       body: { result: "rejected" },
-    },
-    {
-      argv: ["task", "plan", "--file", specFile, "--scores", scoresFile],
-      method: "PUT",
-      url: "https://app.example/api/v1/runner/task/plan",
-      body: {
-        spec: "# Spec",
-        scores: {
-          clarity: { score: 2, summary: "Clear enough." },
-          complexity: { score: 2, summary: "Small change." },
-          verifiability: { score: 2, summary: "A test covers it." },
-        },
-      },
     },
     {
       argv: ["task", "artifact", "remove", "--name", "Staging"],
