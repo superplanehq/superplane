@@ -39,6 +39,7 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	db := database.DB(t.Context())
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	startArtifactTestExecution(t, ctx)
 	member := mustTaskOwnerMember(t, r, "contract-dev")
 	env := runner.AttachRunnerEnv(ctx, nil, 60)
 	mcp := startGlobalMCP(t, server, runnerTokenFrom(env), runner.AppendGlobalMCP(env, nil))
