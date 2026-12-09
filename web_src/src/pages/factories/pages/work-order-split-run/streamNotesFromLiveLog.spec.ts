@@ -99,10 +99,11 @@ describe("notesFromLiveLogSections", () => {
     expect(notes[3]?.noteParentId).toBe("agent-step-5");
   });
 
-  it("uses the step name and keeps the command preview in the body", () => {
+  it.each(["bash", "javascript"])("keeps the %s script and output under its step name", (kind) => {
     const notes = notesFromLiveLogSections("agent", [
       {
         ...bashSection(),
+        kind,
         preview: 'set -e\necho "line one"\necho "line two"',
       },
       {
@@ -111,6 +112,9 @@ describe("notesFromLiveLogSections", () => {
       },
     ]);
 
+    expect(notes[0]?.commandScript).toBe('set -e\necho "line one"\necho "line two"');
+    expect(notes[0]?.commandStdout).toContain("Using superplaneagent");
+    expect(notes[0]?.componentType).toBe(kind);
     expect(notes[0]?.componentName).toBe("Set Up Git User");
     expect(notes[0]?.detail).toContain('set -e\necho "line one"\necho "line two"');
     expect(notes[1]?.componentName).toBe("Implementation");

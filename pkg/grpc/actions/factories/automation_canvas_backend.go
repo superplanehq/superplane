@@ -178,6 +178,11 @@ func (b CanvasAutomationBackend) compile(
 		return nil, nil, err
 	}
 	for i, trigger := range source.Triggers {
+		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
+			if err := validatePROpenedMembershipWorkspace(tx, factory); err != nil {
+				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
+			}
+		}
 		if trigger.Uses != automationspec.GitHubPullRequest {
 			continue
 		}
@@ -383,6 +388,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 			if trigger.Config != nil {
 				start.IncludeDrafts = trigger.Config.IncludeDrafts
+				start.OnlyOrgMembers = trigger.Config.OnlyOrgMembers
 			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
@@ -424,6 +430,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
 			command := automationspec.BindInputText(step.Bash, inputs, automationInputLiteral)
+			translated.Command = &command
+		} else if step.JavaScript != "" {
+			translated.Type = runner.AgentStepJavaScript
+			command := automationspec.BindInputText(step.JavaScript, inputs, automationJavaScriptInputLiteral)
 			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
@@ -506,4 +516,11 @@ func automationInputLiteral(value string) string {
 	// Hide closing braces from the template scanner. The expression evaluates
 	// to a string, which the resolver does not scan a second time.
 	return "{{ " + strings.ReplaceAll(strconv.Quote(value), "}", `\x7d`) + " }}"
+}
+
+func automationJavaScriptInputLiteral(value string) string {
+	quoted, _ := json.Marshal(value)
+	// Preserve input text inside single, double, and template string delimiters.
+	escaped := strings.NewReplacer("'", `\u0027`, "`", `\u0060`, "$", `\u0024`).Replace(string(quoted[1 : len(quoted)-1]))
+	return automationInputLiteral(escaped)
 }

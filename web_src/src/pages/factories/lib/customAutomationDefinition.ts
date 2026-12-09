@@ -1,3 +1,4 @@
+import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
 import { hostedModelForPicker, type AutomationHostedModels } from "./customAutomationHostedModels";
@@ -8,10 +9,12 @@ import {
   validAutomationRunLimit,
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
+  pullRequestOpenedConfig,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
   type CustomAutomationRunContext,
+  type PROpenedConfig,
 } from "./customAutomation";
 
 type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
@@ -30,11 +33,12 @@ type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
   | { id?: string; uses: "manual" | "task_enters_stage" | "task_leaves_stage" | "pull_request_updated" }
   | { id?: string; uses: "schedule"; config: { cron: string; timezone?: string } }
   | { id?: string; uses: "webhook"; config: { webhook_id: string } }
-  | { id?: string; uses: "pull_request_opened"; config?: { include_drafts?: boolean } }
+  | { id?: string; uses: "pull_request_opened"; config?: PROpenedConfig }
 );
 type AutomationStep = {
   name: string;
   bash?: string;
+  javascript?: string;
   prompt?: string;
   secrets?: string[];
 };
@@ -48,6 +52,7 @@ export type AutomationDefinition = {
   max_simultaneous_runs?: number;
   inputs?: Record<string, unknown>;
   agent?: AutomationAgent;
+  github_pull_request_tools?: string[];
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
 };
@@ -94,6 +99,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "max_simultaneous_runs",
     "inputs",
     "agent",
+    "github_pull_request_tools",
     "triggers",
     "steps",
   ]);
@@ -131,7 +137,8 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     fleet: optionalText(document.fleet, "fleet"),
     max_simultaneous_runs: limit,
     // Preserve declarations for YAML edits. The server validates their contract.
-    inputs: optionalMapping(document.inputs, "inputs"),
+    inputs: document.inputs === undefined ? undefined : mapping(document.inputs, "inputs"),
+    github_pull_request_tools: parseGitHubPullRequestTools(document.github_pull_request_tools),
     agent,
     triggers,
     steps: steps.map(parseStep),
@@ -206,11 +213,13 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
 
 function parsePullRequestOpenedConfig(value: unknown, path: string) {
   if (value === undefined) return undefined;
-  const { include_drafts } = mapping(value, `${path}.config`, ["include_drafts"]);
-  if (include_drafts !== undefined && typeof include_drafts !== "boolean") {
-    problem(`${path}.config.include_drafts`, "Use true or false.");
+  const keys = ["include_drafts", "only_org_members"];
+  const config = mapping(value, `${path}.config`, keys);
+  for (const key of keys) {
+    if (config[key] !== undefined && typeof config[key] !== "boolean")
+      problem(`${path}.config.${key}`, "Use true or false.");
   }
-  return { include_drafts };
+  return config as PROpenedConfig;
 }
 
 function parseTriggerContexts(
@@ -340,23 +349,20 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "javascript", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
+  const javascript = optionalText(entry.javascript, `${path}.javascript`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
-  if ((bash === undefined) === (prompt === undefined)) {
-    problem(path, "Enter either bash or prompt.");
+  if ([bash, prompt, javascript].filter((action) => action !== undefined).length !== 1) {
+    problem(path, "Enter exactly one of bash, prompt, or javascript.");
   }
-  if (entry.secrets === undefined) return { name, bash, prompt };
-  if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
+  if (entry.secrets === undefined) return { name, bash, prompt, javascript };
+  if (prompt !== undefined) problem(`${path}.secrets`, "Only Bash and JavaScript steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets };
-}
-
-function optionalMapping(value: unknown, path: string) {
-  return value === undefined ? undefined : mapping(value, path);
+  return { name, bash, javascript, secrets };
 }
 
 function mapping(value: unknown, path: string, fields?: string[]): Record<string, unknown> {
@@ -431,8 +437,9 @@ export function automationDefinitionCanvas(
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,
         steps: definition.steps.map((step) => ({
           name: step.name,
-          type: step.bash !== undefined ? "TYPE_BASH" : "TYPE_PROMPT",
-          command: step.bash,
+          type:
+            step.bash !== undefined ? "TYPE_BASH" : step.javascript !== undefined ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
+          command: step.bash ?? step.javascript,
           prompt: step.prompt,
           secrets: step.secrets,
         })),
@@ -470,7 +477,9 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
-    ...(trigger.uses === "pull_request_opened" ? { includeDrafts: trigger.config?.include_drafts } : {}),
+    ...(trigger.uses === "pull_request_opened"
+      ? { includeDrafts: trigger.config?.include_drafts, onlyOrgMembers: trigger.config?.only_org_members }
+      : {}),
   };
 }
 
@@ -479,16 +488,14 @@ export function automationDefinitionTriggers(
   stage: CustomAutomationColumn,
   original: ReadonlyMap<string, AutomationTrigger> = new Map(),
 ): AutomationTrigger[] {
-  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext, includeDrafts }) => {
+  return triggers.map((trigger) => {
+    const { id, publicId, mode, schedule, webhookId, runContext } = trigger;
     const fields = { id: publicId, run_context: runContext };
     const previous = original.get(id);
     if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
     if (mode === "pr_opened") {
-      return {
-        ...fields,
-        uses: "pull_request_opened",
-        config: pullRequestOpenedConfig(includeDrafts, previous),
-      };
+      const previousConfig = previous?.uses === "pull_request_opened" ? previous.config : undefined;
+      return { ...fields, uses: "pull_request_opened", config: pullRequestOpenedConfig(trigger, previousConfig) };
     }
     if (mode === "scheduled") {
       return {
@@ -509,16 +516,12 @@ export function automationDefinitionTriggers(
   });
 }
 
-function pullRequestOpenedConfig(includeDrafts: boolean | undefined, previous?: AutomationTrigger) {
-  if (includeDrafts !== undefined) return { include_drafts: includeDrafts };
-  return previous?.uses === "pull_request_opened" ? previous.config : undefined;
-}
-
 export function automationDefinitionSteps(steps: PlanningReviewStep[]): AutomationStep[] {
   return steps.map((step) => ({
     name: step.name,
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    secrets: step.type === "bash" ? step.secrets : undefined,
+    javascript: step.type === "javascript" ? (step.command ?? "") : undefined,
+    secrets: step.type !== "prompt" ? step.secrets : undefined,
   }));
 }

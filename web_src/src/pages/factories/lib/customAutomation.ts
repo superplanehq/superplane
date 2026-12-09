@@ -66,7 +66,22 @@ export type CustomAutomationTrigger = {
   schedule: CustomAutomationSchedule;
   webhookId?: string;
   includeDrafts?: boolean;
+  onlyOrgMembers?: boolean;
+  orgMembershipWarning?: string;
 };
+
+export type PROpenedConfig = { include_drafts?: boolean; only_org_members?: boolean };
+
+export function pullRequestOpenedConfig(
+  { includeDrafts, onlyOrgMembers }: CustomAutomationTrigger,
+  saved?: PROpenedConfig,
+): PROpenedConfig | undefined {
+  if (includeDrafts === undefined && onlyOrgMembers === undefined) return saved;
+  return {
+    include_drafts: includeDrafts ?? saved?.include_drafts,
+    only_org_members: onlyOrgMembers ?? saved?.only_org_members,
+  };
+}
 
 export function newCustomAutomationTrigger(
   mode: CustomAutomationMode = "manual",
@@ -93,6 +108,8 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
         apiTriggerRunContexts(trigger, automation?.settings),
       ),
       includeDrafts: trigger.includeDrafts,
+      onlyOrgMembers: trigger.onlyOrgMembers,
+      orgMembershipWarning: trigger.orgMembershipWarning,
     }));
   }
   return [
@@ -299,7 +316,8 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout, maxSimultaneousRuns } =
+    settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -320,7 +338,7 @@ export function customAutomationDraft(
           skipSetupCommands: skipSetupCommands === true,
           skipRepositoryCheckout: skipRepositoryCheckout === true,
         },
-        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
+        concurrency: { max: maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
   };
@@ -394,7 +412,7 @@ function customAutomationTimeout(value: unknown): number {
 function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReviewStep {
   return {
     name: step.name ?? "",
-    type: step.type === "TYPE_BASH" ? "bash" : "prompt",
+    type: step.type === "TYPE_BASH" ? "bash" : step.type === "TYPE_JAVASCRIPT" ? "javascript" : "prompt",
     prompt: step.prompt,
     command: step.command,
     secrets: step.secrets,
@@ -429,16 +447,33 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
     runContext: customAutomationTriggerContexts(trigger),
     schedule: trigger.mode === "scheduled" ? trigger.schedule : undefined,
     ...(trigger.mode === "webhook" ? { webhookId: trigger.webhookId ?? "" } : {}),
-    ...(trigger.mode === "pr_opened" ? { includeDrafts: trigger.includeDrafts } : {}),
+    ...(trigger.mode === "pr_opened"
+      ? { includeDrafts: trigger.includeDrafts, onlyOrgMembers: trigger.onlyOrgMembers }
+      : {}),
   };
 }
 
 function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationStep {
   return {
     name: step.name,
-    type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
+    type: step.type === "bash" ? "TYPE_BASH" : step.type === "javascript" ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    command: step.type === "bash" ? (step.command ?? "") : undefined,
+    command: step.type !== "prompt" ? (step.command ?? "") : undefined,
     secrets: step.secrets,
   };
 }
+
+export const JAVASCRIPT_STEP_TEMPLATE = `import superplane from "@superplane/sdk";
+
+if (process.env.SUPERPLANE_TASK_ID) {
+  await superplane.artifacts.add({
+    type: "markdown",
+    title: "Automation result",
+    body: "The JavaScript step completed.",
+  });
+  console.log("Saved the task report.");
+} else {
+  const { tasks } = await superplane.tasks.list({ state: "open", limit: 10 });
+  console.log(tasks);
+}
+`;

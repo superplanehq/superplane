@@ -78,7 +78,7 @@ func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskF
 		files = append(files, file)
 		commands = append(commands, command)
 	}
-	return commands, files
+	return commands, AppendJavaScriptSDK(input.Steps, files)
 }
 
 func AgentStepsForDispatch(original, dispatched []AgentStep) []AgentStep {
@@ -144,6 +144,8 @@ func buildAgentStep(stepNumber int, original, dispatched AgentStep, nodeWorkingD
 	stepSlug := AgentStepSlug(stepNumber, original.Name)
 	workingDirectory := EffectiveWorkingDirectory(nodeWorkingDirectory, original.WorkingDirectory)
 	switch NormalizeAgentStepType(original.Type) {
+	case AgentStepJavaScript:
+		return BuildJavaScriptStep(stepNumber, original, dispatched, nodeWorkingDirectory)
 	case AgentStepBash:
 		command := stringPtrValue(original.Command)
 		scriptName := stepSlug + ".sh"
