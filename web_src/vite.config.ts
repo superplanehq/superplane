@@ -52,7 +52,11 @@ export default defineConfig(() => {
       strictPort: true,
       host: true,
       fs: {
-        allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../pkg/grpc/actions/factories/templates")],
+        allow: [
+          import.meta.dirname,
+          path.resolve(import.meta.dirname, "../pkg/grpc/actions/factories/templates"),
+          path.resolve(import.meta.dirname, "../pkg/components/runner/superplane_mcp/sdk.d.ts"),
+        ],
       },
       headers: !isProduction ? { "X-Robots-Tag": "noindex" } : undefined,
       watch: {
