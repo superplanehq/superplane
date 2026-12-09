@@ -369,12 +369,7 @@ func (a *Agent) execute(
 		}
 	}()
 
-	exitCode, _, runErr := executor.Execute(
-		executionContext,
-		task,
-		live,
-		resultPath,
-	)
+	exitCode, runErr := a.executeWithCredentials(executionContext, executor, task, live, resultPath)
 	resultLimit := a.Config.MaxOutputBytes
 	if task.WebhookPayloadSizeLimit > 0 {
 		webhookResultLimit := task.WebhookPayloadSizeLimit - 1024

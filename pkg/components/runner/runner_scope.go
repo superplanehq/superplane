@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -60,15 +61,28 @@ func ValidateRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 }
 
 // validateRunnerTokenScope permits startup before NodeExecutor commits the
-// started state. Requests still require a committed, started merge execution.
+// started state. Requests require a committed, started execution.
 func validateRunnerTokenScope(db *gorm.DB, scope *RunnerScope) error {
 	return validateRunnerScope(db, scope, []string{models.CanvasNodeExecutionStatePending, models.CanvasNodeExecutionStateStarted})
 }
 
-func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates []string) error {
+func validateRunnerScope(db *gorm.DB, scope *RunnerScope, executionStates []string) error {
 	execution, err := validateRunnerExecution(db, scope)
 	if err != nil {
 		return err
+	}
+	if !slices.Contains(executionStates, execution.State) {
+		return fmt.Errorf("runner execution is inactive")
+	}
+	if scope.RunnerTaskID != uuid.Nil {
+		task, err := models.FindRunnerTask(db, scope.RunnerTaskID)
+		if err != nil || task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
+			return fmt.Errorf("runner task is inactive")
+		}
+		linked, err := task.FindExecution(db)
+		if err != nil || linked.ID != scope.NodeExecutionID {
+			return fmt.Errorf("runner task does not match execution")
+		}
 	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(db, scope.CanvasID)
 	if err != nil || canvas.OrganizationID != scope.OrganizationID {
@@ -81,9 +95,6 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, mergeExecutionStates [
 	case RunnerFlowMergeConfidence:
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
 			return fmt.Errorf("runner canvas does not match")
-		}
-		if !slices.Contains(mergeExecutionStates, execution.State) {
-			return fmt.Errorf("merge confidence execution is inactive")
 		}
 		return nil
 	case RunnerFlowSchedule:
@@ -115,12 +126,15 @@ func validateRunnerExecution(db *gorm.DB, scope *RunnerScope) (*models.CanvasNod
 	if err != nil || run.WorkflowID != scope.CanvasID {
 		return nil, fmt.Errorf("runner run does not match")
 	}
+	if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+		return nil, fmt.Errorf("runner run is inactive")
+	}
 	return execution, nil
 }
 
 func validatePlanningRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 	session, err := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.PlanningSessionID)
-	if err != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || !session.IsAnalysisSession() {
+	if err != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || !session.IsAnalysisSession() || session.State == models.PlanningSessionStateEnded {
 		return fmt.Errorf("runner planning session does not match")
 	}
 	return nil

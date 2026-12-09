@@ -23,11 +23,12 @@ type messageEnvelope struct {
 }
 
 type helloMessage struct {
-	Type          string `json:"type"`
-	RunnerID      string `json:"runner_id"`
-	FleetID       string `json:"fleet_id"`
-	Version       string `json:"version"`
-	CurrentTaskID string `json:"current_task_id,omitempty"`
+	Type          string   `json:"type"`
+	RunnerID      string   `json:"runner_id"`
+	FleetID       string   `json:"fleet_id"`
+	Version       string   `json:"version"`
+	CurrentTaskID string   `json:"current_task_id,omitempty"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 }
 
 type CompleteMessage struct {

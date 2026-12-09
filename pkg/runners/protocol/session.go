@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
@@ -486,6 +487,7 @@ func (s *Session) hello() helloMessage {
 		FleetID:       s.config.Registration.FleetID,
 		Version:       s.config.Version,
 		CurrentTaskID: s.currentTask,
+		Capabilities:  []string{api.RunnerTokenRotationCapability},
 	}
 }
 

@@ -147,6 +147,14 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	}
 
 	runArgs := []string{"run", "-d", "--name", name}
+	if task.CredentialDirectory != "" {
+		runArgs = append(runArgs, "-v", task.CredentialDirectory+":"+dockerCredentialMount+":ro")
+		for i := range task.Environment {
+			if task.Environment[i].Name == tokenFileEnvironment {
+				task.Environment[i].Value = dockerCredentialMount + "/token"
+			}
+		}
+	}
 	if scriptWorkDir != "" {
 		runArgs = append(runArgs, "-v", scriptWorkDir+":"+dockerScriptWorkMount+":ro")
 	}
