@@ -88,6 +88,9 @@ type AutomationFormFallback struct{ LiveVersionID uuid.UUID }
 func (*AutomationFormFallback) Error() string { return "automation requires the form editor" }
 
 func legacyFormPreservesCanvas(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) bool {
+	if len(exportedAutomationIntegrations(version.Nodes)) > 0 {
+		return false
+	}
 	saved, err := serializeCustomAutomationVersion(factory, canvas, version)
 	if err != nil || saved.Settings.RunsOnTask == nil {
 		// The legacy form infers a single run context when this setting is absent.
@@ -142,7 +145,8 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 	}
 	settings := saved.GetSettings()
 	definition := automationspec.Definition{
-		Name: canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
+		Integrations: exportedAutomationIntegrations(version.Nodes),
+		Name:         canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
 		Fleet: settings.GetFleetId(), MaxSimultaneousRuns: int(settings.GetMaxSimultaneousRuns()),
 	}
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
@@ -389,6 +393,8 @@ func executionNode(node models.Node) models.Node {
 	}
 
 	node.Metadata = maps.Clone(node.Metadata)
+	// Bindings are exported separately from the execution graph.
+	delete(node.Metadata, runner.IntegrationBindingsMetadataKey)
 	if node.Type == models.NodeTypeTrigger {
 		delete(node.Metadata, "appSubscriptionID")
 		if node.ComponentName() == "bitbucket.onPullRequest" || node.ComponentName() == "github.onPullRequest" {

@@ -9,11 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
@@ -27,6 +30,16 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	httpServer := httptest.NewServer(server.Router)
 	defer httpServer.Close()
 	execution, factory, currentTask := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	installation := models.NewIntegration(uuid.New(), r.Organization.ID, "github", "sdk-github", nil)
+	installation.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(installation).Error)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation)
+	original, err := r.Registry.GetIntegration("github")
+	require.NoError(t, err)
+	providerAction := &recordingIntegrationAction{Action: &issues.GetIssue{}}
+	r.Registry.Integrations["github"] = callableTestIntegration{Integration: original, action: providerAction}
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {
@@ -42,6 +55,8 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 assert.equal(await readFile("order.txt", "utf8"), "before");
+assert.equal((await superplane.github.getIssue({repository:"acme/api",issueNumber:"42"})).number,42);
+await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
 assert.equal((await new SuperPlane().tasks.get({ task: process.env.SUPERPLANE_TASK_ID })).id, process.env.EXPECTED_CURRENT_TASK_ID);
@@ -81,6 +96,7 @@ console.log(task.key);
 				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
 			}, &live, filepath.Join(work, "result.json"))
 			require.NoError(t, err, output)
+			require.Equal(t, installation.ID, providerAction.connection)
 			require.Zero(t, exit, output)
 			require.FileExists(t, filepath.Join(work, "after.txt"))
 			require.Contains(t, live.String(), `"kind":"javascript"`)

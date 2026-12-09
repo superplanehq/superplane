@@ -28,6 +28,14 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
       "additionalProperties": { "$ref": "#/$defs/input" }
     },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "github": { "$ref": "#/$defs/integrationBinding" },
+        "jira": { "$ref": "#/$defs/integrationBinding" }
+      }
+    },
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {
       "type": "array", "uniqueItems": true,
@@ -49,6 +57,10 @@
     "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
   },
   "$defs": {
+    "integrationBinding": {
+      "type": "object", "additionalProperties": false, "required": ["uses"],
+      "properties": { "uses": { "$ref": "#/$defs/nonblank" } }
+    },
     "input": {
       "type": "object",
       "additionalProperties": false,
