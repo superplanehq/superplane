@@ -44,6 +44,7 @@ func TestCreateReplaysLostResponseWithSameBootstrap(t *testing.T) {
 			"RUNNER_API_URL":            "https://superplane.example",
 			"RUNNER_REGISTRATION_TOKEN": "registration-token",
 			"RUNNER_TAGS":               "fleet_manager_id=manager-1",
+			"TERM":                      "dumb",
 		}, payload["env"])
 		assert.Equal(t, map[string]any{
 			"timeout_seconds":     float64(7200),

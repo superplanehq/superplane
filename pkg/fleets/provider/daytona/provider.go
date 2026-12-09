@@ -83,6 +83,7 @@ func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, err
 		"RUNNER_API_URL":            request.RunnerAPIURL,
 		"RUNNER_REGISTRATION_TOKEN": request.RegistrationToken,
 		"RUNNER_TAGS":               tags,
+		"TERM":                      "dumb", // Terminal escapes can hide the runner's PTY startup marker.
 	})
 }
 
