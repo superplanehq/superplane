@@ -436,6 +436,8 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	settings.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{
 		{StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC},
 		{StartMode: pb.FactoryCustomAutomation_START_MODE_WEBHOOK, WebhookId: webhookID},
+		{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED},
+		{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_UPDATED},
 	}
 	updated, err := UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: canvasID.String(), Name: "QA check", Settings: settings,
@@ -463,6 +465,8 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	version, err := models.FindLiveCanvasVersionInTransaction(db, canvasID)
 	require.NoError(t, err)
 	assert.Contains(t, version.Edges, models.Edge{SourceID: "webhook-" + webhookID, TargetID: customStageWebhookRunnerID, Channel: "default"})
+	assert.Contains(t, version.Edges, models.Edge{SourceID: customAutomationPROpenedTriggerID, TargetID: customAutomationPROpenedRunnerID, Channel: "default"})
+	assert.Contains(t, version.Edges, models.Edge{SourceID: customAutomationPRUpdatedTriggerID, TargetID: customAutomationPRUpdatedRunnerID, Channel: "default"})
 	prompts := map[string]string{}
 	for _, node := range version.Nodes {
 		if !isFactoryAgentHarness(node.ComponentName()) {
@@ -471,7 +475,9 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 		prompts[node.ID] = node.Configuration["steps"].([]any)[0].(map[string]any)["prompt"].(string)
 		assert.Equal(t, instructions, node.Configuration["additionalInstructions"])
 		assert.Equal(t, "low", node.Configuration["thinkingLevel"])
-		assert.Contains(t, node.Configuration["environment"], saved, "an edit keeps saved values on %s", node.ID)
+		if node.ID == customStageRunnerID || node.ID == customStageWebhookRunnerID {
+			assert.Contains(t, node.Configuration["environment"], saved, "an edit keeps saved values on %s", node.ID)
+		}
 		if node.ID == customStageWebhookRunnerID {
 			template := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 			assert.Equal(t, "scheduled", template["startMode"], "the webhook runner needs the task tools")
@@ -494,7 +500,7 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	}
 	assert.NotContains(t, components, "onRun")
 	_, err = line.ExecutionPlan(db)
-	require.ErrorIs(t, err, models.ErrFactoryLineHasNoSteps, "a webhook-only stage automation adds no step")
+	require.ErrorIs(t, err, models.ErrFactoryLineHasNoSteps, "event triggers add no line step")
 	read, err = service.Read(ctx, r.Organization.ID, canvasID)
 	require.NoError(t, err)
 	assert.NotContains(t, read.YAML, "task_enters_stage")
