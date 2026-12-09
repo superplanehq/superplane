@@ -257,13 +257,13 @@ func legacyPlanningDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, e
 	if err != nil {
 		return "", err
 	}
-	// A canvas that already belongs to another column is not the Backlog
-	// automation. Skip the live version lookup. A nil column can still be
-	// the managed Backlog canvas, so that case loads the version.
-	if canvas.ColumnKey != nil && *canvas.ColumnKey != CanvasColumnKeyBacklog {
+	// Ordinary canvases are not the Backlog automation. A canvas that already
+	// belongs to another column is not either. A nil column can still be the
+	// managed Backlog canvas, so that case loads the version.
+	if canvas.FactoryID == nil || (canvas.ColumnKey != nil && *canvas.ColumnKey != CanvasColumnKeyBacklog) {
 		return "", nil
 	}
-	version, err := FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+	version, err := FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil
 	}

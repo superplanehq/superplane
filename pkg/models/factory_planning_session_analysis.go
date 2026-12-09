@@ -312,6 +312,20 @@ func planningSpecArtifactKey(orderID uuid.UUID) string {
 	return PlanningSpecArtifactKey + ":" + orderID.String()
 }
 
+// FindPlanningSpecArtifact reads the plan written for this task.
+// New writes use spec:<task id>. Older runner writes used <task id>:spec:<task id>.
+func (o *FactoryWorkOrder) FindPlanningSpecArtifact(tx *gorm.DB) (*FactoryWorkOrderArtifact, error) {
+	if o == nil {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	key := planningSpecArtifactKey(o.ID)
+	artifact, err := o.FindArtifactByKey(tx, key)
+	if err == nil || !errors.Is(err, ErrFactoryWorkOrderArtifactNotFound) {
+		return artifact, err
+	}
+	return o.FindArtifactByKey(tx, o.ID.String()+":"+key)
+}
+
 func (o *FactoryWorkOrder) StorePlanningSpec(tx *gorm.DB, body string) error {
 	if o == nil {
 		return ErrFactoryWorkOrderNotFound

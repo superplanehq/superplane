@@ -1327,7 +1327,7 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindArtifactByKey(b.tx, models.PlanningSpecArtifactKey+":"+order.ID.String())
+	artifact, err := order.FindPlanningSpecArtifact(b.tx)
 	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 		return "", nil
 	}

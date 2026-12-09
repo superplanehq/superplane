@@ -280,12 +280,10 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 	}); err != nil {
 		return nil, err
 	}
-	previousCanvasID := chat.CanvasID
-	previousRunID := chat.CanvasRunID
-	previousState := chat.State
-	var previousAssistantID *uuid.UUID
+	previousChat := *chat
+	var previousFactory models.Factory
 	if factoryModel != nil {
-		previousAssistantID = factoryModel.AssistantCanvasID
+		previousFactory = *factoryModel
 	}
 	var events []models.CanvasEvent
 	err := tx.Transaction(func(inner *gorm.DB) error {
@@ -294,11 +292,9 @@ func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB,
 		return wakeErr
 	})
 	if err != nil {
-		chat.CanvasID = previousCanvasID
-		chat.CanvasRunID = previousRunID
-		chat.State = previousState
+		*chat = previousChat
 		if factoryModel != nil {
-			factoryModel.AssistantCanvasID = previousAssistantID
+			*factoryModel = previousFactory
 		}
 		if !taskChatBillingBlocked(err) {
 			log.WithError(err).Warnf("failed to wake task chat %s", chat.ID)

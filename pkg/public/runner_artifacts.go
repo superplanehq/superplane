@@ -419,6 +419,10 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		return
 	}
 	storedKey := scopedArtifactLinkKey(scope.WorkOrderID, key)
+	// task().spec reads spec:<task id>. Other markdown keys stay scoped.
+	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() {
+		storedKey = key
+	}
 	if len(storedKey) > models.MaxFactoryWorkOrderArtifactKeyBytes {
 		http.Error(w, "key is too long", http.StatusBadRequest)
 		return
@@ -465,7 +469,7 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	if err := messages.PublishFactoryWorkOrderUpdated(scope.FactoryID.String(), scope.WorkOrderID.String(), reason); err != nil {
 		log.WithError(err).Warn("failed to publish runner markdown artifact update")
 	}
-	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() {
+	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() && specWriteNotifies(db, artifactContext.Order, storedKey, scope.CanvasRunID, created) {
 		messages.PublishTaskChatPlanReady(db, artifactContext.Order, scope.CanvasRunID)
 	}
 	logger.WithField("artifact_id", artifact.ID).Info("stored runner markdown artifact")
@@ -560,6 +564,24 @@ func writeArtifactVersionConflict(w http.ResponseWriter, artifact *models.Factor
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// specWriteNotifies is true for the first plan and for a plan written by
+// another run. A second write in the same run does not notify again.
+func specWriteNotifies(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, runID uuid.UUID, created bool) bool {
+	if created || order == nil {
+		return created
+	}
+	artifact, err := order.FindArtifactByKey(tx, storedKey)
+	if err != nil {
+		return false
+	}
+	var versions []models.FactoryWorkOrderArtifactVersion
+	if err := tx.Where("artifact_id = ?", artifact.ID).Order("version DESC").Limit(2).Find(&versions).Error; err != nil || len(versions) < 2 {
+		return true
+	}
+	previous := versions[1].RunID
+	return previous == nil || *previous != runID
 }
 
 func scopedArtifactLinkKey(workOrderID uuid.UUID, key string) string {

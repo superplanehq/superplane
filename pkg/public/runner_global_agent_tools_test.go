@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
@@ -16,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -199,20 +201,62 @@ func TestRunnerMarkdownSpecKeyPublishesPlanReady(t *testing.T) {
 	require.NoError(t, request.BindRun(db, ctx.RunID, "accepted", nil))
 
 	var notice messages.FactoryWorkOrderNotificationMessage
+	published := 0
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
 	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
 		if message.EventType == factoryevents.EventTypeOrderPlanReady {
+			published++
 			notice = message
 		}
 		return nil
 	})
 	t.Cleanup(restore)
 
-	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
 	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan","key":"`+key+`"}`)
 	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+	assert.Equal(t, 1, published)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, notice.EventType)
 	assert.Equal(t, order.ID.String(), notice.OrderID)
 	assert.Equal(t, r.User.String(), notice.SessionStarterUserID)
+
+	again := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan again","key":"`+key+`"}`)
+	require.Equal(t, http.StatusOK, again.Code, again.Body.String())
+	assert.Equal(t, 1, published)
+
+	require.NoError(t, db.Model(&models.FactoryWorkOrderArtifactVersion{}).
+		Where("work_order_id = ?", order.ID).
+		Update("run_id", uuid.New()).Error)
+	revised := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Revised plan","key":"`+key+`"}`)
+	require.Equal(t, http.StatusOK, revised.Code, revised.Body.String())
+	assert.Equal(t, 2, published)
+}
+
+func TestRunnerMarkdownSpecKeyResolvesTaskSpec(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	body := "# Retry refunds. Stop double charges."
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"`+body+`","key":"`+key+`"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+
+	artifact, err := order.FindArtifactByKey(db, key)
+	require.NoError(t, err)
+	require.NotNil(t, artifact.Key)
+	assert.Equal(t, key, *artifact.Key)
+
+	root, err := models.FindRootEventForRun(db, ctx.RunID)
+	require.NoError(t, err)
+	canvasID, err := uuid.Parse(ctx.WorkflowID)
+	require.NoError(t, err)
+	spec, err := contexts.NewNodeConfigurationBuilder(db, canvasID).
+		WithRootEvent(&root.ID).
+		ResolveExpression(`task().spec`)
+	require.NoError(t, err)
+	assert.Equal(t, body, spec)
 }
 
 func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {

@@ -3,11 +3,14 @@ package models_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -178,4 +181,131 @@ func TestTaskChatDispatchInstructionsIncludeARevisionWithoutInstructions(t *test
 	assert.ErrorIs(t, err, models.ErrTaskChatRevision)
 	_, _, err = models.NormalizeTaskChatRevision(db, order, datatypes.JSON([]byte(`{"note":"paste"}`)))
 	assert.ErrorIs(t, err, models.ErrTaskChatRevision)
+}
+
+func TestBacklogColumnWithoutTemplateGetsFiniteInstructions(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "refine", Name: "Refine Task", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Updates(map[string]any{
+		"factory_id": factory.ID, "column_key": models.CanvasColumnKeyBacklog,
+	}).Error)
+	assert.NotEqual(t, "Planning", canvas.Name)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	nodes := version.Nodes
+	require.NotEmpty(t, nodes)
+	nodes[0].Configuration = map[string]any{
+		"steps": []any{map[string]any{"name": "Refine Task", "prompt": "Review and score this task\n\n{{ root().data.workOrder }}"}},
+	}
+	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "refine", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+
+	text, err := models.TaskChatDispatchInstructions(db, run.ID)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Call get_task")
+	assert.Contains(t, text, "ask_user")
+	assert.NotContains(t, text, "{{ root().data.workOrder }}")
+}
+
+func TestOrdinaryCanvasSkipsPlanningRules(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "refine", Name: "Refine Task", Type: models.NodeTypeComponent,
+	}}, nil)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	nodes := version.Nodes
+	require.NotEmpty(t, nodes)
+	nodes[0].Configuration = map[string]any{
+		"steps": []any{map[string]any{"name": "Refine Task", "prompt": "Review and score this task"}},
+	}
+	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "refine", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+
+	text, err := models.TaskChatDispatchInstructions(db, run.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, text, "Call get_task")
+}
+
+func TestBeginRunRequestKeepsARunBoundWhileItWaits(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Reuse the request", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	firstOrigin := uuid.New()
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-race", PayloadHash: "hash-a", Status: "proposed", OriginMessageID: &firstOrigin, ActingUserID: &r.User,
+	})
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "start", Type: models.NodeTypeComponent,
+	}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holderErr := make(chan error, 1)
+	go func() {
+		holderErr <- db.Transaction(func(tx *gorm.DB) error {
+			var row models.TaskChatRunRequest
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", request.ID).Error; err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			return tx.Model(&row).Update("run_id", run.ID).Error
+		})
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	select {
+	case <-locked:
+	case err := <-holderErr:
+		require.NoError(t, err)
+		require.Fail(t, "the request lock ended before the reuse")
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for the request lock")
+	}
+
+	secondOrigin := uuid.New()
+	reuseErr := make(chan error, 1)
+	go func() {
+		reuseErr <- db.Connection(func(conn *gorm.DB) error {
+			if err := conn.Exec("SET lock_timeout = '3s'").Error; err != nil {
+				return err
+			}
+			defer conn.Exec("SET lock_timeout = '0'")
+			_, _, err := chat.BeginRunRequest(conn, models.TaskChatRunRequestInput{
+				RequestID: "req-race", PayloadHash: "hash-b", OriginMessageID: &secondOrigin, ActingUserID: &r.User,
+			})
+			return err
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+
+	require.ErrorIs(t, <-reuseErr, models.ErrTaskChatRequestBusy)
+	require.NoError(t, <-holderErr)
+	var stored models.TaskChatRunRequest
+	require.NoError(t, db.First(&stored, "id = ?", request.ID).Error)
+	require.NotNil(t, stored.RunID)
+	assert.Equal(t, run.ID, *stored.RunID)
 }

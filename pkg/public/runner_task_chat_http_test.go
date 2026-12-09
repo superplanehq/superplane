@@ -199,6 +199,26 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	assert.Contains(t, string(messages[0].Data), "start_automation")
 }
 
+func TestAgentQuestionUsesTheFirstAssigneeWhenTheRunHasNoActor(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	_, err := order.AddAssignee(database.DB(t.Context()), r.User, r.User)
+	require.NoError(t, err)
+
+	var notice messages.FactoryWorkOrderNotificationMessage
+	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		notice = message
+		return nil
+	})
+	t.Cleanup(restore)
+	asked := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask", `{"questions":[{"prompt":"Who owns this?","options":[{"label":"Me"}]}]}`)
+	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
+	assert.Equal(t, r.User.String(), notice.SessionStarterUserID)
+}
+
 func TestSearchTaskChatRejectsABadTime(t *testing.T) {
 	server := &Server{}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/runner/task-chat/search?before=yesterday", nil)

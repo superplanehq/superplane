@@ -304,6 +304,40 @@ func TestConfirmTaskChatActionKeepsAnExpiredCard(t *testing.T) {
 	assert.Equal(t, models.TaskChatActionExpired, stored.State)
 }
 
+func TestConfirmStoresTheConfirmerOnTheRunRequest(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Confirm as the other user")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	proposer := support.CreateUser(t, r, r.Organization.ID)
+	started, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, RunnerTaskChatStart{
+		Automation: canvas.ID.String(), Instructions: "Ship the helper", RequestID: "req-confirm",
+		Intent: models.TaskChatActionIntentInferred, OriginID: uuid.New(), Actor: proposer.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "proposed", started["status"])
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("request_id = ?", "req-confirm").First(&request).Error)
+	require.NotNil(t, request.ActingUserID)
+	assert.Equal(t, proposer.ID, *request.ActingUserID)
+	assert.Nil(t, request.RunID)
+
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: started["card_id"].(string),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Where("request_id = ?", "req-confirm").First(&request).Error)
+	require.NotNil(t, request.ActingUserID)
+	assert.Equal(t, r.User, *request.ActingUserID)
+	assert.NotNil(t, request.RunID)
+}
+
 func TestConfirmTaskChatActionRecordsTheConfirmer(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

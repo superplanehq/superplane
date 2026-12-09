@@ -48,7 +48,10 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 		return nil, false, ErrTaskChatRequestConflict
 	}
 	var existing TaskChatRunRequest
-	err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&existing).Error
+	err := tx.Session(&gorm.Session{NewDB: true}).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("chat_id = ? AND request_id = ?", c.ID, requestID).
+		First(&existing).Error
 	if err == nil {
 		newTurn := input.OriginMessageID != nil && existing.OriginMessageID != nil && *input.OriginMessageID != *existing.OriginMessageID
 		if newTurn {
@@ -67,7 +70,18 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 			if len(input.Revision) == 0 {
 				revision = gorm.Expr("NULL")
 			}
-			if err := tx.Model(&existing).Updates(map[string]any{
+			reset := tx.Session(&gorm.Session{NewDB: true}).Model(&TaskChatRunRequest{}).Where("id = ?", existing.ID)
+			if existing.RunID == nil {
+				reset = reset.Where("run_id IS NULL")
+			} else {
+				reset = reset.Where("run_id = ?", *existing.RunID)
+			}
+			if existing.ActionMessageID == nil {
+				reset = reset.Where("action_message_id IS NULL")
+			} else {
+				reset = reset.Where("action_message_id = ?", *existing.ActionMessageID)
+			}
+			resetResult := reset.Updates(map[string]any{
 				"payload_hash":      input.PayloadHash,
 				"instructions":      input.Instructions,
 				"automation_id":     strings.TrimSpace(input.AutomationID),
@@ -79,10 +93,14 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 				"run_id":            gorm.Expr("NULL"),
 				"canvas_id":         gorm.Expr("NULL"),
 				"action_message_id": gorm.Expr("NULL"),
-			}).Error; err != nil {
-				return nil, false, err
+			})
+			if resetResult.Error != nil {
+				return nil, false, resetResult.Error
 			}
-			if err := tx.First(&existing, "id = ?", existing.ID).Error; err != nil {
+			if resetResult.RowsAffected == 0 {
+				return nil, false, ErrTaskChatRequestBusy
+			}
+			if err := tx.Session(&gorm.Session{NewDB: true}).First(&existing, "id = ?", existing.ID).Error; err != nil {
 				return nil, false, err
 			}
 			return &existing, true, nil

@@ -373,10 +373,14 @@ func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStart
 	request.RunID = &runID
 	request.Status = "accepted"
 	request.Result = result
+	if input.Actor != uuid.Nil {
+		request.ActingUserID = &input.Actor
+	}
 	return taskChatRequestUpdate(tx, request, input.CardMessageID).Updates(map[string]any{
-		"run_id": request.RunID,
-		"status": request.Status,
-		"result": request.Result,
+		"run_id":         request.RunID,
+		"status":         request.Status,
+		"acting_user_id": request.ActingUserID,
+		"result":         request.Result,
 	}).Error
 }
 

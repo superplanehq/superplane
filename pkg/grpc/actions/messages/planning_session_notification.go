@@ -225,7 +225,7 @@ func planningReadyPlanArtifact(
 		}
 		return nil, false, err
 	}
-	artifact, err := order.FindArtifactByKey(tx, planningSpecArtifactKey(orderID))
+	artifact, err := order.FindPlanningSpecArtifact(tx)
 	if err != nil {
 		if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 			return nil, false, nil
@@ -283,10 +283,6 @@ func planningAgentQuestionDetail(session *models.FactoryPlanningSession) string 
 		return strings.TrimSpace(survey.Questions[0].Prompt)
 	}
 	return strings.TrimSpace(session.WaitText)
-}
-
-func planningSpecArtifactKey(orderID uuid.UUID) string {
-	return models.PlanningSpecArtifactKey + ":" + orderID.String()
 }
 
 // PublishRunnerTaskRejections sends committed admission failures: one status
