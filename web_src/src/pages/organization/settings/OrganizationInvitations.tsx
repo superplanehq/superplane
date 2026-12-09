@@ -1,4 +1,5 @@
 import { Link, useSearchParams } from "react-router";
+import { useAccount } from "@/contexts/useAccount";
 import { TeamUpgradeAction } from "./TeamUpgradeAction";
 import { useState, type ChangeEvent, type FocusEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -114,7 +115,7 @@ export function InviteMemberDialog({
           <p className="text-sm text-muted-foreground">
             Invitations expire after {duration} {duration === 1 ? "day" : "days"}.
           </p>
-          {!emailDeliveryEnabled && <InvitationEmailNotice message={invitationEmailWarning} />}
+          {!emailDeliveryEnabled && <InvitationEmailNotice />}
           <InvitationCapacityNotice
             manager={manager}
             organizationId={organizationId}
@@ -147,18 +148,27 @@ export function InviteMemberDialog({
   );
 }
 
-const invitationEmailWarning =
-  "SuperPlane cannot send invitation email. An installation admin configures email in Installation Admin, Settings, Email.";
+const invitationEmailSettingsPath = "/admin/settings?tab=email";
 
 function invitationDialogDescription(emailEnabled: boolean) {
   if (emailEnabled) return "Send an invitation by email, then copy its link to share it.";
-  return "Email is not configured. Create the invitation, then copy the link and send it.";
+  return "Create the invitation, then copy the link. The member must accept it.";
 }
 
-function InvitationEmailNotice({ message }: { message: string }) {
+function InvitationEmailNotice() {
+  const { account } = useAccount();
   return (
     <p role="status" aria-label="Email delivery" className="text-sm text-amber-700 dark:text-amber-400">
-      {message}
+      {account?.installation_admin ? (
+        <>
+          SuperPlane cannot send invitation email.{" "}
+          <Link to={invitationEmailSettingsPath} className="font-medium underline underline-offset-2">
+            Configure email
+          </Link>
+        </>
+      ) : (
+        "The member must accept the invitation link."
+      )}
     </p>
   );
 }
@@ -283,9 +293,7 @@ export function InvitationLinkDialog({
           <DialogTitle>Invitation link</DialogTitle>
           <DialogDescription className="break-all">Only {link?.email} can accept this invitation.</DialogDescription>
         </DialogHeader>
-        {manager.invitations.data?.invitationEmailEnabled === false && (
-          <InvitationEmailNotice message="Email is not configured. Copy this link and send it to the member." />
-        )}
+        {manager.invitations.data?.invitationEmailEnabled === false && <InvitationEmailNotice />}
         <Label htmlFor="invitation-link" className="sr-only">
           Invitation link for {link?.email}
         </Label>

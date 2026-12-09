@@ -1,12 +1,15 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "bun:test";
+import { beforeEach, expect, it, vi } from "bun:test";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { InvitationLinkDialog, InviteMemberDialog } from "./OrganizationInvitations";
 import type { InvitationManager } from "./useOrganizationInvitationManager";
 
-const emailWarning =
-  "SuperPlane cannot send invitation email. An installation admin configures email in Installation Admin, Settings, Email.";
+const accountState = vi.hoisted(() => ({ installationAdmin: false }));
+
+vi.mock("@/contexts/useAccount", () => ({
+  useAccount: () => ({ account: { installation_admin: accountState.installationAdmin } }),
+}));
 
 function managerWithoutEmail(createInvitation: InvitationManager["createInvitation"]): InvitationManager {
   return {
@@ -31,7 +34,11 @@ function renderDialog(node: ReactNode) {
   return render(<MemoryRouter>{node}</MemoryRouter>);
 }
 
-it("tells the inviter to create a link when email is not configured", () => {
+beforeEach(() => {
+  accountState.installationAdmin = false;
+});
+
+it("tells a member to accept the link when email is not configured", () => {
   const createInvitation = vi.fn(async () => true);
   renderDialog(
     <InviteMemberDialog
@@ -45,19 +52,21 @@ it("tells the inviter to create a link when email is not configured", () => {
     />,
   );
 
-  expect(screen.getByRole("status", { name: "Email delivery" })).toHaveTextContent(emailWarning);
+  expect(screen.getByRole("status", { name: "Email delivery" })).toHaveTextContent(
+    "The member must accept the invitation link.",
+  );
+  expect(screen.queryByRole("link", { name: "Configure email" })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "invitee@example.com" } });
   fireEvent.click(screen.getByRole("button", { name: "Create invitation" }));
   expect(createInvitation).toHaveBeenCalledWith({ email: "invitee@example.com", role: "org_operator" });
 });
 
-it("tells the inviter to copy the link when email is not configured", () => {
+it("links an installation admin to SMTP settings when email is not configured", () => {
+  accountState.installationAdmin = true;
   renderDialog(<InvitationLinkDialog manager={managerWithoutEmail(async () => true)} open onOpenChange={() => {}} />);
 
   expect(screen.getByRole("status", { name: "Email delivery" })).toHaveTextContent(
-    "Email is not configured. Copy this link and send it to the member.",
+    "SuperPlane cannot send invitation email.",
   );
-  expect(screen.getByLabelText("Invitation link for invitee@example.com")).toHaveValue(
-    "https://example.com/invitations/token",
-  );
+  expect(screen.getByRole("link", { name: "Configure email" })).toHaveAttribute("href", "/admin/settings?tab=email");
 });
