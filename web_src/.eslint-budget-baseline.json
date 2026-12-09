@@ -1,7 +1,7 @@
 {
-  "maxAllowedTotalIssues": 247,
+  "maxAllowedTotalIssues": 246,
   "maxAllowedByRule": {
-    "complexity": 110,
+    "complexity": 109,
     "max-lines-per-function": 65,
     "max-statements": 47,
     "max-lines": 25
