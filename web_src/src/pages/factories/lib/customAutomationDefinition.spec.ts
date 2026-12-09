@@ -257,7 +257,12 @@ describe("per-trigger run contexts", () => {
     const parsed = parseAutomationForCanvas(source, "verify");
     const visual = automationDefinitionCanvas(parsed);
     expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
-    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+    for (const stage of ["backlog", "implement", "done", "custom-qa"] as const) {
+      const outsideVerify = parseAutomationForCanvas(source, stage);
+      expect(automationDefinitionTriggers(automationDefinitionCanvas(outsideVerify).triggers, stage)).toEqual(
+        parsed.triggers,
+      );
+    }
   });
   it.each([
     ["backlog", "manual", undefined],

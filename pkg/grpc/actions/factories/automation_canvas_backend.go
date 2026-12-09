@@ -215,7 +215,7 @@ func (b CanvasAutomationBackend) compile(
 		}
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
-	if legacy && !settings.hasWebhookTrigger() && len(customStageCore(live).Nodes) > 0 {
+	if legacy && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		return nodes, edges, nil
 	}
@@ -377,8 +377,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
-		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
+		case automationspec.TaskEntersStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestUpdated:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_UPDATED
 		case automationspec.PullRequestOpened:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 			if trigger.Config != nil {

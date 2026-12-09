@@ -218,8 +218,43 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	invalid.Stage = stageKey
 	_, err = service.Create(ctx, invalid, r.User, source)
 	require.ErrorContains(t, err, "custom stage in this factory")
-	_, err = service.Validate(ctx, placement, strings.Replace(source, "task_enters_stage", "pull_request_updated", 1))
-	require.ErrorContains(t, err, "requires Verify")
+	withPRs := strings.Replace(source, "steps:", "  - uses: pull_request_opened\n    config: {include_drafts: true}\n  - uses: pull_request_updated\nsteps:", 1)
+	_, err = service.Validate(ctx, placement, withPRs)
+	require.NoError(t, err)
+	prSource := strings.Replace(withPRs, "name: QA check", "name: QA pull requests", 1)
+	prAutomation, err := service.Create(ctx, placement, r.User, prSource)
+	require.NoError(t, err)
+	prVersion, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	updatedPRSource := strings.Replace(prSource, "Check the changes.", "Review the changes.", 1)
+	_, err = service.Update(ctx, r.Organization.ID, prAutomation.ID, r.User, updatedPRSource, nil)
+	require.NoError(t, err)
+	prRead, err := service.Read(ctx, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	require.Equal(t, stageKey, prRead.Stage)
+	require.Equal(t, updatedPRSource, prRead.YAML)
+	prCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+	})
+	require.NoError(t, err)
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+		Name: prCanvas.Name, Settings: form.GetCustomAutomation().GetSettings(),
+	})
+	require.NoError(t, err)
+	prSaved, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, prVersion.Edges, prSaved.Edges, "editing preserves the line and both PR branches")
+	legacyPRs, err := legacyAutomationTriggers(stageKey, prSaved.Nodes, prSaved.Edges)
+	require.NoError(t, err)
+	require.Len(t, legacyPRs, 3)
+	require.Equal(t, automationspec.TaskEntersStage, legacyPRs[0].Uses)
+	require.Equal(t, automationspec.PullRequestOpened, legacyPRs[1].Uses)
+	require.Equal(t, new(true), legacyPRs[1].Config.IncludeDrafts)
+	require.Equal(t, automationspec.PullRequestUpdated, legacyPRs[2].Uses)
+	require.NoError(t, prCanvas.SetColumnKey(db, ""))
 	scheduledSource := "apiVersion: v2\nkind: Automation\nname: Scheduled QA\ntriggers:\n  - uses: schedule\n    config:\n      cron: '0 9 * * *'\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
 	for _, unsupported := range []string{
 		scheduledSource,

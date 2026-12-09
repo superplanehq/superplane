@@ -250,8 +250,6 @@ func TestValidateStagePointsAtTheTriggerType(t *testing.T) {
 		validStage   automationspec.Stage
 		invalidStage automationspec.Stage
 	}{
-		{"pull_request_updated", automationspec.Verify, automationspec.Backlog},
-		{"pull_request_opened", automationspec.Verify, automationspec.Backlog},
 		{"task_enters_stage", automationspec.Backlog, automationspec.Verify},
 	} {
 		t.Run(test.use, func(t *testing.T) {
