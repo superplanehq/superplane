@@ -140,12 +140,17 @@
       "properties": {
         "name": { "$ref": "#/$defs/nonblank" },
         "bash": { "$ref": "#/$defs/nonblank" },
+        "javascript": { "$ref": "#/$defs/nonblank" },
         "prompt": { "$ref": "#/$defs/nonblank" },
         "secrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/nonblank" } }
       },
       "if": { "required": ["bash"] },
-      "then": { "properties": { "prompt": false } },
-      "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      "then": { "properties": { "prompt": false, "javascript": false } },
+      "else": {
+        "if": { "required": ["javascript"] },
+        "then": { "properties": { "prompt": false } },
+        "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      }
     },
     "agent": {
       "type": "object",
