@@ -76,13 +76,20 @@ vi.mock("../../layout/factoriesLayoutContext", () => ({
   }),
 }));
 
+let billingEnabled: boolean;
+let accountLoading: boolean;
+
 vi.mock("@/contexts/useAccount", () => ({
   useAccount: () => ({
-    account: {
-      id: "account-1",
-      name: "Ada Lovelace",
-      email: "ada@example.com",
-    },
+    loading: accountLoading,
+    account: accountLoading
+      ? null
+      : {
+          id: "account-1",
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          billing_enabled: billingEnabled,
+        },
   }),
 }));
 
@@ -192,6 +199,8 @@ function renderSetup(setup: OnboardingSetupApi, path: string, enterpriseFeatures
 describe("FirstRunSetup GitHub Enterprise Cloud", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    billingEnabled = false;
+    accountLoading = false;
     gheApp.ready = false;
     gheApp.currentStepName = "";
     gheApp.connect.mockReset();
@@ -201,17 +210,55 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
   });
 
   it.each([
-    { grant: "with", features: [FEATURE_GITHUB_ENTERPRISE] },
-    { grant: "without", features: [] },
-  ])("omits Enterprise Cloud from the host chooser $grant a grant", async ({ features }) => {
+    { deployment: "SaaS", billing: true, licensed: false, option: "hidden" },
+    { deployment: "SaaS", billing: true, licensed: true, option: "enabled" },
+    { deployment: "self-hosted", billing: false, licensed: false, option: "disabled" },
+    { deployment: "self-hosted", billing: false, licensed: true, option: "enabled" },
+  ])(
+    "shows the Enterprise option as $option on $deployment (licensed: $licensed)",
+    async ({ billing, licensed, option }) => {
+      billingEnabled = billing;
+      const user = userEvent.setup();
+      const hook = renderHook(() => useOnboardingSetupState("Payments", { simulateDiscovery: false }));
+      renderSetup(hook.result.current, "/org-1/workspaces/PAY/setup", licensed ? [FEATURE_GITHUB_ENTERPRISE] : []);
+
+      await user.click(screen.getByTestId("first-run-get-started"));
+      const chooser = within(screen.getByTestId("first-run-host"));
+      if (option === "hidden") {
+        expect(chooser.getByRole("button", { name: /^GitHub Connect/ })).toBeEnabled();
+        expect(chooser.queryByRole("button", { name: /GitHub Enterprise Cloud/ })).not.toBeInTheDocument();
+        return;
+      }
+      const enterprise = chooser.getByRole("button", { name: /GitHub Enterprise Cloud/ });
+      if (option === "disabled") {
+        expect(enterprise).toBeDisabled();
+        return;
+      }
+      await user.click(enterprise);
+      expect(await screen.findByTestId("first-run-github-enterprise-hostname")).toBeVisible();
+    },
+  );
+
+  it("waits for the account before showing the self-hosted host options", async () => {
     const user = userEvent.setup();
+    accountLoading = true;
     const hook = renderHook(() => useOnboardingSetupState("Payments", { simulateDiscovery: false }));
-    renderSetup(hook.result.current, "/org-1/workspaces/PAY/setup", features);
+    const setup = () =>
+      withFirstRunQuery(
+        <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup"]}>
+          <FirstRunSetup model={pageModel(hook.result.current)} />
+        </MemoryRouter>,
+      );
+    const { rerender } = render(setup());
 
     await user.click(screen.getByTestId("first-run-get-started"));
     const chooser = within(screen.getByTestId("first-run-host"));
-    expect(chooser.queryByRole("button", { name: /GitHub Enterprise Cloud/ })).not.toBeInTheDocument();
-    expect(chooser.queryByText(/\bEnterprise\b/)).not.toBeInTheDocument();
+    expect(chooser.getByRole("status")).toBeVisible();
+    expect(chooser.queryByTestId("first-run-host-github")).not.toBeInTheDocument();
+
+    accountLoading = false;
+    rerender(setup());
+    expect(await screen.findByRole("button", { name: /GitHub Enterprise Cloud/ })).toBeDisabled();
   });
 
   it.each([

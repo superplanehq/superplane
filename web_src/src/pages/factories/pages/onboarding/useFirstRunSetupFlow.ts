@@ -12,7 +12,12 @@ import {
   issuesChoiceForTicketSource,
   resolveTicketSelection,
 } from "./first-run/firstRunTicketSource";
-import type { IntegrationId, IssuesChoiceId, VcsHostId, WizardStepId } from "./onboardingFixtures";
+import {
+  type FirstRunHostChoice,
+  type IntegrationId,
+  type IssuesChoiceId,
+  type WizardStepId,
+} from "./onboardingFixtures";
 import {
   FINAL_SCREENS,
   SCREEN_FOR_STEP,
@@ -259,7 +264,7 @@ function useFirstRunCommands(args: FirstRunCommandsArgs) {
     navigation,
     saveRepository,
   });
-  const chooseVcsHost = (host: VcsHostId) =>
+  const chooseVcsHost = (host: FirstRunHostChoice) =>
     chooseFirstRunVcsHost({
       host,
       githubEnterprise: args.githubEnterprise,
