@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -24,7 +25,176 @@ import (
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
+
+func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	db := database.DB(t.Context())
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	run, err := models.FindUnscopedCanvasRun(db, ctx.RunID)
+	require.NoError(t, err)
+	execution, err := models.FindNodeExecutionInTransaction(db, run.WorkflowID, ctx.ID)
+	require.NoError(t, err)
+
+	var token string
+	for _, variable := range runneraction.AttachArtifactUploadEnv(ctx, nil, 60, true) {
+		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
+			token = variable.Value
+		}
+	}
+	require.NotEmpty(t, token, "issuance must allow a pending execution")
+	globalToken := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	require.NotEmpty(t, globalToken)
+	global := runnerRequest(t, server, http.MethodPost, globalToken, "/api/v1/runner/task/markdown", `{"body":"Note"}`)
+	assert.Equal(t, http.StatusForbidden, global.Code, global.Body.String())
+
+	assertDenied := func(t *testing.T) {
+		t.Helper()
+		requests := []*http.Request{
+			httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts/markdown", bytes.NewBufferString(`{"body":"Note"}`)),
+			httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts/links", bytes.NewBufferString(`{"url":"https://example.test"}`)),
+			httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewBufferString("\x89PNG\r\n\x1a\n")),
+		}
+		requests[2].Header.Set("Content-Type", "image/png")
+		requests[2].Header.Set("Content-Disposition", `attachment; filename="fixture.png"`)
+		for _, request := range requests {
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			server.Router.ServeHTTP(response, request)
+			assert.Equal(t, http.StatusForbidden, response.Code, "%s: %s", request.URL.Path, response.Body.String())
+		}
+		artifacts, err := order.ListArtifacts(db)
+		require.NoError(t, err)
+		assert.Empty(t, artifacts)
+	}
+	t.Run("pending execution", assertDenied)
+	require.NoError(t, execution.StartInTransaction(db))
+
+	for _, test := range []struct {
+		name  string
+		state string
+	}{
+		{"pending run", models.CanvasRunStatePending},
+		{"cancelling run", models.CanvasRunStateCancelling},
+		{"finished run", models.CanvasRunStateFinished},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, db.Model(run).Update("state", test.state).Error)
+			assertDenied(t)
+		})
+	}
+	require.NoError(t, run.Start(db))
+	t.Run("cancelling execution", func(t *testing.T) {
+		require.NoError(t, execution.RequestCancellation(db, nil))
+		assertDenied(t)
+	})
+	t.Run("finished execution", func(t *testing.T) {
+		require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+		_, err := execution.Pass(nil)
+		require.NoError(t, err)
+		assertDenied(t)
+	})
+	t.Run("completion requested", func(t *testing.T) {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			_, err := run.RequestCompletion(tx, nil)
+			return err
+		}))
+		assertDenied(t)
+	})
+}
+
+func TestRunnerArtifactMutationSerializesWithRunCancellation(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	executionCtx, _, order := mustTaskLinkedAgentRun(t, r)
+	startArtifactTestExecution(t, executionCtx)
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(executionCtx, nil, 60))
+	require.NotEmpty(t, token)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db := database.DB(ctx)
+	run, err := models.FindUnscopedCanvasRun(db, executionCtx.RunID)
+	require.NoError(t, err)
+	execution, err := models.FindNodeExecutionInTransaction(db, run.WorkflowID, executionCtx.ID)
+	require.NoError(t, err)
+	post := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/runner/task/markdown", bytes.NewBufferString(`{"body":"Note"}`))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Router.ServeHTTP(response, request)
+		return response
+	}
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if _, err := models.LockCanvasRunInTransaction(tx, run.ID); err != nil {
+			return err
+		}
+		response := post()
+		assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+		return nil
+	}))
+
+	// Try cancellation after the artifact INSERT, while its transaction is open.
+	tryCancel := func(cancel func(*gorm.DB) error) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL lock_timeout = '200ms'").Error; err != nil {
+				return err
+			}
+			return cancel(tx)
+		})
+	}
+	cancelRun := func(tx *gorm.DB) error {
+		_, err := run.RequestCancellation(tx, nil)
+		return err
+	}
+	var runCancellationErr, executionCancellationErr error
+	const callback = "test:artifact_before_commit"
+	require.NoError(t, db.Callback().Create().After("gorm:create").Before("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == (models.FactoryWorkOrderArtifact{}).TableName() {
+			runCancellationErr = tryCancel(cancelRun)
+			executionCancellationErr = tryCancel(func(tx *gorm.DB) error {
+				return execution.RequestCancellation(tx, nil)
+			})
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove(callback)) })
+	response := post()
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	for _, err := range []error{runCancellationErr, executionCancellationErr} {
+		var lockErr *pgconn.PgError
+		require.ErrorAs(t, err, &lockErr)
+		require.Equal(t, "55P03", lockErr.Code)
+	}
+	require.NoError(t, db.Transaction(cancelRun))
+	artifacts, err := order.ListArtifacts(db)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.JSONEq(t, `{"body":"Note"}`, string(artifacts[0].Data))
+}
+
+func startArtifactTestExecution(t *testing.T, ctx core.ExecutionContext) {
+	t.Helper()
+	db := database.DB(t.Context())
+	execution, err := models.FindNodeExecutionInTransaction(db, uuid.MustParse(ctx.WorkflowID), ctx.ID)
+	require.NoError(t, err)
+	require.NoError(t, execution.StartInTransaction(db))
+}
+
+type artifactUploadFixtureStore struct {
+	blob.Provider
+	afterPut func(string) error
+}
+
+func (s artifactUploadFixtureStore) Put(ctx context.Context, key string, r io.Reader, opts blob.PutOptions) error {
+	if err := s.Provider.Put(ctx, key, r, opts); err != nil {
+		return err
+	}
+	return s.afterPut(key)
+}
 
 func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	r := support.Setup(t)
@@ -59,6 +229,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(database.Conn(), rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, nodeExecution.Start())
 
 	now := time.Now()
 	require.NoError(t, database.Conn().Create(&models.FactoryWorkOrderExecution{
@@ -174,6 +345,40 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	artifacts, err = order.ListArtifacts(database.Conn())
 	require.NoError(t, err)
 	require.Len(t, artifacts, 3)
+
+	t.Run("cancellation during file transfer preserves the previous file", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		db := database.DB(ctx)
+		var rejectedKey string
+		blob.SetCurrent(artifactUploadFixtureStore{Provider: store, afterPut: func(key string) error {
+			rejectedKey = key
+			return db.Transaction(func(tx *gorm.DB) error {
+				_, err := run.RequestCancellation(tx, nil)
+				return err
+			})
+		}})
+		defer blob.SetCurrent(store)
+
+		denied := postFile(png, "checkout")
+		require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+		require.NotEmpty(t, rejectedKey)
+		_, err := store.Head(ctx, rejectedKey)
+		require.ErrorIs(t, err, blob.ErrNotFound)
+		files, err := models.ListFilesForFactory(db, factoryModel.ID, 10)
+		require.NoError(t, err)
+		require.Len(t, files, 2)
+		artifact, err := order.FindArtifactByKey(db, scopedArtifactLinkKey(order.ID, "checkout"))
+		require.NoError(t, err)
+		assert.Equal(t, second.ArtifactID, artifact.ID.String())
+		assert.Equal(t, second.FileID, artifactStoredFileID(artifact).String())
+		publicURL, err := url.Parse(second.PublicURL)
+		require.NoError(t, err)
+		download := httptest.NewRecorder()
+		server.Router.ServeHTTP(download, httptest.NewRequest(http.MethodGet, publicURL.RequestURI(), nil))
+		assert.Equal(t, http.StatusOK, download.Code)
+		assert.Equal(t, replacedBody, download.Body.Bytes())
+	})
 }
 
 func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
@@ -209,6 +414,7 @@ func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(database.Conn(), rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, nodeExecution.Start())
 
 	now := time.Now()
 	require.NoError(t, database.Conn().Create(&models.FactoryWorkOrderExecution{
@@ -346,6 +552,7 @@ func TestRunnerArtifactUploadFromPRDiscussion(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, nodeExecution.Start())
 	_, err = runneraction.ResolveArtifactRunContext(db, run.ID)
 	assert.ErrorIs(t, err, runneraction.ErrArtifactRunScopeNotFound)
 
@@ -459,6 +666,7 @@ func TestRunnerArtifactUploadFromVisualEvidence(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, nodeExecution.Start())
 
 	runContext, err := runneraction.ResolveArtifactRunContext(db, run.ID)
 	require.NoError(t, err)
@@ -540,6 +748,7 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, nodeExecution.Start())
 
 	runContext, err := runneraction.ResolveArtifactRunContext(db, run.ID)
 	require.NoError(t, err)

@@ -84,7 +84,11 @@ func (s *Server) runnerGlobalArtifactTarget(w http.ResponseWriter, r *http.Reque
 		WorkOrderID:    task.order.ID,
 		CanvasRunID:    scope.CanvasRunID,
 		load: func(db *gorm.DB) (*runnerArtifactContext, error) {
-			return loadRunnerFlowArtifactContext(db, scope, task)
+			attribution, err := loadRunnerFlowArtifactContext(db, scope, task)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errArtifactUploadScope, err)
+			}
+			return attribution, nil
 		},
 	}, true
 }
