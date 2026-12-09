@@ -9,11 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
@@ -27,6 +30,16 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	httpServer := httptest.NewServer(server.Router)
 	defer httpServer.Close()
 	execution, factory, currentTask := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	installation := models.NewIntegration(uuid.New(), r.Organization.ID, "github", "sdk-github", nil)
+	installation.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(installation).Error)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation)
+	original, err := r.Registry.GetIntegration("github")
+	require.NoError(t, err)
+	providerAction := &recordingIntegrationAction{Action: &issues.GetIssue{}}
+	r.Registry.Integrations["github"] = callableTestIntegration{Integration: original, action: providerAction}
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {
@@ -41,7 +54,23 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	const script = `import superplane, { SuperPlane, SuperPlaneError } from "@superplane/sdk";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 assert.equal(await readFile("order.txt", "utf8"), "before");
+assert.equal((await superplane.github.getIssue({repository:"acme/api",issueNumber:"42"})).number,42);
+const cli = spawnSync("node", [process.env.SUPERPLANE_TASK_DIR+"/task_cli.js", "integrations", "call", "github.getIssue", "--file", "-"], {input: JSON.stringify({repository:"acme/api",issueNumber:"42"}), encoding:"utf8"});
+assert.equal(cli.status,0,cli.stderr);
+assert.equal(JSON.parse(cli.stdout).number,42);
+const require = createRequire(process.env.SUPERPLANE_TASK_DIR+"/runner-check.cjs");
+const handle = require("./superplane_mcp/server").createHandler();
+const replies = [];
+const transport = {sendResult: (id,result) => replies.push({id,result}), sendError: (_id,_code,message) => {throw new Error(message)}};
+await handle({id:1,method:"tools/list"},transport);
+assert.ok(replies[0].result.tools.some(tool => tool.name === "github_get_issue"));
+assert.ok(!replies[0].result.tools.some(tool => tool.name === "jira_get_issue"));
+await handle({id:2,method:"tools/call",params:{name:"github_get_issue",arguments:{repository:"acme/api",issueNumber:"42"}}},transport);
+assert.equal(replies[1].result.structuredContent.result.number,42);
+await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
 assert.equal((await new SuperPlane().tasks.get({ task: process.env.SUPERPLANE_TASK_ID })).id, process.env.EXPECTED_CURRENT_TASK_ID);
@@ -72,6 +101,7 @@ console.log(task.key);
 				task := claude.BuildBrokerTask(claude.RunClaudeCodeSpec{Steps: steps}, "", nil)
 				commands, files = task.Commands, task.Files
 			}
+			files = runner.AppendGlobalMCP(environment, files)
 			require.Empty(t, api.ValidateFiles(files))
 			work := t.TempDir()
 			var live bytes.Buffer
@@ -81,6 +111,7 @@ console.log(task.key);
 				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
 			}, &live, filepath.Join(work, "result.json"))
 			require.NoError(t, err, output)
+			require.Equal(t, installation.ID, providerAction.connection)
 			require.Zero(t, exit, output)
 			require.FileExists(t, filepath.Join(work, "after.txt"))
 			require.Contains(t, live.String(), `"kind":"javascript"`)

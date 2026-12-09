@@ -533,3 +533,24 @@ func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationBindingsRoundTrip(t *testing.T) {
+	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n" + manualTrigger + bashStep
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := automationspec.Parse(encoded)
+	if err != nil || !reflect.DeepEqual(document.Definition, again.Definition) {
+		t.Fatalf("bindings changed: %s (%v)", encoded, err)
+	}
+	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {github: {id: connection}}\n"} {
+		if _, err := automationspec.Parse(definitionHeader + invalid + manualTrigger + bashStep); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
+}

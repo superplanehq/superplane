@@ -167,12 +167,12 @@ blocks:
     task:
       prologue:
         commands:
+          - "cache restore go-mod-$(checksum go.sum),go-mod"
+          - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
           - make ci.setup.ui
       jobs:
         - name: Storybook Build
           commands:
-            - "cache restore go-mod-$(checksum go.sum),go-mod"
-            - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
             - make ci.setup.modules
             - make check.tool.configs
             - make check.build.storybook

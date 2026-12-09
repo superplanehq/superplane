@@ -123,6 +123,7 @@ RUN --mount=from=ci-go-mod,target=/mnt/ci-go-mod \
     if [ -n "$(ls -A /mnt/ci-go-build 2>/dev/null)" ]; then \
       cp -a /mnt/ci-go-build/. "${GOCACHE}/"; \
     fi && \
+    go run ./cmd/runner-integrations && \
     rm -rf build && CGO_ENABLED=0 go build -tags "${GO_BUILD_TAGS}" -o build/superplane cmd/server/main.go
 
 WORKDIR /app/web_src

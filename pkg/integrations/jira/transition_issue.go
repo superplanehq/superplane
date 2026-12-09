@@ -164,42 +164,56 @@ func (c *TransitionIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *TransitionIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, TransitionIssuePayloadType, []any{result})
+}
+
+func (c *TransitionIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := TransitionIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueKey := strings.TrimSpace(spec.IssueKey)
 	targetStatus := strings.TrimSpace(spec.TargetStatus)
 	if issueKey == "" {
-		return fmt.Errorf("issueKey is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issueKey is required")}
 	}
 	if targetStatus == "" {
-		return fmt.Errorf("targetStatus is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("targetStatus is required")}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
+	}
+
+	if strings.TrimSpace(spec.Project) != "" {
+		issue, err := client.GetIssue(issueKey)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate issue project: %w", err)
+		}
+		if err := validateIssueProject(issue, spec.Project); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := applyStatusWithOptions(client, issueKey, targetStatus, DoTransitionOptions{
 		Comment:    spec.Comment,
 		Resolution: spec.Resolution,
 	}); err != nil {
-		return fmt.Errorf("failed to transition issue: %v", err)
+		return nil, fmt.Errorf("failed to transition issue: %w", err)
 	}
 
 	issue, err := client.GetIssue(issueKey)
 	if err != nil {
-		return fmt.Errorf("failed to fetch transitioned issue: %v", err)
+		return nil, fmt.Errorf("failed to fetch transitioned issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		TransitionIssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *TransitionIssue) Cancel(ctx core.ExecutionContext) error {
