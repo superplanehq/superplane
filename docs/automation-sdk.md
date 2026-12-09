@@ -291,7 +291,7 @@ const updated = await superplane.jira.updateIssue({
   labels: [],
   notifyUsers: false,
 });
-const workflow = await superplane.jira.getWorkflow({ issueKey: updated.key });
+const workflow = await superplane.jira.getWorkflow({ project: "ENG", issueKey: updated.key });
 console.log(workflow.availableTransitions);
 ```
 

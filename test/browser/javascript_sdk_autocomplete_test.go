@@ -48,7 +48,7 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	suggest("transitionIssue")
 	setScript("sdk.jira.updateIssue({ ")
 	suggest("notifyUsers")
-	setScript("const workflow = await sdk.jira.getWorkflow({ issueKey: \"ENG-1\" });\nworkflow.")
+	setScript("const workflow = await sdk.jira.getWorkflow({ project: \"ENG\", issueKey: \"ENG-1\" });\nworkflow.")
 	suggest("availableTransitions")
 	setScript("const labels = await sdk.github.addIssueLabel({ repository: \"acme/api\", issueNumber: \"42\", labels: [\"ready\"] });\nlabels[0].")
 	suggest("color")
