@@ -200,6 +200,8 @@ func (s *Server) loadAnalysisPlanningSessionForRunner(r *http.Request, scope *ru
 }
 
 func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request) {
+	// Authenticate once. An accepted long poll can outlive the presented token.
+	runnerScope, _ := runneraction.ParseRunnerToken(s.jwt, bearerToken(r.Header.Get("Authorization")))
 	scope, ok := s.authenticatePlanningSessionRunner(w, r)
 	if !ok {
 		return
@@ -223,8 +225,17 @@ func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ended"})
 			return
 		}
-		if _, ok := s.authenticatePlanningSessionRunner(w, r); !ok {
-			return
+		if runnerScope != nil {
+			if err := runneraction.ValidateRunnerScope(database.DB(r.Context()), runnerScope); err != nil {
+				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+				return
+			}
+		} else {
+			run, err := models.FindUnscopedCanvasRun(database.DB(r.Context()), scope.CanvasRunID)
+			if err != nil || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+				return
+			}
 		}
 		if session.WaitState == models.PlanningWaitResolved {
 			result, consumed, err := consumeResolvedWait(session, database.DB(r.Context()))
