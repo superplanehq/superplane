@@ -428,6 +428,11 @@ CREATE TABLE public.cursor_connections (
     login_url text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    catalog_models jsonb,
+    catalog_observed_at timestamp with time zone,
+    catalog_refresh_id uuid,
+    catalog_refresh_until timestamp with time zone,
+    catalog_retry_at timestamp with time zone,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
     CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL)))
 );
@@ -755,8 +760,7 @@ CREATE TABLE public.factory_llm_model_allowlists (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     inherit_parent boolean,
     CONSTRAINT factory_llm_model_allowlists_funding CHECK ((funding_source = ANY (ARRAY['hosted'::text, 'byok'::text, 'subscription'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = 'openai'::text)))
+    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((((funding_source = 'subscription'::text) AND (provider = ANY (ARRAY['openai'::text, 'cursor'::text]))) OR ((funding_source <> 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text])))))
 );
 
 
@@ -7674,7 +7678,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207191316	f
+20261208115404	f
 \.
 
 
