@@ -56,7 +56,7 @@ export function InviteMemberDialog({
   const [role, setRole] = useState(draft?.role ?? "org_operator");
   const selectedRole = manager.canAssignRoles ? role : "org_operator";
   const duration = manager.invitations.data?.invitationDurationDays ?? 7;
-  const emailDeliveryEnabled = manager.invitations.data?.invitationEmailEnabled !== false;
+  const emailDeliveryEnabled = isInvitationEmailDeliveryEnabled(manager);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (rolesLoading || !email.trim()) return;
@@ -149,6 +149,10 @@ export function InviteMemberDialog({
 }
 
 const invitationEmailSettingsPath = "/admin/settings?tab=email";
+
+function isInvitationEmailDeliveryEnabled(manager: InvitationManager) {
+  return manager.invitations.data?.invitationEmailEnabled !== false;
+}
 
 function invitationDialogDescription(emailEnabled: boolean) {
   if (emailEnabled) return "Send an invitation by email, then copy its link to share it.";
@@ -293,7 +297,7 @@ export function InvitationLinkDialog({
           <DialogTitle>Invitation link</DialogTitle>
           <DialogDescription className="break-all">Only {link?.email} can accept this invitation.</DialogDescription>
         </DialogHeader>
-        {manager.invitations.data?.invitationEmailEnabled === false && <InvitationEmailNotice />}
+        {!isInvitationEmailDeliveryEnabled(manager) && <InvitationEmailNotice />}
         <Label htmlFor="invitation-link" className="sr-only">
           Invitation link for {link?.email}
         </Label>

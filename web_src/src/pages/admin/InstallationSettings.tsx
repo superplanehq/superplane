@@ -660,9 +660,13 @@ const patchInstallationSettings = async (
   return response.json();
 };
 
-const InstallationSettings: React.FC = () => {
+function useInitialInstallationSettingsTab() {
   const [params] = useSearchParams();
-  const settingsTab = params.get("tab") === "email" ? "email" : "automations";
+  return params.get("tab") === "email" ? "email" : "automations";
+}
+
+const InstallationSettings: React.FC = () => {
+  const settingsTab = useInitialInstallationSettingsTab();
   const {
     settings,
     loading,
