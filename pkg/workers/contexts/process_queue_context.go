@@ -109,6 +109,16 @@ func BuildProcessQueueContext(
 			UpdatedAt:           &now,
 		}
 
+		if _, managed := config[models.AutomationRequestedModelKey]; managed {
+			credentials, _ := config["credentials"].(map[string]any)
+			if credentials["source"] == models.UsageFundingSourceHosted {
+				// Legacy provider nodes must run the hosted router selected for this execution.
+				execution.Metadata = datatypes.NewJSONType(map[string]any{
+					models.CanvasNodeExecutionFrozenComponentKey: models.SuperPlaneRunnerComponent,
+				})
+			}
+		}
+
 		err := tx.Create(&execution).Error
 		if err != nil {
 			return nil, err

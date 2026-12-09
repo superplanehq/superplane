@@ -16,7 +16,12 @@ import (
 	"gorm.io/gorm"
 )
 
-func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (string, error) {
+func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (result string, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			result, resultErr = automations.NormalizeModelSelection(result)
+		}
+	}()
 	var document *automationspec.Document
 	var public string
 	var parseErr error

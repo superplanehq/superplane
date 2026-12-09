@@ -132,19 +132,19 @@ export OIDC_KEYS_HOST_PATH="${PWD}/oidc"
 export OIDC_KEYS_CONTAINER_PATH="/app/oidc-keys"
 docker compose config -q
 rendered="$(docker compose config)"
-printf '%s\n' "${rendered}" | grep -q 'fleet-manager:'
-if printf '%s\n' "${rendered}" | grep -Eq 'published:.*5672|published:.*15672'; then
+grep -q 'fleet-manager:' <<<"${rendered}"
+if grep -Eq 'published:.*5672|published:.*15672' <<<"${rendered}"; then
   echo "Error: RabbitMQ ports are published" >&2
   exit 1
 fi
-printf '%s\n' "${rendered}" | grep -q 'max-size: 50m'
+grep -q 'max-size: 50m' <<<"${rendered}"
 rabbit_block="$(printf '%s\n' "${rendered}" | awk '
   $0 ~ "^  rabbitmq:" { flag = 1 }
   flag && $0 ~ "^  [a-z]" && $0 !~ "^  rabbitmq:" { flag = 0 }
   flag { print }
 ')"
-printf '%s\n' "${rabbit_block}" | grep -q 'RABBITMQ_DEFAULT_USER'
-if printf '%s\n' "${rabbit_block}" | grep -Eq 'JWT_SECRET|ENCRYPTION_MASTER_KEYS|DB_PASSWORD'; then
+grep -q 'RABBITMQ_DEFAULT_USER' <<<"${rabbit_block}"
+if grep -Eq 'JWT_SECRET|ENCRYPTION_MASTER_KEYS|DB_PASSWORD' <<<"${rabbit_block}"; then
   echo "Error: RabbitMQ receives app secrets" >&2
   exit 1
 fi

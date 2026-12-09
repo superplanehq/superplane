@@ -1,6 +1,8 @@
 apiVersion: v2
 kind: Automation
 name: ESLint AutoFix
+max_simultaneous_runs: 1
+fleet: e1-large-amd64
 triggers:
   - uses: manual
   - uses: schedule

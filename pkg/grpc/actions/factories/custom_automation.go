@@ -440,15 +440,19 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
-	if strings.TrimSpace(input.GetAgent().GetModel()) == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
+	requested, err := models.PortableAutomationModelID(input.GetAgent().GetModel(), automationAgentProvider(agent))
+	if err != nil {
+		return nil, invalidArgument("Select an available model for this agent.")
+	}
+	agent.RequestedModel = &requested
+	if requested == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
 		return settings, nil
 	}
-	allowed, err := validateCustomAutomationModel(tx, factory, agent, callerID)
-	if err != nil {
+	if err := resolvePortableAgentModel(tx, factory, agent, requested, callerID); err != nil {
+		if isAutomationModelValidationError(err) {
+			return nil, invalidArgument("Select an available model for this agent.")
+		}
 		return nil, err
-	}
-	if !allowed {
-		return nil, invalidArgument("Select a model available for this agent in the factory.")
 	}
 	return settings, nil
 }
@@ -2011,6 +2015,9 @@ func readCustomAutomationVersion(
 		Icon:                    icon,
 		ExecutionTimeoutSeconds: int32(configInt(agent.Configuration, "executionTimeoutSeconds")),
 		RunsOnTask:              runsOnTask,
+	}
+	if requested, marked := agent.Configuration[models.AutomationRequestedModelKey].(string); marked && requested == "" {
+		settings.Agent.Model = ""
 	}
 	if agent.Concurrency != nil && agent.Concurrency.Max != nil && !slices.ContainsFunc(version.Nodes, func(node models.Node) bool {
 		return isFactoryAgentHarness(node.ComponentName()) && node.Concurrency.EffectiveMax() != agent.Concurrency.EffectiveMax()

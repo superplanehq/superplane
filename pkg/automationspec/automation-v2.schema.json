@@ -170,7 +170,7 @@
       "dependentRequired": { "credentials": ["harness"] },
       "properties": {
         "harness": { "enum": ["superplane", "claude-code", "codex", "openrouter"] },
-        "model": { "$ref": "#/$defs/nonblank" },
+        "model": { "$ref": "#/$defs/nonblank", "description": "A portable model ID, such as gpt-6.2-sol. The workspace supplies credentials. Omit this field to use the workspace default." },
         "credentials": { "$ref": "#/$defs/credentials" },
         "additional_instructions": { "type": "string" },
         "thinking_level": { "$ref": "#/$defs/nonblank" },

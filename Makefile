@@ -748,6 +748,8 @@ image.prepare:
 	$(COMPOSE) exec -T app bash -lc 'cd web_src && NODE_OPTIONS=--max-old-space-size=4096 npx tsc -b'
 
 image.package:
+	mkdir -p "$(IMAGE_BUILD_DIR)/release/cursor-login"
+	cp release/cursor-login/package.json release/cursor-login/package-lock.json "$(IMAGE_BUILD_DIR)/release/cursor-login/"
 	docker build -f Dockerfile --target runner --platform $(IMAGE_PLATFORM) \
 	  --build-arg ARTIFACTS_STAGE=prebuilt \
 	  --progress plain -t $(IMAGE):$(IMAGE_TAG) "$(IMAGE_BUILD_DIR)"

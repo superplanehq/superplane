@@ -13,23 +13,6 @@ stages:
           agent:
             model: gpt-6.1-sol
             thinking_level: high
-      - id: github-issues
-        name: GitHub issues
-        uses: '@superplane/intake/github-issues'
-        with:
-          intake:
-            labels:
-              - sp-codex
-            superplane_label_added: true
-      - id: cloudflare-security-audit
-        name: CloudFlare security audit
-        uses: automations/cloudflare-security-audit.yaml
-      - id: e2e-pruner
-        name: E2E Pruner
-        uses: automations/e2e-pruner.yaml
-      - id: eslint-autofix
-        name: ESLint AutoFix
-        uses: automations/eslint-autofix.yaml
   - id: implement
     name: Implement
     run: implement
@@ -48,9 +31,6 @@ stages:
     name: Verify
     auto_advance: false
     automations:
-      - id: import-pull-requests
-        name: Import new pull requests into Verify
-        uses: automations/import-pull-requests.yaml
       - id: address-pr-feedback
         name: Address PR feedback
         uses: '@superplane/pr-discussion'

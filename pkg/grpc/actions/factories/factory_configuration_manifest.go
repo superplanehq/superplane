@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -220,6 +221,10 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 			if !exists {
 				return nil, configurationDiagnostic(fmt.Sprintf("stages[%d].automations[%d].uses", i, j), "The referenced automation file is missing from the bundle.")
 			}
+			source, err = automations.NormalizeModelSelection(source)
+			if err != nil {
+				return nil, configurationSourceDiagnostic(filePath, err)
+			}
 			parsed, err := automationspec.Parse(source)
 			if err != nil {
 				return nil, configurationSourceDiagnostic(filePath, err)
@@ -324,6 +329,16 @@ func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) fact
 		entry := factoryConfigurationStage{ID: stage.stage.ConfigurationID, Key: stage.key, Name: stage.stage.Name, Run: stage.run, AutoAdvance: &autoAdvance, Automations: []factoryConfigurationAutomation{}}
 		for _, automation := range stage.automations {
 			with := factoryConfigurationOverrides(automation.settings, automation.defaultSettings)
+			if hasExplicitFactoryConfigurationModel(automation) {
+				// An explicit choice stays explicit even when it equals the current default.
+				agent, _ := with["agent"].(map[string]any)
+				if agent == nil {
+					agent = map[string]any{}
+					with["agent"] = agent
+				}
+				settings, _ := automation.settings["agent"].(map[string]any)
+				agent["model"] = settings["model"]
+			}
 			if automation.templateID == "" {
 				with = automation.suppliedInputs
 			}
@@ -340,6 +355,16 @@ func exportFactoryConfigurationManifest(target *factoryConfigurationTarget) fact
 		manifest.Stages = append(manifest.Stages, entry)
 	}
 	return manifest
+}
+
+func hasExplicitFactoryConfigurationModel(automation *factoryConfigurationAutomationTarget) bool {
+	if automation.templateID == "" || automation.version == nil {
+		return false
+	}
+	return slices.ContainsFunc(automation.version.Nodes, func(node models.Node) bool {
+		requested, _ := node.Configuration[models.AutomationRequestedModelKey].(string)
+		return requested != ""
+	})
 }
 
 func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) (diagnosticResult *pb.FactoryConfigurationDiagnostic, resultError error) {

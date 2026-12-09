@@ -213,7 +213,7 @@ func NewServer(
 	// Initialize OAuth providers from environment variables
 	passwordLoginEnabled := os.Getenv("ENABLE_PASSWORD_LOGIN") == "yes"
 	magicCodeEnabled := os.Getenv("ENABLE_MAGIC_CODE_LOGIN") == "yes"
-	authHandler := authentication.NewHandler(jwtSigner, encryptor, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
+	authHandler := authentication.NewHandler(jwtSigner, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
 	if sso != nil {
 		authHandler.SetSSO(authenticationSSOHooks{sso: sso})
 	}
@@ -1614,6 +1614,7 @@ type AccountOrganizationPendingDeletion struct {
 }
 
 type AccountResponse struct {
+	AvailableSignupCreditCents   int64                                `json:"available_signup_credit_cents"`
 	ID                           string                               `json:"id"`
 	Name                         string                               `json:"name"`
 	Email                        string                               `json:"email"`
@@ -1622,6 +1623,7 @@ type AccountResponse struct {
 	HasPassword                  bool                                 `json:"has_password"`
 	Providers                    []AccountProviderResponse            `json:"providers"`
 	LinkedAccounts               []AccountLinkedAccountResponse       `json:"linked_accounts"`
+	LinkableProviders            []string                             `json:"linkable_providers"`
 	OrganizationsPendingDeletion []AccountOrganizationPendingDeletion `json:"organizations_pending_deletion"`
 	SupportSession               *AccountSupportSession               `json:"support_session,omitempty"`
 	License                      AccountLicense                       `json:"license"`
@@ -1755,6 +1757,7 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 		HasPassword:                  hasPassword,
 		Providers:                    accountProviderResponses(providers),
 		LinkedAccounts:               accountLinkedAccountResponses(linkedAccounts),
+		LinkableProviders:            accountLinkableProviders(),
 		OrganizationsPendingDeletion: accountOrganizationsPendingDeletion(pendingOrgs),
 		License: accountLicense(
 			s.licenseStatus(),
@@ -1762,6 +1765,10 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 			organizationCountForLicenseBanner(r.Context(), account.IsInstallationAdmin()),
 		),
 		BillingEnabled: billing.Enabled(),
+	}
+
+	if accountResponse.BillingEnabled && !account.HasReceivedWelcomeCredit() {
+		accountResponse.AvailableSignupCreditCents = billing.SignupCreditCents
 	}
 
 	if info, ok := middleware.GetSupportSessionFromContext(r.Context()); ok && info.Active {

@@ -22,8 +22,8 @@ import (
 const (
 	// Fallback when the chart does not set a version and GitHub lookup fails.
 	// Keep these equal to componentReleases in the SuperPlane Helm values.
-	defaultStableRunnerVersion       = "v0.2.1"
-	defaultStableFleetManagerVersion = "v0.1.7"
+	defaultStableRunnerVersion       = "v0.3.0"
+	defaultStableFleetManagerVersion = "v0.2.0"
 	fleetManagerReleaseTagPrefix     = "fleet-manager/"
 	fleetManagerChartRepositoryName  = "superplanehq/fleet-manager-chart"
 	fleetManagerChartRepository      = "oci://ghcr.io/" + fleetManagerChartRepositoryName
