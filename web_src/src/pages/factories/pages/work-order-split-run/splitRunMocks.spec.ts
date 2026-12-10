@@ -153,6 +153,97 @@ describe("splitRunFixtureForWorkOrder", () => {
     expect(outputNames(implement)).toEqual(["feature/rf-103", "#503"]);
   });
 
+  it.each([
+    ["STATE_FINISHED", "RESULT_PASSED", "passed", "passed"],
+    ["STATE_FINISHED", "RESULT_FAILED", "failed", "failed"],
+    ["STATE_STARTED", "RESULT_UNKNOWN", "running", "running"],
+    ["STATE_PENDING", "RESULT_UNKNOWN", "—", "pending"],
+    ["STATE_FINISHED", "RESULT_UNKNOWN", "—", "pending"],
+    ["STATE_FINISHED", "RESULT_CANCELLED", "—", "pending"],
+  ] as const)("maps %s / %s to stream action %s and canvas status %s", (state, result, action, canvasStatus) => {
+    const fixture = splitRunFixtureForWorkOrder(
+      order({
+        state: "STATE_OPEN",
+        lineDispatches: [dispatch("STATE_ACTIVE", [{ step: "Implement", state, result }])],
+      }),
+      { demoArtifacts: false },
+    );
+    const implement = fixture.phases.find((phase) => phase.id === "implement-0");
+
+    expect(implement?.stream[0]?.action).toBe(action);
+    expect(implement?.canvasSteps[0]?.status).toBe(canvasStatus);
+  });
+
+  it("keeps the execution presentation with and without demo artifacts", () => {
+    const task = order({
+      state: "STATE_OPEN",
+      lineDispatches: [
+        dispatch("STATE_FINISHED", [
+          {
+            id: "e-impl",
+            step: "Implement",
+            state: "STATE_FINISHED",
+            result: "RESULT_PASSED",
+            createdAt: new Date(2026, 7, 28, 12, 0, 0).toISOString(),
+            updatedAt: new Date(2026, 7, 28, 12, 0, 8).toISOString(),
+          },
+        ]),
+      ],
+    });
+    const demo = splitRunFixtureForWorkOrder(task, { demoArtifacts: true }).phases.find(
+      (phase) => phase.id === "implement-0",
+    );
+    const live = splitRunFixtureForWorkOrder(task, { demoArtifacts: false }).phases.find(
+      (phase) => phase.id === "implement-0",
+    );
+
+    expect(demo?.stream[0]).toMatchObject({
+      id: "e-impl",
+      at: "12:00:08",
+      componentName: "Implementation",
+      status: "passed",
+      duration: "8s",
+      detail: "Implement",
+      kind: "action",
+      componentType: "Implementation",
+      iconSlug: "box",
+      artifact: { type: "TYPE_BRANCH", data: { name: "feature/wo-1" } },
+      pullRequest: { number: "400", state: "STATE_OPEN" },
+    });
+    expect(demo?.canvasSteps[0]).toMatchObject({ id: "e-impl", componentName: "Implementation", duration: "8s" });
+    expect(live?.stream[0]?.artifact).toBeUndefined();
+    expect(live?.stream[0]?.pullRequest).toBeUndefined();
+    expect(live).toEqual({
+      ...demo,
+      artifacts: [],
+      stream: [{ ...demo?.stream[0], artifact: undefined, pullRequest: undefined }],
+    });
+  });
+
+  it("uses nullish execution ID and timestamp fallbacks for stream lines", () => {
+    const createdAt = new Date(2026, 7, 28, 12).toISOString();
+    const fixture = splitRunFixtureForWorkOrder(
+      order({
+        state: "STATE_OPEN",
+        lineDispatches: [
+          dispatch("STATE_ACTIVE", [
+            { step: "Planning", stepIndex: 0, state: "STATE_PENDING", createdAt },
+            { step: "Implement", stepIndex: 1, state: "STATE_PENDING", id: "", createdAt, updatedAt: "" },
+            { step: "Verify", stepIndex: 2, state: "STATE_PENDING" },
+          ]),
+        ],
+      }),
+      { demoArtifacts: false },
+    );
+
+    expect(fixture.phases.slice(-3).map((phase) => phase.stream.map(({ id, at }) => [id, at]))).toEqual([
+      [["Planning", "12:00:00"]],
+      [["", "—"]],
+      [["Verify", "—"]],
+    ]);
+    expect(fixture.phases.at(-1)?.canvasSteps[0]?.duration).toBeUndefined();
+  });
+
   it("prefers reported step models over the Start override", () => {
     const fixture = splitRunFixtureForWorkOrder(
       order({
