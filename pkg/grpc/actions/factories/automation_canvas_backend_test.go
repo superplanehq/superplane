@@ -411,15 +411,18 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 				FactoryId: factory.ID.String(), AutomationId: id.String(),
 			})
 			require.ErrorContains(t, err, "starts from a task")
+			boardDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [workspace]", 1)
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, boardDefinition, nil)
+			require.NoError(t, err)
 		}
 	}
-	require.NoError(t, legacyCanvas.SetColumnKey(db, ""))
 	manualOrder, err := factory.CreateWorkOrder(db, "Manual QA", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, manualOrder.TransitionOnDispatch(db, &r.User))
 	dispatch, waiting, err := line.DispatchStage(db, manualOrder)
 	require.NoError(t, err)
 	require.Empty(t, waiting)
+	require.Len(t, dispatch.Steps, 1, "the board-only automation does not add a task step")
 	require.Equal(t, "manual", dispatch.Steps[0].StartMode)
 	snapshot := serializeExecutionSteps(dispatch.Steps, nil)
 	require.Equal(t, created.ID.String(), snapshot[0].GetAppId())
