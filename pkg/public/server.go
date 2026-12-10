@@ -2497,10 +2497,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vars := mux.Vars(r)
-	workflowID := vars["workflowId"]
-
-	parsedWorkflowID, err := uuid.Parse(workflowID)
+	canvasID, err := uuid.Parse(mux.Vars(r)["workflowId"])
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -2511,7 +2508,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = models.FindCanvas(user.OrganizationID, parsedWorkflowID)
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	if err != nil || !allowed {
+		telemetry.RecordWebSocketConnectionOutcome(
+			r.Context(),
+			ws.KindCanvas,
+			telemetry.WebSocketConnectionOutcomeAuthError,
+		)
+		if err != nil {
+			middleware.SetServerError(r.Context(), err, nil)
+			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+			return
+		}
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	_, err = models.FindCanvas(user.OrganizationID, canvasID)
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -2536,7 +2549,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := s.wsHub.NewClient(conn, workflowID)
+	client := s.wsHub.NewClient(conn, canvasID.String())
 
 	<-client.Done
 }
