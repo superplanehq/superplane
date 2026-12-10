@@ -184,3 +184,23 @@ func (s *MeService) DisconnectCodexConnection(ctx context.Context, req *pb.Disco
 	}
 	return &pb.DisconnectCodexConnectionResponse{Connection: result.Connection}, nil
 }
+
+func (s *MeService) DescribeClaudeConnection(ctx context.Context, req *pb.DescribeClaudeConnectionRequest) (*pb.DescribeClaudeConnectionResponse, error) {
+	return me.DescribeClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) StartClaudeConnection(ctx context.Context, req *pb.StartClaudeConnectionRequest) (*pb.StartClaudeConnectionResponse, error) {
+	return me.StartClaudeConnection(ctx, s.encryptor, req.GetRefreshCatalog())
+}
+
+func (s *MeService) SubmitClaudeConnectionCode(ctx context.Context, req *pb.SubmitClaudeConnectionCodeRequest) (*pb.SubmitClaudeConnectionCodeResponse, error) {
+	return me.SubmitClaudeConnectionCode(ctx, s.encryptor, req.GetCode())
+}
+
+func (s *MeService) CancelClaudeConnection(ctx context.Context, req *pb.CancelClaudeConnectionRequest) (*pb.CancelClaudeConnectionResponse, error) {
+	return me.CancelClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) DisconnectClaudeConnection(ctx context.Context, req *pb.DisconnectClaudeConnectionRequest) (*pb.DisconnectClaudeConnectionResponse, error) {
+	return me.DisconnectClaudeConnection(ctx, s.encryptor)
+}

@@ -24,16 +24,14 @@ const switchSource = vi.fn();
 let canUpdate = true;
 let keysIncluded = true;
 let canConnect = true;
-let enabledFeatures = ["organization_byok"];
+let enabledFeatures = ["organization_byok", "claude_code_byos"];
 let codexConnection: FactoriesFactoryCodexConnection | undefined;
 type Model = { id: string; name: string };
 type Policy = { parent: Model[]; selected: Model[]; inheritParent: boolean; configuredModels: Model[] };
 const policies: Record<string, Policy> = {};
 const connectedProviders = new Set<string>();
 
-function model(id: string, name = id): Model {
-  return { id, name };
-}
+const model = (id: string, name = id): Model => ({ id, name });
 function policy(provider: string, source: string, ids: string[], selected = ids, inheritParent = false) {
   policies[`${source}:${provider}`] = {
     parent: ids.map((id) => model(id)),
@@ -44,11 +42,7 @@ function policy(provider: string, source: string, ids: string[], selected = ids,
 }
 
 vi.mock("@/hooks/useOrganizationBilling", () => ({
-  useOrganizationBilling: () => ({
-    data: providerBilling(keysIncluded),
-    isSuccess: true,
-    isPending: false,
-  }),
+  useOrganizationBilling: () => ({ data: providerBilling(keysIncluded), isSuccess: true, isPending: false }),
 }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
   useOrganizationWorkspaceUsage: () => ({
@@ -85,6 +79,9 @@ vi.mock("@/hooks/useLLMModelAllowlists", () => ({
 }));
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  meDescribeClaudeConnection: vi.fn(),
+  meStartClaudeConnection: vi.fn(),
+  factoriesListFactoryClaudeUsage: vi.fn(),
   meDescribeCodexConnection: vi.fn(),
   meStartCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),
@@ -120,7 +117,7 @@ describe("workspace LLM model settings", () => {
     canUpdate = true;
     keysIncluded = true;
     canConnect = true;
-    enabledFeatures = ["organization_byok"];
+    enabledFeatures = ["organization_byok", "claude_code_byos"];
     connectedProviders.clear();
     for (const key of Object.keys(policies)) delete policies[key];
     policy("anthropic", "hosted", ["claude-sonnet-4-6", "claude-opus-4-6"]);
@@ -519,5 +516,8 @@ describe("workspace LLM model settings", () => {
       codexConnection = connection;
     },
     switchSource,
+    disableClaude: () => {
+      enabledFeatures = ["organization_byok"];
+    },
   });
 });

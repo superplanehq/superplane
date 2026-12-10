@@ -1,4 +1,5 @@
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -165,8 +166,8 @@ function IntakeSaveButtons({
 > & { scopeMissing: boolean }) {
   const layout = useOptionalFactoriesLayout();
   const onboarding = layout?.factory?.onboarding;
-  const ownerMissing =
-    onboarding?.codexSubscription === true && !usesCodexRoundRobin(onboarding) && !draft.defaultOwnerId;
+  const subscription = useWorkspaceSubscription(onboarding);
+  const ownerMissing = !!subscription && !usesSubscriptionRoundRobin(onboarding) && !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,
