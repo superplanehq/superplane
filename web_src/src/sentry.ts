@@ -19,6 +19,7 @@ export const IGNORED_CONSOLE_MESSAGES = [
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
   /^move of an UNKNOWN touch\b/,
   /^end of an UNKNOWN touch\b/,
+  /^@polkadot\/util requires direct dependencies exactly matching version 13\.1\.1\.(?:\r?\n|$)/,
 ];
 
 // True when a console message matches a known third-party pattern we ignore.
