@@ -150,17 +150,20 @@ describe("workspace policy replacement", () => {
           allValues={{ credentials: { source: scenario.source } }}
         />,
       );
-      expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("unavailable");
+      const trigger = screen.getByTestId("field-model-hosted-model");
+      expect(trigger).toHaveTextContent("unavailable");
       expect(screen.getByRole(scenario.source === "subscription" ? "status" : "alert")).toHaveTextContent(
         scenario.source === "subscription"
           ? "Your Codex account cannot run this model. Choose an available model here or for a specific task."
           : "Select an available model to replace the saved model.",
       );
       if (scenario.source === "subscription") {
-        expect(screen.getByTestId("field-model-hosted-model")).not.toHaveAttribute("aria-invalid");
+        expect(trigger).not.toHaveAttribute("aria-invalid");
+      } else {
+        expect(trigger).toHaveAttribute("aria-invalid", "true");
       }
       expect(onChange).not.toHaveBeenCalled();
-      await user.click(screen.getByTestId("field-model-hosted-model"));
+      await user.click(trigger);
       expect(screen.queryByRole("menuitem", { name: scenario.excluded })).not.toBeInTheDocument();
       await user.click(screen.getByRole("menuitem", { name: scenario.label }));
       expect(onChange).toHaveBeenCalledWith(scenario.allowed);

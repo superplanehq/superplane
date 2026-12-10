@@ -272,24 +272,18 @@ function ModelThinkingSelect({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild disabled={readOnly || (options.length === 0 && !(modelOnly && committedModel))}>
-          <Button
-            type="button"
-            variant="outline"
-            aria-invalid={(unavailable && unavailableSeverity === "error") || undefined}
-            data-testid={modelFieldTestId(fieldName, "model")}
-            className={cn(
-              "h-8 w-full justify-between !rounded-md border-gray-300 bg-white px-2.5 font-normal shadow-xs dark:border-gray-600/70 dark:bg-gray-800",
-              triggerClassName,
-            )}
-          >
-            <span className="min-w-0 truncate">{selectedLabel}</span>
-            {modelOnly ? null : (
-              <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{thinkingLabel}</span>
-            )}
-            <ChevronDown className="size-4 opacity-50" aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
+        <ModelThinkingSelectTrigger
+          fieldName={fieldName}
+          readOnly={readOnly}
+          optionCount={options.length}
+          modelOnly={modelOnly}
+          committedModel={committedModel}
+          unavailable={unavailable}
+          unavailableSeverity={unavailableSeverity}
+          selectedLabel={selectedLabel}
+          thinkingLabel={thinkingLabel}
+          triggerClassName={triggerClassName}
+        />
         <DropdownMenuContent align="start" className="min-w-44" data-testid={modelOnly ? modelListTestId : undefined}>
           {modelOnly && committedModel ? (
             <DropdownMenuItem onSelect={() => onCommit("", thinkingLevel)}>Use default model</DropdownMenuItem>
@@ -334,6 +328,51 @@ function ModelThinkingSelect({
         </Text>
       ) : null}
     </>
+  );
+}
+
+type ModelThinkingSelectTriggerProps = {
+  fieldName?: string;
+  readOnly?: boolean;
+  optionCount: number;
+  modelOnly: boolean;
+  committedModel: string;
+  unavailable: boolean;
+  unavailableSeverity: "warning" | "error";
+  selectedLabel: string;
+  thinkingLabel: string;
+  triggerClassName?: string;
+};
+
+function ModelThinkingSelectTrigger({
+  fieldName,
+  readOnly,
+  optionCount,
+  modelOnly,
+  committedModel,
+  unavailable,
+  unavailableSeverity,
+  selectedLabel,
+  thinkingLabel,
+  triggerClassName,
+}: ModelThinkingSelectTriggerProps) {
+  return (
+    <DropdownMenuTrigger asChild disabled={readOnly || (optionCount === 0 && !(modelOnly && committedModel))}>
+      <Button
+        type="button"
+        variant="outline"
+        aria-invalid={(unavailable && unavailableSeverity === "error") || undefined}
+        data-testid={modelFieldTestId(fieldName, "model")}
+        className={cn(
+          "h-8 w-full justify-between !rounded-md border-gray-300 bg-white px-2.5 font-normal shadow-xs dark:border-gray-600/70 dark:bg-gray-800",
+          triggerClassName,
+        )}
+      >
+        <span className="min-w-0 truncate">{selectedLabel}</span>
+        {modelOnly ? null : <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{thinkingLabel}</span>}
+        <ChevronDown className="size-4 opacity-50" aria-hidden />
+      </Button>
+    </DropdownMenuTrigger>
   );
 }
 
