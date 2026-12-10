@@ -57,8 +57,10 @@ func (s *Server) HandleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) HandleMCPOAuthClientMetadata(w http.ResponseWriter, r *http.Request) {
-	baseURL := s.mcpOAuthCallbackBaseURL()
-	respondJSON(w, mcp.ClientMetadataDocument(mcp.ClientMetadataURL(baseURL), mcp.CallbackURL(baseURL)))
+	respondJSON(w, mcp.ClientMetadataDocument(
+		mcp.ClientMetadataURL(s.mcpOAuthBaseURL()),
+		mcp.CallbackURL(s.mcpOAuthCallbackBaseURL()),
+	))
 }
 
 func (s *Server) mcpOAuthCallbackBaseURL() string {

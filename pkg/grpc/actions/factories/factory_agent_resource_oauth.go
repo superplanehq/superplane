@@ -60,8 +60,8 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(invalidArgument("this connection uses a header, not sign-in"), "failed to start MCP OAuth")
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(cmp.Or(deps.OAuthCallbackBaseURL, deps.WebhookBaseURL)), "/")
-	if baseURL == "" {
+	callbackBaseURL := strings.TrimRight(strings.TrimSpace(cmp.Or(deps.OAuthCallbackBaseURL, deps.WebhookBaseURL)), "/")
+	if callbackBaseURL == "" {
 		return nil, factoryErrorToStatus(invalidArgument("public SuperPlane URL is missing"), "failed to start MCP OAuth")
 	}
 
@@ -75,8 +75,9 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(invalidArgument(mcp.UserFacingOAuthError(err)), "failed to start MCP OAuth")
 	}
 
-	redirectURI := mcp.CallbackURL(baseURL)
-	clientMetadataURL := mcp.ClientMetadataURL(baseURL)
+	redirectURI := mcp.CallbackURL(callbackBaseURL)
+	// The provider must be able to fetch the metadata, even when the app runs on localhost.
+	clientMetadataURL := mcp.ClientMetadataURL(cmp.Or(deps.WebhookBaseURL, callbackBaseURL))
 	clientID, useDCR, err := discovery.SelectClientID(clientMetadataURL)
 	if err != nil {
 		_ = resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthVendorRejected, mcp.UserFacingOAuthError(err), nil)

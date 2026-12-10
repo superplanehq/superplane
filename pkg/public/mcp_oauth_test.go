@@ -170,7 +170,7 @@ func startMCPOAuth(t *testing.T) *mcpOAuthFixture {
 	t.Cleanup(r.Close)
 	// Use the existing default HTTP client path with an offline provider.
 	server, err := NewServer(r.Encryptor, nil, jwt.NewSigner("mcp-oauth-test"), support.NewOIDCProvider(),
-		"/api/v1", "https://app.example", "https://hooks.example", "test", "/app/templates", r.AuthService, false, nil)
+		"/api/v1", "http://localhost:8000", "https://hooks.example", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	f := &mcpOAuthFixture{server: server, db: database.DB(t.Context()), orgSlug: r.Organization.Slug, owner: r.Account}
 	orgID := r.Organization.ID
@@ -203,7 +203,7 @@ func startMCPOAuth(t *testing.T) *mcpOAuthFixture {
 	provider.HandleFunc("POST /token", func(w http.ResponseWriter, req *http.Request) {
 		f.exchanges.Add(1)
 		if req.FormValue("code") != "dummy-code" || mcp.S256Challenge(req.FormValue("code_verifier")) != challenge.Load() ||
-			req.FormValue("redirect_uri") != "https://app.example/api/v1/mcp-oauth/callback" {
+			req.FormValue("redirect_uri") != "http://localhost:8000/api/v1/mcp-oauth/callback" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -231,8 +231,8 @@ func startMCPOAuth(t *testing.T) *mcpOAuthFixture {
 	f.state = authorizationURL.Query().Get("state")
 	require.NotEmpty(t, f.state)
 	challenge.Store(authorizationURL.Query().Get("code_challenge"))
-	require.Equal(t, "https://app.example/api/v1/mcp-oauth/callback", authorizationURL.Query().Get("redirect_uri"))
-	assert.Equal(t, "https://app.example/.well-known/oauth-client", authorizationURL.Query().Get("client_id"))
+	require.Equal(t, "http://localhost:8000/api/v1/mcp-oauth/callback", authorizationURL.Query().Get("redirect_uri"))
+	assert.Equal(t, "https://hooks.example/.well-known/oauth-client", authorizationURL.Query().Get("client_id"))
 	pending := f.reload(t)
 	assert.Equal(t, &f.user.ID, pending.OAuthConnectedBy)
 	require.Equal(t, f.state, pending.OAuthPendingState)
@@ -288,17 +288,17 @@ func (tr mcpOAuthTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func Test__HandleMCPOAuthClientMetadata(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-client", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://hooks.example/.well-known/oauth-client", nil)
 	rec := httptest.NewRecorder()
-	(&Server{BaseURL: "https://app.example", WebhooksBaseURL: "https://hooks.example"}).HandleMCPOAuthClientMetadata(rec, req)
+	(&Server{BaseURL: "http://localhost:8000", WebhooksBaseURL: "https://hooks.example"}).HandleMCPOAuthClientMetadata(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "SuperPlane", body["client_name"])
-	assert.Equal(t, "https://app.example/.well-known/oauth-client", body["client_id"])
+	assert.Equal(t, "https://hooks.example/.well-known/oauth-client", body["client_id"])
 	redirects, ok := body["redirect_uris"].([]any)
 	require.True(t, ok)
 	require.Len(t, redirects, 1)
-	assert.Equal(t, "https://app.example/api/v1/mcp-oauth/callback", redirects[0])
+	assert.Equal(t, "http://localhost:8000/api/v1/mcp-oauth/callback", redirects[0])
 }
