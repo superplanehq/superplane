@@ -9,7 +9,15 @@
   },
   "overrides": {
     "@forge/manifest": {
-      "glob": "14.0.2"
+      "glob": "14.0.2",
+      "cheerio": {
+        "cheerio-select": {
+          "css-what": "8.1.0",
+          "css-select": {
+            "css-what": "8.1.0"
+          }
+        }
+      }
     },
     "prosemirror-view": "1.42.6"
   }
