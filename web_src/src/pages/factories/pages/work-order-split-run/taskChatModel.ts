@@ -112,9 +112,38 @@ function questionOptions(value: unknown): TaskChatQuestion {
   };
 }
 
+const questionReplyKinds = new Set(["question", "assistant", "notice"]);
+
+/**
+ * The assistant asks its question while it works and posts its reply at the
+ * end of the turn, so the reply that explains the question arrives after it.
+ * In each run of assistant messages, show the questions after the replies.
+ * A person's message, an answer, an action, or a run event ends the run.
+ */
+function replyBeforeQuestion(messages: FactoriesTaskChatMessage[]): FactoriesTaskChatMessage[] {
+  const ordered: FactoriesTaskChatMessage[] = [];
+  let questions: FactoriesTaskChatMessage[] = [];
+  const flush = () => {
+    ordered.push(...questions);
+    questions = [];
+  };
+  for (const message of messages) {
+    if (!questionReplyKinds.has(message.kind ?? "")) {
+      flush();
+      ordered.push(message);
+      continue;
+    }
+    if (message.kind === "question") questions.push(message);
+    else ordered.push(message);
+  }
+  flush();
+  return ordered;
+}
+
 export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): TaskChatTranscriptItem[] {
   const items: TaskChatTranscriptItem[] = [];
   const answeredPairs = answeredQuestionTexts(messages);
+  messages = replyBeforeQuestion(messages);
   const lastEventByRun = new Map<string, string>();
   for (const message of messages) {
     const runID = runEventID(message);
@@ -313,4 +342,9 @@ function stringField(value: unknown): string {
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string" && item !== "");
+}
+
+/** A question waits for an answer while it is open and a prompt has no answer. */
+export function questionPending(question: TaskChatQuestionCard): boolean {
+  return question.state === "open" && question.questions.some((item) => !item.answered);
 }

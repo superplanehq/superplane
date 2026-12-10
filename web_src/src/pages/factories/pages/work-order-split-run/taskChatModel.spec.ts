@@ -43,6 +43,17 @@ describe("groupTaskChatMessages", () => {
     expect(items[0]?.kind === "run-event" ? items[0].active : true).toBe(false);
   });
 
+  it("shows the reply that explains a question before the question", () => {
+    const items = groupTaskChatMessages([
+      { id: "u", kind: "user", text: "CI fails" },
+      { id: "q", kind: "question", text: "How should we fix it?" },
+      { id: "a", kind: "assistant", text: "The packages are one patch behind." },
+      { id: "u2", kind: "user", text: "Thanks" },
+      { id: "q2", kind: "question", text: "Anything else?" },
+    ]);
+    expect(items.map((item) => item.message.id)).toEqual(["u", "a", "q", "u2", "q2"]);
+  });
+
   it("omits the assistant canvas run", () => {
     const items = groupTaskChatMessages([
       {

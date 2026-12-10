@@ -303,6 +303,50 @@ describe("TaskChatTranscript", () => {
     expect((await screen.findAllByText("Ana Lima")).length).toBeGreaterThan(0);
   });
 
+  it("says the assistant waits instead of works when its turn is over", () => {
+    const { rerender } = render(
+      <TaskChatTranscript
+        chat={chat([{ id: "a1", kind: "assistant", text: "Done." }], { state: "running", waitState: "pending" })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByTestId("task-chat-waiting")).toHaveTextContent("The assistant is waiting for your reply.");
+    expect(screen.queryByTestId("task-chat-working")).toBeNull();
+
+    rerender(
+      <TaskChatTranscript
+        chat={chat([{ id: "a1", kind: "assistant", text: "Done." }], { state: "running", waitState: "resolved" })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByTestId("task-chat-working")).toBeTruthy();
+    expect(screen.queryByTestId("task-chat-waiting")).toBeNull();
+  });
+
+  it("marks an open question that needs an answer", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "q1",
+            kind: "question",
+            text: "Which fix?",
+            dataJson: JSON.stringify({
+              state: "open",
+              questions: [{ prompt: "Which fix?", options: [{ label: "Bump" }, { label: "Wait" }] }],
+            }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByTestId("task-chat-question")).toHaveAttribute("data-pending", "true");
+    expect(screen.getByText("Needs your answer")).toBeTruthy();
+  });
+
   it("shows an expired action without a confirm button", () => {
     render(
       <TaskChatTranscript

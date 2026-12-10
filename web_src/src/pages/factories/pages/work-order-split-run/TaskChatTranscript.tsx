@@ -1,5 +1,6 @@
 import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
-import { CircleHelp } from "lucide-react";
+import { MessageCircleQuestion } from "lucide-react";
+import type { MouseEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -9,10 +10,12 @@ import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 
 import { AnimatedThinkingState } from "./AnimatedThinkingState";
 import { TaskChatAuthorAvatar, TaskChatAuthorProvider } from "./TaskChatAuthor";
+import { QuestionCard } from "./TaskChatQuestionCard";
 import { TaskChatRunEvent } from "./TaskChatRunCard";
 import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
 import {
   groupTaskChatMessages,
+  questionPending,
   taskChatActionCard,
   taskChatQuestionCard,
   type TaskChatTranscriptItem,
@@ -104,6 +107,30 @@ function TaskChatRunning({
   onStopAssistant?: () => void;
 }) {
   if (chat?.state !== "running") return null;
+  // The session stays open after a reply. A pending wait means the assistant
+  // has finished its turn and waits for the next message.
+  if (chat.waitState === "pending") {
+    const question = (chat.openQuestions?.length ?? 0) > 0;
+    const text = question ? "The assistant is waiting for your answer." : "The assistant is waiting for your reply.";
+    return (
+      <div className="flex items-center gap-2" role="status" data-testid="task-chat-waiting">
+        <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <MessageCircleQuestion className={cn("size-4", question ? "text-amber-600" : "text-sky-600")} aria-hidden />
+          {text}
+        </p>
+        {question ? (
+          <Button type="button" size="sm" variant="outline" onClick={scrollToPendingQuestion}>
+            Go to the question
+          </Button>
+        ) : null}
+        {onStopAssistant ? (
+          <Button type="button" size="sm" variant="ghost" disabled={!canUpdate || busy} onClick={onStopAssistant}>
+            End the session
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div className="flex items-center gap-2" role="status" data-testid="task-chat-working">
       <p className="text-sm">
@@ -233,7 +260,12 @@ function MessageRow({
         <article
           className={cn(
             "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
-            question && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
+            question &&
+              !questionPending(question) &&
+              "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
+            question &&
+              questionPending(question) &&
+              "border-amber-300 bg-amber-50/80 ring-2 ring-amber-200/70 dark:border-amber-800 dark:bg-amber-950/30 dark:ring-amber-900/50",
           )}
         >
           {question ? null : <MessageText message={message} />}
@@ -291,77 +323,6 @@ function MessageText({ message }: { message: FactoriesTaskChatMessage }) {
   return <p className="whitespace-pre-wrap">{text}</p>;
 }
 
-function QuestionCard({
-  messageId,
-  question,
-  canAct,
-  canAnswer,
-  busy,
-  onAnswer,
-}: {
-  messageId?: string;
-  question: NonNullable<ReturnType<typeof taskChatQuestionCard>>;
-  canAct: boolean;
-  canAnswer: boolean;
-  busy: boolean;
-  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
-}) {
-  const open = question.state === "open";
-  return (
-    <div className="space-y-3" data-testid="task-chat-question" data-state={open ? "open" : "closed"}>
-      <p className="flex items-center gap-1.5 text-xs font-medium text-sky-800 dark:text-sky-300">
-        <CircleHelp className="size-3.5" aria-hidden />
-        {question.automationName ? `Question from ${question.automationName}` : "Question"}
-      </p>
-      {question.questions.map((item, index) => {
-        const editable = open && !item.answered;
-        return (
-          <div key={`${item.prompt}-${index}`} className="space-y-1.5">
-            <p className="whitespace-pre-wrap">{item.prompt}</p>
-            <div className="flex flex-wrap gap-2">
-              {item.options.map((option) => {
-                const chosen = item.answered === option.label;
-                if (!editable) {
-                  return (
-                    <span
-                      key={option.label}
-                      className={cn(
-                        "max-w-full rounded-md border px-2 py-1 text-xs",
-                        chosen
-                          ? "border-sky-300 bg-white font-medium text-foreground dark:border-sky-800 dark:bg-sky-950"
-                          : "border-transparent text-muted-foreground line-through",
-                      )}
-                    >
-                      {chosen ? "✓ " : ""}
-                      {option.label}
-                    </span>
-                  );
-                }
-                return (
-                  <Button
-                    key={option.label}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-auto max-w-full whitespace-normal bg-white py-1 text-left dark:bg-transparent"
-                    disabled={!(option.startsWork ? canAct : canAnswer) || busy}
-                    onClick={() => messageId && onAnswer(messageId, option.label, index)}
-                  >
-                    {optionButtonLabel(option)}
-                  </Button>
-                );
-              })}
-              {!editable && !item.answered ? (
-                <span className="text-xs text-muted-foreground">Not answered.</span>
-              ) : null}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 /** Open questions on the loaded page show in the timeline. Only older ones need the top list. */
 function questionsOutsidePage(open: FactoriesTaskChatMessage[] | undefined, page: FactoriesTaskChatMessage[]) {
   if (!open || open.length === 0) return open;
@@ -387,13 +348,6 @@ function actionStatusCopy(state: string): string {
     default:
       return "";
   }
-}
-
-function optionButtonLabel(option: { label: string; startsWork: boolean }) {
-  if (!option.startsWork || option.label.startsWith("Start ")) {
-    return option.label;
-  }
-  return `Start ${option.label}`;
 }
 
 function ActionCard({
@@ -477,4 +431,10 @@ function choiceLabel(choice: string, name: string): string {
 
 function itemKey(item: TaskChatTranscriptItem): string {
   return item.message.id ?? item.message.text ?? item.kind;
+}
+
+function scrollToPendingQuestion(event: MouseEvent<HTMLButtonElement>) {
+  const log = event.currentTarget.closest('[role="log"]');
+  const target = log?.querySelector<HTMLElement>('[data-testid="task-chat-question"][data-pending="true"]');
+  target?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
