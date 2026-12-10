@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -174,7 +175,8 @@ func TestTaskLinkedRunOwnsTaskWithoutVisualEvidence(t *testing.T) {
 		rec := assignRunnerOwner(t, server, invalidToken, `{"user":"implementation-dev","reason":"Owns pkg."}`)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	}
-	for _, route := range []string{"/api/v1/runner/tasks/owner", "/api/v1/runner/artifacts/links", "/api/v1/runner/artifacts/markdown"} {
+	// The older owner route remains legacy-only.
+	for _, route := range []string{"/api/v1/runner/tasks/owner"} {
 		rec := postPlanningRunner(t, server, token, route, `{}`)
 		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	}
@@ -298,6 +300,7 @@ func mustTaskLinkedAgentRun(t *testing.T, r *support.ResourceRegistry) (core.Exe
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, event)
 	require.NoError(t, err)
 	execution := createExecutionForCanvasRun(t, run, event.ID, "agent")
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID,
 		WorkOrderID: order.ID, LineID: line.ID, LineDispatchID: dispatch.ID,
@@ -310,6 +313,14 @@ func mustTaskLinkedAgentRun(t *testing.T, r *support.ResourceRegistry) (core.Exe
 
 func runnerTokenFrom(env []runner.TaskEnvironmentVariable) string {
 	for _, variable := range env {
+		if variable.Name == runner.EnvSuperplaneRunnerAuthorization {
+			var scope runner.RunnerScope
+			if json.Unmarshal([]byte(variable.Value), &scope) != nil {
+				return ""
+			}
+			token, _ := runner.MintRunnerToken(jwt.NewSigner(os.Getenv("JWT_SECRET")), scope, time.Minute)
+			return token
+		}
 		if variable.Name == runner.EnvSuperplaneRunnerToken {
 			return variable.Value
 		}

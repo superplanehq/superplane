@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type OnPullRequest struct{}
@@ -210,7 +211,7 @@ func (p *OnPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *cor
 		return http.StatusBadRequest, nil, fmt.Errorf("error parsing request body: %v", err)
 	}
 
-	if !common.WhitelistedAction(data, config.Actions) {
+	if !common.WhitelistedAction(data, config.Actions) && !isPullRequestAccessApproval(data, ctx.Metadata) {
 		action, ok := common.ExtractAction(data)
 		if !ok {
 			ctx.Logger.Info("Ignoring event - without a valid action")
@@ -256,6 +257,18 @@ func (p *OnPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *cor
 	}
 
 	return http.StatusOK, nil, nil
+}
+
+func isPullRequestAccessApproval(event map[string]any, metadata core.MetadataReader) bool {
+	action, _ := event["action"].(string)
+	if metadata == nil || (action != "labeled" && action != "reopened") {
+		return false
+	}
+	// Older saved PR-opened triggers only list "opened" in their actions.
+	nodeMetadata, _ := metadata.Get().(map[string]any)
+	template, _ := nodeMetadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["id"] == models.FactoryAppTemplateCustomAutomationID &&
+		template["startMode"] == models.FactoryCustomAutomationPROpenedMode && template["onlyOrgMembers"] == true
 }
 
 func matchFactoryPullRequest(ctx core.WebhookRequestContext, data map[string]any) (bool, int, error) {

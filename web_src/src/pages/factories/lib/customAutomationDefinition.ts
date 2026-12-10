@@ -1,3 +1,5 @@
+import { automationTimeoutSeconds } from "./customAutomationTimeout";
+export { automationTimeout } from "./customAutomationTimeout";
 import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
@@ -10,6 +12,7 @@ import {
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
   pullRequestOpenedConfig,
+  supportsBoardManual,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
@@ -42,7 +45,11 @@ type AutomationStep = {
   prompt?: string;
   secrets?: string[];
 };
+export type { AutomationIntegrationBindings } from "./customAutomationIntegrations";
+import { parseIntegrationBindings, type AutomationIntegrationBindings } from "./customAutomationIntegrations";
+
 export type AutomationDefinition = {
+  integrations?: AutomationIntegrationBindings;
   apiVersion: "v2";
   kind: "Automation";
   name: string;
@@ -100,6 +107,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "inputs",
     "agent",
     "github_pull_request_tools",
+    "integrations",
     "triggers",
     "steps",
   ]);
@@ -138,46 +146,12 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     max_simultaneous_runs: limit,
     // Preserve declarations for YAML edits. The server validates their contract.
     inputs: document.inputs === undefined ? undefined : mapping(document.inputs, "inputs"),
+    integrations: parseIntegrationBindings(document.integrations),
     github_pull_request_tools: parseGitHubPullRequestTools(document.github_pull_request_tools),
     agent,
     triggers,
     steps: steps.map(parseStep),
   };
-}
-
-function automationTimeoutSeconds(value: string | undefined, path: string): number | undefined {
-  if (value === undefined) return undefined;
-  const units: Record<string, number> = {
-    ns: 1,
-    us: 1000,
-    µs: 1000,
-    μs: 1000,
-    ms: 1000000,
-    s: 1000000000,
-    m: 60000000000,
-    h: 3600000000000,
-  };
-  let remaining = value.replace(/^[+]/, "");
-  if (remaining === "0") return 0;
-  if (!remaining) problem(path, "Enter a duration such as 2h or 30s.");
-  let nanoseconds = 0;
-  while (remaining) {
-    const part = remaining.match(/^((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(ns|us|µs|μs|ms|s|m|h)/);
-    if (!part) problem(path, "Use a duration from 0s through 24h in whole seconds, such as 2h or 30s.");
-    nanoseconds += Math.trunc(Number(part[1]) * units[part[2]]!);
-    remaining = remaining.slice(part[0].length);
-  }
-  const seconds = nanoseconds / 1000000000;
-  if (!Number.isSafeInteger(nanoseconds) || !Number.isInteger(seconds) || seconds < 0 || seconds > 86400) {
-    problem(path, "Use a duration from 0s through 24h in whole seconds, such as 2h or 30s.");
-  }
-  return seconds;
-}
-
-export function automationTimeout(seconds: number): string {
-  if (seconds !== 0 && seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds !== 0 && seconds % 60 === 0) return `${seconds / 60}m`;
-  return `${seconds}s`;
 }
 
 function parseTrigger(value: unknown, path: string, stage: CustomAutomationColumn): AutomationTrigger {
@@ -191,10 +165,8 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
     case "pull_request_opened":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
     case "task_enters_stage":
       if (stage === "verify") problem(`${path}.uses`, "Use pull_request_updated in Verify.");
@@ -238,8 +210,8 @@ function parseTriggerContexts(
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
-    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
-      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    if (uses === "manual" && context === "workspace" && !supportsBoardManual(stage)) {
+      problem(`${path}[${index}]`, "This stage requires a task for manual launches.");
     }
     return context;
   });
@@ -471,7 +443,9 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
               ? "leave"
               : trigger.uses === "pull_request_opened"
                 ? "pr_opened"
-                : "automatic",
+                : trigger.uses === "pull_request_updated"
+                  ? "pr_updated"
+                  : "automatic",
     schedule:
       trigger.uses === "schedule"
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
@@ -512,7 +486,10 @@ export function automationDefinitionTriggers(
     }
     if (mode === "manual") return { ...fields, uses: "manual" };
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
-    return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
+    return {
+      ...fields,
+      uses: mode === "pr_updated" || stage === "verify" ? "pull_request_updated" : "task_enters_stage",
+    };
   });
 }
 

@@ -158,6 +158,13 @@ func TestClosedTaskListsArtifactsUntilItIsArchived(t *testing.T) {
 	db := database.DB(t.Context())
 	_, err := order.Close(db, models.FactoryWorkOrderResultManualRejected, &r.User)
 	require.NoError(t, err)
+	// Close cancels the task's runs, and a cancelled run loses its token. A
+	// run that the closed task starts later, such as a Done automation, still
+	// reads the artifacts.
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", ctx.RunID).
+		Update("state", models.CanvasRunStateStarted).Error)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).
+		Update("state", models.CanvasNodeExecutionStateStarted).Error)
 
 	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts", "")
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())

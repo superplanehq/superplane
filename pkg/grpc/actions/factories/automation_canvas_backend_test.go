@@ -218,8 +218,53 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	invalid.Stage = stageKey
 	_, err = service.Create(ctx, invalid, r.User, source)
 	require.ErrorContains(t, err, "custom stage in this factory")
-	_, err = service.Validate(ctx, placement, strings.Replace(source, "task_enters_stage", "pull_request_updated", 1))
-	require.ErrorContains(t, err, "requires Verify")
+	withPRs := strings.Replace(source, "steps:", "  - uses: pull_request_opened\n    config: {include_drafts: true}\n  - uses: pull_request_updated\n  - uses: manual\n    run_context: [workspace]\nsteps:", 1)
+	_, err = service.Validate(ctx, placement, withPRs)
+	require.NoError(t, err)
+	prSource := strings.Replace(withPRs, "name: QA check", "name: QA pull requests", 1)
+	prAutomation, err := service.Create(ctx, placement, r.User, prSource)
+	require.NoError(t, err)
+	prVersion, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	updatedPRSource := strings.Replace(prSource, "Check the changes.", "Review the changes.", 1)
+	_, err = service.Update(ctx, r.Organization.ID, prAutomation.ID, r.User, updatedPRSource, nil)
+	require.NoError(t, err)
+	prRead, err := service.Read(ctx, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	require.Equal(t, stageKey, prRead.Stage)
+	require.Equal(t, updatedPRSource, prRead.YAML)
+	prCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+	})
+	require.NoError(t, err)
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+		Name: prCanvas.Name, Settings: form.GetCustomAutomation().GetSettings(),
+	})
+	require.NoError(t, err)
+	prSaved, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, prVersion.Edges, prSaved.Edges, "editing preserves the task, board, and PR branches")
+	legacyPRs, err := legacyAutomationTriggers(stageKey, prSaved.Nodes, prSaved.Edges)
+	require.NoError(t, err)
+	require.Len(t, legacyPRs, 4)
+	require.Equal(t, automationspec.TaskEntersStage, legacyPRs[0].Uses)
+	require.Equal(t, automationspec.PullRequestOpened, legacyPRs[1].Uses)
+	require.Equal(t, new(true), legacyPRs[1].Config.IncludeDrafts)
+	require.Equal(t, automationspec.PullRequestUpdated, legacyPRs[2].Uses)
+	require.Equal(t, automationspec.Manual, legacyPRs[3].Uses)
+	require.Equal(t, []string{"workspace"}, legacyPRs[3].ResolvedRunContext())
+	prOnlySource := strings.ReplaceAll(updatedPRSource, "  - uses: task_enters_stage\n", "")
+	prOnlySource = strings.ReplaceAll(prOnlySource, "  - uses: manual\n    run_context: [workspace]\n", "")
+	_, err = service.Update(ctx, r.Organization.ID, prAutomation.ID, r.User, prOnlySource, nil)
+	require.NoError(t, err)
+	prOnlyPlan, err := line.ExecutionPlan(db)
+	require.NoError(t, err)
+	require.Len(t, prOnlyPlan, 1, "the PR-only automation does not add a task step")
+	require.Equal(t, created.ID, prOnlyPlan[0].AppID)
+	require.NoError(t, prCanvas.SetColumnKey(db, ""))
 	scheduledSource := "apiVersion: v2\nkind: Automation\nname: Scheduled QA\ntriggers:\n  - uses: schedule\n    config:\n      cron: '0 9 * * *'\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
 	for _, unsupported := range []string{
 		scheduledSource,
@@ -393,14 +438,36 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 		after, err := models.FindLiveCanvasVersionInTransaction(db, id)
 		require.NoError(t, err)
 		require.Equal(t, before.Edges, after.Edges)
+		dualDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [task, workspace]", 1)
+		_, err = service.Update(ctx, r.Organization.ID, id, r.User, dualDefinition, nil)
+		require.NoError(t, err)
+		form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+			FactoryId: factory.ID.String(), AutomationId: id.String(),
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"task", "workspace"}, form.GetCustomAutomation().GetSettings().GetTriggers()[0].GetRunContext())
+		dual, err := models.FindLiveCanvasVersionInTransaction(db, id)
+		require.NoError(t, err)
+		require.Subset(t, dual.Edges, before.Edges)
+		if id == legacyCanvas.ID {
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, manualDefinition, nil)
+			require.NoError(t, err)
+			_, err = RunFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: id.String(),
+			})
+			require.ErrorContains(t, err, "starts from a task")
+			boardDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [workspace]", 1)
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, boardDefinition, nil)
+			require.NoError(t, err)
+		}
 	}
-	require.NoError(t, legacyCanvas.SetColumnKey(db, ""))
 	manualOrder, err := factory.CreateWorkOrder(db, "Manual QA", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, manualOrder.TransitionOnDispatch(db, &r.User))
 	dispatch, waiting, err := line.DispatchStage(db, manualOrder)
 	require.NoError(t, err)
 	require.Empty(t, waiting)
+	require.Len(t, dispatch.Steps, 1, "the board-only automation does not add a task step")
 	require.Equal(t, "manual", dispatch.Steps[0].StartMode)
 	snapshot := serializeExecutionSteps(dispatch.Steps, nil)
 	require.Equal(t, created.ID.String(), snapshot[0].GetAppId())
@@ -633,9 +700,10 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			if opened != nil {
 				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
 				require.Equal(t, new(true), doc.Triggers[1].Config.OnlyOrgMembers)
+				require.Equal(t, []any{"opened", "labeled", "reopened"}, opened.Configuration["actions"])
 				runtime, err := models.FindCanvasNode(db, id, opened.ID)
 				require.NoError(t, err)
-				const warning = "Skipped acme/app PR #42. Check GitHub membership permissions."
+				const warning = "Skipped acme/app PR #42. Check GitHub repository permissions."
 				require.NoError(t, runtime.SetPROpenedMembershipWarning(db, warning))
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
@@ -656,6 +724,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				changed := customAutomationNode(version.Nodes, opened.ID)
 				require.NotNil(t, changed, "draft edits must keep the opened trigger ID")
 				require.Equal(t, false, changed.Configuration["ignoreDrafts"])
+				require.Equal(t, []any{"opened"}, changed.Configuration["actions"])
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
 				require.Equal(t, new(false), described.GetCustomAutomation().GetSettings().GetTriggers()[1].OnlyOrgMembers)

@@ -85,7 +85,7 @@ func Test__GetIssue__Execute(t *testing.T) {
 			Responses: []*http.Response{
 				{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-123","fields":{"summary":"hi"}}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-123","fields":{"summary":"hi","project":{"key":"TEST"}}}`)),
 				},
 			},
 		}
@@ -114,7 +114,7 @@ func Test__GetIssue__Execute(t *testing.T) {
 			Responses: []*http.Response{
 				{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-123"}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-123","fields":{"project":{"key":"TEST"}}}`)),
 				},
 			},
 		}

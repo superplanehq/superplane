@@ -8,6 +8,30 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+test("a long-lived client reads rotated credentials and never falls back from a missing file", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sp-credentials-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "token");
+  const env = {
+    SUPERPLANE_BASE_URL: "https://superplane.test",
+    SUPERPLANE_RUNNER_TOKEN_FILE: file,
+    SUPERPLANE_RUNNER_TOKEN: "stale-token",
+  };
+  const tokens = [];
+  const client = createClient(env, async (_url, init) => {
+    tokens.push(init.headers.Authorization);
+    return new Response("{}");
+  });
+  fs.writeFileSync(file, "first-token");
+  await client.request("GET", "/api/v1/runner/tools");
+  fs.writeFileSync(file, "second-token");
+  await client.request("GET", "/api/v1/runner/tools");
+  assert.deepEqual(tokens, ["Bearer first-token", "Bearer second-token"]);
+  fs.unlinkSync(file);
+  await assert.rejects(client.request("GET", "/api/v1/runner/tools"), /credential/i);
+  assert.equal(tokens.length, 2);
+});
+
 function runEnvironment(t) {
   const previous = { ...process.env };
   process.env.SUPERPLANE_BASE_URL = "https://superplane.test";
@@ -220,3 +244,46 @@ for (const task of ["task-42", ""]) {
     assert.equal(fetchMock.mock.callCount(), task ? 1 : 0);
   });
 }
+
+test("integration methods use the run token without connection credentials", async (t) => {
+  runEnvironment(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({
+      url,
+      authorization: init.headers.Authorization,
+      body: JSON.parse(init.body),
+    });
+    return new Response(JSON.stringify({ id: "provider-result" }));
+  });
+  for (const [provider, method, input] of [
+    ["github", "getIssue", { repository: "acme/api", issueNumber: "42" }],
+    ["github", "updateRelease", { repository: "acme/api", tagName: "v1", draft: false }],
+    [
+      "github",
+      "createIssueComment",
+      { repository: "acme/api", issueNumber: "42", body: "Ready" },
+    ],
+    ["jira", "getIssue", { project: "ENG", issueKey: "ENG-1" }],
+    ["jira", "updateIssue", { project: "ENG", issueKey: "ENG-1", labels: [], notifyUsers: false }],
+    [
+      "jira",
+      "createIssue",
+      { project: "ENG", issueType: "Task", summary: "Test" },
+    ],
+  ]) {
+    assert.deepEqual(await superplane[provider][method](input), {
+      id: "provider-result",
+    });
+    assert.deepEqual(calls.pop(), {
+      url: `https://superplane.test/api/v1/runner/integrations/${provider}/actions/${method}`,
+      authorization: "Bearer run-token",
+      body: input,
+    });
+  }
+  await assert.rejects(
+    superplane.github.getIssue(null),
+    (error) =>
+      error instanceof SuperPlaneError && error.code === "invalid_input",
+  );
+});

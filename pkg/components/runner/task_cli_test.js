@@ -31,6 +31,64 @@ const env = {
   SUPERPLANE_RUNNER_TOKEN: "token",
 };
 
+test("integration commands discover permissions and preserve JSON inputs and results", async (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-actions-")), "input.json");
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const input = { project: "ENG", issueKey: "ENG-1", labels: [], notifyUsers: false };
+  fs.writeFileSync(file, JSON.stringify(input));
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith("/tools")) return new Response(JSON.stringify({ tools: ["jira_update_issue"] }));
+    calls.push({ url, body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({ key: "ENG-1" }));
+  };
+  let output = "";
+  let errors = "";
+  const out = { write: (value) => { output += value; } };
+  const err = { write: (value) => { errors += value; } };
+  assert.equal(await main(["integrations", "list"], env, fetchImpl, out, err), 0);
+  assert.deepEqual(JSON.parse(output).map((action) => action.name), ["jira.updateIssue"]);
+  output = "";
+  assert.equal(await main(["integrations", "describe", "jira.updateIssue"], env, fetchImpl, out, err), 0);
+  assert.equal(JSON.parse(output).inputSchema.properties.notifyUsers.type, "boolean");
+  for (const flags of [["--file", file], ["--json", JSON.stringify(input)]]) {
+    output = "";
+    assert.equal(await main(["integrations", "call", "jira.updateIssue", ...flags], env, fetchImpl, out, err), 0);
+    assert.deepEqual(JSON.parse(output), { key: "ENG-1" });
+    assert.deepEqual(calls.at(-1), { url: "https://app.example/api/v1/runner/integrations/jira/actions/updateIssue", body: input });
+  }
+  for (const args of [
+    ["call", "github.createIssue", "--json", "{}"],
+    ["call", "jira.updateIssue", "--json", "null"],
+    ["call", "jira.updateIssue", "--json", "{}", "--file", file],
+  ]) assert.equal(await main(["integrations", ...args], env, fetchImpl, out, err), 1);
+  assert.equal(calls.length, 2);
+  assert.ok(errors);
+});
+
+test("task PR commands use guarded endpoints and keep reviewer identities", async (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-pr-")), "reviewers.json");
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify([{ id: 7, login: "reviewer" }]));
+  const cases = [
+    { args: ["review-candidates"], route: "review-candidates", input: {} },
+    { args: ["ensure-reviewers", "--reviewers-file", file, "--expected-head-sha", "head"], route: "reviewers", input: { reviewers: [{ id: 7, login: "reviewer" }], expected_head_sha: "head" } },
+    { args: ["close", "--pull-request-id", "pr-1"], route: "close", input: { pull_request_id: "pr-1" } },
+    { args: ["merge", "--method", "squash", "--expected-head-sha", "head"], route: "merge", input: { method: "squash", expected_head_sha: "head" } },
+  ];
+  for (const { args, route, input } of cases) {
+    let calls = 0;
+    const code = await main(["task", "pr", ...args], env, async (url, options) => {
+      calls++;
+      assert.equal(url, `https://app.example/api/v1/runner/task/pull-requests/${route}`);
+      assert.deepEqual(JSON.parse(options.body), input);
+      return new Response(JSON.stringify({ status: "ok" }));
+    }, { write() {} }, { write(message) { assert.fail(message); } });
+    assert.equal(code, 0);
+    assert.equal(calls, 1);
+  }
+});
+
 
 test("superplane task artifact add-link attaches the url and label", async () => {
   const requests = [];

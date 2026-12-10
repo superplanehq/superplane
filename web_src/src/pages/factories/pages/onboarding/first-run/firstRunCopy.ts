@@ -23,6 +23,7 @@ export const FIRST_RUN_COPY = {
   host: {
     headline: "Where is your code?",
     body: "Choose the Git host of your repository. SuperPlane opens pull requests there.",
+    loading: "Loading Git host options…",
     githubEnterpriseBadge: "Enterprise",
     githubEnterpriseRequiresLicense: "This option needs a SuperPlane Enterprise license.",
   },

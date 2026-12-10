@@ -89,6 +89,22 @@ Build the amd64 and arm64 images with Packer. Set `runner_image_amd64` and
 `runner_image_arm64` before you run `terraform apply`. The setup wizard does not
 let you select a fleet when its architecture does not have an image.
 
+### Daytona authentication
+
+Store the Daytona project API key in an existing Secret in the release
+namespace. Set the Secret name and key in `values.yaml`.
+
+```yaml
+daytona:
+  apiKeySecretRef:
+    name: fleet-manager-credentials
+    key: daytona-api-key
+```
+
+The Deployment reads the selected key as `DAYTONA_API_KEY`.
+Configure the sandbox image, region, and lifetime for each Daytona fleet.
+[Daytona fleet configuration](../../pkg/fleets/README.md#daytona-fleets)
+
 ## Install and upgrade
 
 Complete **Set up runner fleets** during owner setup. For installations that

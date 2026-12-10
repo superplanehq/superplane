@@ -41,9 +41,12 @@ if [[ "${VERSION}" =~ ${git_sha_pattern} ]]; then
     go.sum
     cmd/runner
     pkg
+    release/cursor-login/package.json
+    release/cursor-login/package-lock.json
     release/runner/Dockerfile
     release/runner/build.sh
     release/runner/install.sh
+    scripts/check-cursor-sdk.cjs
   )
   input_changes="$(
     git -C "${REPO_ROOT}" status \

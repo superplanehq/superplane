@@ -130,6 +130,7 @@ func buildClaudeCodeTask(spec RunClaudeCodeSpec, usage string, setups []runner.I
 	workdir := strings.TrimSpace(spec.WorkingDirectory)
 
 	files := []runner.TaskFile{
+		runner.RunnerCredentialFile(),
 		runner.LLMUsageTaskFile(),
 		runner.TurnTelemetryTaskFile(),
 		runner.ActivityStreamTaskFile(),
