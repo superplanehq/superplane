@@ -308,8 +308,23 @@ describe("FactorySettingsMCPPage catalog", () => {
         />,
       );
 
-      await user.click(await screen.findByRole("button", { name: `Bronto (${region})` }, { timeout: 8000 }));
-      await user.click(await screen.findByRole("button", { name: "Sign in" }));
+      const brontoEntries = await screen.findAllByRole("button", { name: /^Bronto/ }, { timeout: 8000 });
+      expect(brontoEntries).toHaveLength(1);
+      const [bronto] = brontoEntries;
+      expect(bronto).toHaveAccessibleName("Bronto");
+      await user.click(bronto);
+
+      const selector = await screen.findByRole("combobox", { name: "Region" });
+      const signIn = screen.getByRole("button", { name: "Sign in" });
+      expect(signIn).toBeDisabled();
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: connectedRegion.toUpperCase() }));
+      await user.click(signIn);
+      expect(assign).not.toHaveBeenCalled();
+
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: region }));
+      await user.click(signIn);
 
       await waitFor(() => {
         expect(assign).toHaveBeenCalledWith("https://auth.example.com/authorize?client_id=storybook");
@@ -317,6 +332,8 @@ describe("FactorySettingsMCPPage catalog", () => {
       expect(screen.getByTestId(`agent-resource-edit-${connectedResource.id}`)).toBeInTheDocument();
       await user.click(screen.getByTestId("agent-resource-edit-resource-2"));
       expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(endpoint);
+      await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.edit }));
+      expect(await screen.findByRole("dialog", { name: `Bronto (${region})` })).toBeInTheDocument();
     },
     10000,
   );

@@ -243,6 +243,8 @@ export const AGENT_RESOURCES_COPY = {
     label: "enable MCP access",
     after: ". Then sign in with your Bronto account.",
   },
+  regionLabel: "Region",
+  regionPlaceholder: "Select a region",
   datadogInstruction: "Sign in with Datadog.",
   datadogSiteLabel: "Site",
   datadogSiteHelper: "Choose the site from your Datadog URL.",

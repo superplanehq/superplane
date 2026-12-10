@@ -33,8 +33,7 @@ describe("MCP_CATALOG", () => {
       "vercel",
       "render",
       "railway",
-      "bronto-eu",
-      "bronto-us",
+      "bronto",
       "sentry",
       "datadog",
       "grafana",
@@ -247,7 +246,7 @@ describe("filterMCPCatalog", () => {
       filterMCPCatalog(MCP_CATALOG, "observability")
         .map((entry) => entry.id)
         .sort(),
-    ).toEqual(["bronto-eu", "bronto-us", "datadog", "grafana", "sentry"]);
+    ).toEqual(["bronto", "datadog", "grafana", "sentry"]);
   });
 });
 
@@ -288,8 +287,7 @@ describe("groupMCPCatalog", () => {
       "Vercel",
     ]);
     expect(groups.find((group) => group.id === "observability")?.entries.map((entry) => entry.label)).toEqual([
-      "Bronto (EU)",
-      "Bronto (US)",
+      "Bronto",
       "Datadog",
       "Grafana",
       "Sentry",
