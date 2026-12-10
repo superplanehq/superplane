@@ -303,18 +303,20 @@ describe("TaskChatTranscript", () => {
     expect((await screen.findAllByText("Ana Lima")).length).toBeGreaterThan(0);
   });
 
-  it("says the assistant waits instead of works when its turn is over", () => {
-    const { rerender } = render(
+  it("shows nothing while the assistant waits and nothing waits for the user", () => {
+    render(
       <TaskChatTranscript
         chat={chat([{ id: "a1", kind: "assistant", text: "Done." }], { state: "running", waitState: "pending" })}
         canUpdate
         {...handlers}
       />,
     );
-    expect(screen.getByTestId("task-chat-waiting")).toHaveTextContent("The assistant is waiting for your reply.");
+    expect(screen.queryByTestId("task-chat-waiting")).toBeNull();
     expect(screen.queryByTestId("task-chat-working")).toBeNull();
+  });
 
-    rerender(
+  it("says the assistant works while its turn runs", () => {
+    render(
       <TaskChatTranscript
         chat={chat([{ id: "a1", kind: "assistant", text: "Done." }], { state: "running", waitState: "resolved" })}
         canUpdate
@@ -323,6 +325,32 @@ describe("TaskChatTranscript", () => {
     );
     expect(screen.getByTestId("task-chat-working")).toBeTruthy();
     expect(screen.queryByTestId("task-chat-waiting")).toBeNull();
+  });
+
+  it("marks an action that needs confirmation like a question", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat(
+          [
+            {
+              id: "act-1",
+              kind: "action",
+              text: "Start Implement to update PR #58",
+              dataJson: JSON.stringify({ state: "proposed", type: "start_automation", automation_name: "Implement" }),
+            },
+          ],
+          { state: "running", waitState: "pending" },
+        )}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.getByTestId("task-chat-message")).toHaveAttribute("data-pending", "true");
+    expect(screen.getByText("Needs your confirmation")).toBeTruthy();
+    expect(screen.getByTestId("task-chat-waiting")).toHaveTextContent(
+      "The assistant is waiting for your confirmation.",
+    );
+    expect(screen.getByRole("button", { name: "Go to the action" })).toBeTruthy();
   });
 
   it("marks an open question that needs an answer", () => {
@@ -345,6 +373,25 @@ describe("TaskChatTranscript", () => {
     );
     expect(screen.getByTestId("task-chat-question")).toHaveAttribute("data-pending", "true");
     expect(screen.getByText("Needs your answer")).toBeTruthy();
+  });
+
+  it("hides an action's text when it only repeats the state", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "action-5",
+            kind: "action",
+            text: "expired",
+            dataJson: JSON.stringify({ state: "expired", type: "start_automation" }),
+          },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+    expect(screen.queryByText("expired")).toBeNull();
+    expect(screen.getByText("This action expired. Ask again.")).toBeTruthy();
   });
 
   it("shows an expired action without a confirm button", () => {

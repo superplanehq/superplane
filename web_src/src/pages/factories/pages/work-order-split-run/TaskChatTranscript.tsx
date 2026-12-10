@@ -10,12 +10,13 @@ import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 
 import { AnimatedThinkingState } from "./AnimatedThinkingState";
 import { TaskChatAuthorAvatar, TaskChatAuthorProvider } from "./TaskChatAuthor";
-import { QuestionCard } from "./TaskChatQuestionCard";
+import { QuestionCard, TaskChatPendingBadge } from "./TaskChatQuestionCard";
 import { TaskChatRunEvent } from "./TaskChatRunCard";
 import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
 import {
   groupTaskChatMessages,
-  questionPending,
+  taskChatMessagePending,
+  type TaskChatPendingKind,
   taskChatActionCard,
   taskChatQuestionCard,
   type TaskChatTranscriptItem,
@@ -86,7 +87,13 @@ export function TaskChatTranscript({
             runHref={runHref}
           />
         ))}
-        <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
+        <TaskChatRunning
+          chat={chat}
+          pending={pendingKind(messages, chat)}
+          canUpdate={canUpdate}
+          busy={busy}
+          onStopAssistant={onStopAssistant}
+        />
         {chat?.readOnly ? (
           <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
         ) : null}
@@ -97,32 +104,35 @@ export function TaskChatTranscript({
 
 function TaskChatRunning({
   chat,
+  pending,
   canUpdate,
   busy,
   onStopAssistant,
 }: {
   chat: FactoriesTaskChat | null;
+  pending: TaskChatPendingKind;
   canUpdate: boolean;
   busy: boolean;
   onStopAssistant?: () => void;
 }) {
   if (chat?.state !== "running") return null;
   // The session stays open after a reply. A pending wait means the assistant
-  // has finished its turn and waits for the next message.
+  // has finished its turn. Say so only when something waits for the user.
   if (chat.waitState === "pending") {
-    const question = (chat.openQuestions?.length ?? 0) > 0;
-    const text = question ? "The assistant is waiting for your answer." : "The assistant is waiting for your reply.";
+    if (!pending) return null;
+    const text =
+      pending === "answer"
+        ? "The assistant is waiting for your answer."
+        : "The assistant is waiting for your confirmation.";
     return (
       <div className="flex items-center gap-2" role="status" data-testid="task-chat-waiting">
         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-          <MessageCircleQuestion className={cn("size-4", question ? "text-amber-600" : "text-sky-600")} aria-hidden />
+          <MessageCircleQuestion className="size-4 text-amber-600" aria-hidden />
           {text}
         </p>
-        {question ? (
-          <Button type="button" size="sm" variant="outline" onClick={scrollToPendingQuestion}>
-            Go to the question
-          </Button>
-        ) : null}
+        <Button type="button" size="sm" variant="outline" onClick={scrollToPendingQuestion}>
+          {pending === "answer" ? "Go to the question" : "Go to the action"}
+        </Button>
         {onStopAssistant ? (
           <Button type="button" size="sm" variant="ghost" disabled={!canUpdate || busy} onClick={onStopAssistant}>
             End the session
@@ -245,9 +255,14 @@ function MessageRow({
 }) {
   const question = taskChatQuestionCard(message);
   const action = taskChatActionCard(message);
+  const pending = taskChatMessagePending(message);
   const time = taskChatShortTime(message.createdAt);
   return (
-    <div className="flex min-w-0 items-start gap-2.5" data-testid="task-chat-message">
+    <div
+      className="flex min-w-0 items-start gap-2.5"
+      data-testid="task-chat-message"
+      data-pending={pending ? "true" : undefined}
+    >
       <TaskChatAuthorAvatar message={message} />
       <div className="min-w-0 flex-1 space-y-1">
         <time
@@ -260,15 +275,17 @@ function MessageRow({
         <article
           className={cn(
             "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
-            question &&
-              !questionPending(question) &&
-              "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
-            question &&
-              questionPending(question) &&
+            question && !pending && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
+            pending &&
               "border-amber-300 bg-amber-50/80 ring-2 ring-amber-200/70 dark:border-amber-800 dark:bg-amber-950/30 dark:ring-amber-900/50",
           )}
         >
-          {question ? null : <MessageText message={message} />}
+          {pending === "confirmation" ? (
+            <div className="mb-2 flex justify-end">
+              <TaskChatPendingBadge label="Needs your confirmation" />
+            </div>
+          ) : null}
+          {question || (action && message.text === action.state) ? null : <MessageText message={message} />}
           {message.attachments && message.attachments.length > 0 ? (
             <ul className="mt-2 flex flex-wrap gap-2">
               {message.attachments.map((file) => (
@@ -435,6 +452,16 @@ function itemKey(item: TaskChatTranscriptItem): string {
 
 function scrollToPendingQuestion(event: MouseEvent<HTMLButtonElement>) {
   const log = event.currentTarget.closest('[role="log"]');
-  const target = log?.querySelector<HTMLElement>('[data-testid="task-chat-question"][data-pending="true"]');
+  const target = log?.querySelector<HTMLElement>('[data-testid="task-chat-message"][data-pending="true"]');
   target?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+/** The first thing in the chat that waits for the user. Older open questions count too. */
+function pendingKind(messages: FactoriesTaskChatMessage[], chat: FactoriesTaskChat | null): TaskChatPendingKind {
+  if ((chat?.openQuestions?.length ?? 0) > 0) return "answer";
+  for (const message of messages) {
+    const kind = taskChatMessagePending(message);
+    if (kind) return kind;
+  }
+  return null;
 }

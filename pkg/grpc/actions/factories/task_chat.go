@@ -32,11 +32,87 @@ func GetTaskChat(ctx context.Context, organizationID string, req *pb.GetTaskChat
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
+	if err := expireStaleTaskChatCards(db, factoryModel, order, chat); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load task chat")
+	}
 	body, err := taskChatResponse(db, factoryModel, order, chat, req.GetBeforeSequence())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
 	return &pb.GetTaskChatResponse{Chat: body}, nil
+}
+
+// expireStaleTaskChatCards expires a proposed action when its effects changed
+// since it was proposed, as a confirm does, or when a later action or question
+// replaced it. The chat then does not ask the user to confirm an action that
+// no longer applies.
+func expireStaleTaskChatCards(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) error {
+	stale, err := staleTaskChatCardIDs(db, factoryModel, order, chat.ID)
+	if err != nil || len(stale) == 0 {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
+		}
+		// Read the cards again under the lock. A confirm can finish first.
+		again, err := staleTaskChatCardIDs(tx, factoryModel, order, chat.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range again {
+			var message models.TaskChatMessage
+			if err := tx.First(&message, "id = ?", id).Error; err != nil {
+				return err
+			}
+			var card taskChatCard
+			if err := json.Unmarshal(message.Data, &card); err != nil {
+				continue
+			}
+			card.State = models.TaskChatActionExpired
+			if err := saveTaskChatCard(tx, &message, &card); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func staleTaskChatCardIDs(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chatID uuid.UUID) ([]uuid.UUID, error) {
+	var proposed []models.TaskChatMessage
+	if err := tx.Where("chat_id = ? AND kind = ? AND data->>'state' = ?", chatID, models.TaskChatMessageAction, models.TaskChatActionProposed).
+		Find(&proposed).Error; err != nil {
+		return nil, err
+	}
+	if len(proposed) == 0 {
+		return nil, nil
+	}
+	// A later action or question means the assistant has moved on.
+	var latest int64
+	if err := tx.Model(&models.TaskChatMessage{}).
+		Where("chat_id = ? AND kind IN ?", chatID, []string{models.TaskChatMessageAction, models.TaskChatMessageQuestion}).
+		Select("COALESCE(MAX(sequence), 0)").Scan(&latest).Error; err != nil {
+		return nil, err
+	}
+	stale := []uuid.UUID{}
+	for i := range proposed {
+		if proposed[i].Sequence < latest {
+			stale = append(stale, proposed[i].ID)
+			continue
+		}
+		var card taskChatCard
+		if err := json.Unmarshal(proposed[i].Data, &card); err != nil {
+			continue
+		}
+		fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
+		switch {
+		case err == nil && fresh == card.Fingerprint:
+			continue
+		case err == nil, errors.Is(err, models.ErrFactoryTaskMoveInvalid), errors.Is(err, gorm.ErrRecordNotFound):
+			stale = append(stale, proposed[i].ID)
+		}
+	}
+	return stale, nil
 }
 
 func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.SendTaskChatMessageRequest) (*pb.SendTaskChatMessageResponse, error) {

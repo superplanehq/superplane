@@ -41,15 +41,7 @@ export function QuestionCard({
           <CircleHelp className="size-3.5" aria-hidden />
           {question.automationName ? `Question from ${question.automationName}` : "Question"}
         </p>
-        {pending ? (
-          <span className="flex items-center gap-1.5 rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-medium text-amber-950 dark:bg-amber-900 dark:text-amber-100">
-            <span className="relative flex size-2" aria-hidden>
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-amber-500 opacity-75" />
-              <span className="relative inline-flex size-2 rounded-full bg-amber-600" />
-            </span>
-            Needs your answer
-          </span>
-        ) : null}
+        {pending ? <TaskChatPendingBadge label="Needs your answer" /> : null}
       </div>
       {question.questions.map((item, index) => {
         const editable = open && !item.answered;
@@ -105,4 +97,17 @@ function optionButtonLabel(option: { label: string; startsWork: boolean }) {
     return option.label;
   }
   return `Start ${option.label}`;
+}
+
+/** The badge on anything that waits for the user: a question or an action to confirm. */
+export function TaskChatPendingBadge({ label }: { label: string }) {
+  return (
+    <span className="flex items-center gap-1.5 rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-medium text-amber-950 dark:bg-amber-900 dark:text-amber-100">
+      <span className="relative flex size-2" aria-hidden>
+        <span className="absolute inline-flex size-full animate-ping rounded-full bg-amber-500 opacity-75" />
+        <span className="relative inline-flex size-2 rounded-full bg-amber-600" />
+      </span>
+      {label}
+    </span>
+  );
 }

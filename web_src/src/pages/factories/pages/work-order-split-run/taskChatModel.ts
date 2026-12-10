@@ -348,3 +348,14 @@ function stringList(value: unknown): string[] {
 export function questionPending(question: TaskChatQuestionCard): boolean {
   return question.state === "open" && question.questions.some((item) => !item.answered);
 }
+
+/** What a message waits for from the user, if anything. */
+export type TaskChatPendingKind = "answer" | "confirmation" | null;
+
+export function taskChatMessagePending(message: FactoriesTaskChatMessage): TaskChatPendingKind {
+  const question = taskChatQuestionCard(message);
+  if (question) return questionPending(question) ? "answer" : null;
+  const action = taskChatActionCard(message);
+  if (action?.state === "proposed") return "confirmation";
+  return null;
+}

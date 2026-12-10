@@ -303,6 +303,41 @@ func TestAnswerTaskChatActionPassesTheOptionContext(t *testing.T) {
 	assert.Contains(t, string(request.Revision), "feat/athlete")
 }
 
+func TestGetTaskChatExpiresAStaleProposal(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Stale proposal")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	current := taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionStartAutomation, CanvasID: canvas.ID.String(),
+	}
+	fresh, err := recomputeTaskChatCard(db, factory, order, &current)
+	require.NoError(t, err)
+	current.Fingerprint = fresh
+	replaced := storeProposedCard(t, db, order, r.User, current)
+	latest := storeProposedCard(t, db, order, r.User, current)
+	get := func() {
+		_, err := GetTaskChat(taskChatUserContext(t, r), r.Organization.ID.String(), &pb.GetTaskChatRequest{
+			FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(),
+		})
+		require.NoError(t, err)
+	}
+
+	get()
+	assert.Equal(t, models.TaskChatActionExpired, reloadCard(t, db, replaced.ID).State, "a later card replaces it")
+	assert.Equal(t, models.TaskChatActionProposed, reloadCard(t, db, latest.ID).State)
+
+	changed := current
+	changed.Fingerprint = "the task was elsewhere"
+	moved := storeProposedCard(t, db, order, r.User, changed)
+	get()
+	assert.Equal(t, models.TaskChatActionExpired, reloadCard(t, db, moved.ID).State, "its effects changed")
+}
+
 func TestRejectTaskChatActionClosesTheCard(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
