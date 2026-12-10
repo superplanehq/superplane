@@ -1,14 +1,11 @@
 package factories
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/superplanehq/superplane/pkg/claudeusage"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -21,19 +18,6 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/v1/models" {
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-4-5","display_name":"Claude Opus 4.5"}]}`))
-			return
-		}
-		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "0.2")
-		w.Header().Set("anthropic-ratelimit-unified-7d-utilization", "0.4")
-	}))
-	defer server.Close()
-	previous := claudeUsageClient
-	claudeUsageClient = &claudeusage.Client{BaseURL: server.URL, HTTP: server.Client()}
-	t.Cleanup(func() { claudeUsageClient = previous })
-
 	now := time.Now()
 	owner := support.CreateUser(t, r, r.Organization.ID)
 	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, owner.ID, now)
@@ -42,6 +26,10 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 		"status": models.ClaudeConnectionStatusReady, "credential_version": 1, "token_ciphertext": []byte("sk-ant-oat01-private"),
 		"account_label": "private-claude-account", "expires_at": now.Add(time.Hour),
 	}).Error)
+	connection.CredentialVersion = 1
+	require.NoError(t, connection.RecordUsage(db,
+		[]models.ClaudeUsageWindow{{ID: models.ClaudeUsageWindowFiveHour, UsedPercent: 20}, {ID: models.ClaudeUsageWindowSevenDay, UsedPercent: 40}},
+		[]models.ClaudeModel{{ID: "claude-opus-4-5"}}, now.Add(-time.Hour)))
 	foreignOrg, err := models.CreateOrganization(support.RandomName("other"), "")
 	require.NoError(t, err)
 	foreignUser := support.CreateUser(t, r, foreignOrg.ID)
@@ -51,7 +39,7 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 		"status": models.ClaudeConnectionStatusReady, "credential_version": 1, "token_ciphertext": []byte("foreign-secret"),
 	}).Error)
 
-	response, err := ListFactoryClaudeUsage(t.Context(), r.Encryptor, r.Organization.ID.String(), &pb.ListFactoryClaudeUsageRequest{FactoryId: factory.ID.String()})
+	response, err := ListFactoryClaudeUsage(t.Context(), r.Organization.ID.String(), &pb.ListFactoryClaudeUsageRequest{FactoryId: factory.ID.String()})
 
 	require.NoError(t, err)
 	require.Len(t, response.Members, 1)

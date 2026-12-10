@@ -76,18 +76,14 @@ type CodexSubscriptionContext interface {
 	Reserve(taskID uuid.UUID, model string) (CodexSubscriptionLease, error)
 }
 
-// ClaudeSubscriptionCredentials is the run owner's Claude subscription token.
-type ClaudeSubscriptionCredentials struct {
+type ClaudeSubscriptionLease struct {
 	ConnectionID      uuid.UUID
-	OwnerUserID       uuid.UUID
 	CredentialVersion int64
-	Token             string
 }
 
-// ClaudeSubscriptionContext resolves the run owner's Claude subscription
-// before a task is created.
+// ClaudeSubscriptionContext reserves the run owner's connection for a task.
 type ClaudeSubscriptionContext interface {
-	Credentials() (ClaudeSubscriptionCredentials, error)
+	Reserve(taskID uuid.UUID, model string) (ClaudeSubscriptionLease, error)
 }
 
 type AppExecutionContext interface {

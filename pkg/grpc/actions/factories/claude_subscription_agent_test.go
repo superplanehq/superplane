@@ -3,7 +3,6 @@ package factories
 import (
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/runner"
@@ -25,15 +24,16 @@ func TestCustomAutomationAcceptsAClaudeSubscription(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, agent.subscription())
-	assert.Equal(t, "opus", agent.model(), "a Claude subscription keeps its Claude model")
+	assert.Equal(t, "opus", agent.Model)
 
 	_, err = customAutomationAgent(db, factory, &pb.FactoryAppTemplateAgent{
 		Component: "runnerOpenRouter", CredentialSource: runner.CredentialsSourceSubscription,
 	})
 	require.Error(t, err)
 
-	for model, accepted := range map[string]bool{"opus": true, "sonnet[1m]": true, "claude-sonnet-4-5": true, "gpt-5.4": false, "": false} {
-		ok, err := models.RunnerAcceptsModel(db, r.Organization.ID, &factory.ID, "runnerClaudeCode", map[string]any{"credentials": agent.credentials()}, model, uuid.New())
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	for model, accepted := range map[string]bool{"opus": true, "claude-unavailable": false, "gpt-5.4": false, "": false} {
+		ok, err := models.RunnerAcceptsModel(db, r.Organization.ID, &factory.ID, "runnerClaudeCode", map[string]any{"credentials": agent.credentials()}, model, r.User)
 		require.NoError(t, err)
 		assert.Equal(t, accepted, ok, model)
 	}
@@ -47,6 +47,6 @@ func TestClaudeSubscriptionTemplateAgentKeepsClaudeCode(t *testing.T) {
 	node := &yaml.Node{Component: "runnerClaudeCode", Configuration: map[string]any{"model": "sonnet", "credentials": map[string]any{"source": "integration"}}}
 	rewriteFactoryAgent(node, agent)
 	assert.Equal(t, "runnerClaudeCode", node.Component)
-	assert.Equal(t, "sonnet", node.Configuration["model"])
+	assert.Empty(t, node.Configuration["model"])
 	assert.Equal(t, map[string]any{"source": runner.CredentialsSourceSubscription}, node.Configuration["credentials"])
 }

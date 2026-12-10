@@ -42,18 +42,11 @@ func ListSelectableLLMModels(
 		if err != nil {
 			return nil, grpcerrors.Internal(err, "failed to load workspace")
 		}
-		if f.SubscriptionProvider() == models.SubscriptionProviderClaude {
-			out := &pb.ListSelectableLLMModelsResponse{}
-			for _, id := range models.ClaudeSubscriptionModels() {
-				out.Models = append(out.Models, &pb.SelectableLLMModel{
-					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "Claude subscription"},
-					Provider: &pb.SelectableLLMNamedID{Id: models.UsageProviderAnthropic, Name: "Anthropic"},
-					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
-				})
+		if subscription := f.SubscriptionProvider(); subscription != "" {
+			providerID, providerName, sourceName := models.UsageProviderOpenAI, "OpenAI", "ChatGPT subscription"
+			if subscription == models.SubscriptionProviderClaude {
+				providerID, providerName, sourceName = models.UsageProviderAnthropic, "Anthropic", "Claude subscription"
 			}
-			return out, nil
-		}
-		if f.OnboardingConfigValue().CodexSubscription {
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
 			callerID, err := uuid.Parse(rawCaller)
 			if err != nil {
@@ -63,19 +56,19 @@ func ListSelectableLLMModels(
 			if err != nil {
 				return nil, grpcerrors.InvalidArgument(err, err.Error())
 			}
-			ids, err := models.FactoryCodexSubscriptionModels(tx, organization.ID, f.ID, ownerID)
+			ids, err := models.FactorySubscriptionModels(tx, subscription, organization.ID, f.ID, ownerID)
 			if err != nil {
 				return nil, grpcerrors.Internal(err, "failed to load subscription models")
 			}
 			out := &pb.ListSelectableLLMModelsResponse{}
 			for _, id := range ids {
-				portableID, err := models.PortableAutomationModelID(id, models.UsageProviderOpenAI)
+				portableID, err := models.PortableAutomationModelID(id, providerID)
 				if err != nil {
 					return nil, grpcerrors.Internal(err, "failed to identify subscription model")
 				}
 				out.Models = append(out.Models, &pb.SelectableLLMModel{
-					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "ChatGPT subscription"},
-					Provider: &pb.SelectableLLMNamedID{Id: "openai", Name: "OpenAI"},
+					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: sourceName},
+					Provider: &pb.SelectableLLMNamedID{Id: providerID, Name: providerName},
 					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
 					PortableId: portableID,
 				})

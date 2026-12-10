@@ -44,6 +44,9 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 			if err != nil {
 				return err
 			}
+			if config.SubscriptionProvider() != "" {
+				resolved.ModelOwnerID = versionOwnerID(ctx)
+			}
 			rewrite = &resolved
 		}
 		if _, err := rewriteCanvasAgents(tx, canvas, versionOwnerID(ctx), *rewrite); err != nil {
@@ -88,12 +91,5 @@ func nodeSubscriptionProvider(node models.Node) models.SubscriptionProvider {
 	if credentials["source"] != "subscription" {
 		return ""
 	}
-	switch node.ComponentName() {
-	case "runnerCodex":
-		return models.SubscriptionProviderCodex
-	case "runnerClaudeCode":
-		return models.SubscriptionProviderClaude
-	default:
-		return ""
-	}
+	return models.SubscriptionProviderForRunner(node.ComponentName())
 }

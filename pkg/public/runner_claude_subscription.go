@@ -10,9 +10,11 @@ import (
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const maxClaudeSubscriptionBodyBytes = 16 * 1024
@@ -131,7 +133,53 @@ func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter,
 		writeClaudeSubscriptionError(w, r, err)
 		return
 	}
+	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+// requireClaudeRunConnection accepts callbacks only from the running task that owns the lease.
+func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
+	task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
+	if errors.Is(err, models.ErrRunnerTaskNotFound) {
+		return nil, models.ErrClaudeConnectionStale
+	}
+	if err != nil {
+		return nil, err
+	}
+	if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning {
+		return nil, models.ErrClaudeConnectionStale
+	}
+	lease, err := models.FindClaudeRunLease(tx, scope.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if lease == nil || lease.ConnectionID != scope.ConnectionID || lease.CredentialVersion != scope.Generation {
+		return nil, models.ErrClaudeConnectionStale
+	}
+	return lease.RequireConnection(tx, task, false)
+}
+
+// Restore the token only into the Claude CLI process after the task starts.
+func (s *Server) handleRunnerClaudeSubscriptionCredentials(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionRunPurpose)
+	if !ok {
+		return
+	}
+	var token []byte
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		connection, err := requireClaudeRunConnection(tx, scope)
+		if err != nil {
+			return err
+		}
+		token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
+		return err
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	_ = writeJSON(w, http.StatusOK, map[string]string{"token": string(token)})
 }
 
 // handleRunnerClaudeSubscriptionAuthFailure lets a Run Claude Code task report
@@ -143,15 +191,9 @@ func (s *Server) handleRunnerClaudeSubscriptionAuthFailure(w http.ResponseWriter
 	}
 	var marked bool
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if _, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID); err != nil {
-			return err
-		}
-		task, err := models.FindRunnerTask(tx, scope.TaskID)
+		_, err := requireClaudeRunConnection(tx, scope)
 		if err != nil {
-			return models.ErrClaudeConnectionStale
-		}
-		if task.OrganizationID != scope.OrganizationID {
-			return models.ErrClaudeConnectionStale
+			return err
 		}
 		marked, err = models.MarkClaudeConnectionReconnectRequired(tx, scope.ConnectionID, scope.Generation, time.Now())
 		return err
@@ -159,6 +201,9 @@ func (s *Server) handleRunnerClaudeSubscriptionAuthFailure(w http.ResponseWriter
 	if err != nil {
 		writeClaudeSubscriptionError(w, r, err)
 		return
+	}
+	if marked {
+		_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
 	}
 	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "marked": marked})
 }
@@ -189,9 +234,9 @@ func readClaudeSubscriptionJSON(w http.ResponseWriter, r *http.Request, target a
 
 func writeClaudeSubscriptionError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, models.ErrClaudeConnectionStale):
+	case models.IsPermanentSubscriptionAdmissionError(err):
 		// The sign-in was canceled or replaced. The runner stops.
-		http.Error(w, "The Claude sign-in is no longer active", http.StatusConflict)
+		http.Error(w, "The Claude subscription task is no longer active", http.StatusConflict)
 	default:
 		// Error details can contain credentials. Log only the type.
 		middleware.SetServerError(r.Context(), errors.New("claude subscription request failed"), map[string]string{"cause": safeCodexCheckpointCause(err)})

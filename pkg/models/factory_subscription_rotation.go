@@ -18,10 +18,9 @@ var (
 	ErrFactoryCodexAssignmentMembersInvalid = errors.New("Select each workspace member once for the rotation")
 )
 
-func (f *Factory) UsesCodexRoundRobin() bool {
+func (f *Factory) UsesSubscriptionRoundRobin() bool {
 	config := f.OnboardingConfigValue()
-	// The rotation reads ChatGPT connections, so Claude workspaces keep one owner.
-	return config.SubscriptionProvider() == SubscriptionProviderCodex && config.CodexAssignmentMode == FactoryCodexAssignmentModeRoundRobin
+	return config.SubscriptionProvider() != "" && config.CodexAssignmentMode == FactoryCodexAssignmentModeRoundRobin
 }
 
 // NextSubscriptionAssignee advances the shared workspace rotation. The caller
@@ -41,21 +40,21 @@ func (f *Factory) NextSubscriptionAssignee(tx *gorm.DB, nonblocking bool) (uuid.
 		if err != nil {
 			return err
 		}
-		if !f.UsesCodexRoundRobin() {
-			return ErrSubscriptionOwnerInvalid
+		if !f.UsesSubscriptionRoundRobin() {
+			return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 		}
 		rotation, err := FindFactoryAssignmentRotation(tx, f.ID, AssignmentPurposeCodexSubscription)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrSubscriptionOwnerInvalid
+			return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 		}
 		if err != nil {
 			return err
 		}
 		ownerID, err = rotation.NextAssignee(tx, func(id uuid.UUID) (bool, error) {
-			return SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, id)
+			return SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), f.OrganizationID, f.ID, id)
 		})
 		if errors.Is(err, ErrAssignmentRotationUnavailable) {
-			return ErrSubscriptionOwnerInvalid
+			return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 		}
 		return err
 	})

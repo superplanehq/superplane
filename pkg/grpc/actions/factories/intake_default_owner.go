@@ -30,7 +30,7 @@ func intakeSourceSupportsDefaultOwner(source string) bool {
 
 func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, currentOwner string, settings *pb.FactoryIntake_Settings) error {
 	provider := factory.SubscriptionProvider()
-	requiresSubscriptionOwner := provider != "" && !factory.UsesCodexRoundRobin()
+	requiresSubscriptionOwner := provider != "" && !factory.UsesSubscriptionRoundRobin()
 	ownerID := currentOwner
 	if settings != nil && settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
@@ -165,7 +165,7 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 // seedSubscriptionIntakeOwner preserves an explicit choice. An unavailable
 // saved default requires a new selection rather than another member's account.
 func seedSubscriptionIntakeOwner(factory *models.Factory, settings *pb.FactoryIntake_Settings) *pb.FactoryIntake_Settings {
-	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesCodexRoundRobin() {
+	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesSubscriptionRoundRobin() {
 		return settings
 	}
 	if settings == nil {

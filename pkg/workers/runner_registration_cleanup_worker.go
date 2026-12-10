@@ -142,6 +142,26 @@ func (w *RunnerCleanupWorker) Process() error {
 	); err != nil {
 		return err
 	}
+	claudeConnections, err := models.ListPendingClaudeRevocations(database.DB(context.Background()))
+	if err != nil {
+		return err
+	}
+	for i := range claudeConnections {
+		var results []*models.RunCancellationResult
+		if err := database.DB(context.Background()).Transaction(func(tx *gorm.DB) error {
+			var err error
+			results, err = claudeConnections[i].CleanupRevocation(tx, now)
+			return err
+		}); err != nil {
+			return err
+		}
+		notifier := &RunCancellationNotifier{}
+		notifier.RecordRuns(results)
+		notifier.Publish()
+	}
+	if err := models.ReleaseFinishedClaudeRunLeases(database.DB(context.Background())); err != nil {
+		return err
+	}
 	connections, err := models.ListPendingCodexRevocations(database.DB(context.Background()))
 	if err != nil {
 		return err

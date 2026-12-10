@@ -164,7 +164,7 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 	environment := resolved.Variables
 	if claudeStepsNeedAPIKey(spec.Steps) {
-		environment, err = c.injectCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds)
+		environment, err = c.injectCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model)
 		if err != nil {
 			return err
 		}
@@ -210,14 +210,14 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	return runner.AfterRunnerTaskCreated(ctx, createdTaskID)
 }
 
-func (c *RunClaudeCode) injectCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, timeoutSeconds int) ([]runner.TaskEnvironmentVariable, error) {
+func (c *RunClaudeCode) injectCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, timeoutSeconds int, model string) ([]runner.TaskEnvironmentVariable, error) {
 	switch credentials.Source {
 	case runner.CredentialsSourceSecret:
 		return runner.InjectSecretAPIKey(ctx, environment, envAnthropicAPIKey, credentials.Secret)
 	case runner.CredentialsSourceIntegration:
 		return runner.InjectIntegrationKeys(ctx, environment, credentials.Integration)
 	case runner.CredentialsSourceSubscription:
-		return injectClaudeSubscription(ctx, environment, taskID, timeoutSeconds)
+		return injectClaudeSubscription(ctx, environment, taskID, timeoutSeconds, model)
 	case runner.CredentialsSourceHosted:
 		return nil, runner.RejectHostedCredentials(credentials)
 	default:
@@ -248,33 +248,31 @@ func (c *RunClaudeCode) Cancel(ctx core.ExecutionContext) error {
 
 func (c *RunClaudeCode) Cleanup(ctx core.SetupContext) error { return nil }
 
-// injectClaudeSubscription passes the task owner's Claude subscription token.
-// The run token only lets run.js report that Claude rejected the token.
-func injectClaudeSubscription(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, taskID uuid.UUID, timeoutSeconds int) ([]runner.TaskEnvironmentVariable, error) {
+// Queue a task-scoped grant. The CLI retrieves its credential only when the task runs.
+func injectClaudeSubscription(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, taskID uuid.UUID, timeoutSeconds int, model string) ([]runner.TaskEnvironmentVariable, error) {
 	if ctx.ClaudeSubscription == nil {
 		return nil, fmt.Errorf("connect Claude before this task can run")
 	}
-	credentials, err := ctx.ClaudeSubscription.Credentials()
+	lease, err := ctx.ClaudeSubscription.Reserve(taskID, model)
 	if err != nil {
 		return nil, err
 	}
 	environment = withoutEnvironment(environment,
 		envAnthropicAPIKey, envAnthropicAuthToken, envAnthropicBaseURL, envClaudeOAuthToken, runner.EnvClaudeSubscriptionToken)
-	environment = append(environment, runner.TaskEnvironmentVariable{Name: envClaudeOAuthToken, Value: credentials.Token})
 
 	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 	baseURL := runner.RunnerSuperplaneBaseURL(ctx.BaseURL)
 	orgID, orgErr := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if secret == "" || baseURL == "" || orgErr != nil {
-		return environment, nil
+		return nil, fmt.Errorf("Claude subscription runner access is not configured")
 	}
 	token, err := runner.MintClaudeSubscriptionToken(jwt.NewSigner(secret), runner.ClaudeSubscriptionScope{
 		Purpose:        runner.ClaudeSubscriptionRunPurpose,
 		OrganizationID: orgID,
-		ConnectionID:   credentials.ConnectionID,
+		ConnectionID:   lease.ConnectionID,
 		TaskID:         taskID,
-		Generation:     credentials.CredentialVersion,
-	}, time.Duration(timeoutSeconds)*time.Second+time.Hour)
+		Generation:     lease.CredentialVersion,
+	}, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
 		return nil, err
 	}

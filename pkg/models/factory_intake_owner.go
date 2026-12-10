@@ -8,20 +8,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// scheduledIntakeAgentComponent is the scheduled intake agent that runs on the
-// member subscription of the workspace. Another agent cannot use the owner's
-// connection.
-func scheduledIntakeAgentComponent(provider SubscriptionProvider) string {
-	if provider == SubscriptionProviderClaude {
-		return "runnerClaudeCode"
-	}
-	return "runnerCodex"
-}
-
 // FindSubscriptionIntakeOwnerForRun reads ownership from the run's persisted
 // version. Event input and agent-supplied owner IDs cannot authorize intake.
 // An unrelated automation returns gorm.ErrRecordNotFound.
 func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID) (uuid.UUID, error) {
+	return findSubscriptionIntakeOwnerForRun(tx, organizationID, factoryID, runID, "")
+}
+
+func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID, provider SubscriptionProvider) (uuid.UUID, error) {
 	run, err := FindUnscopedCanvasRun(tx, runID)
 	if err != nil {
 		return uuid.Nil, err
@@ -52,11 +46,15 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
 			return uuid.Nil, ErrSubscriptionTaskAssociation
 		}
-		factory, err := FindFactory(tx, organizationID, factoryID)
-		if err != nil {
-			return uuid.Nil, err
+		// A source switch publishes a new live version. Queued executions still use
+		// their saved agent, even when the new version uses a different provider.
+		if provider == "" && canvas.LiveVersionID != nil && *canvas.LiveVersionID == run.VersionID {
+			factory, err := FindFactory(tx, organizationID, factoryID)
+			if err != nil {
+				return uuid.Nil, err
+			}
+			provider = factory.SubscriptionProvider()
 		}
-		agentComponent := scheduledIntakeAgentComponent(factory.SubscriptionProvider())
 		var schedules, agents, markers int
 		for _, node := range version.Nodes {
 			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
@@ -68,8 +66,11 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 			if node.ID == "schedule" && node.ComponentName() == "schedule" {
 				schedules++
 			}
-			if node.ID == "scheduled-agent" && node.ComponentName() == agentComponent {
-				agents++
+			if node.ID == "scheduled-agent" {
+				nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
+				if nodeProvider != "" && (provider == "" || nodeProvider == provider) {
+					agents++
+				}
 			}
 		}
 		if schedules != 1 || agents != 1 || markers != 1 {
@@ -132,7 +133,7 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 	if err != nil || !f.OnboardingConfigValue().CodexSubscription {
 		return err
 	}
-	if f.UsesCodexRoundRobin() {
+	if f.UsesSubscriptionRoundRobin() {
 		return nil
 	}
 	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)

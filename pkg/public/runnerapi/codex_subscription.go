@@ -13,7 +13,7 @@ import (
 
 // Mint the run token at delivery so queue time does not consume its lifetime.
 // Login tokens keep their original deadline because login leases expire in queue.
-func (s *Server) refreshCodexSubscriptionTaskToken(ctx context.Context, task *models.RunnerTask, payload []byte) ([]byte, error) {
+func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.RunnerTask, payload []byte) ([]byte, error) {
 	db := database.DB(ctx)
 	lease, err := models.FindCodexLeaseByTask(db, task.ID)
 	if err != nil {
@@ -22,7 +22,25 @@ func (s *Server) refreshCodexSubscriptionTaskToken(ctx context.Context, task *mo
 	if lease != nil && lease.RevokedAt != nil {
 		return nil, models.ErrCodexConnectionStale
 	}
-	if lease == nil || lease.Login() {
+	if lease == nil {
+		claude, err := models.FindClaudeRunLease(db, task.ID)
+		if err != nil || claude == nil {
+			return payload, err
+		}
+		if err := task.RequireSubscriptionLeaseAdmission(db); err != nil {
+			return nil, err
+		}
+		return refreshTaskCredential(payload, runneraction.EnvClaudeSubscriptionToken, func(ttl time.Duration) (string, error) {
+			return runneraction.MintClaudeSubscriptionToken(s.signer, runneraction.ClaudeSubscriptionScope{
+				Purpose:        runneraction.ClaudeSubscriptionRunPurpose,
+				OrganizationID: task.OrganizationID,
+				ConnectionID:   claude.ConnectionID,
+				TaskID:         task.ID,
+				Generation:     claude.CredentialVersion,
+			}, ttl)
+		})
+	}
+	if lease.Login() {
 		return payload, nil
 	}
 	if lease.FactoryID == nil {
@@ -38,6 +56,18 @@ func (s *Server) refreshCodexSubscriptionTaskToken(ctx context.Context, task *mo
 	if connection.RevocationPendingAt != nil || connection.Status != models.CodexConnectionStatusReady {
 		return nil, models.ErrCodexConnectionNotReady
 	}
+	return refreshTaskCredential(payload, runneraction.EnvCodexSubscriptionToken, func(ttl time.Duration) (string, error) {
+		return runneraction.MintCodexSubscriptionToken(s.signer, runneraction.CodexSubscriptionScope{
+			OrganizationID: connection.OrganizationID,
+			FactoryID:      *lease.FactoryID,
+			ConnectionID:   connection.ID,
+			TaskID:         task.ID,
+			Generation:     lease.Generation,
+		}, ttl)
+	})
+}
+
+func refreshTaskCredential(payload []byte, name string, mint func(time.Duration) (string, error)) ([]byte, error) {
 	var document map[string]json.RawMessage
 	var spec runnerpayload.TaskPayload
 	if err := json.Unmarshal(payload, &document); err != nil {
@@ -50,18 +80,12 @@ func (s *Server) refreshCodexSubscriptionTaskToken(ctx context.Context, task *mo
 	if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
 		timeout = *spec.ExecutionTimeoutSeconds
 	}
-	token, err := runneraction.MintCodexSubscriptionToken(s.signer, runneraction.CodexSubscriptionScope{
-		OrganizationID: connection.OrganizationID,
-		FactoryID:      *lease.FactoryID,
-		ConnectionID:   connection.ID,
-		TaskID:         task.ID,
-		Generation:     lease.Generation,
-	}, time.Duration(timeout)*time.Second)
+	token, err := mint(time.Duration(timeout) * time.Second)
 	if err != nil {
 		return nil, err
 	}
 	for i := range spec.Environment {
-		if spec.Environment[i].Name == runneraction.EnvCodexSubscriptionToken {
+		if spec.Environment[i].Name == name {
 			spec.Environment[i].Value = token
 		}
 	}

@@ -75,9 +75,8 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		}
 		agent.LLMProvider = installed.LLMProvider
 	}
-	// A Claude subscription needs no workspace setting. Each run checks the task owner's connection.
-	if agent.subscription() && agent.Component == "runnerCodex" && !factory.OnboardingConfigValue().CodexSubscription {
-		return nil, source.Diagnostic("agent", "Configure a ChatGPT subscription for this workspace.")
+	if agent.subscription() && models.SubscriptionProviderForRunner(agent.Component) != factory.SubscriptionProvider() {
+		return nil, source.Diagnostic("agent", "Configure the matching subscription in workspace settings.")
 	}
 	requested := ""
 	if settings != nil {

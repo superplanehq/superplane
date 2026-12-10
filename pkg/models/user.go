@@ -105,7 +105,7 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 			return err
 		}
 
-		if err := DeleteUserClaudeConnections(tx, u.ID); err != nil {
+		if err := u.RevokeClaudeConnections(tx, now); err != nil {
 			return err
 		}
 

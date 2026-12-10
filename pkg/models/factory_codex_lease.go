@@ -167,6 +167,14 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 		return err
 	}
 	if lease == nil {
+		claudeLease, err := FindClaudeRunLease(tx, t.ID)
+		if err != nil {
+			return err
+		}
+		if claudeLease != nil {
+			_, err := claudeLease.RequireConnection(tx, t, admission)
+			return err
+		}
 		// Deleting a connection also deletes its leases. The execution retains
 		// the credential source, so this task must not run with a stale token.
 		execution, err := t.FindExecution(tx)
@@ -186,9 +194,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 			return err
 		}
 		if component == "runnerClaudeCode" {
-			// Claude subscriptions take no lease. The owner's connection is
-			// the credential source.
-			return requireClaudeSubscriptionExecution(tx, execution)
+			return ErrClaudeConnectionStale
 		}
 		return ErrCodexConnectionNotFound
 	}

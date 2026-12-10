@@ -9,12 +9,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
-	"github.com/superplanehq/superplane/pkg/claudeusage"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -54,15 +54,8 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 	if err != nil {
 		return nil, claudeErrorToStatus(err, "failed to describe the Claude connection")
 	}
-	// Reading usage waits for Anthropic, so it runs after the transaction.
-	if connection != nil {
-		_ = claudeusage.Refresh(ctx, database.DB(ctx), encryptor, claudeUsageClient, connection, time.Now())
-	}
 	return &pb.DescribeClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, eligible, time.Now())}, nil
 }
-
-// claudeUsageClient reads usage from Anthropic. Tests replace it.
-var claudeUsageClient = claudeusage.NewClient()
 
 // StartClaudeConnection starts a runner task that runs `claude setup-token`.
 // A new start replaces a sign-in that still waits for its code.
@@ -121,6 +114,7 @@ func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*pb
 	if err != nil {
 		return nil, claudeErrorToStatus(err, "failed to start Claude sign-in")
 	}
+	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
 	return &pb.StartClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
 }
 
@@ -196,11 +190,11 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 	if err != nil {
 		return nil, claudeErrorToStatus(err, "failed to cancel Claude sign-in")
 	}
+	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
 	return &pb.CancelClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
 }
 
-// DisconnectClaudeConnection removes the caller's token. Runs that already
-// started keep the token they received.
+// DisconnectClaudeConnection removes the caller's token once active runs finish.
 func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*pb.DisconnectClaudeConnectionResponse, error) {
 	orgID, callerID, err := claudeCaller(ctx)
 	if err != nil {
@@ -228,6 +222,7 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 	if err != nil {
 		return nil, claudeErrorToStatus(err, "failed to disconnect Claude")
 	}
+	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
 	return &pb.DisconnectClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
 }
 
@@ -346,7 +341,7 @@ func claudeErrorToStatus(err error, internalMessage string) error {
 	switch {
 	case errors.Is(err, billing.ErrHostedCreditEmpty):
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerNoCreditMessage+" Add hosted credit to continue.")
-	case errors.Is(err, models.ErrClaudeConnectionUnavailable):
+	case errors.Is(err, models.ErrClaudeConnectionActive), errors.Is(err, models.ErrClaudeConnectionUnavailable):
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrClaudeConnectionNotEligible):
 		return grpcerrors.PermissionDenied(err, err.Error())

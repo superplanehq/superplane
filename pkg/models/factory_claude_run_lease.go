@@ -1,0 +1,222 @@
+package models
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// FactoryClaudeRunLease pins the connection that funds a runner task through its lifetime.
+type FactoryClaudeRunLease struct {
+	TaskID            uuid.UUID `gorm:"primaryKey"`
+	ConnectionID      uuid.UUID
+	FactoryID         uuid.UUID
+	CredentialVersion int64
+}
+
+func FindClaudeRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryClaudeRunLease, error) {
+	var lease FactoryClaudeRunLease
+	err := tx.Where("task_id = ?", taskID).First(&lease).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &lease, nil
+}
+
+func ReserveClaudeRunLease(tx *gorm.DB, organizationID, factoryID, runID, taskID uuid.UUID, model string, now time.Time) (*FactoryClaudeRunLease, error) {
+	var lease FactoryClaudeRunLease
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		connection, err := ClaudeSubscriptionOwnerConnection(tx, organizationID, factoryID, runID, now)
+		if err != nil {
+			return err
+		}
+		if connection.LoginActive() {
+			return &CodexConnectionBusyError{TaskID: *connection.LoginTaskID, Provider: SubscriptionProviderClaude}
+		}
+		if err := requireClaudeSnapshotModel(tx, connection, factoryID, model); err != nil {
+			return err
+		}
+		lease = FactoryClaudeRunLease{
+			TaskID: taskID, ConnectionID: connection.ID,
+			FactoryID: factoryID, CredentialVersion: connection.CredentialVersion,
+		}
+		return tx.Create(&lease).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &lease, nil
+}
+
+func requireClaudeSnapshotModel(tx *gorm.DB, connection *FactoryClaudeConnection, factoryID uuid.UUID, model string) error {
+	resolved, err := ResolveFactorySubscriptionModel(tx, SubscriptionProviderClaude, connection.OrganizationID, factoryID, connection.OwnerUserID, model)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(model) == "" && resolved != "" {
+		return ErrSubscriptionModelUnavailable
+	}
+	return nil
+}
+
+// RequireConnection revalidates the persisted lease against the run's workspace and owner.
+// Continuations keep the model selected when the task was admitted.
+func (lease *FactoryClaudeRunLease) RequireConnection(tx *gorm.DB, task *RunnerTask, admission bool) (*FactoryClaudeConnection, error) {
+	if task.ID != lease.TaskID || task.CancelRequestedAt != nil || task.IsTerminal() {
+		return nil, ErrClaudeConnectionStale
+	}
+	execution, err := task.FindExecution(tx)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrSubscriptionTaskAssociation
+	}
+	if err != nil {
+		return nil, err
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != lease.FactoryID || task.OrganizationID != canvas.OrganizationID {
+		return nil, ErrSubscriptionTaskAssociation
+	}
+	var snapshot FactoryClaudeConnection
+	if err := tx.Where("id = ? AND organization_id = ?", lease.ConnectionID, task.OrganizationID).First(&snapshot).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrClaudeConnectionStale
+		}
+		return nil, err
+	}
+	if admission {
+		if err := requireClaudeFactoriesAccess(tx, task.OrganizationID); err != nil {
+			return nil, err
+		}
+	}
+	ownerID, err := requireSubscriptionRunOwner(tx, SubscriptionProviderClaude, task.OrganizationID, lease.FactoryID, execution.RunID, snapshot.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if ownerID != snapshot.OwnerUserID {
+		return nil, ErrClaudeSubscriptionOwner
+	}
+	connection, err := LockScopedClaudeConnection(tx, task.OrganizationID, lease.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if !connection.HasUsableToken(time.Now()) || connection.LoginActive() || connection.CredentialVersion != lease.CredentialVersion {
+		return nil, ErrClaudeConnectionStale
+	}
+	if admission {
+		model, _ := execution.Configuration.Data()["model"].(string)
+		if err := requireClaudeSnapshotModel(tx, connection, lease.FactoryID, model); err != nil {
+			return nil, err
+		}
+	}
+	return connection, nil
+}
+
+// Completed tasks no longer hold the connection. The cleanup worker also visits
+// canceled tasks and tasks that lost their runner without a completion reply.
+func ReleaseFinishedClaudeRunLeases(tx *gorm.DB) error {
+	active := activeClaudeSubscriptionTasks(tx).Select("t.id")
+	return tx.Where("task_id NOT IN (?)", active).
+		Where("connection_id IN (?)", tx.Model(&FactoryClaudeConnection{}).Select("id").Where("revocation_pending_at IS NULL")).
+		Delete(&FactoryClaudeRunLease{}).Error
+}
+
+// A canceled or lost task can still hold the provider credential until its VM is gone.
+func activeClaudeSubscriptionTasks(tx *gorm.DB) *gorm.DB {
+	return tx.Table("runner_tasks t").Joins("LEFT JOIN runners r ON r.id = t.runner_id").
+		Where("t.state IN ? OR (r.id IS NOT NULL AND r.provider_deleted_at IS NULL AND (t.cancel_requested_at IS NOT NULL OR t.state = ?))",
+			[]string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}, RunnerTaskStateLost)
+}
+
+func (c *FactoryClaudeConnection) requireIdle(tx *gorm.DB) error {
+	if c.RevocationPendingAt != nil {
+		return ErrClaudeConnectionStale
+	}
+	// Account changes need not wait for the next cleanup pass after completion.
+	query := activeClaudeSubscriptionTasks(tx).Joins("JOIN factory_claude_run_leases l ON l.task_id = t.id AND l.connection_id = ?", c.ID)
+	var active int64
+	if err := query.Limit(1).Count(&active).Error; err != nil {
+		return err
+	}
+	if active > 0 {
+		return ErrClaudeConnectionActive
+	}
+	return nil
+}
+
+// RevokeClaudeConnections removes the secrets before membership removal commits.
+// The worker cancels tasks separately to preserve runner/task/member lock order.
+func (u *User) RevokeClaudeConnections(tx *gorm.DB, now time.Time) error {
+	return revokeClaudeConnections(tx.Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID), now)
+}
+
+// DrainOrganizationClaudeConnections keeps outstanding runner references until
+// cleanup finishes, including a member login that has no associated workspace.
+func DrainOrganizationClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, now time.Time) (bool, error) {
+	if err := revokeClaudeConnections(tx.Where("organization_id = ?", organizationID), now); err != nil {
+		return false, err
+	}
+	var remaining int64
+	err := tx.Model(&FactoryClaudeConnection{}).Where("organization_id = ?", organizationID).Limit(1).Count(&remaining).Error
+	return remaining == 0, err
+}
+
+func revokeClaudeConnections(query *gorm.DB, now time.Time) error {
+	return query.Model(&FactoryClaudeConnection{}).Where("revocation_pending_at IS NULL").Updates(map[string]any{
+		"status":                ClaudeConnectionStatusDisconnected,
+		"resume_status":         "",
+		"token_ciphertext":      nil,
+		"code_ciphertext":       nil,
+		"authorize_url":         "",
+		"account_label":         "",
+		"revocation_pending_at": now,
+	}).Error
+}
+
+func ListPendingClaudeRevocations(tx *gorm.DB) ([]FactoryClaudeConnection, error) {
+	var connections []FactoryClaudeConnection
+	err := tx.Where("revocation_pending_at IS NOT NULL").Order("revocation_pending_at,id").Limit(100).Find(&connections).Error
+	return connections, err
+}
+
+func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) ([]*RunCancellationResult, error) {
+	var current FactoryClaudeConnection
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("id = ? AND revocation_pending_at IS NOT NULL", c.ID).First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	outcomes, pending, err := cancelRemovedSubscriptionOwnerWork(tx, current.OrganizationID, current.OwnerUserID, SubscriptionProviderClaude)
+	if err != nil {
+		return nil, err
+	}
+	var taskIDs []uuid.UUID
+	if err := tx.Model(&FactoryClaudeRunLease{}).Where("connection_id = ?", c.ID).Order("task_id").Pluck("task_id", &taskIDs).Error; err != nil {
+		return nil, err
+	}
+	if current.LoginTaskID != nil {
+		taskIDs = append(taskIDs, *current.LoginTaskID)
+	}
+	for _, taskID := range taskIDs {
+		done, err := cancelRevokedSubscriptionTask(tx, taskID, now, "claude_subscription_revoked")
+		if err != nil {
+			return nil, err
+		}
+		pending = pending || !done
+	}
+	if pending {
+		return outcomes, nil
+	}
+	return outcomes, tx.Delete(&current).Error
+}

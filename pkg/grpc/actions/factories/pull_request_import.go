@@ -146,7 +146,7 @@ func (creator pullRequestImportCreator) assignees(tx *gorm.DB, factory *models.F
 	if creator.sourceRun != nil {
 		return factory.TasklessCreationAssignees(tx, *creator.sourceRun)
 	}
-	if err := requireCallerCodexConnection(tx, factory, *creator.actor); err != nil {
+	if err := requireCallerSubscriptionConnection(tx, factory, *creator.actor); err != nil {
 		return nil, err
 	}
 	assignees, err := factory.DefaultSubscriptionAssignees(tx, creator.actor)

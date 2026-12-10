@@ -3,6 +3,9 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -66,23 +69,63 @@ func TestClaudeKeepsBareModeWithAnAPIKey(t *testing.T) {
 	assert.Empty(t, result.Env["CLAUDE_CONFIG_DIR"])
 }
 
-func TestClaudeSubscriptionDropsBareAndIsolatesConfig(t *testing.T) {
-	result := claudeIsolationFromScript(t, map[string]string{
-		"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test",
-		"ANTHROPIC_AUTH_TOKEN":    "stray",
-	})
-	assert.Equal(t, []string{"--setting-sources", "", "--strict-mcp-config"}, result.Args)
-	assert.Equal(t, "sk-ant-oat01-test", result.Env["CLAUDE_CODE_OAUTH_TOKEN"])
-	assert.NotEmpty(t, result.Env["CLAUDE_CONFIG_DIR"])
-	assert.NotContains(t, result.Env, "ANTHROPIC_AUTH_TOKEN")
+func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
+	const testToken = "sk-ant-oat01-synthetic-test-token"
+	usage := make(chan json.RawMessage, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer task-grant", r.Header.Get("Authorization"))
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/claude-subscription/usage" {
+			var observation json.RawMessage
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&observation))
+			usage <- observation
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		assert.Equal(t, "/api/v1/runner/claude-subscription/credentials", r.URL.Path)
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": testToken})
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	cli := `#!/usr/bin/env node
+const { env, argv } = process;
+if (env.CLAUDE_CODE_OAUTH_TOKEN !== "sk-ant-oat01-synthetic-test-token"
+  || env.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN || env.ANTHROPIC_API_KEY
+  || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL
+  || env.CLAUDE_CONFIG_DIR !== env.SUPERPLANE_TASK_DIR + "/claude-config"
+  || argv.includes("--bare") || !argv.includes("--strict-mcp-config")) process.exit(2);
+console.log(JSON.stringify({type:"system",subtype:"init",model:"claude-sonnet-4-6"}));
+console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed",rateLimitType:"five_hour",utilization:0.25}}));
+console.log(JSON.stringify({type:"result",subtype:"success",result:"Done.",is_error:false}));
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(cli), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "prompt_count"), []byte("0"), 0o600))
+	prompt := filepath.Join(dir, "prompt.txt")
+	require.NoError(t, os.WriteFile(prompt, []byte("hello"), 0o600))
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", script, prompt)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "SUPERPLANE_TASK_DIR=" + dir,
+		"SUPERPLANE_RESULT_FILE=" + filepath.Join(dir, "result.json"), "SUPERPLANE_BASE_URL=" + server.URL,
+		"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN=task-grant", "ANTHROPIC_API_KEY=stray",
+		"ANTHROPIC_AUTH_TOKEN=stray", "ANTHROPIC_BASE_URL=http://invalid.test"}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	assert.NotContains(t, string(output), testToken)
+	assert.NotContains(t, string(output), "waiting to continue")
+	select {
+	case observation := <-usage:
+		assert.JSONEq(t, `{"model":"claude-sonnet-4-6","windows":[{"id":"five_hour","usedPercent":25}]}`, string(observation))
+	default:
+		t.Fatal("the prompt finished without reporting its subscription usage")
+	}
 }
 
 type fakeClaudeSubscription struct {
-	credentials core.ClaudeSubscriptionCredentials
+	credentials core.ClaudeSubscriptionLease
 	err         error
 }
 
-func (f *fakeClaudeSubscription) Credentials() (core.ClaudeSubscriptionCredentials, error) {
+func (f *fakeClaudeSubscription) Reserve(uuid.UUID, string) (core.ClaudeSubscriptionLease, error) {
 	return f.credentials, f.err
 }
 
@@ -118,19 +161,18 @@ func executeWithClaudeSubscription(t *testing.T, subscription core.ClaudeSubscri
 	return tasks, err
 }
 
-func TestRunClaudeCodeSubscriptionUsesTheTaskOwnersToken(t *testing.T) {
+func TestRunClaudeCodeSubscriptionOnlyQueuesATaskScopedCredential(t *testing.T) {
 	connectionID := uuid.New()
-	tasks, err := executeWithClaudeSubscription(t, &fakeClaudeSubscription{credentials: core.ClaudeSubscriptionCredentials{
+	tasks, err := executeWithClaudeSubscription(t, &fakeClaudeSubscription{credentials: core.ClaudeSubscriptionLease{
 		ConnectionID:      connectionID,
 		CredentialVersion: 3,
-		Token:             "sk-ant-oat01-owner",
 	}}, nil)
 	require.NoError(t, err)
 
 	var req createTaskRequest
 	require.NoError(t, json.Unmarshal(tasks.Payload, &req))
-	assert.Equal(t, "sk-ant-oat01-owner", requireEnvironmentValue(t, req.Environment, envClaudeOAuthToken))
 	for _, variable := range req.Environment {
+		assert.NotEqual(t, envClaudeOAuthToken, variable.Name)
 		assert.NotEqual(t, envAnthropicAPIKey, variable.Name)
 		assert.NotEqual(t, envAnthropicAuthToken, variable.Name)
 	}

@@ -476,7 +476,7 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
-	payload, err = s.refreshCodexSubscriptionTaskToken(ctx, task, payload)
+	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload)
 	if err != nil {
 		return err
 	}

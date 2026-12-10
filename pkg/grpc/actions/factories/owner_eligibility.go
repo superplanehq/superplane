@@ -27,9 +27,9 @@ func requireSubscriptionConnection(tx *gorm.DB, factory *models.Factory, provide
 	return nil
 }
 
-// requireCallerCodexConnection checks the caller's connection for the
+// requireCallerSubscriptionConnection checks the caller's connection for the
 // subscription provider of the workspace.
-func requireCallerCodexConnection(tx *gorm.DB, factory *models.Factory, callerID uuid.UUID) error {
+func requireCallerSubscriptionConnection(tx *gorm.DB, factory *models.Factory, callerID uuid.UUID) error {
 	provider := factory.SubscriptionProvider()
 	if provider == "" {
 		return nil
@@ -45,7 +45,7 @@ func updateInteractiveWorkOrderAssignees(tx *gorm.DB, factory *models.Factory, o
 		return err
 	}
 	if slices.Contains(ids, callerID) {
-		if connectionErr := requireCallerCodexConnection(tx, factory, callerID); connectionErr != nil {
+		if connectionErr := requireCallerSubscriptionConnection(tx, factory, callerID); connectionErr != nil {
 			return connectionErr
 		}
 	}
@@ -63,7 +63,7 @@ func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.
 		return err
 	}
 	if len(owners) == 1 && owners[0].UserID == *actor {
-		return requireCallerCodexConnection(tx, factory, *actor)
+		return requireCallerSubscriptionConnection(tx, factory, *actor)
 	}
 	if len(owners) > 0 {
 		blocked, err := order.SubscriptionOwnershipBlockedForStart(tx)
@@ -73,13 +73,13 @@ func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.
 		if blocked {
 			return models.ErrSubscriptionOwnerBusy
 		}
-		return requireCallerCodexConnection(tx, factory, *actor)
+		return requireCallerSubscriptionConnection(tx, factory, *actor)
 	}
 	err = order.AssignStarter(tx, *actor)
 	if err != nil && !errors.Is(err, models.ErrSubscriptionOwnerInvalid) {
 		return err
 	}
-	if connectionErr := requireCallerCodexConnection(tx, factory, *actor); connectionErr != nil {
+	if connectionErr := requireCallerSubscriptionConnection(tx, factory, *actor); connectionErr != nil {
 		return connectionErr
 	}
 	return err

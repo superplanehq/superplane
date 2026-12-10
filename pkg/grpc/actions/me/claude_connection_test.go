@@ -2,15 +2,12 @@ package me
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/superplanehq/superplane/pkg/claudeusage"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -193,22 +190,6 @@ func reloadClaude(t *testing.T, id uuid.UUID) *models.FactoryClaudeConnection {
 	return &connection
 }
 
-func fakeAnthropicUsage(t *testing.T) *claudeusage.Client {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer sk-ant-oat01-test", r.Header.Get("Authorization"))
-		if r.URL.Path == "/v1/models" {
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}`))
-			return
-		}
-		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "0.3")
-		w.Header().Set("anthropic-ratelimit-unified-5h-reset", "1790000000")
-		w.Header().Set("anthropic-ratelimit-unified-7d-utilization", "0.6")
-	}))
-	t.Cleanup(server.Close)
-	return &claudeusage.Client{BaseURL: server.URL, HTTP: server.Client()}
-}
-
 func readyClaudeConnection(t *testing.T, r *support.ResourceRegistry) *models.FactoryClaudeConnection {
 	t.Helper()
 	db := database.DB(t.Context())
@@ -223,10 +204,10 @@ func readyClaudeConnection(t *testing.T, r *support.ResourceRegistry) *models.Fa
 
 func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 	r := claudeTestSetup(t)
-	previous := claudeUsageClient
-	claudeUsageClient = fakeAnthropicUsage(t)
-	t.Cleanup(func() { claudeUsageClient = previous })
 	connection := readyClaudeConnection(t, r)
+	require.NoError(t, connection.RecordUsage(database.DB(t.Context()),
+		[]models.ClaudeUsageWindow{{ID: models.ClaudeUsageWindowFiveHour, UsedPercent: 30}, {ID: models.ClaudeUsageWindowSevenDay, UsedPercent: 60}},
+		[]models.ClaudeModel{{ID: "claude-haiku-4-5"}}, time.Now().Add(-time.Hour)))
 
 	described, err := DescribeClaudeConnection(meContext(r), r.Encryptor)
 	require.NoError(t, err)
@@ -241,19 +222,4 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 	stored := reloadClaude(t, connection.ID)
 	require.NotNil(t, stored.UsageObservedAt)
 	assert.Len(t, stored.UsageWindows, 2)
-}
-
-func TestDescribeClaudeConnectionKeepsWorkingWhenAnthropicFails(t *testing.T) {
-	r := claudeTestSetup(t)
-	previous := claudeUsageClient
-	claudeUsageClient = &claudeusage.Client{BaseURL: "http://127.0.0.1:1", HTTP: &http.Client{Timeout: time.Second}}
-	t.Cleanup(func() { claudeUsageClient = previous })
-	readyClaudeConnection(t, r)
-
-	described, err := DescribeClaudeConnection(meContext(r), r.Encryptor)
-
-	require.NoError(t, err)
-	assert.Equal(t, models.ClaudeConnectionStatusReady, described.Connection.Status)
-	assert.Empty(t, described.Connection.Usage)
-	assert.Nil(t, described.Connection.UsageObservedAt)
 }

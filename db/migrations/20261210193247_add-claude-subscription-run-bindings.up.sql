@@ -1,4 +1,4 @@
--- Existing main installations can already be past the initial Claude migration.
+-- A developer upgrading from the original Claude subscription branch can already have this table.
 CREATE TABLE IF NOT EXISTS factory_claude_connections (
     id uuid DEFAULT uuid_generate_v4() NOT NULL PRIMARY KEY,
     organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -35,7 +35,7 @@ CREATE TABLE factory_claude_run_leases (
     -- The runner task is inserted later in the reservation transaction.
     task_id uuid PRIMARY KEY REFERENCES runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
     connection_id uuid NOT NULL REFERENCES factory_claude_connections(id) ON DELETE CASCADE,
-    factory_id uuid NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+    factory_id uuid NOT NULL REFERENCES factories(id) ON DELETE RESTRICT,
     credential_version bigint NOT NULL CHECK (credential_version > 0)
 );
 

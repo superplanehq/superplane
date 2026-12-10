@@ -123,8 +123,6 @@ func claudeSubscriptionAgentRewrite() workspaceAgentRewrite {
 		Component:         "runnerClaudeCode",
 		CredentialsSource: "subscription",
 		Harness:           models.FactoryOnboardingAgentHarnessClaudeCode,
-		Model:             models.DefaultClaudeSubscriptionModel,
-		PlanningModel:     models.DefaultClaudeSubscriptionModel,
 	}
 }
 
@@ -690,6 +688,11 @@ func switchFactoryModelSource(
 		memberProvider = ""
 	}
 	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription, MemberSubscriptionProvider: &memberProvider}
+	if current := factory.SubscriptionProvider(); current != "" && provider != current {
+		// The saved member pool was validated for the previous provider.
+		mode, members := "", []string{}
+		patch.CodexAssignmentMode, patch.CodexAssignmentMemberIDs = &mode, &members
+	}
 	if subscription {
 		patch.CodexDefaultOwnerID = &defaultOwnerID
 	}

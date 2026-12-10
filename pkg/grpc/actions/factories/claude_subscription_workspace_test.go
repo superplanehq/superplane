@@ -49,7 +49,7 @@ func assertClaudeSubscriptionAgent(t *testing.T, node *models.Node) {
 	require.NotNil(t, node)
 	assert.Equal(t, "runnerClaudeCode", node.ComponentName())
 	assert.Equal(t, map[string]any{"source": runner.CredentialsSourceSubscription}, node.Configuration["credentials"])
-	assert.Equal(t, models.DefaultClaudeSubscriptionModel, node.Configuration["model"])
+	assert.Empty(t, node.Configuration["model"])
 }
 
 func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.T) {
@@ -102,7 +102,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	intake := resolveIntakeAgent(db, saved)
 	assert.Equal(t, "runnerClaudeCode", intake.component())
 	assert.True(t, intake.subscription())
-	assert.Equal(t, models.DefaultClaudeSubscriptionModel, intake.model())
+	assert.Empty(t, intake.model())
 }
 
 func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
@@ -176,25 +176,66 @@ func TestTemplateAgentsFollowTheWorkspaceSubscriptionProvider(t *testing.T) {
 	codexNode := &yaml.Node{ID: "agent", Component: "runnerCodex", Configuration: map[string]any{"model": "gpt-5", "maxTurns": 10}}
 	rewriteFactoryAgent(codexNode, agent)
 	assert.Equal(t, "runnerClaudeCode", codexNode.Component)
-	assert.Equal(t, models.DefaultClaudeSubscriptionModel, codexNode.Configuration["model"], "a Codex model never runs on Claude")
+	assert.Empty(t, codexNode.Configuration["model"])
 	assert.NotContains(t, codexNode.Configuration, "maxTurns")
 
 	claudeNode := &yaml.Node{ID: "agent", Component: "runnerClaudeCode", Configuration: map[string]any{"model": "claude-opus-5-5"}}
 	rewriteFactoryAgent(claudeNode, agent)
-	assert.Equal(t, "claude-opus-5-5", claudeNode.Configuration["model"], "the template Claude model stays")
+	assert.Empty(t, claudeNode.Configuration["model"])
 
-	requested := &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: "subscription", model: "sonnet"}
+	explicit := "sonnet"
+	requested := &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: "subscription", requestedModel: &explicit}
 	hostedNode := &yaml.Node{ID: "agent", Component: models.SuperPlaneRunnerComponent, Configuration: map[string]any{}}
 	rewriteFactoryAgent(hostedNode, requested)
-	assert.Equal(t, "sonnet", hostedNode.Configuration["model"])
+	assert.Equal(t, "sonnet", hostedNode.Configuration[models.AutomationRequestedModelKey])
 
 	intake := resetFactoryIntakeAgent(nil, claudeFactory, nil)
 	assert.Equal(t, "runnerClaudeCode", intake.component())
-	assert.Equal(t, models.DefaultClaudeSubscriptionModel, intake.model())
+	assert.Empty(t, intake.model())
 	assert.Equal(t, "runnerCodex", resetFactoryIntakeAgent(nil, codexFactory, nil).component())
 }
 
 func factoryWithOnboarding(t *testing.T, config models.FactoryOnboardingConfig) *models.Factory {
 	t.Helper()
 	return &models.Factory{OnboardingConfig: datatypes.NewJSONType(config)}
+}
+
+func TestClaudeWorkspaceUsesOwnerCatalogPolicyAndAssignment(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	db := database.DB(t.Context())
+	ctx := onboardingContext(r)
+	enabled, provider, owner := true, string(models.SubscriptionProviderClaude), r.User.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &enabled, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner,
+	}))
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	other := support.CreateUser(t, r, r.Organization.ID)
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	_, err := UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), CodexAssignmentMode: &mode, CodexAssignmentMemberIds: []string{other.ID.String(), owner},
+	})
+	require.NoError(t, err)
+	assignee, err := factory.NextSubscriptionAssignee(db, false)
+	require.NoError(t, err)
+	assert.Equal(t, r.User, assignee)
+
+	node := map[string]any{"credentials": map[string]any{"source": "subscription"}}
+	route, err := models.ResolveAutomationModel(db, r.Organization.ID, &factory.ID, r.User, "runnerClaudeCode", node, "")
+	require.NoError(t, err)
+	assert.Empty(t, route.Model, "Claude Code selects the member's native default when policy inherits")
+
+	inherit := false
+	_, err = UpdateFactoryLLMModels(ctx, r.Organization.ID.String(), &pb.UpdateFactoryLLMModelsRequest{
+		FactoryId: factory.ID.String(), Provider: models.UsageProviderAnthropic, FundingSource: models.UsageFundingSourceSubscription,
+		InheritParent: &inherit, AllowedModels: []string{"haiku"},
+	})
+	require.NoError(t, err)
+	route, err = models.ResolveAutomationModel(db, r.Organization.ID, &factory.ID, r.User, "runnerClaudeCode", node, "")
+	require.NoError(t, err)
+	assert.Equal(t, "haiku", route.Model)
+	_, err = models.ResolveAutomationModel(db, r.Organization.ID, &factory.ID, r.User, "runnerClaudeCode", node, "opus")
+	require.Error(t, err)
+	_, err = models.ResolveAutomationModel(db, r.Organization.ID, &factory.ID, other.ID, "runnerClaudeCode", node, "haiku")
+	require.Error(t, err)
 }

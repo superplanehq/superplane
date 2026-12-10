@@ -36,6 +36,9 @@ func TestScheduledSubscriptionReservationUsesPersistedVersionBeforeTaskExists(t 
 	version, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, connection.OwnerUserID, "Change intake default", nodes, nil)
 	require.NoError(t, err)
 	require.NoError(t, models.PromoteToLiveInTransaction(db, version, nodes, live.Edges))
+	// Changing the workspace source cannot change the owner of an earlier Codex run.
+	claude := string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &claude}))
 	require.NoError(t, db.Model(run).Update("input", models.NewJSONValue(map[string]any{"defaultOwnerId": uuid.NewString()})).Error)
 	reserved, err := models.ReserveFactoryCodexConnection(db, connection.OrganizationID, factory.ID, run.ID, uuid.New(), time.Now(), crypto.NewNoOpEncryptor())
 	require.NoError(t, err)

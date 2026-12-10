@@ -6307,7 +6307,7 @@ ALTER TABLE ONLY public.factory_claude_run_leases
 --
 
 ALTER TABLE ONLY public.factory_claude_run_leases
-    ADD CONSTRAINT factory_claude_run_leases_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+    ADD CONSTRAINT factory_claude_run_leases_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE RESTRICT;
 
 
 --

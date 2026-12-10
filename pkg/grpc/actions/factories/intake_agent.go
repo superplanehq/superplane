@@ -68,8 +68,8 @@ func (a *intakeAgent) credentials() map[string]any {
 }
 
 func (a *intakeAgent) model() string {
-	// The ChatGPT catalog belongs to the task owner. Claude subscriptions use Claude model names.
-	if a != nil && a.subscription() && a.Component == "runnerCodex" {
+	// Subscription models resolve against the task owner at dispatch.
+	if a != nil && a.subscription() {
 		return ""
 	}
 	if a != nil && a.Component == models.SuperPlaneRunnerComponent {

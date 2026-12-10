@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/claudeusage"
-	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -14,13 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// claudeUsageClient reads usage from Anthropic. Tests replace it.
-var claudeUsageClient = claudeusage.NewClient()
-
-// ListFactoryClaudeUsage lists the connected Claude subscriptions of the
-// organization with their usage, and the models they offer. A stale snapshot is
-// refreshed first, which only reads usage and never changes a connection.
-func ListFactoryClaudeUsage(ctx context.Context, encryptor crypto.Encryptor, organizationID string, req *pb.ListFactoryClaudeUsageRequest) (*pb.ListFactoryClaudeUsageResponse, error) {
+func ListFactoryClaudeUsage(ctx context.Context, organizationID string, req *pb.ListFactoryClaudeUsageRequest) (*pb.ListFactoryClaudeUsageResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, err
@@ -34,7 +26,6 @@ func ListFactoryClaudeUsage(ctx context.Context, encryptor crypto.Encryptor, org
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load connected Claude members")
 	}
-	claudeusage.RefreshAll(ctx, db, encryptor, claudeUsageClient, connections, now)
 	users, err := models.ListHumanUsersInOrganization(db, orgID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load workspace members")

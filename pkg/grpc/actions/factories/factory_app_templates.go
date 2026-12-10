@@ -500,20 +500,9 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		if node.Configuration == nil {
 			node.Configuration = map[string]any{}
 		}
-		// A ChatGPT subscription runs every agent on Codex. Only Claude Code
-		// runs on a Claude subscription.
-		component := "runnerCodex"
-		if agent.component == "runnerClaudeCode" {
-			component = "runnerClaudeCode"
-		}
-		model := claudeSubscriptionNodeModel(node, agent, component)
-		node.Component = component
+		node.Component = agent.component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
-		if model == "" {
-			delete(node.Configuration, "model")
-		} else {
-			node.Configuration["model"] = model
-		}
+		delete(node.Configuration, "model")
 		delete(node.Configuration, "maxTurns")
 		delete(node.Configuration, "llmProvider")
 		return
@@ -831,36 +820,12 @@ func subscriptionIntakeAgent(factory *models.Factory) *intakeAgent {
 		return &intakeAgent{
 			Component:   "runnerClaudeCode",
 			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
-			Model:       models.DefaultClaudeSubscriptionModel,
 		}
 	case models.SubscriptionProviderCodex:
 		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": runner.CredentialsSourceSubscription}}
 	default:
 		return nil
 	}
-}
-
-// claudeSubscriptionNodeModel picks the model of a template node that runs
-// Claude Code on a Claude subscription: the requested model, then the Claude
-// model of the template node, then the default. A ChatGPT subscription uses
-// the owner's catalog, so other components get no model.
-func claudeSubscriptionNodeModel(node *yaml.Node, agent *factoryTemplateAgent, component string) string {
-	if component != "runnerClaudeCode" {
-		return ""
-	}
-	requested := agent.model
-	if (node.ID == "planning-agent" || node.ID == planningAgentNodeID) && agent.planningModel != "" {
-		requested = agent.planningModel
-	}
-	if requested = strings.TrimSpace(requested); requested != "" && models.IsClaudeSubscriptionModel(requested) {
-		return requested
-	}
-	if node.Component == "runnerClaudeCode" {
-		if current := strings.TrimSpace(configString(node.Configuration, "model")); current != "" {
-			return current
-		}
-	}
-	return models.DefaultClaudeSubscriptionModel
 }
 
 func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {

@@ -197,6 +197,11 @@ func TestClaudeDisconnectRemovesTheToken(t *testing.T) {
 	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, stored.Status)
 	assert.Nil(t, stored.TokenCiphertext)
 	assert.Nil(t, stored.ExpiresAt)
+	reconnected := f.connect(t)
+	assert.Greater(t, reconnected.CredentialVersion, connection.CredentialVersion)
+	marked, err := models.MarkClaudeConnectionReconnectRequired(f.db, connection.ID, 1, time.Now())
+	require.NoError(t, err)
+	assert.False(t, marked, "a stale failure cannot invalidate a new sign-in")
 }
 
 func TestClaudeRejectedTokenRequiresReconnectOnlyForItsVersion(t *testing.T) {
@@ -258,12 +263,30 @@ func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
 	assert.False(t, codex)
 }
 
-func TestMemberRemovalDeletesTheClaudeToken(t *testing.T) {
+func TestMemberRemovalRevokesClaudeAndCancelsItsQueuedTask(t *testing.T) {
 	f := newClaudeFixture(t)
 	connection := f.connect(t)
+	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
+	require.NoError(t, fleet.Create(f.db))
+	now := time.Now()
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: f.organization, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+		PayloadCiphertext: []byte("encrypted"), QueuedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, f.db.Create(task).Error)
+	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, f.db, f.organization, f.owner, f.factory, task.ID)
+	_, err := models.ReserveClaudeRunLease(f.db, f.organization, f.factory, runID, task.ID, "sonnet", now)
+	require.NoError(t, err)
 	var user models.User
 	require.NoError(t, f.db.First(&user, "id = ?", f.owner).Error)
 	require.NoError(t, user.SoftDelete(f.db, time.Now(), ""))
+	revoked := reloadClaudeConnection(t, f.db, connection.ID)
+	require.Empty(t, revoked.TokenCiphertext)
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error { _, err := revoked.CleanupRevocation(tx, time.Now()); return err }))
+	stopped, err := models.FindRunnerTask(f.db, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateCanceled, stopped.State)
 	var count int64
 	require.NoError(t, f.db.Model(&models.FactoryClaudeConnection{}).Where("id = ?", connection.ID).Count(&count).Error)
 	assert.Zero(t, count)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -132,8 +133,8 @@ func factoryLLMPolicyScope(provider, source string) (string, string, error) {
 	if !slices.Contains([]string{models.UsageFundingSourceHosted, models.UsageFundingSourceBYOK, models.UsageFundingSourceSubscription}, source) {
 		return "", "", grpcerrors.InvalidArgument(nil, "Select a supported model source.")
 	}
-	if source == models.UsageFundingSourceSubscription && normalized != models.UsageProviderOpenAI {
-		return "", "", grpcerrors.InvalidArgument(nil, "ChatGPT subscription model policies require provider openai.")
+	if source == models.UsageFundingSourceSubscription && normalized != models.UsageProviderOpenAI && normalized != models.UsageProviderAnthropic {
+		return "", "", grpcerrors.InvalidArgument(nil, "Subscription model policies require provider openai or anthropic.")
 	}
 	return normalized, source, nil
 }
@@ -146,6 +147,21 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 		}
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 			return nil, nil, err
+		}
+		if provider == models.UsageProviderAnthropic {
+			connections, err := models.ListReadyClaudeConnections(tx, factory.OrganizationID, time.Now())
+			if err != nil {
+				return nil, nil, err
+			}
+			var available []string
+			names := map[string]string{}
+			for i := range connections {
+				available = append(available, connections[i].AvailableSubscriptionModels()...)
+				for _, model := range connections[i].AvailableModels {
+					names[model.ID] = model.DisplayName
+				}
+			}
+			return models.CompactModelIDs(available), names, nil
 		}
 		connections, err := models.ListEligibleCodexConnections(tx, factory.OrganizationID)
 		if err != nil {
@@ -180,7 +196,7 @@ func validateSubscriptionPolicyAdditions(requested, available []string, previous
 		if slices.Contains(available, id) || slices.Contains(configured, id) {
 			continue
 		}
-		return grpcerrors.InvalidArgument(nil, "The selected model is not available in your ChatGPT subscription: "+id)
+		return grpcerrors.InvalidArgument(nil, "The selected model is unavailable for connected members: "+id)
 	}
 	return nil
 }

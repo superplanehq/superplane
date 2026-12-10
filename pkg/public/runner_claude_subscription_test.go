@@ -160,10 +160,12 @@ func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	assert.Empty(t, f.reload().TokenCiphertext)
 }
 
-func TestClaudeRunReportsARejectedToken(t *testing.T) {
+func TestClaudeRunRestoresAndReportsOnlyItsLeasedToken(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
 	db := database.DB(t.Context())
-	require.NoError(t, f.connection.StoreToken(db, f.taskID, f.connection.LoginGeneration, []byte("sealed"), "", time.Now()))
+	sealed, err := f.r.Encryptor.Encrypt(t.Context(), []byte(testClaudeToken), []byte(f.connection.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, f.connection.StoreToken(db, f.taskID, f.connection.LoginGeneration, sealed, "", time.Now()))
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
 	require.NoError(t, fleet.Create(db))
 	runTask := &models.RunnerTask{
@@ -172,13 +174,54 @@ func TestClaudeRunReportsARejectedToken(t *testing.T) {
 	}
 	require.NoError(t, db.Create(runTask).Error)
 	f.taskID = runTask.ID
+	factory, err := models.CreateFactory(db, f.r.Organization.ID, support.RandomName("Claude runs"), "", "")
+	require.NoError(t, err)
+	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, db, f.r.Organization.ID, f.r.User, factory.ID, runTask.ID)
+	token := f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion)
+	restore := func() *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionCredentials, http.MethodGet, token, nil)
+	}
+	denied := restore()
+	require.Equal(t, http.StatusConflict, denied.Code)
+	assert.NotContains(t, denied.Body.String(), testClaudeToken)
+	_, err = models.ReserveClaudeRunLease(db, f.r.Organization.ID, factory.ID, runID, runTask.ID, "sonnet", time.Now())
+	require.NoError(t, err)
+	_, err = f.connection.Disconnect(db, time.Now())
+	require.ErrorIs(t, err, models.ErrClaudeConnectionActive)
+	grant := restore()
+	require.Equal(t, http.StatusOK, grant.Code, grant.Body.String())
+	assert.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, grant.Body.String())
+	assert.Equal(t, "no-store", grant.Header().Get("Cache-Control"))
+
+	observe := func(grant, window string, percent float64) *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionUsage, http.MethodPost, grant, map[string]any{
+			"model":   "claude-sonnet-4-6",
+			"windows": []map[string]any{{"id": window, "usedPercent": percent}},
+		})
+	}
+	require.Equal(t, http.StatusNoContent, observe(token, models.ClaudeUsageWindowFiveHour, 15).Code)
+	require.Equal(t, http.StatusNoContent, observe(token, models.ClaudeUsageWindowSevenDay, 40).Code)
+	staleGrant := f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion+1)
+	require.Equal(t, http.StatusConflict, observe(staleGrant, models.ClaudeUsageWindowFiveHour, 99).Code)
+	recorded := f.reload()
+	require.Len(t, recorded.UsageWindows, 2)
+	assert.Equal(t, 15.0, recorded.UsageWindows[0].UsedPercent)
+	assert.Equal(t, 40.0, recorded.UsageWindows[1].UsedPercent)
+	require.Len(t, recorded.AvailableModels, 1)
+	assert.Equal(t, "claude-sonnet-4-6", recorded.AvailableModels[0].ID)
+	modelOnly := f.call(f.server.handleRunnerClaudeSubscriptionUsage, http.MethodPost, token, map[string]any{"model": "claude-opus-4-6"})
+	require.Equal(t, http.StatusNoContent, modelOnly.Code)
+	after := f.reload()
+	require.Len(t, after.AvailableModels, 2)
+	assert.Equal(t, recorded.UsageObservedAt, after.UsageObservedAt)
+	assert.Equal(t, recorded.UsageWindows, after.UsageWindows)
 
 	stale := f.call(f.server.handleRunnerClaudeSubscriptionAuthFailure, http.MethodPost, f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion+1), nil)
-	require.Equal(t, http.StatusOK, stale.Code, stale.Body.String())
-	assert.JSONEq(t, `{"accepted":true,"marked":false}`, stale.Body.String())
+	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
 	assert.Equal(t, models.ClaudeConnectionStatusReady, f.reload().Status)
 
 	response := f.call(f.server.handleRunnerClaudeSubscriptionAuthFailure, http.MethodPost, f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion), nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Equal(t, models.ClaudeConnectionStatusReconnectRequired, f.reload().Status)
+	require.Equal(t, http.StatusConflict, restore().Code)
 }
