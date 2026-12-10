@@ -10,7 +10,7 @@ agent:
 triggers:
   - uses: webhook
     config:
-      webhook_id: eb119fe5-e11d-4c67-a23e-2ca5d8296c7e
+      webhook_id: 17061215-c1dc-4afe-9a8c-ce5953750a10
 steps:
   - name: Install and connect the Semaphore CLI
     secrets:
