@@ -224,6 +224,10 @@ ci.setup.e2e:
 test.sharding:
 	$(COMPOSE) exec -T app bash scripts/test_sharding_test.sh
 
+.PHONY: test.ci.failure.intake
+test.ci.failure.intake:
+	bash scripts/notify_ci_failure_test.sh
+
 .PHONY: test.dev.disk
 test.dev.disk:
 	bash scripts/check_dev_disk_space_test.sh
