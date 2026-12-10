@@ -24,11 +24,11 @@ type EventContext struct {
 	maxPayloadSize int
 	onNewEvents    func([]models.CanvasEvent)
 	sourceRunID    *uuid.UUID
-	membership     PullRequestMembershipCheck
+	accessCheck    PullRequestAccessCheck
 }
 
-func (s *EventContext) WithPullRequestMembershipCheck(check PullRequestMembershipCheck) *EventContext {
-	s.membership = check
+func (s *EventContext) WithPullRequestAccessCheck(check PullRequestAccessCheck) *EventContext {
+	s.accessCheck = check
 	return s
 }
 
@@ -55,7 +55,7 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 		var suppress bool
 		var err error
 		var policyKey string
-		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.membership)
+		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.accessCheck)
 		if err != nil || suppress {
 			return err
 		}
@@ -106,7 +106,7 @@ func (s *EventContext) isPullRequestOpened(payloadType string) bool {
 	return template["id"] == models.FactoryAppTemplateCustomAutomationID && template["startMode"] == models.FactoryCustomAutomationPROpenedMode
 }
 
-func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, membership PullRequestMembershipCheck) (any, string, bool, error) {
+func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
 	if payloadType == "github.pullRequestActivity" {
 		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
 		return payload, key, suppress, nil
@@ -124,22 +124,26 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	}
 	if startMode == models.FactoryCustomAutomationPROpenedMode {
 		includeDrafts, _ := template["includeDrafts"].(bool)
+		// Retain the saved key for existing automations; the filter now checks repository access.
 		onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
-		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, membership)
+		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, accessCheck)
 	}
-	if startMode != "automatic" {
+	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil
 	}
-	key, suppress := customAutomationPullRequestUpdate(tx, payload)
+	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode)
 	return payload, key, suppress, nil
 }
 
-func customAutomationPullRequestUpdate(tx *gorm.DB, payload any) (string, bool) {
+func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string) (string, bool) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", true
 	}
 	var identity struct {
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
 		PullRequest struct {
 			ID string `json:"id"`
 		} `json:"pullRequest"`
@@ -174,11 +178,44 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, payload any) (string, bool) 
 	if err != nil {
 		return "", true
 	}
-	inVerify, err := models.WorkOrderIsWaitingAfterPassedStage(tx, workOrderID)
-	if err != nil || !inVerify {
+	canvas, err := models.FindUnscopedCanvasInTransaction(tx, node.WorkflowID)
+	if err != nil || canvas.FactoryID == nil || canvas.ColumnKey == nil || !models.ValidCanvasColumnKey(*canvas.ColumnKey) {
+		return "", true
+	}
+	stage := *canvas.ColumnKey
+	if startMode == "automatic" && stage != models.CanvasColumnKeyVerify {
+		return "", true
+	}
+	if startMode == models.FactoryCustomAutomationPRUpdatedMode {
+		provider := strings.TrimSuffix(payloadType, ".pullRequest")
+		if allowed, err := workspacePullRequestAllowed(tx, canvas, node, provider, identity.Repository.FullName); err != nil || !allowed {
+			return "", true
+		}
+	}
+	order, err := models.FindUnscopedWorkOrder(tx, workOrderID)
+	if err != nil || order.FactoryID != *canvas.FactoryID || !pullRequestUpdateTaskInStage(tx, order, stage) {
 		return "", true
 	}
 	return pullRequestID + "|" + revision, false
+}
+
+func pullRequestUpdateTaskInStage(tx *gorm.DB, order *models.FactoryWorkOrder, stage string) bool {
+	if stage == models.CanvasColumnKeyVerify {
+		waiting, err := order.IsWaitingAfterPassedStage(tx)
+		return err == nil && waiting
+	}
+	if order.IsOpen() {
+		dispatch, err := order.LatestLineDispatch(tx)
+		if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderLineDispatchNotFound) {
+			return false
+		}
+		if dispatch != nil && dispatch.CurrentStageKey != "" {
+			return dispatch.CurrentStageKey == stage ||
+				(stage == models.CanvasColumnKeyImplement && dispatch.CurrentStageKey == "phase-0")
+		}
+	}
+	column, err := models.WorkOrderBoardColumn(tx, order)
+	return err == nil && column == stage
 }
 
 func githubPullRequestActivityPolicy(tx *gorm.DB, node *models.CanvasNode, payload any) (string, bool) {

@@ -2,7 +2,7 @@ import * as apiClient from "@/api-client";
 import type { FactoriesWorkOrder } from "@/api-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, mock, vi } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { createElement, type ReactNode } from "react";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
@@ -320,63 +320,74 @@ describe("useFactoryWebsocket", () => {
     expect(queryClient.getQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"))).toBeUndefined();
   });
 
-  it("stays quiet when a live refresh hits an expired session", async () => {
-    vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockRejectedValue(new Error("Unauthorized"));
+  it.each([
+    { failure: new Error("Unauthorized"), quiet: true },
+    { failure: new TypeError("Load failed"), quiet: true },
+    { failure: new TypeError("Failed to fetch"), quiet: true },
+    { failure: new TypeError("Network request failed"), quiet: true },
+    { failure: new TypeError("NetworkError when attempting to fetch resource."), quiet: true },
+    { failure: new TypeError("  LOAD FAILED  "), quiet: true },
+    { failure: new Error("network down"), quiet: false },
+    { failure: new Error("Load failed"), quiet: false },
+    { failure: new TypeError("Cannot read properties of undefined"), quiet: false },
+    { failure: Object.assign(new TypeError("Load failed"), { status: 500 }), quiet: false },
+    { failure: Object.assign(new TypeError("Load failed"), { response: { status: 503 } }), quiet: false },
+  ])("preserves task caches and recovers after a live refresh failure: %j", async ({ failure, quiet }) => {
+    const updated = { id: "order-1", title: "Updated", checks: [] };
+    vi.spyOn(apiClient, "factoriesDescribeWorkOrder")
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(describeResponse(updated));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { queryClient } = renderFactoryWebsocket();
-    queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [
-      { id: "order-1", title: "Still here" },
-    ]);
-    queryClient.setQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"), {
-      id: "order-1",
-      title: "Still here",
-    });
+    const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
+    const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1");
+    const cached = { id: "order-1", title: "Still here" };
+    const other = { id: "order-2", title: "Other" };
+    queryClient.setQueryData(listKey, [cached, other]);
+    queryClient.setQueryData(detailKey, cached);
 
     await emitOrderUpdated();
 
-    expect(warn).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
-      { id: "order-1", title: "Still here" },
+    expect(queryClient.getQueryData(listKey)).toEqual([cached, other]);
+    expect(queryClient.getQueryData(detailKey)).toEqual(cached);
+    if (quiet) expect(warn).not.toHaveBeenCalled();
+    else expect(warn).toHaveBeenCalledWith("factory ws: failed to refresh work order", failure);
+    warn.mockClear();
+
+    await emitOrderUpdated();
+
+    expect(queryClient.getQueryData(listKey)).toEqual([
+      expect.objectContaining({ id: "order-1", title: "Updated" }),
+      other,
     ]);
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"))).toEqual({
-      id: "order-1",
-      title: "Still here",
-    });
+    expect(queryClient.getQueryData(detailKey)).toEqual(updated);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("warns on a gateway failure and keeps the cached task until the next successful refresh", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { queryClient } = renderFactoryWebsocket();
     const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
-    const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1");
     const cached = { id: "order-1", title: "Still here" };
     const updated = { id: "order-1", title: "Updated" };
     queryClient.setQueryData(listKey, [cached]);
-    queryClient.setQueryData(detailKey, cached);
-    const originalFetch = globalThis.fetch;
-    const gatewayPage = new Response("<html>Bad gateway</html>", { status: 502 });
-    globalThis.fetch = mock()
-      .mockResolvedValueOnce(gatewayPage)
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }))
       .mockResolvedValueOnce(Response.json({ order: updated }));
-    try {
-      setupApiInterceptor();
-      await emitOrderUpdated();
+    setupApiInterceptor();
 
-      expect(warn).toHaveBeenCalledWith(
-        "factory ws: failed to refresh work order",
-        expect.objectContaining({ message: "SuperPlane could not complete the request. Try again.", status: 502 }),
-      );
-      expect(queryClient.getQueryData(listKey)).toEqual([cached]);
-      expect(queryClient.getQueryData(detailKey)).toEqual(cached);
+    await emitOrderUpdated();
 
-      await emitOrderUpdated();
+    expect(warn).toHaveBeenCalledWith(
+      "factory ws: failed to refresh work order",
+      expect.objectContaining({ message: "SuperPlane could not complete the request. Try again.", status: 502 }),
+    );
+    expect(queryClient.getQueryData(listKey)).toEqual([cached]);
 
-      expect(queryClient.getQueryData(listKey)).toEqual([expect.objectContaining(updated)]);
-      expect(queryClient.getQueryData(detailKey)).toMatchObject(updated);
-      expect(warn).toHaveBeenCalledTimes(1);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    await emitOrderUpdated();
+
+    expect(queryClient.getQueryData(listKey)).toEqual([expect.objectContaining(updated)]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a newer task when an older refresh is not found", async () => {

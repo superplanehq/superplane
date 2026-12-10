@@ -41,6 +41,10 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	providerAction := &recordingIntegrationAction{Action: &issues.GetIssue{}}
 	r.Registry.Integrations["github"] = callableTestIntegration{Integration: original, action: providerAction}
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
+	// The executor consumes the runner's credential file; issuance has its own HTTP test.
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(runnerTokenFrom(environment)), 0600))
+	environment = append(environment, runner.TaskEnvironmentVariable{Name: "SUPERPLANE_RUNNER_TOKEN_FILE", Value: tokenFile})
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {
 			environment[i].Value = httpServer.URL
@@ -82,7 +86,8 @@ await superplane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, 
 assert.equal((await superplane.checks.list()).checks[0].key, "sdk-check");
 assert.deepEqual(await superplane.checks.remove({keys: ["sdk-check"]}), {removed: ["sdk-check"]});
 await assert.rejects(superplane.pullRequests.merge({method: "squash", expected_head_sha: "head"}), error => error instanceof SuperPlaneError && error.code === "forbidden" && !error.retryable);
-const tools = await fetch(process.env.SUPERPLANE_BASE_URL + "/api/v1/runner/tools", {headers: {Authorization: "Bearer " + process.env.SUPERPLANE_RUNNER_TOKEN}});
+assert.equal(process.env.SUPERPLANE_RUNNER_TOKEN, undefined);
+const tools = await fetch(process.env.SUPERPLANE_BASE_URL + "/api/v1/runner/tools", {headers: {Authorization: "Bearer " + await readFile(process.env.SUPERPLANE_RUNNER_TOKEN_FILE, "utf8")}});
 assert.ok((await tools.json()).tools.includes("create_task"));
 console.log(task.key);
 `

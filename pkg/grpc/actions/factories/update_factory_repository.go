@@ -407,9 +407,21 @@ func reconcileFactoryRepository(
 					continue
 				}
 				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
-					managedVCSNodeIDs[node.ID] = true
-					managedRunnerNodeIDs[customAutomationPROpenedRunnerID] = true
+				if node.Type != models.NodeTypeTrigger {
+					continue
+				}
+				var runnerID string
+				switch template["startMode"] {
+				case models.FactoryCustomAutomationPROpenedMode:
+					runnerID = customAutomationPROpenedRunnerID
+				case models.FactoryCustomAutomationPRUpdatedMode:
+					runnerID = customAutomationPRUpdatedRunnerID
+				default:
+					continue
+				}
+				managedVCSNodeIDs[node.ID] = true
+				if agent := customAutomationAgentForRunner(nodes, runnerID); agent != nil {
+					managedRunnerNodeIDs[agent.ID] = true
 				}
 			}
 		}

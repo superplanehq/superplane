@@ -305,11 +305,12 @@ func ValidateStage(document *Document, stage Stage) error {
 		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
 			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
 		}
-		if (trigger.Uses == PullRequestUpdated || trigger.Uses == PullRequestOpened) && stage != Verify {
-			return document.Diagnostic(triggerPath+".uses", "The "+string(trigger.Uses)+" trigger requires Verify.")
-		}
-		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook && trigger.Uses != GitHubPullRequest {
-			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support manual, task_enters_stage, webhook, and github_pull_request triggers.")
+		if strings.HasPrefix(string(stage), "custom-") {
+			switch trigger.Uses {
+			case Manual, TaskEntersStage, Webhook, GitHubPullRequest, PullRequestOpened, PullRequestUpdated:
+			default:
+				return document.Diagnostic(triggerPath+".uses", "Custom stage automations do not support this trigger.")
+			}
 		}
 		if trigger.Uses == TaskEntersStage && stage == Verify {
 			return document.Diagnostic(triggerPath+".uses", "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")

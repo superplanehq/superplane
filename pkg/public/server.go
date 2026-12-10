@@ -2167,7 +2167,7 @@ type lazyWebhookFactory struct {
 	inner       *contexts.FactoryContext
 	err         error
 	onNewEvents func([]models.CanvasEvent)
-	membership  contexts.PullRequestMembershipCheck
+	accessCheck contexts.PullRequestAccessCheck
 }
 
 func newLazyWebhookFactory(tx *gorm.DB, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) *lazyWebhookFactory {
@@ -2341,13 +2341,13 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 	}
 
 	httpContext := s.registry.HTTPContextInTransaction(tx)
-	var membership contexts.PullRequestMembershipCheck
+	var accessCheck contexts.PullRequestAccessCheck
 	if integration != nil && integration.AppName == models.ProviderGitHub && integration.State == models.IntegrationStateReady {
-		membership = contexts.NewPullRequestMembershipCheck(ctx, integrationCtx, httpContext)
+		accessCheck = contexts.NewPullRequestAccessCheck(ctx, integrationCtx, httpContext)
 	}
 	factory := newLazyWebhookFactory(tx, &node, onNewEvents)
-	factory.membership = membership
-	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestMembershipCheck(membership))
+	factory.accessCheck = accessCheck
+	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestAccessCheck(accessCheck))
 	if track := linearWebhookTrackFrom(ctx); track != nil {
 		events = &linearReceiptEvents{inner: events, track: track}
 	}
@@ -2682,7 +2682,7 @@ func makeOriginChecker(allowed []string) func(*http.Request) bool {
 
 func (l *lazyWebhookFactory) EmitPullRequestEvent(nodeID, payloadType string, payload any) error {
 	if nodeID == l.node.NodeID {
-		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents, l.membership)
+		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents, l.accessCheck)
 	}
 	inner, err := l.load()
 	if err != nil {

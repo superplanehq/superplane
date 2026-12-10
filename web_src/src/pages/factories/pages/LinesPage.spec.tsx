@@ -1951,7 +1951,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=backlog");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeEnabled();
-    expect(screen.queryByRole("menuitem", { name: /Every pull request commit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Every pull request commit/ })).toBeEnabled();
   });
 
   it("opens the created scheduled intake in the board automation view", async () => {
@@ -2845,13 +2845,20 @@ describe("LinesPage board editing", () => {
     });
   });
 
-  it("hydrates a persisted column color on mount", async () => {
-    renderLinesBoard();
+  it.each([
+    ["Teal", "teal"],
+    ["Purple", "purple"],
+  ])("shows persisted %s as selected on mount", async (label, color) => {
+    const user = userEvent.setup();
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      lines: REFUND_FACTORY.lines?.map((line) =>
+        line.id === REFUND_LINE_PLAN_ID ? { ...line, columnColors: { backlog: color } } : line,
+      ),
+    });
 
-    const backlogLane = screen.getByTestId("lines-backlog-column");
-    for (const className of lineBoardColumnLaneProps("lime").surfaceClassName!.split(" ")) {
-      expect(backlogLane).toHaveClass(className);
-    }
+    await user.click(screen.getByRole("button", { name: "Backlog menu" }));
+    expect(screen.getByRole("option", { name: label, selected: true })).toBeInTheDocument();
   });
 
   it("picking a color saves it on the line and updates the lane immediately", async () => {
