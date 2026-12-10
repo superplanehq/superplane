@@ -861,6 +861,43 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 	require.ErrorContains(t, err, "Reopen it before you save")
 }
 
+func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AgentIntegrationID: &agentID}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
+	const source = `apiVersion: v2
+kind: Automation
+name: Check repository
+triggers:
+  - uses: manual
+steps:
+  - name: Check
+    bash: git status --short
+`
+	created, err := service.Create(ctx, placement, r.User, source)
+	require.NoError(t, err)
+	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	exported, err := backend.ImportLegacy(ctx, db, legacy)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, exported, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	actual := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, actual)
+	require.True(t, models.IsScriptOnlyRunner(actual.ComponentName(), actual.Configuration))
+}
+
 func TestCanvasAutomationFollowsFactoryModelSource(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

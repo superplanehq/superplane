@@ -354,6 +354,10 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 		var route models.AutomationModelRoute
 		if !inheritsSubscription {
 			route, err = resolveFactoryAutomationModel(tx, factory, node.ComponentName(), node.Configuration, requested, ownerID)
+			// A newly installed workspace may have no default yet. Keep checking policies for configured models.
+			if requested == "" && node.ComponentName() == models.SuperPlaneRunnerComponent && errors.Is(err, models.ErrSuperPlaneRunnerNoModel) {
+				err = nil
+			}
 			if isAutomationModelValidationError(err) {
 				return configurationSettingError("agent.model", err.Error())
 			}

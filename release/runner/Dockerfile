@@ -80,6 +80,9 @@ RUN apt-get update \
   && test -s /usr/local/share/whisper/ggml-tiny.bin \
   && rm -rf /var/lib/apt/lists/*
 
+COPY release/runner/packer/aws/scripts/install-osv-scanner.sh /tmp/
+RUN bash /tmp/install-osv-scanner.sh && rm /tmp/install-osv-scanner.sh
+
 ENV WHISPER_MODEL=/usr/local/share/whisper/ggml-tiny.bin
 
 # Share the API login lockfile, but include the native execution dependencies.
