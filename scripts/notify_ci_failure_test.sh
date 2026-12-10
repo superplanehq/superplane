@@ -8,7 +8,7 @@ mkdir "$temporary/bin"
 cat > "$temporary/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'request\n' >> "$REQUESTS"
+printf '%s\n' request "$@" >> "$REQUESTS"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --data-binary ]; then
     cp "${2#@}" "$PAYLOAD"
@@ -38,8 +38,18 @@ done
 test ! -e "$REQUESTS"
 
 export SEMAPHORE_GIT_REF=refs/heads/main SEMAPHORE_PIPELINE_RESULT=failed
+if SUPERPLANE_CI_WEBHOOK_URL=http://example.com/ci-failures bash "$root/scripts/notify_ci_failure.sh" 2>/dev/null; then
+  echo 'Expected an HTTP webhook URL to fail.' >&2
+  exit 1
+fi
+test ! -e "$REQUESTS"
+
 bash "$root/scripts/notify_ci_failure.sh"
-test "$(wc -l < "$REQUESTS" | tr -d ' ')" = 1
+test "$(grep -Fxc request "$REQUESTS")" = 1
+grep -Fqx -- "$SUPERPLANE_CI_WEBHOOK_URL" "$REQUESTS"
+headers=$(grep -Fx -A 1 -- --header "$REQUESTS")
+grep -Fqx -- "Authorization: Bearer $SUPERPLANE_CI_WEBHOOK_TOKEN" <<< "$headers"
+grep -Fqx -- 'Content-Type: application/json' <<< "$headers"
 jq -e --arg commit "$SEMAPHORE_GIT_SHA" \
   --arg pipeline "$SEMAPHORE_PIPELINE_ID" --arg workflow "$SEMAPHORE_WORKFLOW_ID" '
   .type == "semaphore.pipeline.failed" and
