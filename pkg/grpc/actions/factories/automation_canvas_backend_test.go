@@ -393,6 +393,25 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 		after, err := models.FindLiveCanvasVersionInTransaction(db, id)
 		require.NoError(t, err)
 		require.Equal(t, before.Edges, after.Edges)
+		dualDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [task, workspace]", 1)
+		_, err = service.Update(ctx, r.Organization.ID, id, r.User, dualDefinition, nil)
+		require.NoError(t, err)
+		form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+			FactoryId: factory.ID.String(), AutomationId: id.String(),
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"task", "workspace"}, form.GetCustomAutomation().GetSettings().GetTriggers()[0].GetRunContext())
+		dual, err := models.FindLiveCanvasVersionInTransaction(db, id)
+		require.NoError(t, err)
+		require.Subset(t, dual.Edges, before.Edges)
+		if id == legacyCanvas.ID {
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, manualDefinition, nil)
+			require.NoError(t, err)
+			_, err = RunFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: id.String(),
+			})
+			require.ErrorContains(t, err, "starts from a task")
+		}
 	}
 	require.NoError(t, legacyCanvas.SetColumnKey(db, ""))
 	manualOrder, err := factory.CreateWorkOrder(db, "Manual QA", "", &r.User, nil, nil)

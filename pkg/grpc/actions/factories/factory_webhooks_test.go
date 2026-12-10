@@ -2,6 +2,7 @@ package factories
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -516,6 +518,41 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, read.YAML, "uses: manual")
 	assert.Contains(t, read.YAML, "webhook_id: "+webhookID)
+
+	boardSource := strings.Replace(read.YAML, "uses: manual", "uses: manual\n    run_context: [workspace]", 1)
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, boardSource, nil)
+	require.NoError(t, err)
+	_, err = line.ExecutionPlan(db)
+	require.ErrorIs(t, err, models.ErrFactoryLineHasNoSteps, "board launches do not add required task work")
+	started, err := RunFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: canvasID.String(),
+	})
+	require.NoError(t, err)
+	run, err := models.FindCanvasRunInTransaction(db, canvasID, uuid.MustParse(started.RunId))
+	require.NoError(t, err)
+	require.NotNil(t, run.FactoryContext)
+	assert.Equal(t, stageKey, run.FactoryContext.Data().StageKey)
+	assert.Empty(t, run.FactoryContext.Data().WorkOrderID)
+	version, err = models.FindLiveCanvasVersionInTransaction(db, canvasID)
+	require.NoError(t, err)
+	boardRunner := customAutomationAgentForRunner(version.Nodes, customStageManualRunnerID)
+	require.NotNil(t, boardRunner)
+	assert.Equal(t, "acme/app", environmentVars(t, boardRunner.Configuration["environment"])["REPO"])
+	assert.NotContains(t, boardRunner.Configuration["steps"].([]any)[0].(map[string]any)["prompt"], "webhook started this run")
+	webhookNode, err := models.FindCanvasNode(db, canvasID, "webhook-"+webhookID)
+	require.NoError(t, err)
+	var received []models.CanvasEvent
+	status, _, err := (&factorycomponent.OnWebhook{}).HandleWebhook(core.WebhookRequestContext{
+		Body: []byte(`{"alert":"check"}`), Events: contexts.NewEventContext(db, webhookNode, nil, func(events []models.CanvasEvent) {
+			received = append(received, events...)
+		}),
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Len(t, received, 1)
+	assert.NotEqual(t, run.NodeID, received[0].NodeID)
+	assert.Contains(t, version.Edges, models.Edge{SourceID: received[0].NodeID, TargetID: customStageWebhookRunnerID, Channel: "default"})
+	require.Contains(t, customAutomationAgentForRunner(version.Nodes, customStageWebhookRunnerID).Configuration["environment"], saved)
 }
 
 func requireStatusCode(t *testing.T, err error, expected codes.Code) {

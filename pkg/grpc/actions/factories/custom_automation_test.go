@@ -1423,7 +1423,7 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 	for _, tc := range []struct {
 		column string
 		mixed  bool
-	}{{"backlog", false}, {"verify", false}, {"verify", true}} {
+	}{{"backlog", false}, {"verify", false}, {"verify", true}, {"implement", false}} {
 		t.Run(fmt.Sprintf("%s/mixed=%t", tc.column, tc.mixed), func(t *testing.T) {
 			column := tc.column
 			triggers := []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}}
@@ -1473,6 +1473,10 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 			assert.Equal(t, canvas.ID, run.WorkflowID)
 			require.NotNil(t, run.FactoryContext)
 			assert.Equal(t, r.User.String(), run.FactoryContext.Data().InitiatorID)
+			assert.Empty(t, run.FactoryContext.Data().WorkOrderID)
+			if column == models.CanvasColumnKeyImplement {
+				assert.Equal(t, "phase-0", run.FactoryContext.Data().StageKey)
+			}
 			if tc.mixed {
 				return
 			}

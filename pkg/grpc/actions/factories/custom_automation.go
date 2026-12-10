@@ -36,6 +36,7 @@ const (
 	customAutomationLeaveRunnerID     = "leave-run"
 	customStageRunnerID               = "stage-run"
 	customStageWebhookRunnerID        = "webhook-run"
+	customStageManualRunnerID         = "board-run"
 	customAutomationVersion           = 1
 	backlogTaskRunnerName             = "Run automation"
 )
@@ -402,6 +403,22 @@ func (settings *customAutomationSettings) manualTriggerSupportsTask(trigger cust
 	return !settings.runsWithoutTask()
 }
 
+func (settings *customAutomationSettings) manualTriggerSupportsBoard(trigger customAutomationTrigger) bool {
+	if len(trigger.RunContext) > 0 {
+		return slices.Contains(trigger.RunContext, "workspace")
+	}
+	return settings.runsWithoutTask()
+}
+
+func (settings *customAutomationSettings) boardManualTrigger() (customAutomationTrigger, bool) {
+	for _, trigger := range settings.Triggers {
+		if trigger.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && settings.manualTriggerSupportsBoard(trigger) {
+			return trigger, true
+		}
+	}
+	return customAutomationTrigger{}, false
+}
+
 func (settings *customAutomationSettings) hasWebhookTrigger() bool {
 	return settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_WEBHOOK)
 }
@@ -410,9 +427,13 @@ func (settings *customAutomationSettings) hasGitHubPullRequestActivity() bool {
 	return slices.ContainsFunc(settings.Triggers, func(trigger customAutomationTrigger) bool { return trigger.GitHubPullRequest != nil })
 }
 
-// A custom stage line step starts from a Manual or task_enters_stage trigger.
+func (settings *customAutomationSettings) isLineTrigger(trigger customAutomationTrigger) bool {
+	return trigger.Mode == pb.FactoryCustomAutomation_START_MODE_AUTOMATIC ||
+		(trigger.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && settings.manualTriggerSupportsTask(trigger))
+}
+
 func (settings *customAutomationSettings) hasLineTrigger() bool {
-	return settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_AUTOMATIC) || settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_MANUAL)
+	return slices.ContainsFunc(settings.Triggers, settings.isLineTrigger)
 }
 
 func (settings *customAutomationSettings) hasTrigger(mode pb.FactoryCustomAutomation_StartMode) bool {
@@ -803,13 +824,12 @@ func buildCustomAutomationCanvas(
 	if opened && (settings.ColumnKey != models.CanvasColumnKeyVerify || !customAutomationListensOnWorkspace(factory)) {
 		return nil, invalidArgument("On PR opened requires Verify and a GitHub or Bitbucket workspace connection.")
 	}
-	for _, trigger := range settings.Triggers {
-		if trigger.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && slices.Contains(trigger.RunContext, "workspace") && settings.ColumnKey != models.CanvasColumnKeyBacklog && settings.ColumnKey != models.CanvasColumnKeyVerify {
-			return nil, invalidArgument("A workspace manual trigger requires Backlog or Verify.")
-		}
-	}
 	if customAutomationUsesDispatch(settings.ColumnKey) {
 		return buildDispatchCustomAutomationCanvas(tx, factory, name, settings)
+	}
+	manual, boardManual := settings.boardManualTrigger()
+	if boardManual && len(manual.RunContext) > 0 && !automationspec.Stage(settings.ColumnKey).SupportsBoardManual() {
+		return nil, invalidArgument("This stage requires a task for manual launches.")
 	}
 	config := factory.OnboardingConfigValue()
 	provider := config.EffectiveVCSProvider()
@@ -828,7 +848,8 @@ func buildCustomAutomationCanvas(
 	if workspaceScope {
 		repository = models.WorkspaceRepositoriesExpression
 	}
-	if opened || len(settings.Triggers) > 1 || settings.hasWebhookTrigger() || (len(settings.Triggers) == 1 && len(settings.Triggers[0].RunContext) > 1) {
+	if opened || len(settings.Triggers) > 1 || settings.hasWebhookTrigger() ||
+		(boardManual && (settings.ColumnKey == models.CanvasColumnKeyImplement || settings.manualTriggerSupportsTask(manual))) {
 		return buildMultiTriggerCustomAutomationCanvas(tx, factory, name, settings, repository, integrationID, provider, workspaceScope)
 	}
 	mode := customAutomationStartModeName(settings.StartMode)
@@ -1025,7 +1046,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 	for _, trigger := range settings.Triggers {
 		switch trigger.Mode {
 		case pb.FactoryCustomAutomation_START_MODE_MANUAL:
-			if slices.Contains(trigger.RunContext, "workspace") || (len(trigger.RunContext) == 0 && settings.runsWithoutTask()) {
+			if settings.manualTriggerSupportsBoard(trigger) {
 				columnManual = append(columnManual, trigger)
 			}
 			if !settings.manualTriggerSupportsTask(trigger) {
@@ -1154,18 +1175,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 			edges = append(edges, yaml.Edge{SourceID: node.ID, TargetID: scheduleRunnerID, Channel: "default"})
 		}
 		for _, manual := range columnManual {
-			nodes = append(nodes, yaml.Node{
-				ID:            customAutomationColumnStartID,
-				Name:          "Manual",
-				Type:          yaml.NodeTypeTrigger,
-				Component:     "start",
-				Configuration: columnStartConfiguration(),
-				Metadata: customAutomationNodeMetadata(provider, settings.Icon, settings.RunsOnTask, func(template map[string]any) {
-					template["startMode"] = "manual"
-					template["triggerIndex"] = manual.Index
-				}),
-				Position: yaml.Position{X: 120, Y: 80},
-			})
+			nodes = append(nodes, customAutomationBoardManualNode(provider, settings, manual, 80))
 			edges = append(edges, yaml.Edge{SourceID: customAutomationColumnStartID, TargetID: scheduleRunnerID, Channel: "default"})
 		}
 		if !shareRunner {
@@ -1229,7 +1239,7 @@ func buildMultiTriggerCustomAutomationCanvas(
 		description = "Run prompt and Bash steps on a schedule or for a task."
 	} else if taskColumn && len(schedules) > 0 {
 		description = "Run prompt and Bash steps on a schedule."
-	} else if taskColumn {
+	} else if taskColumn && len(columnManual) == 0 {
 		description = taskColumnRunDescription(settings.ColumnKey)
 	}
 	doc := &yaml.Canvas{
@@ -1429,6 +1439,18 @@ func columnStartConfiguration() map[string]any {
 		"templates": []any{
 			map[string]any{"name": "Run", "payload": map[string]any{}},
 		},
+	}
+}
+
+func customAutomationBoardManualNode(provider string, settings *customAutomationSettings, trigger customAutomationTrigger, y int) yaml.Node {
+	return yaml.Node{
+		ID: customAutomationColumnStartID, Name: "Manual", Type: yaml.NodeTypeTrigger,
+		Component: "start", Configuration: columnStartConfiguration(),
+		Metadata: customAutomationNodeMetadata(provider, settings.Icon, settings.RunsOnTask, func(template map[string]any) {
+			template["startMode"] = "manual"
+			template["triggerIndex"] = trigger.Index
+		}),
+		Position: yaml.Position{X: 120, Y: y},
 	}
 }
 
@@ -1922,11 +1944,14 @@ func selectCustomAutomationAgent(nodes []models.Node) *models.Node {
 	}
 	for i := range nodes {
 		node := &nodes[i]
-		if isFactoryAgentHarness(node.ComponentName()) && !customStageWebhookPart(*node) {
+		if isFactoryAgentHarness(node.ComponentName()) && !customStageWorkspacePart(*node) {
 			return node
 		}
 	}
-	return savedCustomStageWebhookRunner(nodes)
+	if agent := customAutomationAgentForRunner(nodes, customStageManualRunnerID); agent != nil {
+		return agent
+	}
+	return customAutomationAgentForRunner(nodes, customStageWebhookRunnerID)
 }
 
 func metadataStrings(template map[string]any, key string) []string {

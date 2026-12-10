@@ -475,13 +475,14 @@ func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	}{
 		{"Backlog board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Backlog},
 		{"Verify dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", automationspec.Verify},
-		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", automationspec.Implement},
+		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Implement},
 		{"Done dual manual", "[{uses: manual, run_context: [task, workspace]}]", "triggers[0].run_context", automationspec.Done},
 		{"mixed Backlog schedule and entry", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_enters_stage}]", "", automationspec.Backlog},
 		{"mixed Verify schedule and PR", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: pull_request_updated}]", "", automationspec.Verify},
 		{"custom stage manual", "[{uses: manual}]", "", "custom-checks"},
 		{"custom stage entry and webhook", "[{uses: task_enters_stage}, {uses: webhook, config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}}]", "", "custom-checks"},
-		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", "custom-checks"},
+		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "", "custom-checks"},
+		{"custom stage dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", "custom-checks"},
 		{"custom stage schedule", "[{uses: schedule, config: {cron: '0 9 * * *'}}]", "triggers[0].uses", "custom-checks"},
 		{"custom stage exit", "[{uses: task_leaves_stage}]", "triggers[0].uses", "custom-checks"},
 	} {

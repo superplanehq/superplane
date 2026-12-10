@@ -915,6 +915,57 @@ describe("LinesPage board stages", () => {
     await resetLinesBoardMocks();
   });
 
+  it.each(["implement", "custom-qa"])("starts a board run without a task in %s", async (columnKey) => {
+    const board = { id: "app-board", name: "Workspace check", columnKey, templateId: "custom-verification" };
+    const task = { ...board, id: "app-task", name: "Task check" };
+    useFactoryAutomations.mockReturnValue({ data: [board, task] });
+    const describeAutomation = vi
+      .spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation")
+      .mockImplementation(async ({ path }) => {
+        const automation = path.automationId === board.id ? board : task;
+        return {
+          data: {
+            customAutomation: {
+              automation,
+              settings: {
+                triggers: [
+                  { startMode: "START_MODE_MANUAL", runContext: automation === board ? ["workspace"] : ["task"] },
+                ],
+              },
+            },
+          },
+          request: new Request("http://localhost/automation"),
+          response: new Response(),
+        };
+      });
+    const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+      data: { runId: `board-run-${columnKey}` },
+      request: new Request("http://localhost/automation/run"),
+      response: new Response(),
+    });
+    try {
+      renderLinesBoard(undefined, vi.fn(), customStageFactory());
+      const stage = within(
+        screen.getByTestId(`lines-stage-shell-${columnKey === "implement" ? "phase-0" : columnKey}`),
+      );
+      const expand = stage.queryByRole("button", { name: /Expand automations/ });
+      if (expand) await userEvent.click(expand);
+      await userEvent.click(await stage.findByRole("button", { name: "Run Workspace check" }));
+      expect(stage.queryByRole("button", { name: "Run Task check" })).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(runAutomation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: expect.objectContaining({ automationId: board.id }),
+            body: {},
+          }),
+        ),
+      );
+    } finally {
+      describeAutomation.mockRestore();
+      runAutomation.mockRestore();
+    }
+  });
+
   it("moves a task that passed a custom last stage to Verify", () => {
     const factory = {
       ...REFUND_FACTORY,

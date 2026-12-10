@@ -57,6 +57,17 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 			}), 80)}
 		doc.Spec.Edges = []yaml.Edge{{SourceID: "on-run", TargetID: customStageRunnerID, Channel: "default"}}
 	}
+	manual, boardManual := settings.boardManualTrigger()
+	if boardManual {
+		const boardRow = 260
+		boardRunner := customAutomationRunnerNode(customStageManualRunnerID, "Run from the board", settings,
+			customAutomationRunnerConfiguration(tx, factory, settings,
+				customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false),
+			), boardRow)
+		markNoTaskRunner(&boardRunner, provider, settings.Icon)
+		doc.Spec.Nodes = append(doc.Spec.Nodes, customAutomationBoardManualNode(provider, settings, manual, boardRow), boardRunner)
+		doc.Spec.Edges = append(doc.Spec.Edges, yaml.Edge{SourceID: customAutomationColumnStartID, TargetID: customStageManualRunnerID, Channel: "default"})
+	}
 	if !settings.hasWebhookTrigger() {
 		return doc, nil
 	}
@@ -69,6 +80,9 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 	setGitHubPullRequestPayloadEnv(webhookRunner.Configuration, settings.hasGitHubPullRequestActivity())
 	doc.Spec.Nodes = append(doc.Spec.Nodes, webhookRunner)
 	offset := 0
+	if boardManual {
+		offset++
+	}
 	for _, trigger := range settings.Triggers {
 		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
 			continue
@@ -77,6 +91,9 @@ func buildCustomStageAutomationCanvas(tx *gorm.DB, factory *models.Factory, name
 		node := customAutomationWebhookNode(provider, factory.OnboardingConfigValue().VCSIntegrationID, settings, trigger, 80+offset*180)
 		doc.Spec.Nodes = append(doc.Spec.Nodes, node)
 		doc.Spec.Edges = append(doc.Spec.Edges, yaml.Edge{SourceID: node.ID, TargetID: customStageWebhookRunnerID, Channel: "default"})
+	}
+	if boardManual {
+		return doc, nil
 	}
 	doc.Metadata.Description = "Run prompt and Bash steps when a webhook receives a request."
 	if settings.hasLineTrigger() {
@@ -96,19 +113,18 @@ func validateCustomStageTriggers(settings *customAutomationSettings) error {
 			return invalidArgument("Custom stage automations support only Manual, task_enters_stage, and webhook triggers.")
 		}
 	}
-	if automatic > 1 || len(settings.Triggers) == 0 || (settings.hasLineTrigger() && settings.runsWithoutTask()) {
+	if automatic > 1 || len(settings.Triggers) == 0 {
 		return invalidArgument("Custom stage automations need a Manual trigger, one task_enters_stage trigger, or a webhook trigger.")
 	}
 	return nil
 }
 
-// The on-run trigger holds only the task triggers. Webhook triggers have
-// their own nodes.
+// The line-owned entry describes only the triggers that can run on a task.
 func applyCustomStageTriggerMetadata(template map[string]any, settings *customAutomationSettings) {
 	kinds := make([]any, 0, len(settings.Triggers))
 	indexes := make([]any, 0, len(settings.Triggers))
 	for _, trigger := range settings.Triggers {
-		if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_WEBHOOK {
+		if settings.isLineTrigger(trigger) {
 			kinds = append(kinds, customAutomationStartModeName(trigger.Mode))
 			indexes = append(indexes, trigger.Index)
 		}
@@ -123,21 +139,17 @@ func applyCustomStageTriggerMetadata(template map[string]any, settings *customAu
 	template["startMode"] = customAutomationStartModeName(mode)
 	template["triggerKinds"] = kinds
 	template["triggerIndexes"] = indexes
-	if settings.RunsOnTask != nil {
-		template["runsOnTask"] = *settings.RunsOnTask
-	}
 }
 
-// The line owns the task trigger and its runner. Webhook triggers and their
-// runner are generated, so they do not change the line-owned graph. A
-// webhook-only graph has no line-owned part.
+// Workspace entries are generated separately from the line-owned task graph.
 func legacyCustomStageGraph(canvas *models.Canvas, version *models.CanvasVersion) bool {
 	core := customStageCore(version)
 	if canvas.ColumnKey == nil || !strings.HasPrefix(*canvas.ColumnKey, "custom-") {
 		return false
 	}
 	if len(core.Nodes) == 0 && len(core.Edges) == 0 {
-		return savedCustomStageWebhookRunner(version.Nodes) != nil
+		return customAutomationAgentForRunner(version.Nodes, customStageWebhookRunnerID) != nil ||
+			customAutomationAgentForRunner(version.Nodes, customStageManualRunnerID) != nil
 	}
 	version = core
 	if len(version.Nodes) != 2 || len(version.Edges) != 1 {
@@ -172,6 +184,10 @@ func editLegacyCustomStageGraph(version *models.CanvasVersion, settings *customA
 				template = map[string]any{}
 			}
 			applyCustomStageTriggerMetadata(template, settings)
+			delete(template, "runsOnTask")
+			if settings.RunsOnTask != nil {
+				template["runsOnTask"] = *settings.RunsOnTask
+			}
 			node.Metadata[models.FactoryAppTemplateMetadataKey] = template
 		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
@@ -247,7 +263,7 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	}
 }
 
-// Saved runner settings stay. The build supplies only new webhook nodes.
+// Keep canvas-owned runner settings when the form or YAML changes the workspace entries.
 func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomationSettings, built []models.Node, builtEdges []models.Edge) ([]models.Node, []models.Edge) {
 	var nodes []models.Node
 	var edges []models.Edge
@@ -260,29 +276,27 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 		}
 		nodes, edges = core.Nodes, core.Edges
 	}
-	for i := range nodes {
-		if nodes[i].ComponentName() == "onRun" {
-			setCustomStageRunContext(&nodes[i], settings.RunsOnTask)
-		}
-	}
-	runnerID := customStageWebhookRunnerID
+	runnerIDs := map[string]string{}
 	for _, node := range built {
-		if !customStageWebhookPart(node) {
+		if !customStageWorkspacePart(node) {
 			continue
 		}
-		if saved := savedCustomStageWebhookRunner(live.Nodes); saved != nil && isFactoryAgentHarness(node.ComponentName()) {
-			node = *saved
-			editCustomStageRunner(&node, customStageWebhookRunnerID, settings)
-			appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
-			setGitHubPullRequestPayloadEnv(node.Configuration, settings.hasGitHubPullRequestActivity())
-		}
 		if isFactoryAgentHarness(node.ComponentName()) {
-			runnerID = node.ID
+			baseID := node.ID
+			if saved := customAutomationAgentForRunner(live.Nodes, baseID); saved != nil {
+				node = *saved
+				editCustomStageRunner(&node, baseID, settings)
+				if baseID == customStageWebhookRunnerID {
+					appendCustomAutomationPromptInstructions(node.Configuration, webhookPayloadInstructions)
+					setGitHubPullRequestPayloadEnv(node.Configuration, settings.hasGitHubPullRequestActivity())
+				}
+			}
+			runnerIDs[baseID] = node.ID
 		}
 		nodes = append(nodes, node)
 	}
 	for _, edge := range builtEdges {
-		if edge.TargetID == customStageWebhookRunnerID {
+		if runnerID, ok := runnerIDs[edge.TargetID]; ok {
 			edge.TargetID = runnerID
 			edges = append(edges, edge)
 		}
@@ -290,50 +304,28 @@ func editCustomStageGraph(live *models.CanvasVersion, settings *customAutomation
 	return nodes, edges
 }
 
-// A webhook runs with no task, so the line trigger must not keep runsOnTask: true.
-func setCustomStageRunContext(node *models.Node, runsOnTask *bool) {
-	template, ok := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-	if !ok {
-		return
-	}
-	template = maps.Clone(template)
-	delete(template, "runsOnTask")
-	if runsOnTask != nil {
-		template["runsOnTask"] = *runsOnTask
-	}
-	node.Metadata = maps.Clone(node.Metadata)
-	node.Metadata[models.FactoryAppTemplateMetadataKey] = template
-}
-
-func savedCustomStageWebhookRunner(nodes []models.Node) *models.Node {
-	for i := range nodes {
-		if customStageWebhookPart(nodes[i]) && isFactoryAgentHarness(nodes[i].ComponentName()) {
-			return &nodes[i]
-		}
-	}
-	return nil
-}
-
 func customStageCore(version *models.CanvasVersion) *models.CanvasVersion {
 	core := &models.CanvasVersion{}
-	webhookParts := map[string]bool{}
+	workspaceParts := map[string]bool{}
 	for _, node := range version.Nodes {
-		if customStageWebhookPart(node) {
-			webhookParts[node.ID] = true
+		if customStageWorkspacePart(node) {
+			workspaceParts[node.ID] = true
 			continue
 		}
 		core.Nodes = append(core.Nodes, node)
 	}
 	for _, edge := range version.Edges {
-		if !webhookParts[edge.SourceID] && !webhookParts[edge.TargetID] {
+		if !workspaceParts[edge.SourceID] && !workspaceParts[edge.TargetID] {
 			core.Edges = append(core.Edges, edge)
 		}
 	}
 	return core
 }
 
-func customStageWebhookPart(node models.Node) bool {
+func customStageWorkspacePart(node models.Node) bool {
 	return node.ID == customStageWebhookRunnerID || strings.HasPrefix(node.ID, customStageWebhookRunnerID+"-") ||
+		node.ID == customStageManualRunnerID || strings.HasPrefix(node.ID, customStageManualRunnerID+"-") ||
+		(node.ID == customAutomationColumnStartID && node.ComponentName() == "start") ||
 		node.ComponentName() == factorycomponent.OnWebhookTriggerName || (node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true)
 }
 

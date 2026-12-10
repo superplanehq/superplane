@@ -23,6 +23,7 @@ import {
   AUTOMATION_ICONS,
   customAutomationColumnLabel,
   customAutomationTriggerContexts,
+  supportsBoardManual,
   newCustomAutomationTrigger,
   type CustomAutomationColumn,
   type CustomAutomationMode,
@@ -310,10 +311,9 @@ function ManualTriggerContexts({
 }) {
   const id = useId();
   const contexts = customAutomationTriggerContexts(trigger);
-  const supportsBoard = columnKey === "backlog" || columnKey === "verify";
   const choices: Array<{ context: CustomAutomationRunContext; label: string }> = [
     { context: "task", label: "From a task" },
-    ...(supportsBoard ? [{ context: "workspace" as const, label: "From the board" }] : []),
+    ...(supportsBoardManual(columnKey) ? [{ context: "workspace" as const, label: "From the board" }] : []),
   ];
   return (
     <div className="flex flex-wrap gap-4 border-t border-border px-4 py-3">

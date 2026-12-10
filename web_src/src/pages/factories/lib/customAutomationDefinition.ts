@@ -12,6 +12,7 @@ import {
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
   pullRequestOpenedConfig,
+  supportsBoardManual,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
@@ -211,8 +212,8 @@ function parseTriggerContexts(
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
-    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
-      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    if (uses === "manual" && context === "workspace" && !supportsBoardManual(stage)) {
+      problem(`${path}[${index}]`, "This stage requires a task for manual launches.");
     }
     return context;
   });
