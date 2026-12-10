@@ -583,7 +583,7 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := r.FormValue("email")
+	email := utils.NormalizeEmail(r.FormValue("email"))
 	password := r.FormValue("password")
 
 	if email == "" || password == "" {
@@ -591,31 +591,32 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find account by email
-	account, err := models.FindAccountByEmail(email)
+	const unavailable = "Password login is temporarily unavailable. Try again later."
+	db := database.DB(r.Context())
+	attempt, retryAfter, err := models.ReservePasswordLoginAttempt(db, crypto.HashToken(email))
 	if err != nil {
-		log.Warnf("Login attempt with invalid email: %s", email)
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+		log.Errorf("Failed to reserve password login attempt: %v", err)
+		http.Error(w, unavailable, http.StatusServiceUnavailable)
+		return
+	}
+	if err := models.DeleteExpiredPasswordLoginAttempts(db); err != nil {
+		log.Warnf("Failed to delete expired password login attempts: %v", err)
+	}
+	if attempt == nil {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		http.Error(w, "Too many login attempts. Try again later.", http.StatusTooManyRequests)
 		return
 	}
 
-	logging.AddRequestLogFields(r.Context(), log.Fields{
-		"attempted_account_id": account.ID.String(),
-		"object_id":            account.ID.String(),
-	})
-
-	// Find password auth for this account
-	passwordAuth, err := models.FindAccountPasswordAuthByAccountID(account.ID)
-	if err != nil {
-		log.Warnf("Login attempt for account without password auth: %s", email)
+	account, verifyErr := verifyPasswordLogin(db, email, password)
+	if account == nil && verifyErr == nil {
 		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-
-	// Verify password
-	if !crypto.VerifyPassword(passwordAuth.PasswordHash, password) {
-		log.Warnf("Invalid password attempt for account: %s", email)
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+	releaseErr := attempt.Release(db)
+	if verifyErr != nil || releaseErr != nil {
+		log.Errorf("Failed to complete password login: %v", errors.Join(verifyErr, releaseErr))
+		http.Error(w, unavailable, http.StatusServiceUnavailable)
 		return
 	}
 
@@ -635,6 +636,33 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	// Use StatusSeeOther (303) instead of StatusTemporaryRedirect (307) for POST requests
 	// This ensures the browser uses GET for the redirect, not POST
 	http.Redirect(w, r, redirectURL, http.StatusSeeOther) // #nosec G710 -- getRedirectURL returns a validated internal path.
+}
+
+// Invalid credentials return no account and no error so all such attempts count.
+func verifyPasswordLogin(db *gorm.DB, email, password string) (*models.Account, error) {
+	account, err := models.FindAccountByEmail(email)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	logging.AddRequestLogFields(db.Statement.Context, log.Fields{
+		"attempted_account_id": account.ID.String(),
+		"object_id":            account.ID.String(),
+	})
+
+	passwordAuth, err := models.FindAccountPasswordAuthByAccountIDInTransaction(db, account.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !crypto.VerifyPassword(passwordAuth.PasswordHash, password) {
+		return nil, nil
+	}
+	return account, nil
 }
 
 func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
