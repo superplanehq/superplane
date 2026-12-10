@@ -179,18 +179,18 @@ it("saves the line trigger on a task after the webhook is removed from a custom 
   );
 });
 
-it("supports task-only, board-only, and dual manual launches without hiding other triggers", async () => {
+it("supports task-only, taskless, and dual manual launches without hiding other triggers", async () => {
   current = automation;
   const user = userEvent.setup();
   saveAutomation.mockClear();
   saveAutomation.mockResolvedValue({});
   render(<Editor columnKey="backlog" />);
   const fromTask = () => screen.getByRole("checkbox", { name: "From a task" });
-  const fromBoard = () => screen.getByRole("checkbox", { name: "From the board" });
+  const withNoTask = () => screen.getByRole("checkbox", { name: "With no task" });
   expect(fromTask()).toBeChecked();
   expect(fromTask()).toBeDisabled();
-  expect(fromBoard()).not.toBeChecked();
-  await user.click(fromBoard());
+  expect(withNoTask()).not.toBeChecked();
+  await user.click(withNoTask());
   expect(fromTask()).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(1));
@@ -198,7 +198,7 @@ it("supports task-only, board-only, and dual manual launches without hiding othe
     { startMode: "START_MODE_MANUAL", runContext: ["task", "workspace"] },
   ]);
   await user.click(fromTask());
-  expect(fromBoard()).toBeDisabled();
+  expect(withNoTask()).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   expect(screen.getByRole("menuitem", { name: /Schedule/ })).toBeInTheDocument();
   expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeInTheDocument();

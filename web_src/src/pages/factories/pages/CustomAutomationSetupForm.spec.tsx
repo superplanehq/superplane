@@ -205,7 +205,7 @@ agent:
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
-  await user.click(screen.getByRole("checkbox", { name: "From the board" }));
+  await user.click(screen.getByRole("checkbox", { name: "With no task" }));
   const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
   expect(skipSetup).toBeChecked();
   await user.click(skipSetup);
@@ -501,7 +501,7 @@ it("offers Schedule for a Backlog automation", async () => {
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
   expect(screen.getByRole("checkbox", { name: "From a task" })).toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "From the board" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "With no task" })).not.toBeChecked();
   expect(screen.getByLabelText("Cron expression")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Build a cron expression" })).not.toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Timezone" })).toBeInTheDocument();

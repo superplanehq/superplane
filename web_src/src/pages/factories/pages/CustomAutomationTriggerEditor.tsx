@@ -313,7 +313,7 @@ function ManualTriggerContexts({
   const supportsBoard = columnKey === "backlog" || columnKey === "verify";
   const choices: Array<{ context: CustomAutomationRunContext; label: string }> = [
     { context: "task", label: "From a task" },
-    ...(supportsBoard ? [{ context: "workspace" as const, label: "From the board" }] : []),
+    ...(supportsBoard ? [{ context: "workspace" as const, label: "With no task" }] : []),
   ];
   return (
     <div className="flex flex-wrap gap-4 border-t border-border px-4 py-3">
