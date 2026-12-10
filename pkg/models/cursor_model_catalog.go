@@ -35,6 +35,44 @@ func ClaimInitialCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, cre
 	return claimCursorCatalogRefresh(db, orgID, ownerID, credential)
 }
 
+// FinishCatalogRefresh accepts only the credential and lease admitted before the provider call.
+func (c *CursorConnection) FinishCatalogRefresh(db *gorm.DB, listed []cursor.Model, refreshErr error) error {
+	return c.withAdmission(db, func(tx *gorm.DB) error {
+		current, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), c.OrganizationID, c.OwnerUserID)
+		if err != nil {
+			return err
+		}
+		if current == nil || !bytes.Equal(current.CredentialCiphertext, c.CredentialCiphertext) {
+			return ErrCursorRefreshSuperseded
+		}
+		updates := map[string]any{"catalog_refresh_id": nil, "catalog_refresh_until": nil, "catalog_retry_at": nil}
+		if refreshErr == nil {
+			// Bind the snapshot to the credential even during a mixed-version deploy.
+			updates["catalog_models"] = gorm.Expr("jsonb_build_object('credential', encode(sha256(credential_ciphertext), 'hex'), 'models', CAST(? AS jsonb))", datatypes.JSONSlice[cursor.Model](listed))
+			updates["catalog_observed_at"] = gorm.Expr("clock_timestamp()")
+		} else {
+			updates["catalog_retry_at"] = gorm.Expr("clock_timestamp() + (? * interval '1 second')", cursorRefreshCooldown.Seconds())
+			if errors.Is(refreshErr, cursor.ErrCatalogAccessDenied) {
+				updates["catalog_models"], updates["catalog_observed_at"] = nil, nil
+			}
+		}
+		var saved CursorConnection
+		result := tx.Model(&saved).Clauses(clause.Returning{Columns: []clause.Column{{Name: "catalog_observed_at"}}}).
+			Where("id = ? AND organization_id = ? AND owner_user_id = ?", c.ID, c.OrganizationID, c.OwnerUserID).
+			Where("catalog_refresh_id = ? AND catalog_refresh_until > clock_timestamp()", c.CatalogRefreshID).
+			Where("credential_expires_at > clock_timestamp()").
+			UpdateColumns(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrCursorRefreshSuperseded
+		}
+		c.CatalogObservedAt = saved.CatalogObservedAt
+		return nil
+	})
+}
+
 func claimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, initialCredential []byte) (*CursorConnection, bool, error) {
 	var c *CursorConnection
 	claimed := false
@@ -77,42 +115,4 @@ func claimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, initialCre
 		return nil
 	})
 	return c, claimed, err
-}
-
-// FinishCatalogRefresh accepts only the credential and lease admitted before the provider call.
-func (c *CursorConnection) FinishCatalogRefresh(db *gorm.DB, listed []cursor.Model, refreshErr error) error {
-	return c.withAdmission(db, func(tx *gorm.DB) error {
-		current, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), c.OrganizationID, c.OwnerUserID)
-		if err != nil {
-			return err
-		}
-		if current == nil || !bytes.Equal(current.CredentialCiphertext, c.CredentialCiphertext) {
-			return ErrCursorRefreshSuperseded
-		}
-		updates := map[string]any{"catalog_refresh_id": nil, "catalog_refresh_until": nil, "catalog_retry_at": nil}
-		if refreshErr == nil {
-			// Bind the snapshot to the credential even during a mixed-version deploy.
-			updates["catalog_models"] = gorm.Expr("jsonb_build_object('credential', encode(sha256(credential_ciphertext), 'hex'), 'models', CAST(? AS jsonb))", datatypes.JSONSlice[cursor.Model](listed))
-			updates["catalog_observed_at"] = gorm.Expr("clock_timestamp()")
-		} else {
-			updates["catalog_retry_at"] = gorm.Expr("clock_timestamp() + (? * interval '1 second')", cursorRefreshCooldown.Seconds())
-			if errors.Is(refreshErr, cursor.ErrCatalogAccessDenied) {
-				updates["catalog_models"], updates["catalog_observed_at"] = nil, nil
-			}
-		}
-		var saved CursorConnection
-		result := tx.Model(&saved).Clauses(clause.Returning{Columns: []clause.Column{{Name: "catalog_observed_at"}}}).
-			Where("id = ? AND organization_id = ? AND owner_user_id = ?", c.ID, c.OrganizationID, c.OwnerUserID).
-			Where("catalog_refresh_id = ? AND catalog_refresh_until > clock_timestamp()", c.CatalogRefreshID).
-			Where("credential_expires_at > clock_timestamp()").
-			UpdateColumns(updates)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrCursorRefreshSuperseded
-		}
-		c.CatalogObservedAt = saved.CatalogObservedAt
-		return nil
-	})
 }
