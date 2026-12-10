@@ -145,6 +145,7 @@ func NewServices(cfg ServicesConfig) (*Services, error) {
 			cfg.Encryptor,
 			cfg.AuthService,
 			cfg.WebhooksBaseURL,
+			cfg.BaseURL,
 		),
 		Files:   NewFilesService(cfg.AuthService),
 		APIKeys: NewAPIKeysService(cfg.AuthService),
