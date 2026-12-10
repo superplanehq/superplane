@@ -1047,7 +1047,7 @@ func FindFactoryAgentResourceByOAuthState(tx *gorm.DB, state string) (*FactoryAg
 	if err != nil {
 		return nil, err
 	}
-	if resource.OAuthPendingExpiry != nil && time.Now().After(*resource.OAuthPendingExpiry) {
+	if resource.OAuthPendingExpiry == nil || !time.Now().Before(*resource.OAuthPendingExpiry) {
 		return nil, ErrFactoryAgentResourceNotFound
 	}
 	return &resource, nil
