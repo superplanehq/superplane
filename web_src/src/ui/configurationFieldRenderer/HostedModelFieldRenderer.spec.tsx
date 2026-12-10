@@ -230,6 +230,21 @@ describe("HostedModelFieldRenderer", () => {
     ).toBeInTheDocument();
   });
 
+  it("disables the model and thinking picker when no models are available", () => {
+    mockSelectableModels([]);
+
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        organizationId="org-1"
+      />,
+    );
+
+    expect(screen.getByTestId("field-model-hosted-model")).toBeDisabled();
+  });
+
   it("waits for the canvas factory before it loads organization BYOK models", () => {
     useCanvasMock.mockReturnValue({ data: undefined, isPending: true });
 
@@ -491,6 +506,28 @@ describe("HostedModelFieldRenderer", () => {
     expect(screen.queryByTestId("field-model-hosted-thinking")).not.toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "openai/gpt-5.3-codex" }));
     expect(onValuesChange).toHaveBeenCalledWith({ model: "gpt-5.3-codex", thinkingLevel: "xhigh" });
+  });
+
+  it("lets users clear a saved model without changing thinking when no models are available", async () => {
+    const user = userEvent.setup();
+    const onValuesChange = vi.fn();
+    mockSelectableModels([]);
+
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        allValues={{ thinkingLevel: "high" }}
+        organizationId="org-1"
+        modelOnly
+      />,
+    );
+
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+    expect(onValuesChange).toHaveBeenCalledWith({ model: undefined, thinkingLevel: "high" });
   });
 
   it("clears thinkingLevel when Default is selected", async () => {
