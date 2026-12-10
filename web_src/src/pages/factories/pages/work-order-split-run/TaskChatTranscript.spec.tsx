@@ -127,8 +127,9 @@ describe("TaskChatTranscript", () => {
       />,
     );
 
-    expect(screen.getByText("Planning: Which copy?")).toBeTruthy();
-    expect(screen.getByText("Planning: Start implementation?")).toBeTruthy();
+    expect(screen.getByText("Which copy?")).toBeTruthy();
+    expect(screen.getByText("Start implementation?")).toBeTruthy();
+    expect(screen.getAllByText("Planning asks")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Start Implement" }));
     expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement", 1);
     await user.click(screen.getByRole("button", { name: "Start Lint" }));
@@ -294,5 +295,67 @@ describe("TaskChatTranscript", () => {
 
     await user.click(screen.getByRole("button", { name: "Keep the helper · Remove" }));
     expect(handlers.onUnpin).toHaveBeenCalledWith("d1");
+  });
+
+  it("shows each answer once on the question card", () => {
+    const prompt = "Which copy?";
+    const pair = `Question: ${prompt}\nAnswer: Short`;
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "q1",
+            kind: "question",
+            text: prompt,
+            dataJson: JSON.stringify({
+              state: "answered",
+              automation_name: "Planning",
+              questions: [{ prompt, answer: "Short", options: [{ label: "Short" }, { label: "Long" }] }],
+            }),
+          },
+          { id: "a1", kind: "answer", text: pair, dataJson: "{}" },
+          { id: "d1", kind: "decision", text: pair, dataJson: JSON.stringify({ state: "pinned", source: "question" }) },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getAllByText(prompt)).toHaveLength(1);
+    expect(screen.getByText("Short")).toBeTruthy();
+    expect(screen.queryByText(/Question: Which copy\?/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Long" })).toBeNull();
+  });
+
+  it("shows the working state after the newest message", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([{ id: "m1", kind: "user", text: "Plan this" }], { state: "running" })}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    const log = screen.getByTestId("task-chat-transcript");
+    const working = screen.getByTestId("task-chat-working");
+    expect(log.lastElementChild).toBe(working);
+    expect(screen.getByRole("status")).toHaveTextContent("The assistant is working.");
+  });
+
+  it("renders assistant markdown and keeps user text as typed", () => {
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          { id: "u1", kind: "user", text: "Use **this** name" },
+          { id: "a1", kind: "assistant", text: "**Plan:**\n- First step" },
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    expect(screen.getByText("Plan:").tagName).toBe("STRONG");
+    expect(screen.getByRole("listitem")).toHaveTextContent("First step");
+    expect(screen.getByText("Use **this** name")).toBeTruthy();
   });
 });

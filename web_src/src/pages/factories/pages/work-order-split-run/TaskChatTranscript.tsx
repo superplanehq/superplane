@@ -1,6 +1,8 @@
 import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
 import { Button } from "@/components/ui/button";
+import { MarkdownContent } from "@/pages/app/Markdown";
 
+import { AnimatedThinkingState } from "./AnimatedThinkingState";
 import { TaskChatRunGroup } from "./TaskChatRunCard";
 import {
   groupTaskChatMessages,
@@ -40,10 +42,9 @@ export function TaskChatTranscript({
   const canAnswer = Boolean(canUpdate && !chat?.readOnly);
   return (
     <div className="flex flex-col gap-3 px-3 py-3" role="log" aria-live="polite" data-testid="task-chat-transcript">
-      <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
       <TaskChatDecisions decisions={chat?.decisions} canUpdate={canUpdate} busy={busy} onUnpin={onUnpin} />
       <TaskChatOpenQuestions
-        messages={chat?.openQuestions}
+        messages={questionsOutsidePage(chat?.openQuestions, messages)}
         canAct={canAct}
         canAnswer={canAnswer}
         busy={busy}
@@ -69,6 +70,7 @@ export function TaskChatTranscript({
           runHref={runHref}
         />
       ))}
+      <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
       {chat?.readOnly ? (
         <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
       ) : null}
@@ -89,8 +91,11 @@ function TaskChatRunning({
 }) {
   if (chat?.state !== "running") return null;
   return (
-    <div className="flex items-center gap-2" role="status">
-      <p className="text-xs text-muted-foreground">The assistant is working.</p>
+    <div className="flex items-center gap-2" role="status" data-testid="task-chat-working">
+      <p className="text-sm">
+        <span className="sr-only">The assistant is working.</span>
+        <AnimatedThinkingState text="The assistant is working" />
+      </p>
       {onStopAssistant ? (
         <Button type="button" size="sm" variant="outline" disabled={!canUpdate || busy} onClick={onStopAssistant}>
           Stop the assistant
@@ -232,7 +237,7 @@ function MessageRow({
   const action = taskChatActionCard(message);
   return (
     <article className="rounded-md border px-3 py-2 text-sm">
-      <p className="whitespace-pre-wrap">{message.text}</p>
+      {question ? null : <MessageText message={message} />}
       {message.attachments && message.attachments.length > 0 ? (
         <ul className="mt-2 flex flex-wrap gap-2">
           {message.attachments.map((file) => (
@@ -242,32 +247,16 @@ function MessageRow({
           ))}
         </ul>
       ) : null}
-      {question && question.state === "open"
-        ? question.questions.map((item, index) => (
-            <div key={`${item.prompt}-${index}`} className="mt-2 flex flex-wrap gap-2">
-              <span className="w-full text-xs text-muted-foreground">
-                {question.automationName || "Automation"}
-                {item.prompt ? `: ${item.prompt}` : ""}
-              </span>
-              {item.answered ? (
-                <span className="text-xs text-muted-foreground">Answered: {item.answered}</span>
-              ) : (
-                item.options.map((option) => (
-                  <Button
-                    key={option.label}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!(option.startsWork ? canAct : canAnswer) || busy}
-                    onClick={() => message.id && onAnswer(message.id, option.label, index)}
-                  >
-                    {optionButtonLabel(option)}
-                  </Button>
-                ))
-              )}
-            </div>
-          ))
-        : null}
+      {question ? (
+        <QuestionCard
+          messageId={message.id}
+          question={question}
+          canAct={canAct}
+          canAnswer={canAnswer}
+          busy={busy}
+          onAnswer={onAnswer}
+        />
+      ) : null}
       {action ? (
         <ActionCard
           messageId={message.id ?? ""}
@@ -281,6 +270,74 @@ function MessageRow({
       ) : null}
     </article>
   );
+}
+
+const MARKDOWN_MESSAGE_KINDS = new Set(["assistant", "notice"]);
+
+/** Agent replies are markdown. User text stays as typed. */
+function MessageText({ message }: { message: FactoriesTaskChatMessage }) {
+  const text = message.text ?? "";
+  if (MARKDOWN_MESSAGE_KINDS.has(message.kind ?? "")) {
+    return <MarkdownContent content={text} variant="workspace" openLinksInNewTab />;
+  }
+  return <p className="whitespace-pre-wrap">{text}</p>;
+}
+
+function QuestionCard({
+  messageId,
+  question,
+  canAct,
+  canAnswer,
+  busy,
+  onAnswer,
+}: {
+  messageId?: string;
+  question: NonNullable<ReturnType<typeof taskChatQuestionCard>>;
+  canAct: boolean;
+  canAnswer: boolean;
+  busy: boolean;
+  onAnswer: (messageId: string, option: string, questionIndex: number) => void;
+}) {
+  const open = question.state === "open";
+  return (
+    <div className="space-y-3" data-testid="task-chat-question">
+      {question.questions.map((item, index) => (
+        <div key={`${item.prompt}-${index}`} className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">{question.automationName || "Automation"} asks</p>
+          <p className="whitespace-pre-wrap">{item.prompt}</p>
+          {item.answered ? (
+            <p className="text-xs text-muted-foreground">
+              Answer: <span className="text-foreground">{item.answered}</span>
+            </p>
+          ) : open ? (
+            <div className="flex flex-wrap gap-2">
+              {item.options.map((option) => (
+                <Button
+                  key={option.label}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!(option.startsWork ? canAct : canAnswer) || busy}
+                  onClick={() => messageId && onAnswer(messageId, option.label, index)}
+                >
+                  {optionButtonLabel(option)}
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">Not answered.</p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Open questions on the loaded page show in the timeline. Only older ones need the top list. */
+function questionsOutsidePage(open: FactoriesTaskChatMessage[] | undefined, page: FactoriesTaskChatMessage[]) {
+  if (!open || open.length === 0) return open;
+  const loaded = new Set(page.map((message) => message.id).filter(Boolean));
+  return open.filter((message) => !message.id || !loaded.has(message.id));
 }
 
 function actionStatusCopy(state: string): string {

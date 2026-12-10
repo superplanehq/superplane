@@ -120,8 +120,10 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
     items.push({ kind: "completed-runs", messages: completed });
     completed = [];
   };
+  const answeredPairs = answeredQuestionTexts(messages);
   for (const message of messages) {
     if (isAssistantRunEvent(message)) continue;
+    if (mirrorsAnsweredQuestion(message, answeredPairs)) continue;
     const runID = runEventID(message);
     if (runID) {
       flush();
@@ -144,6 +146,31 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
   }
   flush();
   return items;
+}
+
+/** The answer and decision text the backend writes for each answered question. */
+function answeredQuestionTexts(messages: FactoriesTaskChatMessage[]): Set<string> {
+  const texts = new Set<string>();
+  for (const message of messages) {
+    const card = taskChatQuestionCard(message);
+    if (!card) continue;
+    for (const question of card.questions) {
+      if (question.prompt && question.answered) {
+        texts.add(questionAnswerText(question.prompt, question.answered));
+      }
+    }
+  }
+  return texts;
+}
+
+function questionAnswerText(prompt: string, answer: string): string {
+  return `Question: ${prompt.trim()}\nAnswer: ${answer.trim()}`;
+}
+
+/** The question card already shows its answers, so the answer and decision copies are hidden. */
+function mirrorsAnsweredQuestion(message: FactoriesTaskChatMessage, answeredPairs: Set<string>): boolean {
+  if (message.kind !== "answer" && message.kind !== "decision") return false;
+  return answeredPairs.has((message.text ?? "").trim());
 }
 
 export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {

@@ -162,7 +162,8 @@ module.exports = {
     {
       definition: {
         name: "post_message",
-        description: "Post a progress note or a result into the task chat. Keep it short.",
+        description:
+          "Post a short progress note into the task chat while you work. If your final reply is posted to the chat for you, do not repeat it here.",
         inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
       },
       handler: postMessage,
