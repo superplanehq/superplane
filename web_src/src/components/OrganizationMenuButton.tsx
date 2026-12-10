@@ -2,6 +2,7 @@ import SuperplaneLogo from "@/assets/superplane.svg";
 import { useAccountOrganizations } from "@/hooks/useAccountOrganizations";
 import { useAccount } from "@/contexts/useAccount";
 import { useOrganization } from "@/hooks/useOrganizationData";
+import { submitSignOut } from "@/lib/signOut";
 import { organizationMatchesRoute, organizationRouteId, readyAccountOrganizations } from "@/lib/accountOrganizations";
 import { cn } from "@/lib/utils";
 import {
@@ -163,7 +164,7 @@ export function OrganizationMenuButton({ organizationId, className }: Organizati
   const handleSignOut = () => {
     setIsMenuOpen(false);
     posthog.reset();
-    window.location.href = "/logout";
+    submitSignOut();
   };
 
   return (
