@@ -472,6 +472,9 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
+	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
+		return nil, err
+	}
 	requested, err := models.PortableAutomationModelID(input.GetAgent().GetModel(), automationAgentProvider(agent))
 	if err != nil {
 		return nil, invalidArgument("Select an available model for this agent.")
@@ -784,8 +787,10 @@ func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.Facto
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:
 	case runner.CredentialsSourceSubscription:
-		if agent.Component != "runnerCodex" {
-			return nil, invalidArgument("ChatGPT subscription uses Codex")
+		// The task owner's ChatGPT subscription runs Codex. The task owner's
+		// Claude subscription runs Claude Code.
+		if agent.Component != "runnerCodex" && agent.Component != "runnerClaudeCode" {
+			return nil, invalidArgument("A subscription uses Codex (ChatGPT) or Claude Code (Claude)")
 		}
 	default:
 		return nil, invalidArgument("agent credential source is not supported")

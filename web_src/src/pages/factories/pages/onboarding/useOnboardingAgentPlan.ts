@@ -11,6 +11,7 @@ import {
   resolveOnboardingAgent,
   type AgentProviderId,
   type OnboardingAgentPlan,
+  type SubscriptionProviderId,
 } from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 
@@ -21,7 +22,7 @@ type HostedAgentDefaults = {
   customProvider?: boolean;
   usageLoading?: boolean;
   selectedModel?: string | null;
-  subscription?: { ready: boolean; loading: boolean };
+  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProviderId };
 };
 
 export function useOnboardingAgentPlan(
@@ -158,7 +159,12 @@ export function agentRewriteFromPlan(
     };
   }
   if (plan.credentialsSource === "subscription") {
-    return { component: "runnerCodex", model: "", planningModel: "", credentials: { source: "subscription" } };
+    return {
+      component: plan.component,
+      model: plan.model,
+      planningModel: plan.planningModel,
+      credentials: { source: "subscription" },
+    };
   }
   const integrationName = plan.integrationName;
   if (!integrationName) {

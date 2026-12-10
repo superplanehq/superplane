@@ -3,11 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeAll, describe, expect, it, vi } from "bun:test";
 import type { ConfigurationField } from "@/api-client";
+import { FEATURE_CLAUDE_CODE_BYOS } from "@/lib/experimentalFeatures";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import type { SelectableLLMModel, SelectableLLMSourceID } from "@/lib/selectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: vi.fn() }));
+const featureEnabled = vi.fn((id: string) => id === FEATURE_CLAUDE_CODE_BYOS);
+vi.mock("@/hooks/useExperimentalFeature", () => ({ useExperimentalFeature: () => ({ has: featureEnabled }) }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
   useOrganizationWorkspaceUsage: () => ({
     data: { defaultHostedProvider: "openai", defaultHostedModel: "permitted" },
@@ -103,6 +106,80 @@ describe("subscription model picker", () => {
     expect(onChange).toHaveBeenCalledWith("gpt-6.2-sol");
     view.rerender(picker("gpt-6.2-sol"));
     expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-6.2-sol");
+  });
+});
+
+describe("Claude subscription model picker", () => {
+  const claudeModels = ["sonnet", "opus", "haiku"].map((id) => selectableModel("subscription", "anthropic", id));
+
+  it("does not offer or request subscription models for a saved node after the flag is disabled", () => {
+    featureEnabled.mockReturnValueOnce(false);
+    mockSelectableModels(claudeModels);
+    vi.mocked(useSelectableLLMModels).mockClear();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="opus"
+        onChange={vi.fn()}
+        organizationId="org-1"
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).not.toHaveBeenCalled();
+  });
+
+  it("offers the subscription models and keeps an alias saved by the workspace", async () => {
+    // API-key models must not leak in, and a workspace without API keys must still get a usable list.
+    mockSelectableModels([
+      ...claudeModels,
+      selectableModel("byok", "anthropic", "claude-opus-5-5"),
+      selectableModel("subscription", "openai", "gpt-native"),
+    ]);
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="sonnet"
+        onChange={onChange}
+        organizationId="org-1"
+        factoryId="factory-1"
+        modelOnly
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", {
+      factoryId: "factory-1",
+      sources: ["subscription"],
+      enabled: true,
+    });
+    const trigger = screen.getByTestId("field-model-hosted-model");
+    expect(trigger).toBeEnabled();
+    expect(trigger).toHaveTextContent("sonnet");
+    expect(trigger).not.toHaveTextContent("unavailable");
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "opus" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "haiku" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /claude-opus-5-5/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "gpt-native" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "opus" }));
+    expect(onChange).toHaveBeenCalledWith("opus");
+  });
+
+  it("warns in Claude terms when the saved model is not offered", () => {
+    mockSelectableModels(claudeModels);
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="gpt-5.4"
+        onChange={vi.fn()}
+        organizationId="org-1"
+        modelOnly
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Your Claude subscription cannot run this model.");
   });
 });
 
