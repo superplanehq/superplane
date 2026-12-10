@@ -61,8 +61,7 @@ func (c *RunSuperPlane) Documentation() string {
 This agent uses SuperPlane-hosted models. Select a model on the node, or use the instance SuperPlane agent model. The node does not store an API key.
 
 ## Prerequisites
-- The organization has hosted credit.
-- An installation admin has set a SuperPlane agent model.
+Prompt steps require hosted credit and a model. Bash and JavaScript steps can run without either. Billed fleets still require compute credit.
 
 ## Steps
 Configure an ordered list of **bash** and **prompt** steps:
@@ -132,17 +131,21 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	runModel, err := resolveSuperPlaneRunModel(ctx, spec)
-	if err != nil {
-		return err
-	}
+	var runModel core.DefaultHostedLLMModel
+	var access core.HostedLLMAccess
+	if runner.HasPromptSteps(spec.Steps) {
+		runModel, err = resolveSuperPlaneRunModel(ctx, spec)
+		if err != nil {
+			return err
+		}
 
-	access, err := runner.PrepareHostedRun(ctx, runModel.Provider, runModel.Model)
-	if err != nil {
-		return err
-	}
+		access, err = runner.PrepareHostedRun(ctx, runModel.Provider, runModel.Model)
+		if err != nil {
+			return err
+		}
 
-	recordSuperPlaneRunOnConfiguration(ctx.Configuration, runModel)
+		recordSuperPlaneRunOnConfiguration(ctx.Configuration, runModel)
+	}
 
 	resolved, err := runner.ResolveExecutionEnvironment(ctx, spec.EnvironmentFrom, spec.Environment)
 	if err != nil {
@@ -177,12 +180,14 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 			return err
 		}
 	}
-	environment, err = injectSuperPlaneCredentials(environment, runModel.Provider, access)
-	if err != nil {
-		if runModel.Provider == models.UsageProviderOpenRouter {
-			revokeMintedOpenRouterRunnerKey(ctx)
+	if runModel.IsSet() {
+		environment, err = injectSuperPlaneCredentials(environment, runModel.Provider, access)
+		if err != nil {
+			if runModel.Provider == models.UsageProviderOpenRouter {
+				revokeMintedOpenRouterRunnerKey(ctx)
+			}
+			return err
 		}
-		return err
 	}
 
 	taskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
@@ -286,6 +291,17 @@ func buildSuperPlaneTask(
 	attachments []runner.TaskAttachment,
 ) ([]runner.TaskCommand, []runner.TaskFile, error) {
 	switch provider {
+	case "":
+		commands, files := runner.BuildAgentTask(runner.AgentTaskInput{
+			PrepareName:      "Prepare scripts",
+			PrepareScript:    runner.NodePrepareScript("", "", spec.WorkingDirectory),
+			Steps:            spec.Steps,
+			WorkingDirectory: spec.WorkingDirectory,
+			DispatchedSteps:  dispatched,
+			Setups:           setups,
+			Attachments:      attachments,
+		})
+		return commands, files, nil
 	case models.UsageProviderAnthropic:
 		claudeSpec := claude.RunClaudeCodeSpec{
 			MachineType:             spec.MachineType,

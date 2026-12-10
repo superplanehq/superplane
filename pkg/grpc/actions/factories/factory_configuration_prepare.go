@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	githubchecks "github.com/superplanehq/superplane/pkg/integrations/github/components/checks"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -208,7 +209,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			return nil, configurationPreparationError("with", err.Error())
 		}
 		for _, node := range prepared.Nodes {
-			if node.ErrorMessage != nil {
+			if node.ErrorMessage != nil && !node.HasHostedReadinessError() {
 				message := fmt.Sprintf("%s: %s", node.Name, *node.ErrorMessage)
 				if strings.Contains(*node.ErrorMessage, "is not enabled for integration") {
 					return nil, configurationPreparationError("uses", message+" Check capabilities in integration settings.")
@@ -664,8 +665,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		}
 	}
 	feedback.Repository = binding.ResourceID
-	// Defaults can be exported before a check list is selected. Preparation of
-	// the requested graph still requires the provider's public settings.
+	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks && factoryVCSProviderOrDefault(factory) == models.ProviderGitHub && len(feedback.CheckNames) == 0 {
+		feedback.CheckNames = []string{githubchecks.AllCheckNames}
+	}
 	if prepared != nil {
 		_, err := factoryAutomationPolicy(tx, factory, "configuration-pr-feedback-settings", []any{source, feedback}, func() (bool, error) {
 			err := validatePRFeedbackSettingsForSource(tx, factory.OrganizationID, source, feedback, nil)

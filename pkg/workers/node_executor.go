@@ -586,7 +586,7 @@ func (w *NodeExecutor) executeActionNode(
 	// Every agent run needs an active paid plan or an open trial. Credit and
 	// BYOK keys do not replace the plan. Database failures leave the execution
 	// pending for the worker retry.
-	if models.IsAgentRunnerComponent(componentName) {
+	if models.IsAgentRunnerComponent(componentName) && !models.IsScriptOnlyRunner(componentName, execution.Configuration.Data()) {
 		if err := billing.AssertOrganizationPlanAllowsRuns(tx, workflow.OrganizationID); err != nil {
 			if !errors.Is(err, billing.ErrHostedSubscriptionRequired) {
 				return err

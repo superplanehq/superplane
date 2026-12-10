@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package Superplane.Admin.WorkspaceTemplates;
+
+import "google/api/annotations.proto";
+import "google/protobuf/empty.proto";
+import "factories.proto";
+
+option go_package = "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates";
+
+service WorkspaceTemplates {
+  rpc ListTemplateRepositories(google.protobuf.Empty) returns (Superplane.Factories.ListWorkspaceTemplatesResponse) {
+    option (google.api.http) = { get: "/admin/api/installation/workspace-templates" };
+  }
+  rpc RegisterTemplateRepository(RegisterTemplateRepositoryRequest) returns (Superplane.Factories.ListWorkspaceTemplatesResponse) {
+    option (google.api.http) = { post: "/admin/api/installation/workspace-templates" body: "*" };
+  }
+  rpc WithdrawTemplateRepository(WithdrawTemplateRepositoryRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = { delete: "/admin/api/installation/workspace-templates/{owner}/{repository}" };
+  }
+}
+
+message RegisterTemplateRepositoryRequest {
+  string repository = 1;
+  string sha = 2;
+}
+
+message WithdrawTemplateRepositoryRequest {
+  string owner = 1;
+  string repository = 2;
+}

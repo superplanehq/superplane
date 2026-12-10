@@ -22,7 +22,7 @@ func (b *NodeConfigurationBuilder) resolveAutomationModel(configuration map[stri
 	if err != nil {
 		return nil, err
 	}
-	if !models.IsAgentRunnerComponent(node.ComponentName()) {
+	if !models.IsAgentRunnerComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), configuration) {
 		return configuration, nil
 	}
 	canvas, err := b.automationModelCanvas(configuration)

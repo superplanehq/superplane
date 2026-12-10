@@ -139,29 +139,43 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
-	target, actor := application.target, application.actor
-	orgID := target.factory.OrganizationID
-	response := &pb.ApplyFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage}
-	var notifications []func()
-	var err error
-	tx = withFactoryAutomationReadInputs(tx, target.reads)
-	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
-	if diagnostic == nil {
-		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
-		if err != nil {
-			return nil, nil, err
-		}
+	manifest, err := application.validatedManifest(ctx, tx, deps)
+	if err != nil {
+		return nil, nil, err
 	}
-	if diagnostic != nil {
-		return nil, nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
-	}
-	token, err := factoryConfigurationToken(target, manifest)
+	token, err := factoryConfigurationToken(application.target, manifest)
 	if err != nil {
 		return nil, nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(application.baseStateToken), []byte(token)) != 1 {
 		return nil, nil, ErrFactoryConfigurationStalePlan
 	}
+	return application.applyManifest(ctx, tx, deps, manifest)
+}
+
+func (application factoryConfigurationApplication) validatedManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*factoryConfigurationManifest, error) {
+	tx = withFactoryAutomationReadInputs(tx, application.target.reads)
+	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
+	if diagnostic == nil {
+		var err error
+		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, application.target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if diagnostic != nil {
+		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
+	}
+	return manifest, nil
+}
+
+func (application factoryConfigurationApplication) applyManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
+	target, actor := application.target, application.actor
+	orgID := target.factory.OrganizationID
+	response := &pb.ApplyFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage}
+	var notifications []func()
+	var err error
+	tx = withFactoryAutomationReadInputs(tx, target.reads)
 	response.Changes = compareFactoryConfiguration(target, manifest)
 	if len(response.Changes) == 0 {
 		return response, notifications, nil
