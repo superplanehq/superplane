@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
 import { useAccount } from "@/contexts/useAccount";
 import { useAccountOrganizations } from "@/hooks/useAccountOrganizations";
+import { submitSignOut } from "@/lib/signOut";
 import { organizationMatchesRoute } from "@/lib/accountOrganizations";
 import { posthog } from "@/posthog";
 import { useEffect, useRef } from "react";
@@ -79,7 +80,7 @@ function modelSourceOffered(model: OnboardingPageModel): boolean {
 
 function signOut() {
   posthog.reset();
-  window.location.href = "/logout";
+  submitSignOut();
 }
 
 // The last action on the tickets step scans the backlog. When the card step
