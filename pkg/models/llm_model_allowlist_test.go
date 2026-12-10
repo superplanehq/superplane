@@ -236,7 +236,7 @@ func Test__FactoryLLMModelPolicy__InheritanceAndExplicitEmpty(t *testing.T) {
 
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, datatypes.JSONSlice[string]{"native-model"}, boolPointer(true))
 	require.ErrorIs(t, err, models.ErrInheritedModelSelection)
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, nil, boolPointer(false))
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceSubscription, nil, boolPointer(false))
 	require.Error(t, err)
 }
 

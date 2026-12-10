@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,14 +31,12 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 	credentials, _ := configuration["credentials"].(map[string]any)
 	source, _ := credentials["source"].(string)
 	if strings.TrimSpace(source) == "subscription" {
-		if component != "runnerCodex" || factoryID == nil || *factoryID == uuid.Nil {
+		provider := SubscriptionProviderForRunner(component)
+		if provider == "" || factoryID == nil || *factoryID == uuid.Nil || len(ownerIDs) != 1 {
 			return false, nil
 		}
-		if len(ownerIDs) != 1 {
-			return false, nil
-		}
-		models, err := FactoryCodexSubscriptionModels(tx, orgID, *factoryID, ownerIDs[0])
-		return slices.Contains(models, strings.TrimSpace(model)), err
+		permitted, err := FactorySubscriptionModels(tx, provider, orgID, *factoryID, ownerIDs[0])
+		return slices.Contains(permitted, strings.TrimSpace(model)), err
 	}
 	funding := UsageFundingSourceHosted
 	switch strings.TrimSpace(source) {
@@ -152,4 +151,16 @@ func runnerLLMProvider(component string, configuration map[string]any) (string, 
 	default:
 		return "", false
 	}
+}
+
+var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|fable|opusplan|claude-[a-z0-9][a-z0-9.-]*)(\[1m\])?$`)
+
+// IsClaudeSubscriptionModel accepts Claude Code model aliases and Claude model IDs.
+func IsClaudeSubscriptionModel(model string) bool {
+	return claudeSubscriptionModelPattern.MatchString(strings.ToLower(strings.TrimSpace(model)))
+}
+
+// ClaudeSubscriptionModels lists the standard Claude Code CLI family aliases.
+func ClaudeSubscriptionModels() []string {
+	return []string{"sonnet", "opus", "haiku"}
 }

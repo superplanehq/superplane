@@ -1,5 +1,6 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -26,13 +27,14 @@ export function ScheduledIntakeOwnerSettings({
   onSaved?: () => void;
 }) {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
-  const layout = useOptionalFactoriesLayout();
+  const onboarding = useOptionalFactoriesLayout()?.factory?.onboarding;
+  const subscription = useWorkspaceSubscription(onboarding);
   const { canAct } = usePermissions();
   const [value, setValue] = useState(initialOwnerId ?? String(node.configuration?.defaultOwnerId ?? ""));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  if (!layout?.factory?.onboarding?.codexSubscription) return null;
-  if (usesCodexRoundRobin(layout.factory.onboarding)) {
+  if (!subscription) return null;
+  if (usesSubscriptionRoundRobin(onboarding)) {
     return (
       <div className="p-6">
         <WorkspaceRotationAssignmentNotice />

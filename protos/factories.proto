@@ -1117,6 +1117,15 @@ service Factories {
     option (google.api.http) = { post: "/api/v1/factories/{factory_id}/work-orders/{order_id}:resume-handoff" body: "*" };
   }
 
+  rpc ListFactoryClaudeUsage(ListFactoryClaudeUsageRequest) returns (ListFactoryClaudeUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/claude-usage" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List connected members and Claude usage";
+      description: "Returns saved usage snapshots and available models for connected workspace members.";
+      tags: "Factory";
+    };
+  }
+
   rpc ListFactoryCodexUsage(ListFactoryCodexUsageRequest) returns (ListFactoryCodexUsageResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/codex-usage" };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
@@ -1267,7 +1276,9 @@ message UpdateFactoryOnboardingRequest {
   optional string provisioned_line_id = 9;
   // When true, validate readiness and set onboarding_completed_at.
   optional bool complete = 10;
-  // When true, this workspace uses a ChatGPT subscription for Codex.
+  // When true, workspace agents run on member subscriptions. With
+  // agent_harness AGENT_HARNESS_CLAUDE_CODE they use Claude subscriptions for
+  // Claude Code. Otherwise they use ChatGPT subscriptions for Codex.
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
@@ -1282,7 +1293,8 @@ message UpdateFactoryOnboardingResponse {
 
 message SwitchFactoryModelSourceRequest {
   string id = 1;
-  // hosted, subscription, anthropic, openai, openrouter, or custom.
+  // hosted, subscription (ChatGPT for Codex), claude-subscription (Claude
+  // for Claude Code), anthropic, openai, openrouter, or custom.
   string source = 2;
   // Provider API key. Required when this organization has no ready integration for the source.
   string api_key = 3;
@@ -1369,11 +1381,15 @@ message FactoryOnboarding {
   string vcs_provider = 14;
   // Bitbucket repository UUID. GitHub leaves this empty.
   string app_repository_external_id = 15;
-  // True when setup uses a ChatGPT subscription instead of an API key.
+  // True when workspace agents run on member subscriptions instead of an API
+  // key. subscription_provider names the subscription.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
   string codex_assignment_mode = 18;
   repeated string codex_assignment_member_ids = 19;
+  // codex (ChatGPT) or claude (Claude) when codex_subscription is true.
+  // Empty otherwise.
+  string subscription_provider = 20;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -3831,6 +3847,9 @@ message ListFactoryOwnerEligibilityRequest {
   string factory_id = 1;
   string order_id = 2;
   bool prospective_subscription = 3;
+  // codex or claude. The subscription that a prospective switch uses.
+  // Empty means codex.
+  string prospective_subscription_provider = 4;
 }
 
 message FactoryOwnerEligibility {
@@ -3844,6 +3863,32 @@ message ListFactoryOwnerEligibilityResponse {
   bool ownership_change_allowed = 2;
   string restriction_reason = 3;
   bool subscription = 4;
+}
+
+message ListFactoryClaudeUsageRequest {
+  string factory_id = 1;
+}
+
+message ListFactoryClaudeUsageResponse {
+  repeated ClaudeMemberUsage members = 1;
+  // Models available through the connected subscriptions.
+  repeated string available_models = 2;
+}
+
+message ClaudeMemberUsage {
+  string user_id = 1;
+  string display_name = 2;
+  string email = 3;
+  google.protobuf.Timestamp observed_at = 4;
+  repeated ClaudeUsageWindow windows = 5;
+}
+
+message ClaudeUsageWindow {
+  // five_hour or seven_day.
+  string id = 1;
+  string label = 2;
+  double used_percent = 3;
+  google.protobuf.Timestamp resets_at = 4;
 }
 
 message ListFactoryCodexUsageRequest {
