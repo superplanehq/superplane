@@ -595,8 +595,22 @@ CREATE TABLE public.factory_claude_connections (
     available_models jsonb DEFAULT '[]'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    revocation_pending_at timestamp with time zone,
     CONSTRAINT factory_claude_connections_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'ready'::character varying, 'reconnect_required'::character varying, 'disconnected'::character varying])::text[]))),
     CONSTRAINT factory_claude_connections_version_check CHECK (((login_generation >= 0) AND (credential_version >= 0)))
+);
+
+
+--
+-- Name: factory_claude_run_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_claude_run_leases (
+    task_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    credential_version bigint NOT NULL,
+    CONSTRAINT factory_claude_run_leases_credential_version_check CHECK ((credential_version > 0))
 );
 
 
@@ -788,7 +802,7 @@ CREATE TABLE public.factory_llm_model_allowlists (
     inherit_parent boolean,
     CONSTRAINT factory_llm_model_allowlists_funding CHECK ((funding_source = ANY (ARRAY['hosted'::text, 'byok'::text, 'subscription'::text]))),
     CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = 'openai'::text)))
+    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = ANY (ARRAY['openai'::text, 'anthropic'::text]))))
 );
 
 
@@ -3117,6 +3131,14 @@ ALTER TABLE ONLY public.factory_claude_connections
 
 
 --
+-- Name: factory_claude_run_leases factory_claude_run_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4266,6 +4288,13 @@ CREATE UNIQUE INDEX factories_url_id_key ON public.factories USING btree (url_id
 --
 
 CREATE INDEX factory_claude_connections_owner_idx ON public.factory_claude_connections USING btree (owner_user_id);
+
+
+--
+-- Name: factory_claude_run_leases_connection_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_claude_run_leases_connection_idx ON public.factory_claude_run_leases USING btree (connection_id);
 
 
 --
@@ -6266,6 +6295,30 @@ ALTER TABLE ONLY public.factory_claude_connections
 
 
 --
+-- Name: factory_claude_run_leases factory_claude_run_leases_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.factory_claude_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7745,7 +7798,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207191316	f
+20261210193247	f
 \.
 
 

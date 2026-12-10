@@ -1,7 +1,5 @@
--- One Claude subscription connection per member and organization. The token
--- from `claude setup-token` is encrypted with the connection ID as AAD. Usage
--- windows and available models are the last snapshot read from Anthropic.
-CREATE TABLE factory_claude_connections (
+-- Existing main installations can already be past the initial Claude migration.
+CREATE TABLE IF NOT EXISTS factory_claude_connections (
     id uuid DEFAULT uuid_generate_v4() NOT NULL PRIMARY KEY,
     organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     owner_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -29,4 +27,21 @@ CREATE TABLE factory_claude_connections (
     CONSTRAINT factory_claude_connections_version_check CHECK (login_generation >= 0 AND credential_version >= 0)
 );
 
-CREATE INDEX factory_claude_connections_owner_idx ON factory_claude_connections (owner_user_id);
+CREATE INDEX IF NOT EXISTS factory_claude_connections_owner_idx ON factory_claude_connections (owner_user_id);
+
+ALTER TABLE factory_claude_connections ADD COLUMN revocation_pending_at timestamptz;
+
+CREATE TABLE factory_claude_run_leases (
+    -- The runner task is inserted later in the reservation transaction.
+    task_id uuid PRIMARY KEY REFERENCES runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    connection_id uuid NOT NULL REFERENCES factory_claude_connections(id) ON DELETE CASCADE,
+    factory_id uuid NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+    credential_version bigint NOT NULL CHECK (credential_version > 0)
+);
+
+CREATE INDEX factory_claude_run_leases_connection_idx ON factory_claude_run_leases (connection_id);
+
+ALTER TABLE factory_llm_model_allowlists
+    DROP CONSTRAINT factory_llm_model_allowlists_subscription_provider,
+    ADD CONSTRAINT factory_llm_model_allowlists_subscription_provider
+        CHECK (funding_source <> 'subscription' OR provider IN ('openai', 'anthropic'));
