@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,6 +263,44 @@ func TestAnswerTaskChatActionUsesTheAnswerAsInstructions(t *testing.T) {
 	require.NoError(t, db.Where("automation_id = ?", canvas.ID.String()).First(&request).Error)
 	assert.Contains(t, request.Instructions, "Implement")
 	assert.Equal(t, r.User, *request.ActingUserID)
+}
+
+func TestAnswerTaskChatActionPassesTheOptionContext(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Return to Implement")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{{
+		Prompt: "How should we fix CI?",
+		Options: []models.TaskChatQuestionOption{{
+			Label: "Bump the packages on the open branch",
+			Action: &models.TaskChatOptionAction{
+				Type:         models.TaskChatActionStartAutomation,
+				Automation:   canvas.ID.String(),
+				Instructions: "Bump the 8 Expo packages that expo-doctor reports.",
+				Revision:     datatypes.JSON(`{"branch":"feat/athlete"}`),
+			},
+		}, {Label: "Wait"}},
+	}})
+	require.NoError(t, err)
+
+	_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+		Option: "Bump the packages on the open branch",
+	})
+	require.NoError(t, err)
+
+	var request models.TaskChatRunRequest
+	require.NoError(t, db.Where("automation_id = ?", canvas.ID.String()).First(&request).Error)
+	assert.True(t, strings.HasPrefix(request.Instructions, "Bump the 8 Expo packages"))
+	assert.Contains(t, request.Instructions, "Answer: Bump the packages on the open branch")
+	assert.Contains(t, string(request.Revision), "feat/athlete")
 }
 
 func TestRejectTaskChatActionClosesTheCard(t *testing.T) {

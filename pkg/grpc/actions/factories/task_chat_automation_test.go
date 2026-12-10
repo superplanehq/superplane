@@ -70,6 +70,80 @@ func TestListTaskChatAutomationsRefusesAScheduleAutomation(t *testing.T) {
 	assert.Contains(t, found.Reason, "does not start")
 }
 
+// setCanvasTrigger changes the trigger of the canvas's only node. Template
+// metadata stays empty, as on automations that the workspace defines in code.
+func setCanvasTrigger(t *testing.T, db *gorm.DB, canvas *models.Canvas, trigger string) {
+	t.Helper()
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ?", canvas.ID).
+		Update("ref", datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: trigger}})).Error)
+}
+
+func findTaskChatAutomation(t *testing.T, views []TaskChatAutomationView, canvas *models.Canvas) TaskChatAutomationView {
+	t.Helper()
+	for _, view := range views {
+		if view.CanvasID == canvas.ID.String() {
+			return view
+		}
+	}
+	require.FailNow(t, "automation is not in the list")
+	return TaskChatAutomationView{}
+}
+
+func TestListTaskChatAutomationsRefusesAGitHubOnlyAutomation(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Address feedback", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Address PR feedback", "on-pr-comment")
+	setCanvasTrigger(t, db, canvas, "github.onPRComment")
+
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	found := findTaskChatAutomation(t, views, canvas)
+	assert.False(t, found.CanRun)
+	assert.Contains(t, found.Reason, "other events")
+}
+
+func TestListTaskChatAutomationsAllowsATaskAutomation(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Task automation", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Summarize", "on-work-order")
+	setCanvasTrigger(t, db, canvas, "onWorkOrder")
+
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	found := findTaskChatAutomation(t, views, canvas)
+	assert.True(t, found.CanRun)
+	assert.Empty(t, found.Reason)
+}
+
+func TestAskTaskChatUserRefusesAnOptionThatCannotStart(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Offer feedback", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Address PR feedback", "on-pr-comment")
+	setCanvasTrigger(t, db, canvas, "github.onPRComment")
+
+	_, err = AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{{
+		Prompt: "How should we fix it?",
+		Options: []models.TaskChatQuestionOption{{
+			Label:  "Bump the packages on the pull request",
+			Action: &models.TaskChatOptionAction{Type: models.TaskChatActionStartAutomation, Automation: canvas.ID.String()},
+		}, {Label: "Do nothing"}},
+	}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "other events")
+}
+
 func TestResolveTaskChatCanvasRefusesAnotherWorkspace(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

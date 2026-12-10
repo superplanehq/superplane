@@ -384,8 +384,11 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 			if err != nil {
 				return nil, err
 			}
-			if reason := automationRunBlock(tx, canvas); reason != "" {
-				return nil, errors.New(reason)
+			if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
+				return nil, errors.New(canvas.Name + ": " + reason)
+			}
+			if _, _, err := models.NormalizeTaskChatRevision(tx, order, option.Action.Revision); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -419,4 +422,3 @@ func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query s
 	}
 	return chat.ListMessagesBefore(tx, before, after, query, limit)
 }
-

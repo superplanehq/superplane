@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/superplanehq/superplane/pkg/components/factory"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
@@ -492,10 +493,36 @@ func chatStartBlock(tx *gorm.DB, canvas *models.Canvas, inLine bool) string {
 		return ""
 	}
 	_, triggers := canvasTaskRunContext(tx, canvas)
-	if allowsTaskChatStart(triggers) {
-		return ""
+	if !allowsTaskChatStart(triggers) {
+		return "This automation does not start from the task chat."
 	}
-	return "This automation does not start from the task chat."
+	// A Done column automation only moves the task. The chat does not start it.
+	movesToDone := canvas.ColumnKey != nil && *canvas.ColumnKey == models.CanvasColumnKeyDone
+	if !movesToDone && !canvasAcceptsTaskEvent(tx, canvas) {
+		return "This automation starts from other events, such as GitHub, not from a task."
+	}
+	return ""
+}
+
+// canvasAcceptsTaskEvent reports whether a task can start the canvas. Outside
+// the line, the chat starts a canvas with a task event, and only the
+// onWorkOrder trigger receives it. Template metadata can be missing, so the
+// check reads the trigger nodes.
+func canvasAcceptsTaskEvent(tx *gorm.DB, canvas *models.Canvas) bool {
+	if canvas == nil {
+		return false
+	}
+	var nodes []models.CanvasNode
+	if err := tx.Where("workflow_id = ? AND type = ?", canvas.ID, models.NodeTypeTrigger).Find(&nodes).Error; err != nil {
+		return false
+	}
+	for _, node := range nodes {
+		ref := node.Ref.Data()
+		if ref.Trigger != nil && ref.Trigger.Name == factory.OnWorkOrderTriggerName {
+			return true
+		}
+	}
+	return false
 }
 
 func allowsTaskChatStart(triggers []string) bool {

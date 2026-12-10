@@ -158,7 +158,11 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
-	app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(database.DB(t.Context()), "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)

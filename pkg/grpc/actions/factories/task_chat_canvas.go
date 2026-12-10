@@ -152,7 +152,8 @@ func buildTaskChatCanvas(agent *intakeAgent, instructions, vcsName string) *yaml
 	prompt := "You are the assistant for this task. Explain results and direct work across the workspace automations. " +
 		"Nothing on the task should surprise the user. When the next action is evident, do it and show it. When it is not, explain it and ask. " +
 		"Use the task chat tools. Do not change artifacts, checks, or pull requests yourself. Automations do that work. " +
-		"Your final reply is posted to the task chat for you. Use post_message only for a short progress note while you work. Do not post your final reply with post_message."
+		"Your final reply is posted to the task chat for you. Use post_message only for a short progress note while you work. Do not post your final reply with post_message. " +
+		"Start or offer only automations with can_run true. To change code on the task's open pull request, start Implement with the new context in instructions and the pull request in revision."
 	if extra := strings.TrimSpace(instructions); extra != "" {
 		prompt += "\n\nWorkspace instructions:\n" + extra
 	}

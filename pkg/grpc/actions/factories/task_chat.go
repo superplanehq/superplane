@@ -188,7 +188,8 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, questionIndex, option.Label)
 		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 			Automation:   option.Action.Automation,
-			Instructions: taskChatCollectedAnswers(tx, chat.ID, message.ID, answerText),
+			Instructions: optionRunInstructions(option.Action.Instructions, taskChatCollectedAnswers(tx, chat.ID, message.ID, answerText)),
+			Revision:     option.Action.Revision,
 			RequestID:    requestID,
 			Intent:       models.TaskChatActionIntentExplicit,
 			OriginID:     message.ID,
@@ -578,7 +579,6 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 	return nil
 }
 
-
 func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskChatCard) error {
 	encoded, err := json.Marshal(card)
 	if err != nil {
@@ -831,4 +831,21 @@ func messageState(message models.TaskChatMessage) string {
 	}
 	_ = json.Unmarshal(message.Data, &payload)
 	return payload.State
+}
+
+// optionRunInstructions puts the option's own instructions before the
+// user's answers, so the run gets the context the assistant prepared.
+func optionRunInstructions(instructions, answers string) string {
+	instructions = strings.TrimSpace(instructions)
+	if instructions == "" {
+		return answers
+	}
+	if strings.TrimSpace(answers) == "" {
+		return instructions
+	}
+	combined := instructions + "\n\n" + answers
+	if len(combined) > models.TaskChatInstructionLimit {
+		return instructions
+	}
+	return combined
 }

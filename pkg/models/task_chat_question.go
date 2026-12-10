@@ -22,6 +22,10 @@ var ErrTaskChatQuestionInvalid = errors.New("invalid task chat question")
 type TaskChatOptionAction struct {
 	Type       string `json:"type"`
 	Automation string `json:"automation"`
+	// Instructions and Revision go to the run that the option starts, as they
+	// do for start_automation. Revision names an existing pull request or branch.
+	Instructions string         `json:"instructions,omitempty"`
+	Revision     datatypes.JSON `json:"revision,omitempty"`
 }
 
 // TaskChatQuestionOption is one choice on a question card.
@@ -63,10 +67,16 @@ func NormalizeTaskChatQuestions(questions []TaskChatQuestionInput) ([]TaskChatQu
 			if option.Action != nil {
 				actionType := strings.TrimSpace(option.Action.Type)
 				automation := strings.TrimSpace(option.Action.Automation)
-				if actionType != TaskChatActionStartAutomation || automation == "" {
+				instructions := strings.TrimSpace(option.Action.Instructions)
+				if actionType != TaskChatActionStartAutomation || automation == "" || len(instructions) > TaskChatInstructionLimit {
 					return nil, ErrTaskChatQuestionInvalid
 				}
-				item.Action = &TaskChatOptionAction{Type: actionType, Automation: automation}
+				item.Action = &TaskChatOptionAction{
+					Type:         actionType,
+					Automation:   automation,
+					Instructions: instructions,
+					Revision:     option.Action.Revision,
+				}
 			}
 			options = append(options, item)
 		}

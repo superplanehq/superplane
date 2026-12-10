@@ -101,7 +101,9 @@ const questionSchema = {
             type: "object",
             properties: {
               type: { type: "string", enum: ["start_automation"] },
-              automation: { type: "string", description: "Manifest id of the automation to start." },
+              automation: { type: "string", description: "Manifest id of the automation to start. Use only an automation with can_run true." },
+              instructions: { type: "string", description: "Context for the run, as in start_automation. The user's answer is added after it." },
+              revision: { type: "object", description: "Existing pull request or branch to update, as in start_automation." },
             },
             required: ["type", "automation"],
           },
@@ -118,7 +120,8 @@ module.exports = {
     {
       definition: {
         name: "list_automations",
-        description: "List the workspace automations for this task. Use manifest_id when you start one. can_run is false when this task cannot run that automation.",
+        description:
+          "List the workspace automations for this task. Use manifest_id when you start one. can_run is false when this task cannot run that automation: do not start it, and do not offer it as an option. reason says why.",
         inputSchema: { type: "object", properties: {} },
       },
       handler: listAutomations,
@@ -126,7 +129,10 @@ module.exports = {
     {
       definition: {
         name: "start_automation",
-        description: "Start one task automation. Pass intent explicit only when the user's message or chosen option names this action. The backend may ask for confirmation.",
+        description:
+          "Start one task automation. Pass intent explicit only when the user's message or chosen option names this action. The backend may ask for confirmation. " +
+          "To change code on this task's open pull request, start the line's Implement step: put the new context in instructions and pass the pull request in revision. " +
+          "Implement then updates that pull request. It does not build the whole plan again.",
         inputSchema: {
           type: "object",
           properties: {
@@ -145,7 +151,9 @@ module.exports = {
     {
       definition: {
         name: "ask_user",
-        description: "Ask the user a question in the task chat. An option can include an action that starts an automation when the user picks it.",
+        description:
+          "Ask the user a question in the task chat. An option can include an action that starts an automation when the user picks it. " +
+          "The action takes the same instructions and revision as start_automation, so an option can send the task back to Implement with new context for an open pull request.",
         inputSchema: { type: "object", properties: { questions: { type: "array", items: questionSchema } }, required: ["questions"] },
       },
       handler: askUser,
