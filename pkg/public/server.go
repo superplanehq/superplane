@@ -494,6 +494,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/codex-subscription/checkpoint", s.handleRunnerCodexSubscriptionCheckpoint).Methods("POST")
 	s.Router.HandleFunc("/api/v1/runner/codex-subscription/progress", s.handleRunnerCodexSubscriptionProgress).Methods("POST")
 	s.Router.HandleFunc("/api/v1/runner/codex-subscription/refresh", s.handleRunnerCodexSubscriptionRefresh).Methods("POST")
+	s.Router.HandleFunc("/api/v1/runner/claude-subscription/catalog", s.handleRunnerClaudeSubscriptionCatalog).Methods(http.MethodGet, http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/claude-subscription/usage", s.handleRunnerClaudeSubscriptionUsage).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/claude-subscription/progress", s.handleRunnerClaudeSubscriptionProgress).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/claude-subscription/credentials", s.handleRunnerClaudeSubscriptionCredentials).Methods(http.MethodGet)

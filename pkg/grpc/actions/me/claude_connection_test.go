@@ -40,7 +40,7 @@ func TestStartClaudeConnectionCreatesASignInTask(t *testing.T) {
 	r := claudeTestSetup(t)
 	db := database.DB(t.Context())
 
-	response, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	response, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.NoError(t, err)
 	assert.Equal(t, models.ClaudeConnectionStatusPending, response.Connection.Status)
 	require.NotEmpty(t, response.Connection.ActiveTaskId)
@@ -56,13 +56,40 @@ func TestStartClaudeConnectionCreatesASignInTask(t *testing.T) {
 	assert.True(t, described.Connection.Eligible)
 }
 
+func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *testing.T) {
+	r := claudeTestSetup(t)
+	ctx, db := meContext(r), database.DB(t.Context())
+	_, err := StartClaudeConnection(ctx, r.Encryptor, true)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	c, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	taskID := uuid.New()
+	_, err = c.BeginLogin(db, taskID, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, c.StoreToken(db, taskID, c.LoginGeneration, []byte("ciphertext"), "", time.Now()))
+	require.NoError(t, c.FinishCatalog(db, []models.ClaudeModel{{ID: "sonnet", DisplayName: "Sonnet"}}, time.Now()))
+	first, err := StartClaudeConnection(ctx, r.Encryptor, true)
+	require.NoError(t, err)
+	require.Equal(t, models.ClaudeConnectionStatusReady, first.Connection.Status)
+	require.NotEmpty(t, first.Connection.ActiveTaskId)
+	again, err := StartClaudeConnection(ctx, r.Encryptor, true)
+	require.NoError(t, err)
+	require.Equal(t, first.Connection.ActiveTaskId, again.Connection.ActiveTaskId)
+	require.NoError(t, db.Model(&models.RunnerTask{}).Where("id = ?", first.Connection.ActiveTaskId).Update("state", models.RunnerTaskStateFailed).Error)
+	after, err := DescribeClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Empty(t, after.Connection.ActiveTaskId)
+	require.NotEmpty(t, after.Connection.Error)
+	require.Equal(t, []string{"sonnet"}, after.Connection.AvailableModels)
+}
+
 func TestClaudeConnectionIsPersonalToTheMember(t *testing.T) {
 	r := claudeTestSetup(t)
 	db := database.DB(t.Context())
 	other := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: "Grace"}
 	require.NoError(t, db.Create(other).Error)
 
-	_, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	_, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.NoError(t, err)
 	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
 	require.NoError(t, err)
@@ -82,14 +109,14 @@ func TestClaudeConnectionIsPersonalToTheMember(t *testing.T) {
 	assert.Equal(t, models.ClaudeConnectionStatusPending, reloadClaude(t, connection.ID).Status)
 
 	outsider := memberContext(uuid.New(), r.User)
-	_, err = StartClaudeConnection(outsider, r.Encryptor)
+	_, err = StartClaudeConnection(outsider, r.Encryptor, false)
 	require.Error(t, err)
 }
 
 func TestSubmitClaudeConnectionCodeStoresItEncrypted(t *testing.T) {
 	r := claudeTestSetup(t)
 	db := database.DB(t.Context())
-	_, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	_, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.NoError(t, err)
 
 	_, err = SubmitClaudeConnectionCode(meContext(r), r.Encryptor, "code-before-link")
@@ -118,7 +145,7 @@ func TestSubmitClaudeConnectionCodeStoresItEncrypted(t *testing.T) {
 func TestCancelClaudeConnectionStopsTheSignInTask(t *testing.T) {
 	r := claudeTestSetup(t)
 	db := database.DB(t.Context())
-	started, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	started, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.NoError(t, err)
 
 	response, err := CancelClaudeConnection(meContext(r), r.Encryptor)
@@ -132,7 +159,7 @@ func TestCancelClaudeConnectionStopsTheSignInTask(t *testing.T) {
 func TestDescribeClaudeConnectionEndsASignInWhoseTaskStopped(t *testing.T) {
 	r := claudeTestSetup(t)
 	db := database.DB(t.Context())
-	started, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	started, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&models.RunnerTask{}).Where("id = ?", started.Connection.ActiveTaskId).
 		Updates(map[string]any{"state": models.RunnerTaskStateFailed, "finished_at": time.Now()}).Error)
@@ -172,7 +199,7 @@ func TestStartClaudeConnectionRequiresFactories(t *testing.T) {
 	db := database.DB(t.Context())
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 
-	_, err := StartClaudeConnection(meContext(r), r.Encryptor)
+	_, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 	var tasks int64
@@ -228,7 +255,7 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
 	r := claudeTestSetup(t)
 	ctx := meContext(r)
-	_, err := StartClaudeConnection(ctx, r.Encryptor)
+	_, err := StartClaudeConnection(ctx, r.Encryptor, false)
 	require.NoError(t, err)
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 
@@ -236,7 +263,7 @@ func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, view.Connection.Eligible)
 	require.Empty(t, view.Connection.AuthorizeUrl)
-	_, err = StartClaudeConnection(ctx, r.Encryptor)
+	_, err = StartClaudeConnection(ctx, r.Encryptor, false)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	_, err = SubmitClaudeConnectionCode(ctx, r.Encryptor, "sample-auth-code")
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))

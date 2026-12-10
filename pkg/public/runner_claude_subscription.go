@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -25,8 +27,9 @@ type claudeProgressRequest struct {
 }
 
 type claudeCheckpointRequest struct {
-	Token        string `json:"token"`
-	AccountLabel string `json:"accountLabel"`
+	Models       []models.ClaudeModel `json:"models"`
+	Token        string               `json:"token"`
+	AccountLabel string               `json:"accountLabel"`
 }
 
 // handleRunnerClaudeSubscriptionProgress records the sign-in link (with the
@@ -124,7 +127,14 @@ func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter,
 		if err != nil {
 			return err
 		}
-		return connection.StoreToken(tx, scope.TaskID, scope.Generation, ciphertext, label, time.Now())
+		now := time.Now()
+		if err := connection.StoreToken(tx, scope.TaskID, scope.Generation, ciphertext, label, now); err != nil {
+			return err
+		}
+		if !validClaudeCatalog(request.Models) {
+			request.Models = nil
+		}
+		return connection.FinishCatalog(tx, request.Models, now)
 	})
 	if err != nil {
 		writeClaudeSubscriptionError(w, r, err)
@@ -132,6 +142,89 @@ func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter,
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
 	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+// CLI aliases can change between releases. Accept CLI identifiers, including context window variants.
+var claudeCatalogID = regexp.MustCompile(`^[a-z][a-z0-9.-]*(\[1m\])?$`)
+
+func validClaudeCatalog(catalog []models.ClaudeModel) bool {
+	if catalog == nil || len(catalog) > 100 {
+		return false
+	}
+	seen := make(map[string]bool, len(catalog))
+	for _, m := range catalog {
+		if len(m.ID) > 128 || !claudeCatalogID.MatchString(m.ID) || seen[m.ID] ||
+			strings.TrimSpace(m.DisplayName) == "" || len(m.DisplayName) > 256 ||
+			strings.IndexFunc(m.DisplayName, unicode.IsControl) >= 0 || strings.Contains(m.ID+m.DisplayName, "sk-ant-") {
+			return false
+		}
+		seen[m.ID] = true
+	}
+	return true
+}
+
+// The refresh task can read this version of the current member's token and replace its catalog once.
+func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionCatalogPurpose)
+	if !ok {
+		return
+	}
+	var request struct {
+		Models []models.ClaudeModel `json:"models"`
+	}
+	if r.Method == http.MethodPost {
+		if !readClaudeSubscriptionJSON(w, r, &request) {
+			return
+		}
+		if !validClaudeCatalog(request.Models) {
+			http.Error(w, "Invalid Claude model catalog", http.StatusBadRequest)
+			return
+		}
+	}
+	var token []byte
+	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		if err != nil {
+			return err
+		}
+		task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
+		if errors.Is(err, models.ErrRunnerTaskNotFound) {
+			return models.ErrClaudeConnectionStale
+		}
+		if err != nil {
+			return err
+		}
+		if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
+			return models.ErrClaudeConnectionStale
+		}
+		now := time.Now()
+		if connection.CatalogTaskID == nil || *connection.CatalogTaskID != scope.TaskID ||
+			connection.CredentialVersion != scope.Generation || !connection.HasUsableToken(now) {
+			return models.ErrClaudeConnectionStale
+		}
+		if err := models.RequireClaudeCodeBYOS(tx, scope.OrganizationID); err != nil {
+			return err
+		}
+		if _, err := models.ActiveClaudeMember(tx, scope.OrganizationID, connection.OwnerUserID); err != nil {
+			return err
+		}
+		if r.Method == http.MethodPost {
+			return connection.FinishCatalog(tx, request.Models, now)
+		}
+		token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
+		return err
+	})
+	if err != nil {
+		writeClaudeSubscriptionError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet {
+		_ = writeJSON(w, http.StatusOK, map[string]string{"token": string(token)})
+		return
+	}
+	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
+	_ = writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
 }
 
 // requireClaudeRunConnection accepts callbacks only from the running task that owns the lease.

@@ -12,7 +12,8 @@ import (
 
 const (
 	// ClaudeSubscriptionLoginPurpose scopes a `claude setup-token` sign-in task.
-	ClaudeSubscriptionLoginPurpose = "claude_subscription_login"
+	ClaudeSubscriptionLoginPurpose   = "claude_subscription_login"
+	ClaudeSubscriptionCatalogPurpose = "claude_subscription_catalog"
 	// ClaudeSubscriptionRunPurpose scopes a Run Claude Code task that uses a
 	// member's Claude subscription. It can restore its credential and report usage or rejection.
 	ClaudeSubscriptionRunPurpose = "claude_subscription_run"
@@ -42,7 +43,7 @@ func MintClaudeSubscriptionToken(signer *jwt.Signer, scope ClaudeSubscriptionSco
 	if ttl <= 0 {
 		ttl = time.Duration(DefaultExecutionTimeoutSeconds) * time.Second
 	}
-	if scope.Purpose != ClaudeSubscriptionLoginPurpose && scope.Purpose != ClaudeSubscriptionRunPurpose {
+	if scope.Purpose != ClaudeSubscriptionLoginPurpose && scope.Purpose != ClaudeSubscriptionRunPurpose && scope.Purpose != ClaudeSubscriptionCatalogPurpose {
 		return "", fmt.Errorf("invalid claude subscription token purpose")
 	}
 	if scope.OrganizationID == uuid.Nil || scope.ConnectionID == uuid.Nil || scope.TaskID == uuid.Nil || scope.Generation < 1 {

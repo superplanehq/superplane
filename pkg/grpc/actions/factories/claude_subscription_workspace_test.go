@@ -234,9 +234,20 @@ func TestClaudeWorkspaceUsesOwnerCatalogPolicyAndAssignment(t *testing.T) {
 	}))
 	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	modelRequest := &pb.ListFactoryLLMModelsRequest{FactoryId: factory.ID.String(), Provider: models.UsageProviderAnthropic, FundingSource: models.UsageFundingSourceSubscription}
+	before, err := ListFactoryLLMModels(ctx, r.Organization.ID.String(), modelRequest)
+	require.NoError(t, err)
+	require.Empty(t, before.Parent, "a connection without a catalog cannot report model versions")
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{{ID: "haiku", DisplayName: "Claude Haiku 5.5"}}, time.Now()))
+	loaded, err := ListFactoryLLMModels(ctx, r.Organization.ID.String(), modelRequest)
+	require.NoError(t, err)
+	require.Len(t, loaded.Parent, 1)
+	require.Equal(t, "Claude Haiku 5.5", loaded.Parent[0].Name)
 	other := support.CreateUser(t, r, r.Organization.ID)
 	mode := models.FactoryCodexAssignmentModeRoundRobin
-	_, err := UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+	_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
 		Id: factory.ID.String(), CodexAssignmentMode: &mode, CodexAssignmentMemberIds: []string{other.ID.String(), owner},
 	})
 	require.NoError(t, err)

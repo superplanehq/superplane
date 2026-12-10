@@ -133,6 +133,17 @@ process.stdout.write(JSON.stringify(env));`)
 // except "good-code", like Claude Code 2.1 does, and offers a retry.
 const fakeClaudeCLI = `#!/usr/bin/env node
 const fs = require("fs");
+if (process.argv.includes("--input-format")) {
+  if (process.env.CLAUDE_CODE_OAUTH_TOKEN !== process.env.FAKE_TOKEN || process.env.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN) process.exit(2);
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    const message = JSON.parse(line);
+    if (message.type !== "control_request" || message.request.subtype !== "initialize") process.exit(3);
+    setTimeout(() => console.log(JSON.stringify({type: "control_response", response: {subtype: "success", request_id: message.request_id,
+      response: {models: [{value: "default", displayName: "Default", resolvedModel: "claude-sonnet-5-5"},
+        {value: "sonnet", displayName: "Sonnet", resolvedModel: "claude-sonnet-5-5"}]}}})), 25);
+  }).on("close", () => process.exit(1));
+  return;
+}
 if (process.argv[2] !== "setup-token") process.exit(2);
 const prompt = fs.readFileSync(process.env.FAKE_PROMPT, "utf8");
 const rejectedRaw = fs.readFileSync(process.env.FAKE_REJECTED, "utf8");
@@ -171,6 +182,7 @@ type fakeClaudeServer struct {
 	codes    []string
 	progress []map[string]string
 	token    string
+	models   []map[string]string
 }
 
 func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
@@ -202,11 +214,15 @@ func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
 	})
 	mux.HandleFunc("/api/v1/runner/claude-subscription/checkpoint", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body struct {
+			Token  string
+			Models []map[string]string
+		}
 		raw, _ := io.ReadAll(r.Body)
 		require.NoError(t, json.Unmarshal(raw, &body))
 		f.mu.Lock()
-		f.token = body["token"]
+		f.token = body.Token
+		f.models = body.Models
 		f.mu.Unlock()
 		_, _ = w.Write([]byte(`{"accepted":true}`))
 	})
@@ -258,6 +274,7 @@ func TestClaudeSetupTokenLoginRetriesARejectedCodeThroughThePty(t *testing.T) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	assert.Equal(t, fakeToken, fake.token)
+	assert.Equal(t, []map[string]string{{"id": "sonnet", "displayName": "Claude Sonnet 5.5"}}, fake.models)
 	require.Len(t, fake.progress, 2)
 	assert.Equal(t, fixtureURL, fake.progress[0]["authorizeUrl"])
 	assert.Empty(t, fake.progress[0]["error"])

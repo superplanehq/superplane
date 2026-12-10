@@ -35,7 +35,7 @@ export function ModelSourceBody(props: ModelSourceBodyProps) {
       >
         <p className="text-xs text-muted-foreground">
           {claude
-            ? "Choose models for this workspace. Each task owner uses their personal Claude subscription."
+            ? "Choose native models for this workspace. Each task owner uses their personal Claude subscription."
             : COPY.subscriptionHelper}
         </p>
         <WorkspaceModelPolicyEditor

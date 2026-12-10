@@ -46,16 +46,27 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
       return response.data?.connection;
     },
     refetchInterval: (current) =>
-      current.state.status === "error" || claudeSignInActive(current.state.data) ? 2000 : false,
+      current.state.status === "error" ||
+      Boolean(current.state.data?.activeTaskId) ||
+      claudeSignInActive(current.state.data)
+        ? 2000
+        : false,
     refetchIntervalInBackground: true,
   });
 
   const status = query.data?.status;
-  const previous = useRef<{ organizationId: string; status?: string } | null>(null);
+  const activeTaskId = query.data?.activeTaskId;
+  const previous = useRef<{ organizationId: string; status?: string; activeTaskId?: string } | null>(null);
   useEffect(() => {
     const last = previous.current;
-    previous.current = { organizationId, status };
-    if (!last?.status || !status || last.organizationId !== organizationId || last.status === status) return;
+    previous.current = { organizationId, status, activeTaskId };
+    if (
+      !last?.status ||
+      !status ||
+      last.organizationId !== organizationId ||
+      (last.status === status && last.activeTaskId === activeTaskId)
+    )
+      return;
     if (status !== "ready" && last.status !== "ready") return;
     void queryClient.invalidateQueries({
       predicate: ({ queryKey }) =>
@@ -64,7 +75,7 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
           ["llm-models", "line-runner-models", "owner-eligibility", "claude-usage"].includes(String(queryKey[3]))) ||
           (queryKey[0] === "organizations" && queryKey[2] === "selectable-llm-models")),
     });
-  }, [organizationId, queryClient, status]);
+  }, [organizationId, queryClient, status, activeTaskId]);
 
   const store = (connection: MeClaudeConnection | undefined) => {
     if (connection) queryClient.setQueryData(queryKey, connection);

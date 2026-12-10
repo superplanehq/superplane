@@ -67,6 +67,8 @@ type FactoryClaudeConnection struct {
 	ExpiresAt           *time.Time
 	UsageWindows        datatypes.JSONSlice[ClaudeUsageWindow]
 	AvailableModels     datatypes.JSONSlice[ClaudeModel]
+	CatalogLoadedAt     *time.Time
+	CatalogTaskID       *uuid.UUID
 	UsageObservedAt     *time.Time
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -84,6 +86,25 @@ type ClaudeUsageWindow struct {
 type ClaudeModel struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"displayName"`
+}
+
+// FinishCatalog keeps the previous snapshot if the lookup failed. The caller holds the connection lock.
+func (c *FactoryClaudeConnection) FinishCatalog(tx *gorm.DB, available []ClaudeModel, now time.Time) error {
+	updates := map[string]any{"catalog_task_id": nil, "login_error": ""}
+	if available == nil {
+		updates["login_error"] = "Claude Code could not load the available models. Refresh models to try again."
+	} else {
+		updates["available_models"] = datatypes.NewJSONSlice(available)
+		updates["catalog_loaded_at"] = now
+	}
+	return tx.Model(c).Updates(updates).Error
+}
+
+func (c *FactoryClaudeConnection) StartCatalog(tx *gorm.DB, taskID uuid.UUID) error {
+	if c.Status != ClaudeConnectionStatusReady || !c.HasUsableToken(time.Now()) {
+		return ErrClaudeConnectionNotReady
+	}
+	return tx.Model(c).Updates(map[string]any{"catalog_task_id": taskID, "login_error": ""}).Error
 }
 
 // RecordUsage saves a usage snapshot for this credential version. A newer
@@ -252,7 +273,7 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 	if err := c.requireIdle(tx); err != nil {
 		return nil, err
 	}
-	var previous *uuid.UUID
+	previous := c.CatalogTaskID
 	if c.LoginActive() {
 		if !c.LoginExpired(now) && c.CodeSubmittedAt != nil {
 			return nil, ErrClaudeConnectionBusy
@@ -273,6 +294,7 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 		"status":            ClaudeConnectionStatusPending,
 		"resume_status":     resume,
 		"login_generation":  generation,
+		"catalog_task_id":   nil,
 		"login_task_id":     taskID,
 		"login_started_at":  now,
 		"authorize_url":     "",
@@ -287,6 +309,7 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 	c.Status = ClaudeConnectionStatusPending
 	c.ResumeStatus = resume
 	c.LoginGeneration = generation
+	c.CatalogTaskID = nil
 	c.LoginTaskID = &taskID
 	c.LoginStartedAt = &now
 	c.AuthorizeURL = ""
@@ -412,6 +435,8 @@ func (c *FactoryClaudeConnection) storeToken(tx *gorm.DB, ciphertext []byte, acc
 		"usage_windows":      datatypes.NewJSONSlice([]ClaudeUsageWindow{}),
 		"available_models":   datatypes.NewJSONSlice([]ClaudeModel{}),
 		"usage_observed_at":  nil,
+		"catalog_loaded_at":  nil,
+		"catalog_task_id":    nil,
 		"updated_at":         now,
 	}
 	if err := tx.Model(c).Updates(updates).Error; err != nil {
@@ -433,6 +458,8 @@ func (c *FactoryClaudeConnection) storeToken(tx *gorm.DB, ciphertext []byte, acc
 	c.UsageWindows = nil
 	c.AvailableModels = nil
 	c.UsageObservedAt = nil
+	c.CatalogLoadedAt = nil
+	c.CatalogTaskID = nil
 	c.UpdatedAt = now
 	return nil
 }
@@ -468,7 +495,7 @@ func (c *FactoryClaudeConnection) Disconnect(tx *gorm.DB, now time.Time) (*uuid.
 	if err := c.requireIdle(tx); err != nil {
 		return nil, err
 	}
-	var taskID *uuid.UUID
+	taskID := c.CatalogTaskID
 	if c.LoginActive() {
 		id := *c.LoginTaskID
 		taskID = &id
@@ -490,6 +517,8 @@ func (c *FactoryClaudeConnection) Disconnect(tx *gorm.DB, now time.Time) (*uuid.
 		"usage_windows":     datatypes.NewJSONSlice([]ClaudeUsageWindow{}),
 		"available_models":  datatypes.NewJSONSlice([]ClaudeModel{}),
 		"usage_observed_at": nil,
+		"catalog_loaded_at": nil,
+		"catalog_task_id":   nil,
 		"updated_at":        now,
 	}
 	if err := tx.Model(c).Updates(updates).Error; err != nil {

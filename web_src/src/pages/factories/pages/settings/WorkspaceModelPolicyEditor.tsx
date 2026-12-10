@@ -63,7 +63,7 @@ export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
         showCount
         showBulkToggle
       />
-      <ModelPolicyAvailability editor={editor} fundingSource={props.fundingSource} />
+      <ModelPolicyAvailability editor={editor} fundingSource={props.fundingSource} provider={props.provider} />
       <ModelPolicySave editor={editor} canUpdate={props.canUpdate} />
     </fieldset>
   );
@@ -91,9 +91,11 @@ const EMPTY_CATALOG_MESSAGES = {
 function ModelPolicyAvailability({
   editor,
   fundingSource,
+  provider,
 }: {
   editor: PolicyEditor;
   fundingSource: WorkspaceModelPolicyScope["fundingSource"];
+  provider: string;
 }) {
   const selectedUnavailable =
     editor.selected.length > 0 && !editor.selected.some((id) => editor.availableIds.includes(id));
@@ -110,7 +112,11 @@ function ModelPolicyAvailability({
         </p>
       ) : null}
       {editor.availableIds.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{EMPTY_CATALOG_MESSAGES[fundingSource]}</p>
+        <p className="text-xs text-muted-foreground">
+          {provider === "anthropic" && fundingSource === "subscription"
+            ? "Connect or refresh your Claude subscription in account settings to load model versions."
+            : EMPTY_CATALOG_MESSAGES[fundingSource]}
+        </p>
       ) : null}
     </>
   );

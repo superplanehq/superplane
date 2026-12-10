@@ -780,11 +780,13 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
         }
         case "rate_limit_event": {
           const info = event.rate_limit_info;
-          if (["five_hour", "seven_day"].includes(info?.rateLimitType) && Number.isFinite(info.utilization)) {
-            subscriptionWindows.set(info.rateLimitType, {
-              id: info.rateLimitType,
-              usedPercent: Math.max(0, Math.min(100, info.utilization * 100)),
-              resetsAt: Number.isSafeInteger(info.resetsAt) && info.resetsAt > 0 ? info.resetsAt : undefined,
+          for (const id of ["five_hour", "seven_day"]) {
+            const window = info?.unifiedWindows?.[id] ?? (info?.rateLimitType === id ? info : undefined);
+            if (!Number.isFinite(window?.utilization)) continue;
+            subscriptionWindows.set(id, {
+              id,
+              usedPercent: Math.max(0, Math.min(100, window.utilization * 100)),
+              resetsAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? window.resetsAt : undefined,
             });
           }
           if (info?.status === "allowed") break;

@@ -126,7 +126,8 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
 	require.Equal(t, http.StatusConflict, response.Code)
 	assert.NotContains(t, response.Body.String(), "code#state")
-	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken})
+	catalog := []models.ClaudeModel{{ID: "fable", DisplayName: "Fable (claude-fable-5-2)"}}
+	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]any{"token": testClaudeToken, "models": catalog})
 	require.Equal(t, http.StatusConflict, response.Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
 	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
@@ -137,11 +138,12 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	assert.JSONEq(t, `{"pending":true}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String(), "a code is returned once")
 
 	assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": "sk-ant-api03-key"}).Code)
-	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken})
+	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]any{"token": testClaudeToken, "models": catalog})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 	stored := f.reload()
 	assert.Equal(t, models.ClaudeConnectionStatusReady, stored.Status)
+	assert.Equal(t, []string{"fable"}, stored.AvailableSubscriptionModels())
 	plain, err := f.r.Encryptor.Decrypt(context.Background(), stored.TokenCiphertext, []byte(stored.ID.String()))
 	require.NoError(t, err)
 	assert.Equal(t, testClaudeToken, string(plain))
@@ -168,6 +170,42 @@ func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, oldToken, map[string]string{"authorizeUrl": "https://claude.ai/oauth/authorize?x"}).Code)
 	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, oldToken, map[string]string{"token": testClaudeToken}).Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
+}
+
+func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
+	f := newClaudeRunnerFixture(t)
+	db := database.DB(t.Context())
+	checkpoint := f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, f.loginToken(), map[string]any{"token": testClaudeToken, "models": []models.ClaudeModel{}})
+	require.Equal(t, http.StatusOK, checkpoint.Code)
+	c := f.reload()
+	require.Empty(t, c.AvailableSubscriptionModels(), "an empty CLI catalog has no selectable models")
+	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
+	require.NoError(t, fleet.Create(db))
+	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: c.OrganizationID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+		State: models.RunnerTaskStateRunning, PayloadCiphertext: []byte("test"), QueuedAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	require.NoError(t, db.Create(task).Error)
+	f.taskID = task.ID
+	token := f.token(runneraction.ClaudeSubscriptionCatalogPurpose, c.CredentialVersion)
+	read := func(bearer string) *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodGet, bearer, nil)
+	}
+	require.Equal(t, http.StatusConflict, read(token).Code)
+	require.NoError(t, c.StartCatalog(db, task.ID))
+	require.Equal(t, http.StatusUnauthorized, read(f.loginToken()).Code)
+	require.Equal(t, http.StatusConflict, read(f.token(runneraction.ClaudeSubscriptionCatalogPurpose, c.CredentialVersion+1)).Code)
+	require.NoError(t, models.DisableExperimentalFeature(c.OrganizationID, features.FeatureClaudeCodeBYOS))
+	require.Equal(t, http.StatusConflict, read(token).Code)
+	require.NoError(t, models.EnableExperimentalFeature(c.OrganizationID, features.FeatureClaudeCodeBYOS))
+	require.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, read(token).Body.String())
+	write := func(id string) *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodPost, token, map[string]any{"models": []models.ClaudeModel{{ID: id, DisplayName: "Model choice"}}})
+	}
+	require.Equal(t, http.StatusBadRequest, write("--invalid").Code)
+	require.Equal(t, http.StatusOK, write("new-alias[1m]").Code)
+	stored := f.reload()
+	require.Equal(t, []string{"new-alias[1m]"}, stored.AvailableSubscriptionModels())
+	require.Equal(t, c.CredentialVersion, stored.CredentialVersion)
+	require.Equal(t, http.StatusConflict, read(token).Code)
 }
 
 func TestClaudeRunRestoresAndReportsOnlyItsLeasedToken(t *testing.T) {

@@ -11,14 +11,17 @@ import (
 	"gorm.io/gorm"
 )
 
-// AvailableSubscriptionModels includes standard CLI aliases and native IDs reported for this connection.
+// Connections created before model discovery keep their previous choices until refreshed.
 func (c *FactoryClaudeConnection) AvailableSubscriptionModels() []string {
 	if !c.HasUsableToken(time.Now()) {
 		return nil
 	}
-	ids := ClaudeSubscriptionModels()
+	var ids []string
+	if c.CatalogLoadedAt == nil {
+		ids = ClaudeSubscriptionModels()
+	}
 	for _, model := range c.AvailableModels {
-		if IsClaudeSubscriptionModel(model.ID) {
+		if c.CatalogLoadedAt != nil || IsClaudeSubscriptionModel(model.ID) {
 			ids = append(ids, model.ID)
 		}
 	}

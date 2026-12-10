@@ -596,6 +596,8 @@ CREATE TABLE public.factory_claude_connections (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     revocation_pending_at timestamp with time zone,
+    catalog_task_id uuid,
+    catalog_loaded_at timestamp with time zone,
     CONSTRAINT factory_claude_connections_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'ready'::character varying, 'reconnect_required'::character varying, 'disconnected'::character varying])::text[]))),
     CONSTRAINT factory_claude_connections_version_check CHECK (((login_generation >= 0) AND (credential_version >= 0)))
 );
@@ -7798,7 +7800,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261210193247	f
+20261210203409	f
 \.
 
 

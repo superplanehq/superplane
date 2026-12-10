@@ -5,7 +5,6 @@ import { useState } from "react";
 import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
 import { claudeConnectLabel, claudeStatusText } from "../../claude/claudeConnectionState";
 import { useClaudeConnection, type ClaudeConnection } from "../../claude/useClaudeConnection";
-import { claudeModelLabel } from "./claudeModelLabel";
 import { ClaudeQuotaWindow } from "./ClaudeQuotaWindow";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
@@ -91,9 +90,8 @@ function ClaudeConnectionRow({
   );
 }
 
-export function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection }) {
+function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection }) {
   const windows = connection.usage ?? [];
-  const models = connection.availableModels ?? [];
   return (
     <FactorySettingsCard
       title={connection.accountLabel || "Claude subscription"}
@@ -110,12 +108,6 @@ export function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection
         ) : (
           <p>No usage reported yet.</p>
         )}
-        {models.length > 0 ? (
-          <div className="space-y-1">
-            <p className="font-medium">Available models</p>
-            <p className="text-muted-foreground">{models.map(claudeModelLabel).join(", ")}</p>
-          </div>
-        ) : null}
         <p className="text-[12px] text-muted-foreground">
           Usage updates when Claude Code reports subscription limits during a run.
         </p>

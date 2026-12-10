@@ -51,9 +51,9 @@ func ListFactoryClaudeUsage(ctx context.Context, organizationID string, req *pb.
 		for _, window := range connection.UsageWindows {
 			member.Windows = append(member.Windows, actions.SerializeClaudeUsageWindow(window))
 		}
-		available = append(available, actions.ClaudeModelIDs(connection.AvailableModels)...)
+		available = append(available, connection.AvailableSubscriptionModels()...)
 		response.Members = append(response.Members, member)
 	}
-	response.AvailableModels = models.CompactModelIDs(append(models.ClaudeSubscriptionModels(), available...))
+	response.AvailableModels = models.CompactModelIDs(available)
 	return response, nil
 }

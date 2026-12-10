@@ -159,8 +159,11 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 			var available []string
 			names := map[string]string{}
 			for i := range connections {
-				available = append(available, connections[i].AvailableSubscriptionModels()...)
 				for _, model := range connections[i].AvailableModels {
+					if connections[i].CatalogLoadedAt == nil && !strings.HasPrefix(model.ID, "claude-") {
+						continue
+					}
+					available = append(available, model.ID)
 					names[model.ID] = model.DisplayName
 				}
 			}

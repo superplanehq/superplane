@@ -34,7 +34,7 @@ func FindClaudeRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryClaudeRunLease, 
 // Other standalone runner tasks can run independently of the feature.
 func (task *RunnerTask) RequireClaudeLoginTaskAdmission(tx *gorm.DB) error {
 	var connection FactoryClaudeConnection
-	err := tx.Select("organization_id", "revocation_pending_at").Where("organization_id = ? AND login_task_id = ?", task.OrganizationID, task.ID).Take(&connection).Error
+	err := tx.Select("organization_id", "revocation_pending_at").Where("organization_id = ? AND (login_task_id = ? OR catalog_task_id = ?)", task.OrganizationID, task.ID, task.ID).Take(&connection).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
@@ -267,6 +267,9 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 	}
 	if current.LoginTaskID != nil {
 		taskIDs = append(taskIDs, *current.LoginTaskID)
+	}
+	if current.CatalogTaskID != nil {
+		taskIDs = append(taskIDs, *current.CatalogTaskID)
 	}
 	for _, taskID := range taskIDs {
 		done, err := cancelRevokedSubscriptionTask(tx, taskID, now, "claude_subscription_revoked")

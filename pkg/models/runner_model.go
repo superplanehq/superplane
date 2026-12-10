@@ -153,7 +153,7 @@ func runnerLLMProvider(component string, configuration map[string]any) (string, 
 	}
 }
 
-var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|opusplan|claude-[a-z0-9][a-z0-9.-]*)(\[1m\])?$`)
+var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|fable|opusplan|claude-[a-z0-9][a-z0-9.-]*)(\[1m\])?$`)
 
 // IsClaudeSubscriptionModel accepts Claude Code model aliases and Claude model IDs.
 func IsClaudeSubscriptionModel(model string) bool {

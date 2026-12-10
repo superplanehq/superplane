@@ -56,7 +56,7 @@ func (s *Server) handleRunnerClaudeSubscriptionUsage(w http.ResponseWriter, r *h
 			slices.SortFunc(windows, func(a, b models.ClaudeUsageWindow) int { return strings.Compare(a.ID, b.ID) })
 		}
 		catalog := connection.AvailableModels
-		if model != "" && len(catalog) < 100 && !slices.ContainsFunc(catalog, func(m models.ClaudeModel) bool { return m.ID == model }) {
+		if connection.CatalogLoadedAt == nil && model != "" && len(catalog) < 100 && !slices.ContainsFunc(catalog, func(m models.ClaudeModel) bool { return m.ID == model }) {
 			catalog = append(catalog, models.ClaudeModel{ID: model, DisplayName: model})
 		}
 		return connection.RecordUsage(tx, windows, catalog, time.Now())

@@ -64,7 +64,7 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 
 // StartClaudeConnection starts a runner task that runs `claude setup-token`.
 // A new start replaces a sign-in that still waits for its code.
-func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*pb.StartClaudeConnectionResponse, error) {
+func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor, refreshCatalog bool) (*pb.StartClaudeConnectionResponse, error) {
 	orgID, callerID, err := claudeCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -97,26 +97,40 @@ func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*pb
 			return err
 		}
 		taskID := uuid.New()
-		previous, err := connection.BeginLogin(tx, taskID, now)
-		if err != nil {
-			return err
-		}
-		if previous != nil {
-			if err := cancelClaudeLoginTask(tx, encryptor, orgID, *previous); err != nil {
+		purpose := runner.ClaudeSubscriptionLoginPurpose
+		var generation int64
+		if refreshCatalog {
+			if connection.CatalogTaskID != nil {
+				return nil
+			}
+			if err := connection.StartCatalog(tx, taskID); err != nil {
 				return err
 			}
+			purpose = runner.ClaudeSubscriptionCatalogPurpose
+			generation = connection.CredentialVersion
+		} else {
+			previous, err := connection.BeginLogin(tx, taskID, now)
+			if err != nil {
+				return err
+			}
+			if previous != nil {
+				if err := cancelClaudeLoginTask(tx, encryptor, orgID, *previous); err != nil {
+					return err
+				}
+			}
+			generation = connection.LoginGeneration
 		}
 		token, err := runner.MintClaudeSubscriptionToken(jwt.NewSigner(secret), runner.ClaudeSubscriptionScope{
-			Purpose:        runner.ClaudeSubscriptionLoginPurpose,
+			Purpose:        purpose,
 			OrganizationID: orgID,
 			ConnectionID:   connection.ID,
 			TaskID:         taskID,
-			Generation:     connection.LoginGeneration,
+			Generation:     generation,
 		}, models.ClaudeLoginTimeout)
 		if err != nil {
 			return err
 		}
-		return createClaudeLoginTask(tx, encryptor, orgID, taskID, token, baseURL)
+		return createClaudeConnectionTask(tx, encryptor, orgID, taskID, token, baseURL, refreshCatalog)
 	})
 	if err != nil {
 		return nil, claudeErrorToStatus(err, "failed to start Claude sign-in")
@@ -272,6 +286,16 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	if !eligible {
 		return view
 	}
+	if connection.CatalogTaskID != nil {
+		view.ActiveTaskId = connection.CatalogTaskID.String()
+	}
+	if connection.CatalogLoadedAt != nil {
+		view.ModelsLoadedAt = timestamppb.New(*connection.CatalogLoadedAt)
+	}
+	view.ModelNames = make(map[string]string, len(connection.AvailableModels))
+	for _, model := range connection.AvailableModels {
+		view.ModelNames[model.ID] = model.DisplayName
+	}
 	view.AuthorizeUrl = connection.AuthorizeURL
 	if connection.UsageObservedAt != nil {
 		view.UsageObservedAt = timestamppb.New(*connection.UsageObservedAt)
@@ -283,14 +307,18 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	return view
 }
 
-func createClaudeLoginTask(tx *gorm.DB, encryptor crypto.Encryptor, organizationID, taskID uuid.UUID, token, baseURL string) error {
+func createClaudeConnectionTask(tx *gorm.DB, encryptor crypto.Encryptor, organizationID, taskID uuid.UUID, token, baseURL string, refreshCatalog bool) error {
+	name, command := "Sign in to Claude", "login"
+	if refreshCatalog {
+		name, command = "Refresh Claude models", "refresh-models"
+	}
 	tasks := contexts.NewRunnerTaskContext(tx, encryptor, organizationID)
 	_, err := runner.CreateTask(tasks, runner.CreateTaskParams{
 		TaskID:      taskID.String(),
 		MachineType: runner.MachineTypeE1LargeAMD64,
 		Commands: []runner.TaskCommand{{
-			Name:    "Sign in to Claude",
-			Command: `node "$SUPERPLANE_TASK_DIR/claude_subscription.js" login`,
+			Name:    name,
+			Command: `node "$SUPERPLANE_TASK_DIR/claude_subscription.js" ` + command,
 			Kind:    runner.LiveLogKindSetup,
 		}},
 		Files: []runner.TaskFile{{
@@ -319,10 +347,14 @@ func cancelClaudeLoginTask(tx *gorm.DB, encryptor crypto.Encryptor, organization
 
 // reconcileClaudeLogin ends a sign-in whose task stopped or timed out.
 func reconcileClaudeLogin(tx *gorm.DB, encryptor crypto.Encryptor, connection *models.FactoryClaudeConnection, now time.Time) error {
-	if !connection.LoginActive() {
+	taskID := connection.LoginTaskID
+	if connection.CatalogTaskID != nil {
+		taskID = connection.CatalogTaskID
+	}
+	if taskID == nil {
 		return nil
 	}
-	task, err := models.FindRunnerTask(tx, *connection.LoginTaskID)
+	task, err := models.FindRunnerTask(tx, *taskID)
 	terminal := errors.Is(err, models.ErrRunnerTaskNotFound)
 	if err != nil && !terminal {
 		return err
@@ -330,13 +362,24 @@ func reconcileClaudeLogin(tx *gorm.DB, encryptor crypto.Encryptor, connection *m
 	if err == nil {
 		terminal = task.IsTerminal()
 	}
-	taskID := *connection.LoginTaskID
+	if connection.CatalogTaskID != nil {
+		expired := !terminal && now.After(task.CreatedAt.Add(models.ClaudeLoginTimeout))
+		if !terminal && !expired {
+			return nil
+		}
+		if expired {
+			if err := cancelClaudeLoginTask(tx, encryptor, connection.OrganizationID, *taskID); err != nil {
+				return err
+			}
+		}
+		return connection.FinishCatalog(tx, nil, now)
+	}
 	expired := connection.LoginExpired(now)
 	if err := connection.ReconcileLogin(tx, terminal, now); err != nil {
 		return err
 	}
 	if expired && !terminal {
-		return cancelClaudeLoginTask(tx, encryptor, connection.OrganizationID, taskID)
+		return cancelClaudeLoginTask(tx, encryptor, connection.OrganizationID, *taskID)
 	}
 	return nil
 }
@@ -364,7 +407,7 @@ func claudeErrorToStatus(err error, internalMessage string) error {
 	switch {
 	case errors.Is(err, billing.ErrHostedCreditEmpty):
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerNoCreditMessage+" Add hosted credit to continue.")
-	case errors.Is(err, models.ErrClaudeConnectionActive), errors.Is(err, models.ErrClaudeConnectionUnavailable):
+	case errors.Is(err, models.ErrClaudeConnectionNotReady), errors.Is(err, models.ErrClaudeConnectionActive), errors.Is(err, models.ErrClaudeConnectionUnavailable):
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrClaudeConnectionNotEligible), errors.Is(err, models.ErrClaudeCodeBYOSDisabled):
 		return grpcerrors.PermissionDenied(err, err.Error())

@@ -610,12 +610,14 @@ message ClaudeConnection {
   google.protobuf.Timestamp usage_observed_at = 12;
   // Models available to this Claude subscription.
   repeated string available_models = 13;
+  map<string, string> model_names = 14;
+  google.protobuf.Timestamp models_loaded_at = 15;
 }
 
 message DescribeClaudeConnectionRequest { }
 message DescribeClaudeConnectionResponse { ClaudeConnection connection = 1; }
 
-message StartClaudeConnectionRequest { }
+message StartClaudeConnectionRequest { bool refresh_catalog = 1; }
 message StartClaudeConnectionResponse { ClaudeConnection connection = 1; }
 
 message SubmitClaudeConnectionCodeRequest { string code = 1; }

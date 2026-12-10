@@ -3,12 +3,14 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -70,23 +72,47 @@ func TestClaudeKeepsBareModeWithAnAPIKey(t *testing.T) {
 }
 
 func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
-	const testToken = "sk-ant-oat01-synthetic-test-token"
-	usage := make(chan json.RawMessage, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer task-grant", r.Header.Get("Authorization"))
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/claude-subscription/usage" {
-			var observation json.RawMessage
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&observation))
-			usage <- observation
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		assert.Equal(t, "/api/v1/runner/claude-subscription/credentials", r.URL.Path)
-		_ = json.NewEncoder(w).Encode(map[string]string{"token": testToken})
-	}))
-	defer server.Close()
-	dir := t.TempDir()
-	cli := `#!/usr/bin/env node
+	reset := time.Now().Add(time.Hour).Unix()
+	for _, test := range []struct {
+		name     string
+		event    string
+		expected string
+	}{
+		{
+			name:     "legacy window",
+			event:    `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.25}}`,
+			expected: `{"model":"claude-sonnet-4-6","windows":[{"id":"five_hour","usedPercent":25}]}`,
+		},
+		{
+			name: "unified windows from Claude Code",
+			event: fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{
+				"five_hour":{"utilization":0.23,"resetsAt":%d},
+				"seven_day":{"utilization":0.41,"resetsAt":%d}
+			}}}`, reset, reset+6*24*60*60),
+			expected: fmt.Sprintf(`{"model":"claude-sonnet-4-6","windows":[
+				{"id":"five_hour","usedPercent":23,"resetsAt":%d},
+				{"id":"seven_day","usedPercent":41,"resetsAt":%d}
+			]}`, reset, reset+6*24*60*60),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const testToken = "sk-ant-oat01-synthetic-test-token"
+			usage := make(chan json.RawMessage, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer task-grant", r.Header.Get("Authorization"))
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/claude-subscription/usage" {
+					var observation json.RawMessage
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&observation))
+					usage <- observation
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				assert.Equal(t, "/api/v1/runner/claude-subscription/credentials", r.URL.Path)
+				_ = json.NewEncoder(w).Encode(map[string]string{"token": testToken})
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			cli := `#!/usr/bin/env node
 const { env, argv } = process;
 if (env.CLAUDE_CODE_OAUTH_TOKEN !== "sk-ant-oat01-synthetic-test-token"
   || env.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN || env.ANTHROPIC_API_KEY
@@ -94,29 +120,32 @@ if (env.CLAUDE_CODE_OAUTH_TOKEN !== "sk-ant-oat01-synthetic-test-token"
   || env.CLAUDE_CONFIG_DIR !== env.SUPERPLANE_TASK_DIR + "/claude-config"
   || argv.includes("--bare") || !argv.includes("--strict-mcp-config")) process.exit(2);
 console.log(JSON.stringify({type:"system",subtype:"init",model:"claude-sonnet-4-6"}));
-console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed",rateLimitType:"five_hour",utilization:0.25}}));
+console.log(JSON.stringify(` + test.event + `));
+console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed"}}));
 console.log(JSON.stringify({type:"result",subtype:"success",result:"Done.",is_error:false}));
 `
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(cli), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "prompt_count"), []byte("0"), 0o600))
-	prompt := filepath.Join(dir, "prompt.txt")
-	require.NoError(t, os.WriteFile(prompt, []byte("hello"), 0o600))
-	script, err := filepath.Abs("run.js")
-	require.NoError(t, err)
-	cmd := exec.Command("node", script, prompt)
-	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "SUPERPLANE_TASK_DIR=" + dir,
-		"SUPERPLANE_RESULT_FILE=" + filepath.Join(dir, "result.json"), "SUPERPLANE_BASE_URL=" + server.URL,
-		"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN=task-grant", "ANTHROPIC_API_KEY=stray",
-		"ANTHROPIC_AUTH_TOKEN=stray", "ANTHROPIC_BASE_URL=http://invalid.test"}
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(output))
-	assert.NotContains(t, string(output), testToken)
-	assert.NotContains(t, string(output), "waiting to continue")
-	select {
-	case observation := <-usage:
-		assert.JSONEq(t, `{"model":"claude-sonnet-4-6","windows":[{"id":"five_hour","usedPercent":25}]}`, string(observation))
-	default:
-		t.Fatal("the prompt finished without reporting its subscription usage")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(cli), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "prompt_count"), []byte("0"), 0o600))
+			prompt := filepath.Join(dir, "prompt.txt")
+			require.NoError(t, os.WriteFile(prompt, []byte("hello"), 0o600))
+			script, err := filepath.Abs("run.js")
+			require.NoError(t, err)
+			cmd := exec.Command("node", script, prompt)
+			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "SUPERPLANE_TASK_DIR=" + dir,
+				"SUPERPLANE_RESULT_FILE=" + filepath.Join(dir, "result.json"), "SUPERPLANE_BASE_URL=" + server.URL,
+				"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN=task-grant", "ANTHROPIC_API_KEY=stray",
+				"ANTHROPIC_AUTH_TOKEN=stray", "ANTHROPIC_BASE_URL=http://invalid.test"}
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(output))
+			assert.NotContains(t, string(output), testToken)
+			assert.NotContains(t, string(output), "waiting to continue")
+			select {
+			case observation := <-usage:
+				assert.JSONEq(t, test.expected, string(observation))
+			default:
+				t.Fatal("the prompt finished without reporting its subscription usage")
+			}
+		})
 	}
 }
 

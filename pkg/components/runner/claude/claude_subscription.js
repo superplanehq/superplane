@@ -8,6 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const readline = require("readline");
 
 const TOKEN_PATTERN = /sk-ant-oat01-[A-Za-z0-9_-]{16,}/;
 const ANY_TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]+/g;
@@ -219,6 +220,69 @@ async function requestJSON(env, method, pathname, body) {
   }
 }
 
+// Keep the CLI selection value and name the concrete version it resolves to.
+function catalogModel({ value, displayName, resolvedModel }) {
+  const native = resolvedModel || value;
+  const match = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-(\d{8}))?(\[1m\])?$/.exec(native);
+  if (!match) return { id: value, displayName: native.startsWith("claude-") ? native : `${displayName} (version unavailable)` };
+  const [, family, major, minor, date, context] = match;
+  let name = `Claude ${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? "." + minor : ""}`;
+  if (date) name += ` (${date})`;
+  if (context || value.endsWith("[1m]")) name += " (1M context)";
+  if (value === "default") name += " (default)";
+  else if (value !== native && value.replace(/\[1m\]$/, "") !== family) name += ` (${displayName})`;
+  return { id: value, displayName: name };
+}
+
+// Initializing a stream session returns the CLI's model picker without running a prompt.
+async function discoverModels(env, token) {
+  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+  const child = spawn("claude", args, {
+    cwd: env.SUPERPLANE_TASK_DIR,
+    env: { ...loginChildEnv(env), CLAUDE_CODE_OAUTH_TOKEN: token },
+    stdio: ["pipe", "pipe", "ignore"],
+    timeout: URL_WAIT_MS,
+    killSignal: "SIGKILL",
+  });
+  const lines = readline.createInterface({ input: child.stdout });
+  try {
+    return await new Promise((resolve, reject) => {
+      const fail = () => reject(new Error("Claude Code could not load models. Refresh models to try again."));
+      child.once("error", fail);
+      child.once("close", fail);
+      child.stdin.once("error", fail);
+      lines.on("line", (line) => {
+        if (!line.trim()) return;
+        try {
+          const { type, response } = JSON.parse(line);
+          if (type !== "control_response" || response?.request_id !== "catalog") return;
+          if (response.subtype !== "success" || !Array.isArray(response.response?.models)) return fail();
+          const choices = response.response.models;
+          // The CLI also lists the seat default. Show its version once when a named choice selects it.
+          const namedModels = new Set(choices.filter((choice) => choice.value !== "default").map((choice) => choice.resolvedModel || choice.value));
+          resolve(choices.filter((choice) => choice.value !== "default" || !namedModels.has(choice.resolvedModel)).map(catalogModel));
+        } catch {
+          // CLI output can contain account information. Only report the recovery action.
+          fail();
+        }
+      });
+      child.stdin.write(JSON.stringify({ type: "control_request", request_id: "catalog", request: { subtype: "initialize" } }) + "\n");
+    });
+  } finally {
+    lines.close();
+    child.stdin.destroy();
+    child.kill("SIGKILL");
+  }
+}
+
+async function refreshModels(env) {
+  const endpoint = "/api/v1/runner/claude-subscription/catalog";
+  const { token } = await requestJSON(env, "GET", endpoint);
+  const models = await discoverModels(env, token);
+  await requestJSON(env, "POST", endpoint, { models });
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -368,7 +432,8 @@ async function login(env = process.env, options = {}) {
 
       const outcome = await waitForOutput(session, (output) => codeOutcome(output.slice(before)), TOKEN_WAIT_MS);
       if (outcome?.token) {
-        await requestJSON(env, "POST", "/api/v1/runner/claude-subscription/checkpoint", { token: outcome.token });
+        const models = await discoverModels(env, outcome.token).catch(() => undefined);
+        await requestJSON(env, "POST", "/api/v1/runner/claude-subscription/checkpoint", { token: outcome.token, models });
         process.stdout.write("Claude sign-in saved\n");
         return;
       }
@@ -410,11 +475,19 @@ async function login(env = process.env, options = {}) {
 }
 
 async function main(argv = process.argv.slice(2)) {
+  if (argv[0] === "refresh-models") {
+    try {
+      await refreshModels(process.env);
+    } finally {
+      fs.rmSync(loginConfigDir(), { recursive: true, force: true });
+    }
+    return;
+  }
   if (argv[0] === "login") {
     await login();
     return;
   }
-  throw new Error("usage: node claude_subscription.js login");
+  throw new Error("usage: node claude_subscription.js login|refresh-models");
 }
 
 if (require.main === module) {
@@ -427,7 +500,7 @@ if (require.main === module) {
     })
     .catch((error) => {
       const message = redactLoginOutput(
-        error instanceof LoginFailure ? error.message : `Claude sign-in failed: ${error?.message || "Unknown error"}`,
+        error instanceof LoginFailure || process.argv[2] === "refresh-models" ? error.message : `Claude sign-in failed: ${error?.message || "Unknown error"}`,
       ).slice(0, 2048);
       process.stderr.write(`${message}\n`);
       const resultFile = process.env.SUPERPLANE_RESULT_FILE;

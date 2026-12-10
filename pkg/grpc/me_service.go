@@ -190,7 +190,7 @@ func (s *MeService) DescribeClaudeConnection(ctx context.Context, req *pb.Descri
 }
 
 func (s *MeService) StartClaudeConnection(ctx context.Context, req *pb.StartClaudeConnectionRequest) (*pb.StartClaudeConnectionResponse, error) {
-	return me.StartClaudeConnection(ctx, s.encryptor)
+	return me.StartClaudeConnection(ctx, s.encryptor, req.GetRefreshCatalog())
 }
 
 func (s *MeService) SubmitClaudeConnectionCode(ctx context.Context, req *pb.SubmitClaudeConnectionCodeRequest) (*pb.SubmitClaudeConnectionCodeResponse, error) {
