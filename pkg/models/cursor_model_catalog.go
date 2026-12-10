@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	cursorCatalogLifetime = 15 * time.Minute
 	cursorRefreshLease    = 15 * time.Second
 	cursorRefreshCooldown = 30 * time.Second
 )
@@ -24,6 +23,19 @@ var (
 )
 
 func ClaimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID) (*CursorConnection, bool, error) {
+	return claimCursorCatalogRefresh(db, orgID, ownerID, nil)
+}
+
+// ClaimInitialCursorCatalogRefresh skips a replaced credential or a catalog
+// that a picker already fetched while sign-in was finishing.
+func ClaimInitialCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, credential []byte) (*CursorConnection, bool, error) {
+	if len(credential) == 0 {
+		return nil, false, ErrCursorConnectionRequired
+	}
+	return claimCursorCatalogRefresh(db, orgID, ownerID, credential)
+}
+
+func claimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, initialCredential []byte) (*CursorConnection, bool, error) {
 	var c *CursorConnection
 	claimed := false
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -44,6 +56,9 @@ func ClaimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID) (*CursorCo
 		}
 		if c.Status(now) != "ready" {
 			return ErrCursorConnectionRequired
+		}
+		if initialCredential != nil && (!bytes.Equal(c.CredentialCiphertext, initialCredential) || c.CatalogObservedAt != nil) {
+			return ErrCursorRefreshSuperseded
 		}
 		if c.CatalogRetryAt != nil && now.Before(*c.CatalogRetryAt) {
 			return nil

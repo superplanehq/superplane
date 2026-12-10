@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -14,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
 )
 
 // All service instances in this process share the provider concurrency limit.
@@ -33,6 +35,19 @@ func (s *CursorCatalogs) Refresh(ctx context.Context) (*pb.RefreshCursorModelsRe
 	if err != nil {
 		return nil, err
 	}
+	return s.refresh(ctx, func(db *gorm.DB) (*models.CursorConnection, bool, error) {
+		return models.ClaimCursorCatalogRefresh(db, orgID, ownerID)
+	})
+}
+
+func (s *CursorCatalogs) refreshAfterLogin(orgID, ownerID uuid.UUID, credential []byte) {
+	// Sign-in is already complete. The picker can retry if this attempt fails.
+	_, _ = s.refresh(context.Background(), func(db *gorm.DB) (*models.CursorConnection, bool, error) {
+		return models.ClaimInitialCursorCatalogRefresh(db, orgID, ownerID, credential)
+	})
+}
+
+func (s *CursorCatalogs) refresh(ctx context.Context, claim func(*gorm.DB) (*models.CursorConnection, bool, error)) (*pb.RefreshCursorModelsResponse, error) {
 	if s.encryptor == nil {
 		return nil, grpcerrors.FailedPrecondition(nil, "Cursor model refresh is unavailable on this API.")
 	}
@@ -46,7 +61,7 @@ func (s *CursorCatalogs) Refresh(ctx context.Context) (*pb.RefreshCursorModelsRe
 	// provider work inside the lease even if the API and database clocks differ.
 	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 12*time.Second)
 	defer cancelRefresh()
-	c, claimed, err := models.ClaimCursorCatalogRefresh(database.DB(refreshCtx), orgID, ownerID)
+	c, claimed, err := claim(database.DB(refreshCtx))
 	if errors.Is(err, models.ErrCursorConnectionRequired) {
 		return nil, grpcerrors.FailedPrecondition(nil, err.Error())
 	}
@@ -56,13 +71,13 @@ func (s *CursorCatalogs) Refresh(ctx context.Context) (*pb.RefreshCursorModelsRe
 		}
 		return nil, cursorConnectionError(err)
 	}
-	response := &pb.RefreshCursorModelsResponse{Status: "refreshing"}
+	response := &pb.RefreshCursorModelsResponse{Status: models.CursorCatalogRefreshing}
 	if c.CatalogObservedAt != nil {
 		response.ObservedAt = timestamppb.New(*c.CatalogObservedAt)
 	}
 	if !claimed {
 		if c.CatalogRetryAt != nil {
-			response.Status = "retry_later"
+			response.Status = models.CursorCatalogRetryLater
 			response.RetryAt = timestamppb.New(*c.CatalogRetryAt)
 		}
 		return response, nil

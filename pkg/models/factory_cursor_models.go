@@ -15,6 +15,8 @@ import (
 const (
 	CursorCatalogUnavailable     = "unavailable"
 	CursorCatalogRefreshRequired = "refresh_required"
+	CursorCatalogRefreshing      = "refreshing"
+	CursorCatalogRetryLater      = "retry_later"
 	CursorCatalogReady           = "ready"
 )
 
@@ -29,7 +31,7 @@ type CursorModelSelection struct {
 
 type cursorCatalogSnapshot struct {
 	CatalogModels datatypes.JSONSlice[cursor.Model]
-	Fresh         bool
+	Status        string
 }
 
 // SelectableCursorModels reads only persisted entitlement. Use one database
@@ -57,7 +59,11 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 	var snapshot cursorCatalogSnapshot
 	err = readyCursorCatalogs(tx, orgID).
 		Where("cursor_connections.owner_user_id = ?", ownerID).
-		Select("CASE WHEN "+cursorFreshCatalogSQL+" THEN catalog_models->'models' END AS catalog_models, ("+cursorFreshCatalogSQL+") IS TRUE AS fresh", cursorCatalogLifetime.Seconds(), cursorCatalogLifetime.Seconds()).
+		Select(`CASE WHEN `+cursorBoundCatalogSQL+` THEN catalog_models->'models' END AS catalog_models,
+			CASE WHEN `+cursorBoundCatalogSQL+` THEN ?
+				WHEN catalog_refresh_until > statement_timestamp() THEN ?
+				WHEN catalog_retry_at > statement_timestamp() THEN ?
+				ELSE ? END AS status`, CursorCatalogReady, CursorCatalogRefreshing, CursorCatalogRetryLater, CursorCatalogRefreshRequired).
 		Take(&snapshot).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return out, nil
@@ -65,11 +71,10 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 	if err != nil {
 		return out, err
 	}
-	if !snapshot.Fresh {
-		out.Status = CursorCatalogRefreshRequired
+	out.Status = snapshot.Status
+	if out.Status != CursorCatalogReady {
 		return out, nil
 	}
-	out.Status = CursorCatalogReady
 	var subset *FactoryLLMModelAllowlist
 	if factory != nil {
 		subset, err = FindFactoryLLMModelAllowlist(tx, factory.ID, UsageProviderCursor, UsageFundingSourceSubscription)
@@ -111,6 +116,12 @@ func ResolveFactoryCursorSubscriptionModel(tx *gorm.DB, factory *Factory, caller
 	if err != nil {
 		return "", err
 	}
+	switch selection.Status {
+	case CursorCatalogUnavailable:
+		return "", ErrCursorModelChoiceRequired
+	case CursorCatalogRefreshRequired, CursorCatalogRefreshing, CursorCatalogRetryLater:
+		return "", ErrCursorCatalogRefreshRequired
+	}
 	if requested = strings.TrimSpace(requested); requested != "" {
 		for _, model := range selection.Models {
 			if requested == model.Model.ID {
@@ -118,9 +129,6 @@ func ResolveFactoryCursorSubscriptionModel(tx *gorm.DB, factory *Factory, caller
 			}
 		}
 		return "", SubscriptionModelUnavailableError(requested)
-	}
-	if selection.Status == CursorCatalogRefreshRequired {
-		return "", ErrCursorCatalogRefreshRequired
 	}
 	if selection.DefaultModelID == "" {
 		return "", ErrCursorModelChoiceRequired
@@ -135,7 +143,7 @@ func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[strin
 		return nil, nil, err
 	}
 	var snapshots []cursorCatalogSnapshot
-	err = readyCursorCatalogs(tx, orgID).Where(cursorFreshCatalogSQL, cursorCatalogLifetime.Seconds()).
+	err = readyCursorCatalogs(tx, orgID).Where(cursorBoundCatalogSQL).
 		Select("catalog_models->'models' AS catalog_models").Order("cursor_connections.owner_user_id").Scan(&snapshots).Error
 	if err != nil {
 		return nil, nil, err
@@ -154,7 +162,7 @@ func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[strin
 	return ids, names, nil
 }
 
-const cursorFreshCatalogSQL = "catalog_observed_at > statement_timestamp() - (? * interval '1 second') AND catalog_models->>'credential' = encode(sha256(credential_ciphertext), 'hex')"
+const cursorBoundCatalogSQL = "catalog_observed_at IS NOT NULL AND catalog_models->>'credential' = encode(sha256(credential_ciphertext), 'hex')"
 
 func readyCursorCatalogs(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
 	return tx.Model(&CursorConnection{}).

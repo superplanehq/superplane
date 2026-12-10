@@ -84,6 +84,7 @@ func TestFactoryCursorPolicyKeepsProviderScopesAndDisappearingModelsSeparate(t *
 		require.NoError(t, err)
 		require.True(t, started)
 		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: fixture.unique}, {ID: "gpt-shared"}}, nil))
+		require.NoError(t, db.Model(claim).UpdateColumn("catalog_observed_at", time.Now().Add(-16*time.Minute)).Error)
 	}
 	codex, err := models.CreateCodexConnection(db, orgID, r.User, time.Now())
 	require.NoError(t, err)

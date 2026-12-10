@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -40,7 +41,12 @@ func cursorFixture(t *testing.T) *CursorLogins {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(directory, name), content, 0600))
 	}
-	return &CursorLogins{sdkDirectory: directory}
+	return &CursorLogins{
+		sdkDirectory: directory,
+		catalogClient: &http.Client{Transport: cursorCatalogTransport(func(*http.Request) (*http.Response, error) {
+			return cursorCatalogResponse(http.StatusOK, `{"items":[]}`), nil
+		})},
+	}
 }
 
 func cursorTestEncryptor(t *testing.T) crypto.Encryptor {
@@ -68,6 +74,18 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	ctx := meContext(r)
 	db := database.DB(ctx)
 	service := cursorFixture(t)
+	providerStarted := make(chan bool, 1)
+	providerWait, releaseProvider := context.WithCancel(t.Context())
+	defer releaseProvider()
+	service.catalogClient.Transport = cursorCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		providerStarted <- req.Header.Get("Authorization") == "Bearer "+cursorFixtureCredential
+		select {
+		case <-providerWait.Done():
+			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model"}]}`), nil
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	})
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
 	require.NoError(t, os.WriteFile(filepath.Join(service.sdkDirectory, "mode"), []byte("repeated-url"), 0600))
 	encryptor := cursorTestEncryptor(t)
@@ -95,6 +113,20 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	require.Equal(t, "1\n", string(calls))
 	require.NoError(t, os.WriteFile(filepath.Join(service.sdkDirectory, "result-1"), []byte("success"), 0600))
 	require.Eventually(t, func() bool { c, err := service.Describe(ctx); return err == nil && c.Status == "ready" }, 5*time.Second, 20*time.Millisecond)
+	select {
+	case usingNewCredential := <-providerStarted:
+		require.True(t, usingNewCredential)
+	case <-time.After(5 * time.Second):
+		t.Fatal("successful sign-in did not start a catalog refresh")
+	}
+	selection, err := models.SelectableCursorModels(db, r.Organization.ID, nil, r.User, "")
+	require.NoError(t, err)
+	require.Equal(t, models.CursorCatalogRefreshing, selection.Status)
+	releaseProvider()
+	require.Eventually(t, func() bool {
+		selection, err := models.SelectableCursorModels(db, r.Organization.ID, nil, r.User, "")
+		return err == nil && selection.DefaultModelID == "cursor-model"
+	}, 5*time.Second, 20*time.Millisecond)
 	drainCursorLoginsAfterCompletion(t)
 	// A separate instance uses the same database and needs no cancellation map.
 	replica := &CursorLogins{sdkDirectory: service.sdkDirectory}

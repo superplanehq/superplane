@@ -95,6 +95,8 @@ func ListSelectableLLMModels(
 	return &pb.ListSelectableLLMModelsResponse{Models: serialized}, nil
 }
 
+// A picker can call the personal refresh endpoint on refresh_required for its
+// own catalog, then reread this endpoint. Reads never wait for Cursor.
 func listSelectableCursorModels(ctx context.Context, db *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, taskRef string) (*pb.ListSelectableLLMModelsResponse, error) {
 	rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
 	callerID, err := uuid.Parse(rawCaller)
