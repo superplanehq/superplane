@@ -1,6 +1,8 @@
+import { useWorkspaceSubscription } from "./subscriptions/subscriptionActionContext";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { subscriptionName, workspaceSubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import {
@@ -32,9 +34,10 @@ interface WorkOrderAssigneePickerProps {
 
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
-  if (factoryId && layout?.factory?.onboarding?.codexSubscription === true)
+  if (factoryId && subscription)
     return <ScopedWorkOrderAssigneePicker {...props} orderId={props.orderId ?? task.orderId} factoryId={factoryId} />;
   return <OwnerPickerOptions {...props} />;
 }
@@ -65,6 +68,8 @@ function OwnerPickerOptions({
   disabled = false,
 }: WorkOrderAssigneePickerProps) {
   const { data: users = [], isLoading } = useOrganizationUsers(organizationId);
+  const layout = useOptionalFactoriesLayout();
+  const providerName = subscriptionName[workspaceSubscriptionProvider(layout?.factory?.onboarding)];
   const { currentUserId } = usePermissions();
 
   disabled = disabled || eligibility?.ownershipChangeAllowed === false;
@@ -147,10 +152,14 @@ function OwnerPickerOptions({
                     disabled={disabled}
                     unavailableReason={
                       ineligible && !isCurrentUser
-                        ? "This user must connect a ChatGPT subscription in this workspace to be eligible."
+                        ? `This user must connect a ${providerName} subscription in this workspace to be eligible.`
                         : undefined
                     }
-                    hint={ineligible && isCurrentUser ? member?.reason || "Connect a ChatGPT subscription." : undefined}
+                    hint={
+                      ineligible && isCurrentUser
+                        ? member?.reason || `Connect a ${providerName} subscription.`
+                        : undefined
+                    }
                     onSelect={selectUser}
                   />
                 );

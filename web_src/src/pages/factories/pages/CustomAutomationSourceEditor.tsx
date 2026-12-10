@@ -1,7 +1,9 @@
+import { ClaudeSubscriptionEnabledContext } from "../subscriptions/subscriptionActionContext";
+import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
@@ -54,7 +56,8 @@ export function CustomAutomationSourceEditor({
   const membershipWarning = live.data?.settings?.triggers?.find(
     (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
   )?.orgMembershipWarning;
-  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
+  const claudeEnabled = useContext(ClaudeSubscriptionEnabledContext);
+  const { agent, customProvider, ready, unavailable } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -64,7 +67,10 @@ export function CustomAutomationSourceEditor({
   const [saveError, setSaveError] = useState("");
   const hosted = useAutomationHostedModels(model, agent);
 
+  const unavailableSource = sourceAccessError(definition?.agent, claudeEnabled, unavailable);
+
   const save = () => {
+    if (unavailableSource) return;
     if (definition?.triggers.length === 0) {
       setSaveError("Add at least one trigger.");
       return;
@@ -97,7 +103,7 @@ export function CustomAutomationSourceEditor({
             className="min-h-0 flex-1 resize-none font-mono"
           />
         </div>
-        <CustomAutomationSetupFooter {...form} error={saveError || error || model.problem} />
+        <CustomAutomationSetupFooter {...form} error={unavailableSource || saveError || error || model.problem} />
       </>
     );
   }
@@ -130,13 +136,21 @@ export function CustomAutomationSourceEditor({
           onChange={(integrations) => model.editCanvas({ integrations })}
         />
       }
-      error={saveError || error}
+      error={unavailableSource || saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
       onTriggersChange={editTriggers}
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
+}
+
+function sourceAccessError(agent: AutomationDefinition["agent"], claudeEnabled: boolean, inheritedError?: string) {
+  if (!agent?.harness) return inheritedError;
+  if (agent.harness === "claude-code" && agent.credentials?.source === "subscription" && !claudeEnabled) {
+    return MODEL_SOURCE_UNAVAILABLE;
+  }
+  return undefined;
 }
 
 function useAutomationHostedModels(

@@ -1,5 +1,5 @@
 import { useBrokenIntegrationsBanner } from "../lib/useBrokenIntegrationsBanner";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { useAccount } from "@/contexts/useAccount";
@@ -235,7 +235,7 @@ function FactoriesLayoutContent({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <div className="flex h-screen w-full bg-background text-foreground" data-testid="factories-layout">
           {hideSidebar ? null : (
             <FactoriesSidebar
@@ -264,7 +264,7 @@ function FactoriesLayoutContent({
             onCreated={completeCreateWorkOrder}
           />
         ) : null}
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }
