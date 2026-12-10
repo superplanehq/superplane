@@ -203,7 +203,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	require.NoError(t, err)
 	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
 	require.NoError(t, err)
-	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q}`, pr.URL, line.ID.String())
+	request := fmt.Sprintf(`{"pull_request_url":%q,"line_id":%q,"owner_from_pr":true}`, pr.URL, line.ID.String())
 	reused := runnerRequest(t, server, http.MethodPost, token, importPath, request)
 	require.Equal(t, http.StatusOK, reused.Code, reused.Body.String())
 	var imported runnerCreateTaskView
@@ -213,7 +213,19 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderStateDraft, imported.State)
 	invalidLine := strings.Replace(request, line.ID.String(), uuid.NewString(), 1)
 	require.Equal(t, http.StatusNotFound, runnerRequest(t, server, http.MethodPost, token, importPath, invalidLine).Code)
+	invalidPolicy := strings.Replace(request, `"owner_from_pr":true`, `"owner_from_pr":"true"`, 1)
+	require.Equal(t, http.StatusBadRequest, runnerRequest(t, server, http.MethodPost, token, importPath, invalidPolicy).Code)
 	require.Equal(t, http.StatusUnauthorized, runnerRequest(t, server, http.MethodPost, "", importPath, request).Code)
+	linkedCtx, linkedFactory, linkedOrder := mustTaskLinkedAgentRun(t, r)
+	linkedToken, err := runner.MintRunnerToken(server.jwt, runner.RunnerScope{
+		OrganizationID: linkedFactory.OrganizationID, FactoryID: linkedFactory.ID, WorkOrderID: linkedOrder.ID,
+		CanvasID: uuid.MustParse(linkedCtx.WorkflowID), CanvasRunID: linkedCtx.RunID, NodeExecutionID: linkedCtx.ID, NodeID: linkedCtx.NodeID,
+		Flow: runner.RunnerFlowTask, Scopes: []runner.RunnerToolScope{runner.ScopeTasksCreate},
+	}, time.Minute)
+	require.NoError(t, err)
+	forbidden := runnerRequest(t, server, http.MethodPost, linkedToken, importPath, request)
+	require.Equal(t, http.StatusForbidden, forbidden.Code)
+	assert.Contains(t, forbidden.Body.String(), "Only workspace runs")
 }
 
 func TestRunnerCreatedTasksLinkToTheCreatingRun(t *testing.T) {
@@ -299,6 +311,8 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected})
 	require.NoError(t, err)
+	// Closing the created task also ends its source run. A fresh run can create a replacement.
+	token = noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, "a closed task does not block a new one: %s", rec.Body.String())
 	second := decodeRunnerTask(t, rec.Body.Bytes())

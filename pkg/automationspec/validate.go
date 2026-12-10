@@ -11,6 +11,9 @@ import (
 )
 
 func (d *Document) validateSemantics() error {
+	if err := d.validateInputs(); err != nil {
+		return err
+	}
 	d.Fleet = strings.TrimSpace(d.Fleet)
 	if d.Timeout != "" {
 		seconds, err := ParseDuration(d.Timeout)
@@ -59,6 +62,10 @@ func (d *Document) validateSemantics() error {
 				return d.Diagnostic(triggerPath+".config.webhook_id", "Use each webhook once.")
 			}
 			webhooks[id.String()] = true
+			continue
+		}
+		if trigger.Uses == GitHubPullRequest {
+			trigger.Config.Repository = strings.TrimSpace(trigger.Config.Repository)
 			continue
 		}
 		if trigger.Uses == Scheduled && trigger.Config != nil {

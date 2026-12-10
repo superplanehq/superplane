@@ -46,10 +46,11 @@ var intakeAgentSpecs = []intakeAgentSpec{
 
 // intakeAgent is the runner a generated analysis node uses.
 type intakeAgent struct {
-	Component   string
-	Credentials map[string]any
-	Model       string
-	LLMProvider string
+	Component      string
+	Credentials    map[string]any
+	Model          string
+	LLMProvider    string
+	RequestedModel *string
 }
 
 func (a *intakeAgent) component() string {
@@ -371,10 +372,15 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 }
 
 func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
-	if a == nil || configuration == nil || a.LLMProvider != models.UsageProviderCustom {
+	if a == nil || configuration == nil {
 		return
 	}
-	configuration["llmProvider"] = models.UsageProviderCustom
+	if a.RequestedModel != nil {
+		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel
+	}
+	if a.LLMProvider == models.UsageProviderCustom {
+		configuration["llmProvider"] = models.UsageProviderCustom
+	}
 }
 
 func fillCustomProviderModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent) *intakeAgent {

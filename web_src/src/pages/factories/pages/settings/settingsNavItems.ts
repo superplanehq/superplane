@@ -9,6 +9,7 @@ import {
   Grid3x3,
   Key,
   KeyRound,
+  MousePointer2,
   Plug,
   Receipt,
   Server,
@@ -27,6 +28,7 @@ export type FactorySettingsSection =
   | "notifications"
   | "codex-usage"
   | "claude-code"
+  | "cursor"
   | "repository"
   | "superplane-mcp-server"
   | "mcp"
@@ -143,6 +145,14 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         scope: "account",
         section: "claude-code",
         keywords: ["claude", "anthropic", "subscription", "setup-token", "oauth", "token"],
+      },
+      {
+        id: "account-cursor",
+        label: "Cursor",
+        Icon: MousePointer2,
+        scope: "account",
+        section: "cursor",
+        keywords: ["personal connection", "subscription", "sign-in"],
       },
     ],
   },

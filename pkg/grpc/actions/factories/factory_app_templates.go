@@ -188,6 +188,7 @@ type factoryTemplateIntegration struct {
 
 type factoryTemplateAgent struct {
 	component                 string
+	requestedModel            *string
 	model                     string
 	planningModel             string
 	credentialSource          string
@@ -199,19 +200,22 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 	if agent == nil {
 		return nil
 	}
+	requested := agent.RequestedModel
+	if requested == nil {
+		inherited := ""
+		requested = &inherited
+	}
 	if agent.Component == models.SuperPlaneRunnerComponent {
 		return &factoryTemplateAgent{
+			requestedModel:   requested,
 			component:        models.SuperPlaneRunnerComponent,
 			credentialSource: "hosted",
 		}
 	}
 	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
-		component := "runnerCodex"
-		if agent.Component == "runnerClaudeCode" {
-			component = "runnerClaudeCode"
-		}
 		return &factoryTemplateAgent{
-			component:        component,
+			requestedModel:   requested,
+			component:        agent.component(),
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
 	}
@@ -222,6 +226,7 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 		return nil
 	}
 	return &factoryTemplateAgent{
+		requestedModel:            requested,
 		component:                 agent.component(),
 		model:                     agent.model(),
 		credentialSource:          "integration",
@@ -479,6 +484,12 @@ func applyFactoryVisualEvidence(node *yaml.Node, includeVisualEvidence *bool) {
 func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 	if agent == nil {
 		return
+	}
+	if agent.requestedModel != nil && isWorkspaceAgentComponent(node.Component) {
+		if node.Configuration == nil {
+			node.Configuration = map[string]any{}
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = *agent.requestedModel
 	}
 	if agent.credentialSource == runner.CredentialsSourceSubscription {
 		switch node.Component {
@@ -1118,6 +1129,9 @@ func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
 			Component:   node.ComponentName(),
 			Credentials: maps.Clone(credentials),
 			Model:       configString(node.Configuration, "model"),
+		}
+		if requested, ok := node.Configuration[models.AutomationRequestedModelKey].(string); ok {
+			agent.RequestedModel = &requested
 		}
 		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom {
 			agent.LLMProvider = provider

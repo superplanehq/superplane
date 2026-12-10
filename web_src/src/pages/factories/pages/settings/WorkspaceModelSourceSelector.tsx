@@ -1,3 +1,4 @@
+import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -68,6 +69,24 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
           />
         );
       })}
+      {!settings.planRestrictsKeys &&
+        settings.planRestrictsCustom &&
+        settings.canUpdate &&
+        settings.canCreateIntegration && (
+          <TeamUpgradeAction
+            organizationId={settings.organizationId}
+            feature="byo_key"
+            label="Connect a custom provider with Team"
+            resumeAction="connect-custom-provider"
+          />
+        )}
+      {settings.planRestrictsKeys && settings.canUpdate && settings.canCreateIntegration && (
+        <TeamUpgradeAction
+          organizationId={settings.organizationId}
+          feature="byo_key"
+          label="Connect your API key with Team"
+        />
+      )}
     </div>
   );
 }

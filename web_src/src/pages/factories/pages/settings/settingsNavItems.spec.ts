@@ -63,6 +63,7 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Notifications",
       "Codex",
       "Claude Code",
+      "Cursor",
       "General",
       "Models",
       "MCP Server",

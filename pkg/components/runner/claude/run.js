@@ -107,7 +107,7 @@ const PLANNING_READONLY_TOOLS = "Read,Bash";
 const GLOBAL_MCP_SERVER = "superplane_global";
 
 function globalMCPEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_RUNNER_TOKEN");
+  return (envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE"));
 }
 
 function globalAllowedTools(env = process.env) {
@@ -173,7 +173,7 @@ function planningMCPEnabled(env = process.env) {
 
 function visualEvidenceEnabled(env = process.env) {
   if (envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE")) return true;
-  return envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") && !publishLinksEnabled(env);
+  return (envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") || envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE")) && !publishLinksEnabled(env);
 }
 
 function publishLinksEnabled(env = process.env) {

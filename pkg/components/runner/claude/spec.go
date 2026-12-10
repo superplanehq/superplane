@@ -142,6 +142,7 @@ func buildClaudeCodeTask(spec RunClaudeCodeSpec, usage string, setups []runner.I
 	workdir := strings.TrimSpace(spec.WorkingDirectory)
 
 	files := []runner.TaskFile{
+		runner.RunnerCredentialFile(),
 		runner.LLMUsageTaskFile(),
 		runner.TurnTelemetryTaskFile(),
 		runner.ActivityStreamTaskFile(),
@@ -174,7 +175,7 @@ func buildClaudeCodeTask(spec RunClaudeCodeSpec, usage string, setups []runner.I
 	commands = append(commands, attachmentCommands...)
 	return ClaudeCodeTask{
 		Commands: append(commands, stepCommands...),
-		Files:    files,
+		Files:    runner.AppendJavaScriptSDK(spec.Steps, files),
 	}
 }
 
@@ -243,6 +244,8 @@ func buildClaudeCodeStep(stepNumber int, original, dispatched ClaudeCodeStep, us
 	stepSlug := runner.AgentStepSlug(stepNumber, original.Name)
 	workingDirectory := runner.EffectiveWorkingDirectory(nodeWorkingDirectory, original.WorkingDirectory)
 	switch runner.NormalizeAgentStepType(original.Type) {
+	case runner.AgentStepJavaScript:
+		return runner.BuildJavaScriptStep(stepNumber, original, dispatched, nodeWorkingDirectory)
 	case runner.AgentStepBash:
 		command := ""
 		if original.Command != nil {

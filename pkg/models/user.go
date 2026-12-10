@@ -101,6 +101,9 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 		if err := u.RevokeCodexConnections(tx, now); err != nil {
 			return err
 		}
+		if err := u.RevokeCursorConnection(tx, now); err != nil {
+			return err
+		}
 
 		if err := DeleteUserClaudeConnections(tx, u.ID); err != nil {
 			return err

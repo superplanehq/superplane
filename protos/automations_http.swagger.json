@@ -175,7 +175,7 @@
           "description": "Choose a model from the configured source. New automations use the workspace source. Existing automations use their current source.",
           "properties": {
             "harness": { "type": "string", "enum": ["superplane", "claude-code", "codex", "openrouter"], "description": "If specified, the harness must match the configured agent." },
-            "model": { "type": "string", "description": "Use the model ID, for example anthropic/claude-sonnet-4-6. If multiple hosted providers offer the same ID, use provider::model to select one. Omit this field to use the default." },
+            "model": { "type": "string", "description": "Use a portable model ID, for example gpt-6.2-sol. The workspace supplies the model source and credentials. Legacy provider-qualified IDs are accepted. Omit this field to use the workspace default." },
             "additional_instructions": { "type": "string" },
             "thinking_level": { "type": "string" },
             "timeout": { "type": "string" },
@@ -201,7 +201,7 @@
               "config": {
                 "type": "object",
                 "description": "A schedule uses cron and timezone. A webhook uses webhook_id. A pull_request_opened trigger can include drafts.",
-                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false } }
+                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } }
               }
             }
           }

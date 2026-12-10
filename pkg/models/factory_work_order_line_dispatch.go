@@ -930,16 +930,20 @@ func (o *FactoryWorkOrder) HasLineDispatch(tx *gorm.DB) (bool, error) {
 
 func (o *FactoryWorkOrder) FindActiveLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
 	var dispatch FactoryWorkOrderLineDispatch
-	err := tx.
-		Where("work_order_id = ?", o.ID).
-		Where("state = ?", FactoryWorkOrderLineDispatchStateActive).
-		First(&dispatch).
-		Error
+	err := o.activeLineDispatchQuery(tx).First(&dispatch).Error
 	if err != nil {
 		return nil, err
 	}
 
 	return &dispatch, nil
+}
+
+// TryLockActiveLineDispatch locks the active traversal without waiting.
+func (o *FactoryWorkOrder) TryLockActiveLineDispatch(tx *gorm.DB) error {
+	var dispatch FactoryWorkOrderLineDispatch
+	return o.activeLineDispatchQuery(tx).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+		First(&dispatch).Error
 }
 
 // StartCustomStageAutomation admits required work on the captured traversal.
@@ -1009,6 +1013,10 @@ func (o *FactoryWorkOrder) ensureNoActiveLineDispatch(tx *gorm.DB) error {
 		return nil
 	}
 	return err
+}
+
+func (o *FactoryWorkOrder) activeLineDispatchQuery(tx *gorm.DB) *gorm.DB {
+	return tx.Where("work_order_id = ?", o.ID).Where("state = ?", FactoryWorkOrderLineDispatchStateActive)
 }
 
 func FindWorkOrderLineDispatch(tx *gorm.DB, id uuid.UUID) (*FactoryWorkOrderLineDispatch, error) {

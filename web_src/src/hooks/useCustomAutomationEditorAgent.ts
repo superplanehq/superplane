@@ -3,17 +3,29 @@ import type { FactoriesFactoryAppTemplateAgent, FactoriesFactoryOnboarding } fro
 import { workspaceAgentFromOnboarding } from "@/pages/factories/lib/customAutomation";
 import { useConnectedIntegrations } from "./useIntegrations";
 
+function automationEditorNeedsConnections(
+  onboarding: FactoriesFactoryOnboarding | undefined,
+  automationId: string | undefined,
+  saved: FactoriesFactoryAppTemplateAgent | undefined,
+): boolean {
+  if (automationId) {
+    return saved?.component === "runnerOpenRouter" && saved.credentialSource === "integration";
+  }
+
+  return (
+    !!onboarding &&
+    !onboarding.codexSubscription &&
+    (!!onboarding.agentIntegrationId || onboarding.agentHarness !== "AGENT_HARNESS_SUPERPLANE")
+  );
+}
+
 export function useCustomAutomationEditorAgent(
   organizationId: string,
   onboarding: FactoriesFactoryOnboarding | undefined,
   automationId: string | undefined,
   saved: FactoriesFactoryAppTemplateAgent | undefined,
 ) {
-  const needsConnections = automationId
-    ? saved?.component === "runnerOpenRouter" && saved.credentialSource === "integration"
-    : !!onboarding &&
-      !onboarding.codexSubscription &&
-      (!!onboarding.agentIntegrationId || onboarding.agentHarness !== "AGENT_HARNESS_SUPERPLANE");
+  const needsConnections = automationEditorNeedsConnections(onboarding, automationId, saved);
   const { data: connections, isError } = useConnectedIntegrations(organizationId, { enabled: needsConnections });
   const agent = useMemo(
     () => (automationId ? saved : workspaceAgentFromOnboarding(onboarding, connections)),

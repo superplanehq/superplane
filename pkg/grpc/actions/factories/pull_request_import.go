@@ -72,7 +72,7 @@ func ImportFactoryPullRequest(ctx context.Context, deps IntakeDependencies, orga
 }
 
 // ImportPullRequestFromRun uses the workspace and source run from the authenticated runner scope.
-func ImportPullRequestFromRun(ctx context.Context, deps IntakeDependencies, factory *models.Factory, rawURL string, lineID, sourceRunID uuid.UUID) (*models.FactoryWorkOrder, bool, error) {
+func ImportPullRequestFromRun(ctx context.Context, deps IntakeDependencies, factory *models.Factory, rawURL string, lineID, sourceRunID uuid.UUID, ownerFromPR bool) (*models.FactoryWorkOrder, bool, error) {
 	db := database.DB(ctx)
 	if _, err := factory.FindLine(db, lineID); err != nil {
 		return nil, false, factoryErrorToStatus(err, "failed to find the workspace line")
@@ -90,7 +90,7 @@ func ImportPullRequestFromRun(ctx context.Context, deps IntakeDependencies, fact
 			return nil, false, invalidArgument(handOffPullRequestHostMismatch)
 		}
 	}
-	order, created, err := importPullRequest(ctx, deps, factory, rawURL, lineID, pullRequestImportCreator{sourceRun: &sourceRunID})
+	order, created, err := importPullRequest(ctx, deps, factory, rawURL, lineID, pullRequestImportCreator{sourceRun: &sourceRunID, ownerFromPR: ownerFromPR})
 	if err != nil {
 		return nil, false, factoryErrorToStatus(err, "failed to import pull request")
 	}
@@ -98,8 +98,48 @@ func ImportPullRequestFromRun(ctx context.Context, deps IntakeDependencies, fact
 }
 
 type pullRequestImportCreator struct {
-	actor     *uuid.UUID
-	sourceRun *uuid.UUID
+	actor       *uuid.UUID
+	sourceRun   *uuid.UUID
+	ownerFromPR bool
+}
+
+func (creator pullRequestImportCreator) creationAssignees(tx *gorm.DB, factory *models.Factory, pr *handOffPullRequest) ([]uuid.UUID, error) {
+	if creator.ownerFromPR && len(pr.GitHubDotComParticipantIDs) > 0 {
+		owner, err := findPullRequestParticipantOwner(tx, factory, pr.GitHubDotComParticipantIDs)
+		if err != nil {
+			return nil, err
+		}
+		if owner != uuid.Nil {
+			return []uuid.UUID{owner}, nil
+		}
+	}
+	return creator.assignees(tx, factory)
+}
+
+func findPullRequestParticipantOwner(tx *gorm.DB, factory *models.Factory, ids []string) (uuid.UUID, error) {
+	candidates, err := models.ListTaskOwnerCandidates(tx, factory.OrganizationID, factory.ID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	subscription := factory.OnboardingConfigValue().CodexSubscription
+	for _, id := range ids {
+		for _, candidate := range candidates {
+			if !candidate.HasGitHubID(id) {
+				continue
+			}
+			if subscription {
+				eligible, err := models.SubscriptionOwnerEligible(tx, factory.OrganizationID, factory.ID, candidate.UserID)
+				if err != nil {
+					return uuid.Nil, err
+				}
+				if !eligible {
+					continue
+				}
+			}
+			return candidate.UserID, nil
+		}
+	}
+	return uuid.Nil, nil
 }
 
 func (creator pullRequestImportCreator) assignees(tx *gorm.DB, factory *models.Factory) ([]uuid.UUID, error) {
@@ -130,7 +170,7 @@ func importPullRequest(ctx context.Context, deps IntakeDependencies, factory *mo
 	}
 	var order *models.FactoryWorkOrder
 	err = db.Transaction(func(tx *gorm.DB) error {
-		assignees, err := creator.assignees(tx, factory)
+		assignees, err := creator.creationAssignees(tx, factory, pr)
 		if err != nil {
 			return err
 		}

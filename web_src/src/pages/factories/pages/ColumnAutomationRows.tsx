@@ -187,6 +187,7 @@ function ColumnAutomationRow({
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
+            title="Run now"
             disabled={starting}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -43,6 +45,7 @@ const (
 )
 
 type workspaceAgentRewrite struct {
+	ModelOwnerID      uuid.UUID
 	Component         string
 	Model             string
 	PlanningModel     string
@@ -234,9 +237,43 @@ func rewriteCanvasAgents(
 	nodes := slices.Clone(live.Nodes)
 	rewritten := make([]models.Node, 0)
 	for i := range nodes {
-		if rewriteWorkspaceAgentNode(&nodes[i], rewrite) {
-			rewritten = append(rewritten, nodes[i])
+		node := &nodes[i]
+		if !isWorkspaceAgentComponent(node.ComponentName()) {
+			continue
 		}
+		_, marked := node.Configuration[models.AutomationRequestedModelKey]
+		if !marked && models.FactoryAppTemplateID(live.Nodes) == "" {
+			node.Configuration = maps.Clone(node.Configuration)
+			if node.Ref.Component != nil {
+				component := *node.Ref.Component
+				node.Ref.Component = &component
+			}
+			if rewriteWorkspaceAgentNode(node, rewrite) {
+				rewritten = append(rewritten, *node)
+			}
+			continue
+		}
+		requested, err := requestedWorkspaceAutomationModel(tx, canvas, live, *node)
+		if err != nil {
+			return false, err
+		}
+		node.Configuration = maps.Clone(node.Configuration)
+		if node.Ref.Component != nil {
+			component := *node.Ref.Component
+			node.Ref.Component = &component
+		}
+		if !rewriteWorkspaceAgentNode(node, rewrite) {
+			continue
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = requested
+		if requested != "" {
+			route, err := models.ResolveAutomationModel(tx, canvas.OrganizationID, canvas.FactoryID, rewrite.ModelOwnerID, node.ComponentName(), node.Configuration, requested)
+			if err != nil {
+				return false, err
+			}
+			node.Configuration["model"] = automationRouteModel(route)
+		}
+		rewritten = append(rewritten, *node)
 	}
 	if len(rewritten) == 0 {
 		return false, nil
@@ -639,6 +676,15 @@ func switchFactoryModelSource(
 		}
 	}
 
+	modelOwnerID := versionOwnerID(ctx)
+	if subscription {
+		modelOwnerID = uuid.MustParse(defaultOwnerID)
+	}
+	rewrite.ModelOwnerID = modelOwnerID
+	if err := validateWorkspaceAutomationModels(tx, factory, modelOwnerID, rewrite); err != nil {
+		return nil, "", err
+	}
+
 	memberProvider := string(provider)
 	if provider == models.SubscriptionProviderCodex {
 		memberProvider = ""
@@ -676,6 +722,60 @@ func switchFactoryModelSource(
 		}
 	}
 	return changed, integrationID, nil
+}
+
+func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return err
+	}
+	var incompatible []string
+	for _, canvas := range canvases {
+		if canvas.LiveVersionID == nil {
+			continue
+		}
+		version, err := models.FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for _, node := range version.Nodes {
+			if !isWorkspaceAgentComponent(node.ComponentName()) {
+				continue
+			}
+			if _, marked := node.Configuration[models.AutomationRequestedModelKey]; !marked && models.FactoryAppTemplateID(version.Nodes) == "" {
+				continue
+			}
+			requested, err := requestedWorkspaceAutomationModel(tx, &canvas, version, node)
+			if err != nil {
+				return err
+			}
+			if requested == "" || seen[requested] {
+				continue
+			}
+			seen[requested] = true
+			node.Configuration = maps.Clone(node.Configuration)
+			if node.Ref.Component != nil {
+				component := *node.Ref.Component
+				node.Ref.Component = &component
+			}
+			rewriteWorkspaceAgentNode(&node, rewrite)
+			if _, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, node.ComponentName(), node.Configuration, requested); err != nil {
+				if !isAutomationModelValidationError(err) {
+					return err
+				}
+				incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
+			}
+		}
+	}
+	if len(incompatible) > 0 {
+		return invalidArgument("The model source does not support these automation models: " + strings.Join(incompatible, "; "))
+	}
+	return nil
+}
+
+func requestedWorkspaceAutomationModel(tx *gorm.DB, canvas *models.Canvas, version *models.CanvasVersion, node models.Node) (string, error) {
+	return automations.RequestedWorkflowModel(tx, canvas, version.ID, node.ComponentName(), node.Configuration)
 }
 
 func applyWorkspaceModelPolicyToRewrite(tx *gorm.DB, factory *models.Factory, rewrite workspaceAgentRewrite, catalog []string) (workspaceAgentRewrite, error) {

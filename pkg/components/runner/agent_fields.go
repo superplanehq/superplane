@@ -152,6 +152,7 @@ func AgentStepsField(description, promptPlaceholder, commandPlaceholder string) 
 									Options: []configuration.FieldOption{
 										{Label: "Prompt", Value: AgentStepPrompt, Description: "Run one agent turn"},
 										{Label: "Bash", Value: AgentStepBash, Description: "Run shell commands on the runner"},
+										{Label: "JavaScript", Value: AgentStepJavaScript, Description: "Run JavaScript on the runner"},
 									},
 								},
 							},
@@ -176,10 +177,10 @@ func AgentStepsField(description, promptPlaceholder, commandPlaceholder string) 
 							Required:    false,
 							Placeholder: commandPlaceholder,
 							VisibilityConditions: []configuration.VisibilityCondition{
-								{Field: "type", Values: []string{AgentStepBash}},
+								{Field: "type", Values: []string{AgentStepBash, AgentStepJavaScript}},
 							},
 							RequiredConditions: []configuration.RequiredCondition{
-								{Field: "type", Values: []string{AgentStepBash}},
+								{Field: "type", Values: []string{AgentStepBash, AgentStepJavaScript}},
 							},
 							TypeOptions: &configuration.TypeOptions{
 								Text: &configuration.TextTypeOptions{Language: "shell"},

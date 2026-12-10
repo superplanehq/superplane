@@ -9,6 +9,7 @@ import type { IntegrationSelections } from "@/pages/home/InstallIntegrationsSect
 import {
   AGENT_PROVIDER_IDS,
   resolveOnboardingAgent,
+  type AgentProviderId,
   type OnboardingAgentPlan,
   type SubscriptionProviderId,
 } from "./onboardingAgentReadiness";
@@ -56,9 +57,7 @@ export function useOnboardingAgentPlan(
     preferOwnKey: access.allowed && defaultHosted.preferOwnKey,
     subscription: defaultHosted.subscription,
   });
-  const providerId = plan?.providerId ?? AGENT_PROVIDER_IDS.find((id) => connectedForPlan.has(id));
-  const query =
-    !defaultHosted.subscription && plan?.credentialsSource !== "hosted" && providerId ? queries[providerId] : undefined;
+  const query = onboardingModelQuery(plan, connectedForPlan, queries, defaultHosted.subscription);
   return {
     remainingCreditCents,
     hostedModelsAvailable: hasHostedDefaultModel({
@@ -69,6 +68,20 @@ export function useOnboardingAgentPlan(
     hostedModelsLoading: defaultHosted.subscription?.loading ?? Boolean(query && !query.isFetched),
     ...onboardingModelChoice(plan, query, defaultHosted.selectedModel),
   };
+}
+
+function onboardingModelQuery(
+  plan: OnboardingAgentPlan | undefined,
+  connected: Set<IntegrationId>,
+  queries: Record<AgentProviderId, ReturnType<typeof useBYOKLLMModels>>,
+  subscription: HostedAgentDefaults["subscription"],
+) {
+  if (subscription || plan?.credentialsSource === "subscription" || plan?.credentialsSource === "hosted") {
+    return undefined;
+  }
+
+  const providerId = plan?.providerId ?? AGENT_PROVIDER_IDS.find((id) => connected.has(id));
+  return providerId ? queries[providerId] : undefined;
 }
 
 function onboardingModelChoice(

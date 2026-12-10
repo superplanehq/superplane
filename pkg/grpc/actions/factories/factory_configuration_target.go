@@ -70,6 +70,7 @@ type factoryConfigurationAutomationTarget struct {
 	id              string
 	uses            string
 	settings        map[string]any
+	suppliedInputs  map[string]any
 	defaults        *models.CanvasVersion
 	defaultSettings map[string]any
 	source          string
@@ -436,6 +437,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				}
 			}
 			automation.id = owner.ManifestID
+			automation.suppliedInputs = storedAutomationInputs(owner)
 		}
 	}
 	for _, stage := range target.stages {
@@ -545,6 +547,9 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 	dependencies := []any{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
+			if len(automation.integrationBindings) > 0 {
+				dependencies = append(dependencies, automation.integrationBindings)
+			}
 			if automation.prepared != nil {
 				console := ""
 				if template, exists := lookupFactoryAppTemplate(automation.prepared.TemplateID, factoryVCSProviderOrDefault(target.factory)); exists {

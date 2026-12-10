@@ -15,7 +15,20 @@ const (
 	FactoryAppTemplateCustomAutomationID = "custom-verification"
 	FactoryAppTemplateVisualEvidenceID   = "visual-evidence"
 	FactoryAppBacklogTriggerID           = "trigger"
+	PROpenedMembershipWarningKey         = "prOpenedMembershipWarning"
 )
+
+// SetPROpenedMembershipWarning changes only the runtime diagnostic key.
+func (n *CanvasNode) SetPROpenedMembershipWarning(tx *gorm.DB, warning string) error {
+	query := tx.Model(n)
+	if warning == "" {
+		return query.Where("(metadata -> CAST(? AS text)) IS NOT NULL", PROpenedMembershipWarningKey).
+			UpdateColumn("metadata", gorm.Expr("metadata - CAST(? AS text)", PROpenedMembershipWarningKey)).Error
+	}
+	return query.
+		Where("metadata -> CAST(? AS text) -> 'onlyOrgMembers' = 'true'::jsonb", FactoryAppTemplateMetadataKey).
+		UpdateColumn("metadata", gorm.Expr("metadata || jsonb_build_object(CAST(? AS text), CAST(? AS text))", PROpenedMembershipWarningKey, warning)).Error
+}
 
 // FactoryAppTemplateMetadata returns the persisted marker for a generated
 // factory app. The marker survives canvas renames and user-facing copy changes.

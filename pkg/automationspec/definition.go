@@ -19,18 +19,33 @@ const (
 	DefaultTimeoutSeconds = 3600
 )
 
+type IntegrationBinding struct {
+	Uses string `yaml:"uses" json:"uses"`
+}
+
 type Definition struct {
-	APIVersion          string    `yaml:"apiVersion" json:"apiVersion"`
-	Kind                string    `yaml:"kind" json:"kind"`
-	Name                string    `yaml:"name" json:"name"`
-	Icon                string    `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Timeout             string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	MaxSimultaneousRuns int       `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
-	Fleet               string    `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	Agent               *Agent    `yaml:"agent,omitempty" json:"agent,omitempty"`
-	Triggers            []Trigger `yaml:"triggers" json:"triggers"`
-	Steps               []Step    `yaml:"steps" json:"steps"`
-	TimeoutSeconds      int       `yaml:"-" json:"-"`
+	Integrations           map[string]IntegrationBinding `yaml:"integrations,omitempty" json:"integrations,omitempty"`
+	APIVersion             string                        `yaml:"apiVersion" json:"apiVersion"`
+	Kind                   string                        `yaml:"kind" json:"kind"`
+	Name                   string                        `yaml:"name" json:"name"`
+	Icon                   string                        `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Timeout                string                        `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxSimultaneousRuns    int                           `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
+	Fleet                  string                        `yaml:"fleet,omitempty" json:"fleet,omitempty"`
+	Inputs                 map[string]Input              `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Agent                  *Agent                        `yaml:"agent,omitempty" json:"agent,omitempty"`
+	GitHubPullRequestTools []string                      `yaml:"github_pull_request_tools,omitempty" json:"github_pull_request_tools,omitempty"`
+	Triggers               []Trigger                     `yaml:"triggers" json:"triggers"`
+	Steps                  []Step                        `yaml:"steps" json:"steps"`
+	TimeoutSeconds         int                           `yaml:"-" json:"-"`
+}
+
+type Input struct {
+	Type        string `yaml:"type" json:"type"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Format      string `yaml:"format,omitempty" json:"format,omitempty"`
+	Default     any    `yaml:"default,omitempty" json:"default,omitempty"`
+	Enum        []any  `yaml:"enum,omitempty" json:"enum,omitempty"`
 }
 
 type Trigger struct {
@@ -50,6 +65,7 @@ const (
 	PullRequestOpened  TriggerUse = "pull_request_opened"
 	Scheduled          TriggerUse = "schedule"
 	Webhook            TriggerUse = "webhook"
+	GitHubPullRequest  TriggerUse = "github_pull_request"
 )
 
 // ResolvedRunContext returns this trigger's launch contexts in execution order.
@@ -68,7 +84,7 @@ func (trigger Trigger) ResolvedRunContext() []string {
 }
 
 func (trigger Trigger) defaultRunContext() string {
-	if trigger.Uses == Scheduled || trigger.Uses == Webhook || trigger.Uses == PullRequestOpened {
+	if trigger.Uses == Scheduled || trigger.Uses == Webhook || trigger.Uses == PullRequestOpened || trigger.Uses == GitHubPullRequest {
 		return "workspace"
 	}
 	return "task"
@@ -76,17 +92,21 @@ func (trigger Trigger) defaultRunContext() string {
 
 // TriggerConfig holds settings that the schema restricts by trigger type.
 type TriggerConfig struct {
-	Cron          string `yaml:"cron,omitempty" json:"cron,omitempty"`
-	Timezone      string `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	WebhookID     string `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
-	IncludeDrafts *bool  `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
+	Cron           string   `yaml:"cron,omitempty" json:"cron,omitempty"`
+	Timezone       string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	WebhookID      string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
+	IncludeDrafts  *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
+	OnlyOrgMembers *bool    `yaml:"only_org_members,omitempty" json:"only_org_members,omitempty"`
+	Repository     string   `yaml:"repository,omitempty" json:"repository,omitempty"`
+	Actions        []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
 type Step struct {
-	Name    string   `yaml:"name" json:"name"`
-	Bash    string   `yaml:"bash,omitempty" json:"bash,omitempty"`
-	Prompt  string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Secrets []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	Name       string   `yaml:"name" json:"name"`
+	Bash       string   `yaml:"bash,omitempty" json:"bash,omitempty"`
+	JavaScript string   `yaml:"javascript,omitempty" json:"javascript,omitempty"`
+	Prompt     string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Secrets    []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 type Agent struct {
@@ -272,6 +292,16 @@ func ValidateDispatch(document *Document) error {
 	return nil
 }
 
+// SupportsBoardManual reports whether a stage allows manual launches without a task.
+func (stage Stage) SupportsBoardManual() bool {
+	switch stage {
+	case Backlog, Implement, Verify:
+		return true
+	default:
+		return strings.HasPrefix(string(stage), "custom-") && len(stage) > len("custom-")
+	}
+}
+
 func ValidateStage(document *Document, stage Stage) error {
 	switch stage {
 	case Backlog, Implement, Verify, Done:
@@ -282,14 +312,15 @@ func ValidateStage(document *Document, stage Stage) error {
 	}
 	for index, trigger := range document.Triggers {
 		triggerPath := itemPath("triggers", index)
-		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
-			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
+		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && !stage.SupportsBoardManual() {
+			return document.Diagnostic(triggerPath+".run_context", "This stage requires a task for manual launches.")
 		}
-		if (trigger.Uses == PullRequestUpdated || trigger.Uses == PullRequestOpened) && stage != Verify {
-			return document.Diagnostic(triggerPath+".uses", "The "+string(trigger.Uses)+" trigger requires Verify.")
-		}
-		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook {
-			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support only manual, task_enters_stage, and webhook triggers.")
+		if strings.HasPrefix(string(stage), "custom-") {
+			switch trigger.Uses {
+			case Manual, TaskEntersStage, Webhook, GitHubPullRequest, PullRequestOpened, PullRequestUpdated:
+			default:
+				return document.Diagnostic(triggerPath+".uses", "Custom stage automations do not support this trigger.")
+			}
 		}
 		if trigger.Uses == TaskEntersStage && stage == Verify {
 			return document.Diagnostic(triggerPath+".uses", "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")

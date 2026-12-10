@@ -56,6 +56,7 @@ kind: Automation
 name: Inspect revisions
 triggers:
   - uses: pull_request_updated
+    run_context: [workspace]
 steps:
   - name: Print marker
     bash: echo ready
@@ -76,8 +77,8 @@ steps:
 	}
 	require.NoError(t, json.Unmarshal(body, &failure))
 	require.Len(t, failure.Diagnostics, 1)
-	require.Equal(t, "triggers[0].uses", failure.Diagnostics[0].Path)
-	require.Equal(t, 5, failure.Diagnostics[0].Line)
+	require.Equal(t, "triggers[0].run_context[0]", failure.Diagnostics[0].Path)
+	require.Equal(t, 6, failure.Diagnostics[0].Line)
 	require.Positive(t, failure.Diagnostics[0].Column)
 
 	account, err := models.CreateAccount("Automation operator", "automation-operator@example.com")
@@ -101,7 +102,9 @@ func TestAutomationAPIPublishesInTheSelectedStage(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
 	support.AssignOpenSystemTrial(t, orgID)
 	provider, model := models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"
+	const portableModel = "claude-sonnet-4-6"
 	const pinnedModel = "anthropic/claude-opus-5-5::revision"
+	const portablePinnedModel = "claude-opus-5-5::revision"
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
 		Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-management-key"),
 		AllowedModels: datatypes.JSONSlice[string]{model, pinnedModel},
@@ -164,7 +167,7 @@ steps:
     bash: echo first
 `
 	input := &automationWriteRequest{FactoryID: factory.ID.String(), Stage: "backlog", YAML: source}
-	for _, invalidAgent := range []string{"harness: codex", "model: unavailable", "model: byok::openrouter::" + pinnedModel} {
+	for _, invalidAgent := range []string{"harness: codex", "model: unavailable", "model: hosted::openrouter::"} {
 		invalid := *input
 		invalid.YAML = strings.Replace(source, "harness: superplane", invalidAgent, 1)
 		call(http.MethodPost, collection+":validate", &invalid, http.StatusBadRequest)
@@ -176,6 +179,7 @@ steps:
 	created := call(http.MethodPost, collection, input, http.StatusCreated)
 	var first automations.Automation
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &first))
+	source = strings.Replace(source, "model: "+model, "model: "+portableModel, 1)
 	require.Equal(t, source, first.YAML)
 	require.Equal(t, factory.ID, first.FactoryID)
 	require.Equal(t, "backlog", first.Stage)
@@ -188,10 +192,10 @@ steps:
 	hostedKey := models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, provider, pinnedModel)
 	for _, key := range []string{models.FormatHostedLLMModelKey(provider, pinnedModel), hostedKey} {
 		legacy := *input
-		legacy.YAML = strings.Replace(source, "model: "+model, "model: "+key, 1)
+		legacy.YAML = strings.Replace(source, "model: "+portableModel, "model: "+key, 1)
 		call(http.MethodPost, collection+":validate", &legacy, http.StatusOK)
 	}
-	source = strings.Replace(source, "model: "+model, "model: "+pinnedModel, 1)
+	source = strings.Replace(source, "model: "+portableModel, "model: "+portablePinnedModel, 1)
 	updated := call(http.MethodPut, path, &automationWriteRequest{YAML: source}, http.StatusOK)
 	var second automations.Automation
 	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &second))

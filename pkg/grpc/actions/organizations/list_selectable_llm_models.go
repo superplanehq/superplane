@@ -69,10 +69,15 @@ func ListSelectableLLMModels(
 			}
 			out := &pb.ListSelectableLLMModelsResponse{}
 			for _, id := range ids {
+				portableID, err := models.PortableAutomationModelID(id, models.UsageProviderOpenAI)
+				if err != nil {
+					return nil, grpcerrors.Internal(err, "failed to identify subscription model")
+				}
 				out.Models = append(out.Models, &pb.SelectableLLMModel{
 					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "ChatGPT subscription"},
 					Provider: &pb.SelectableLLMNamedID{Id: "openai", Name: "OpenAI"},
 					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
+					PortableId: portableID,
 				})
 			}
 			return out, nil
@@ -91,19 +96,28 @@ func ListSelectableLLMModels(
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to list selectable models")
 	}
-	return &pb.ListSelectableLLMModelsResponse{Models: serializeSelectableLLMModels(listed)}, nil
+	serialized, err := serializeSelectableLLMModels(listed)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to identify selectable models")
+	}
+	return &pb.ListSelectableLLMModelsResponse{Models: serialized}, nil
 }
 
-func serializeSelectableLLMModels(listed []models.SelectableLLMModel) []*pb.SelectableLLMModel {
+func serializeSelectableLLMModels(listed []models.SelectableLLMModel) ([]*pb.SelectableLLMModel, error) {
 	out := make([]*pb.SelectableLLMModel, 0, len(listed))
 	for _, model := range listed {
+		portableID, err := models.PortableAutomationModelID(model.Model.ID, model.Provider.ID)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, &pb.SelectableLLMModel{
-			Source:   &pb.SelectableLLMNamedID{Id: model.Source.ID, Name: model.Source.Name},
-			Provider: &pb.SelectableLLMNamedID{Id: model.Provider.ID, Name: model.Provider.Name},
-			Model:    &pb.SelectableLLMNamedID{Id: model.Model.ID, Name: model.Model.Name},
-			Key:      model.Key,
-			Label:    model.Label,
+			Source:     &pb.SelectableLLMNamedID{Id: model.Source.ID, Name: model.Source.Name},
+			Provider:   &pb.SelectableLLMNamedID{Id: model.Provider.ID, Name: model.Provider.Name},
+			Model:      &pb.SelectableLLMNamedID{Id: model.Model.ID, Name: model.Model.Name},
+			Key:        model.Key,
+			Label:      model.Label,
+			PortableId: portableID,
 		})
 	}
-	return out
+	return out, nil
 }

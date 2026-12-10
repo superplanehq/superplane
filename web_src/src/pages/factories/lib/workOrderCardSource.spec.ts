@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { FactoriesWorkOrder } from "@/api-client";
+import automationIcon from "@/assets/icons/automation.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
 import dependabotIcon from "@/assets/icons/integrations/dependabot.svg";
 import githubIcon from "@/assets/icons/integrations/github.svg";
@@ -61,8 +62,8 @@ describe("workOrderCardSource", () => {
       }),
     ).toEqual({
       name: "ESLint AutoFix",
-      iconSrc: superplaneMark,
-      iconAlt: "SuperPlane",
+      iconSrc: automationIcon,
+      iconAlt: "Automation",
     });
   });
 

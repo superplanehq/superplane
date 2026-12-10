@@ -23,6 +23,81 @@ const bashStep = `steps:
     bash: git status --short
 `
 
+func TestJavaScriptStepsRoundTripWithSecretsAndInputReferences(t *testing.T) {
+	script := "import superplane from \"@superplane/sdk\";\n" +
+		"console.log(`Created ${process.env.PR_NUMBER}`);\n" +
+		"await superplane.tasks.create({title: '{{ inputs.title }}'});\n"
+	source := definitionHeader + "inputs: {title: {type: string}}\n" + manualTrigger +
+		"steps:\n  - name: Create\n    secrets: [TOKEN]\n    javascript: |\n      " + strings.ReplaceAll(strings.TrimSuffix(script, "\n"), "\n", "\n      ") + "\n"
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil || !reflect.DeepEqual(document.Steps, roundTrip.Steps) {
+		t.Fatalf("JavaScript steps changed on round trip: %s (%v)", encoded, err)
+	}
+	for _, action := range []string{"bash: pwd", "prompt: Summarize"} {
+		if _, err := automationspec.Parse(source + "    " + action + "\n"); err == nil {
+			t.Fatalf("accepted JavaScript with %s", action)
+		}
+	}
+	if _, err := automationspec.Parse(strings.Replace(source, "inputs.title", "inputs.missing", 1)); err == nil {
+		t.Fatal("accepted an unknown JavaScript input reference")
+	}
+}
+
+func TestParseValidatesInputDeclarationsAndReferences(t *testing.T) {
+	for _, test := range []struct{ name, declaration, text, field string }{
+		{"missing type", "  branch: {}\n", bashStep, "inputs.branch.type"},
+		{"unknown property", "  branch: {type: string, required: true}\n", bashStep, "inputs.branch.required"},
+		{"invalid name", "  Branch: {type: string}\n", bashStep, "inputs"},
+		{"null default", "  branch: {type: string, default: null}\n", bashStep, "inputs.branch.default"},
+		{"wrong enum type", "  branch: {type: string, enum: [true]}\n", bashStep, "inputs.branch.enum[0]"},
+		{"empty enum", "  branch: {type: string, enum: []}\n", bashStep, "inputs.branch.enum"},
+		{"wrong format", "  branch: {type: number, format: uuid}\n", bashStep, "inputs.branch.format"},
+		{"invalid UUID", "  branch: {type: string, format: uuid, default: main}\n", bashStep, "inputs.branch.default"},
+		{"default outside enum", "  branch: {type: string, enum: [main], default: next}\n", bashStep, "inputs.branch.default"},
+		{"unknown reference", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", "echo {{ inputs.missing }}", 1), "steps[0].bash"},
+		{"input expression", "  branch: {type: string}\n", strings.Replace(bashStep, "git status --short", `echo {{ inputs.branch + '-preview' }}`, 1), "steps[0].bash"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := automationspec.Parse(definitionHeader + "inputs:\n" + test.declaration + manualTrigger + test.text)
+			var diagnostic *automationspec.Diagnostic
+			if !errors.As(err, &diagnostic) || !strings.HasPrefix(diagnostic.Path, test.field) {
+				t.Fatalf("expected a diagnostic at %s, got %v", test.field, err)
+			}
+		})
+	}
+}
+
+func TestEncodePreservesEmptyAndZeroInputDefaults(t *testing.T) {
+	document, err := automationspec.Parse(definitionHeader + `inputs:
+  branch: {type: string, default: ''}
+  dry_run: {type: boolean, default: false}
+  retries: {type: number, default: 0}
+` + manualTrigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := automationspec.Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, inputErr := roundTrip.ResolveInputs(nil)
+	if inputErr != nil || !reflect.DeepEqual(values, map[string]string{"branch": "", "dry_run": "false", "retries": "0"}) {
+		t.Fatalf("unexpected defaults: %v (%v)", values, inputErr)
+	}
+}
+
 func TestParseKeepsStepOrderAndText(t *testing.T) {
 	source := definitionHeader + `# Comments are allowed in the source.
 triggers:
@@ -87,6 +162,26 @@ func TestParseKeepsWebhookTriggers(t *testing.T) {
 	}
 	if _, err := automationspec.Parse(normalized); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGitHubPullRequestActivityRequiresWorkspaceContext(t *testing.T) {
+	trigger := "triggers:\n  - uses: github_pull_request\n    config:\n      repository: acme/app\n"
+	document, err := automationspec.Parse(definitionHeader + "github_pull_request_tools: [close_pull_request]\n" + trigger + bashStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := document.Triggers[0].ResolvedRunContext(); !reflect.DeepEqual(got, []string{"workspace"}) {
+		t.Fatalf("expected workspace context, got %v", got)
+	}
+	for _, source := range []string{
+		strings.Replace(trigger, "    config:", "    run_context: [task]\n    config:", 1),
+		trigger + "      actions: [assigned]\n",
+		trigger + "github_pull_request_tools: [open_pull_request]\n",
+	} {
+		if _, err := automationspec.Parse(definitionHeader + source + bashStep); err == nil {
+			t.Fatalf("accepted invalid definition:\n%s", source)
+		}
 	}
 }
 
@@ -183,8 +278,6 @@ func TestValidateStagePointsAtTheTriggerType(t *testing.T) {
 		validStage   automationspec.Stage
 		invalidStage automationspec.Stage
 	}{
-		{"pull_request_updated", automationspec.Verify, automationspec.Backlog},
-		{"pull_request_opened", automationspec.Verify, automationspec.Backlog},
 		{"task_enters_stage", automationspec.Backlog, automationspec.Verify},
 	} {
 		t.Run(test.use, func(t *testing.T) {
@@ -344,6 +437,35 @@ steps:
 	}
 }
 
+func TestParseOnlyOrgMembers(t *testing.T) {
+	for _, tc := range []struct {
+		uses, value string
+		want        *bool
+	}{
+		{"pull_request_opened", "true", new(true)},
+		{"pull_request_opened", "false", new(false)},
+		{"pull_request_opened", "'true'", nil},
+		{"pull_request_updated", "true", nil},
+		{"manual", "false", nil},
+	} {
+		t.Run(tc.uses+"/"+tc.value, func(t *testing.T) {
+			doc, err := automationspec.Parse(definitionHeader + "triggers:\n  - uses: " + tc.uses + "\n    config:\n      only_org_members: " + tc.value + "\n" + bashStep)
+			if tc.want == nil {
+				if err == nil {
+					t.Fatal("invalid membership filter reached the parsed document")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(doc.Triggers[0].Config.OnlyOrgMembers, tc.want) {
+				t.Fatalf("only_org_members did not retain %s", tc.value)
+			}
+		})
+	}
+}
+
 func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	for _, test := range []struct {
 		name, triggers, path string
@@ -351,13 +473,14 @@ func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	}{
 		{"Backlog board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Backlog},
 		{"Verify dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", automationspec.Verify},
-		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", automationspec.Implement},
+		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Implement},
 		{"Done dual manual", "[{uses: manual, run_context: [task, workspace]}]", "triggers[0].run_context", automationspec.Done},
 		{"mixed Backlog schedule and entry", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_enters_stage}]", "", automationspec.Backlog},
 		{"mixed Verify schedule and PR", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: pull_request_updated}]", "", automationspec.Verify},
 		{"custom stage manual", "[{uses: manual}]", "", "custom-checks"},
 		{"custom stage entry and webhook", "[{uses: task_enters_stage}, {uses: webhook, config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}}]", "", "custom-checks"},
-		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", "custom-checks"},
+		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "", "custom-checks"},
+		{"custom stage dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", "custom-checks"},
 		{"custom stage schedule", "[{uses: schedule, config: {cron: '0 9 * * *'}}]", "triggers[0].uses", "custom-checks"},
 		{"custom stage exit", "[{uses: task_leaves_stage}]", "triggers[0].uses", "custom-checks"},
 	} {
@@ -407,5 +530,26 @@ func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
 				t.Fatalf("expected dispatch diagnostic at %s, got %v", test.path, err)
 			}
 		})
+	}
+}
+
+func TestIntegrationBindingsRoundTrip(t *testing.T) {
+	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n" + manualTrigger + bashStep
+	document, err := automationspec.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := automationspec.Encode(document.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := automationspec.Parse(encoded)
+	if err != nil || !reflect.DeepEqual(document.Definition, again.Definition) {
+		t.Fatalf("bindings changed: %s (%v)", encoded, err)
+	}
+	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {github: {id: connection}}\n"} {
+		if _, err := automationspec.Parse(definitionHeader + invalid + manualTrigger + bashStep); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
 	}
 }
