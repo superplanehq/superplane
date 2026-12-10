@@ -18,9 +18,11 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -81,6 +83,8 @@ func TestWorkspaceSetupInstallsPinnedBundleAndRecoversPR(t *testing.T) {
 	http.DefaultTransport = fake
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	deps := testIntakeDependencies(r)
+	_, err = PreviewWorkspaceSetup(ctx, deps, org, &pb.WorkspaceSetupRequest{IdempotencyKey: uuid.NewString()})
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
 	usedPaths := map[string]bool{}
 	keys := map[string]bool{}
 	var first *pb.WorkspaceSetupResult

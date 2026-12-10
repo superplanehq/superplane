@@ -25,6 +25,19 @@ func TestInitReportsAllMissingOptionsBeforeSetup(t *testing.T) {
 	}
 }
 
+func TestInitRecoversAnIDPrintedBeforeThePreviewWasSaved(t *testing.T) {
+	t.Chdir(t.TempDir())
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
+		http.NotFound(w, r)
+	})
+	root.SetArgs([]string{"init", "--idempotency-key", "2301fe4a-93f1-426e-a63e-a17b94e1141f"})
+	err := root.Execute()
+	for _, flag := range []string{"--template", "--repo", "--pr", "--sync"} {
+		require.ErrorContains(t, err, flag)
+	}
+}
+
 func TestInitUsesRemoteAndKeepsJSONSeparateFromPrompts(t *testing.T) {
 	for _, interactive := range []bool{false, true} {
 		t.Run(map[bool]string{true: "interactive", false: "unattended"}[interactive], func(t *testing.T) {

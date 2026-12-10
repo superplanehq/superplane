@@ -155,7 +155,7 @@ func workspaceSetupPlan(ctx context.Context, deps IntakeDependencies, organizati
 		return nil, nil, err
 	}
 	if req.Template == "" && req.Repository == "" && req.Pr == nil && req.Sync == nil {
-		return nil, nil, grpcerrors.NotFound(nil, "Workspace setup not found.")
+		return nil, nil, grpcerrors.NotFound(err, "Workspace setup not found.")
 	}
 	if req.Template == "" || req.Repository == "" || req.Pr == nil || req.Sync == nil {
 		return nil, nil, grpcerrors.InvalidArgument(nil, "Provide the template, repository, pull request choice, and sync choice.")

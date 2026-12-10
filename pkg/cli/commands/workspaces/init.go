@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"slices"
@@ -74,7 +75,17 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	if _, err := fmt.Fprintf(progress, "Setup ID: %s\nResume with: superplane workspace init --idempotency-key %s\n", key, key); err != nil {
 		return err
 	}
-	preview, _, err := ctx.API.FactoriesAPI.FactoriesPreviewWorkspaceSetup(ctx.Context).Body(*request).Execute()
+	previewRequest := func() (*openapi_client.FactoriesWorkspaceSetupResult, *http.Response, error) {
+		return ctx.API.FactoriesAPI.FactoriesPreviewWorkspaceSetup(ctx.Context).Body(*request).Execute()
+	}
+	preview, response, err := previewRequest()
+	if resume && response != nil && response.StatusCode == http.StatusNotFound {
+		fmt.Fprintln(progress, "No saved setup has this ID.")
+		if err := c.collectOptions(ctx, request); err != nil {
+			return err
+		}
+		preview, _, err = previewRequest()
+	}
 	if err != nil {
 		return err
 	}
