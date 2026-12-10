@@ -1,5 +1,5 @@
 import { FactoryTaskScope } from "../../FactoryTaskScope";
-import { type ReactNode } from "react";
+import { type ComponentProps, type ReactNode } from "react";
 
 import type { FactoriesFactory, FactoriesFactoryPullRequest } from "@/api-client";
 import { useFactory } from "@/hooks/useFactoryData";
@@ -158,35 +158,35 @@ function popupHasAnalysisResult(
   return Boolean(planningFailure) || hasAnalysisScore(fixture.checks) || hasAnalysisPlan(popupData.artifacts);
 }
 
-function AnalysisWorkOrderPopup({
-  organizationId,
-  factoryId,
-  factoryKey,
-  orderId,
-  orderNumber,
-  lineId,
-  fixture,
-  onClose,
-  onDispatch,
-  isDispatching = false,
-  canDispatch = false,
-  canUpdate = true,
-  manualCustomAutomations,
-  backlogCustomRunsStatus,
-  analysis,
-  popupData,
-  titlePrefix,
-  planningFailure,
-  fullPage,
-  toggleFullPage,
-}: WorkOrderSplitRunPopupProps & {
+type AnalysisWorkOrderPopupProps = WorkOrderSplitRunPopupProps & {
   analysis: ReturnType<typeof useAnalysisPlanningSession>;
   popupData: ReturnType<typeof useSplitRunPopupData>;
   titlePrefix?: string;
   planningFailure?: string;
   fullPage: boolean;
   toggleFullPage: () => void;
-}) {
+};
+
+function AnalysisWorkOrderPopup(props: AnalysisWorkOrderPopupProps) {
+  const {
+    organizationId,
+    factoryId,
+    factoryKey,
+    orderId,
+    orderNumber,
+    lineId,
+    fixture,
+    onClose,
+    onDispatch,
+    isDispatching = false,
+    canDispatch = false,
+    canUpdate = true,
+    manualCustomAutomations,
+    backlogCustomRunsStatus,
+    analysis,
+    popupData,
+    planningFailure,
+  } = props;
   const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
   const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
   const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, dismissCurrentPopup);
@@ -271,28 +271,47 @@ function AnalysisWorkOrderPopup({
         sourceOnly={sourceOnly}
         sessionLookupError={analysis.queryError?.message}
         panelReview={panelReview}
-        header={(views) => (
-          <AnalysisPopupHeader
-            edits={edits}
-            fixture={fixture}
-            titlePrefix={titlePrefix}
-            organizationId={organizationId}
-            factoryKey={factoryKey}
-            orderNumber={orderNumber}
-            lineId={lineId}
-            onClose={onClose}
-            fullPage={fullPage}
-            toggleFullPage={toggleFullPage}
-            onArchive={mutations.onArchive}
-            footerBusy={footerActions.busy}
-            reviewActions={reviewActions}
-            showOwnerRow={!unified}
-            planningSpend={draftPlanningHeaderSpend(fixture, analysis.view)}
-            views={views}
-          />
-        )}
+        header={(views) =>
+          renderAnalysisPopupHeader(props, {
+            edits,
+            onArchive: mutations.onArchive,
+            footerBusy: footerActions.busy,
+            reviewActions,
+            showOwnerRow: !unified,
+            views,
+          })
+        }
       />
     </LiveHeaderSpendProvider>
+  );
+}
+
+function renderAnalysisPopupHeader(
+  props: AnalysisWorkOrderPopupProps,
+  header: Pick<
+    ComponentProps<typeof AnalysisPopupHeader>,
+    "edits" | "onArchive" | "footerBusy" | "reviewActions" | "showOwnerRow" | "views"
+  >,
+) {
+  const { fixture } = props;
+  const { view } = props.analysis;
+  const planningSpend = planningHeaderSpendActive(fixture.footer.kind, view)
+    ? { view, savedTokens: fixture.savedTokens ?? 0, savedCostCents: fixture.savedCostCents ?? 0 }
+    : undefined;
+  return (
+    <AnalysisPopupHeader
+      {...header}
+      fixture={fixture}
+      titlePrefix={props.titlePrefix}
+      organizationId={props.organizationId}
+      factoryKey={props.factoryKey}
+      orderNumber={props.orderNumber}
+      lineId={props.lineId}
+      onClose={props.onClose}
+      fullPage={props.fullPage}
+      toggleFullPage={props.toggleFullPage}
+      planningSpend={planningSpend}
+    />
   );
 }
 
@@ -306,20 +325,6 @@ function popupTitlePrefix(
     return stored;
   }
   return formatWorkOrderIdentifier(factoryKey, orderNumber) || undefined;
-}
-
-function draftPlanningHeaderSpend(
-  fixture: WorkOrderSplitRunPopupProps["fixture"],
-  view: ReturnType<typeof useAnalysisPlanningSession>["view"],
-) {
-  if (!planningHeaderSpendActive(fixture.footer.kind, view)) {
-    return undefined;
-  }
-  return {
-    view,
-    savedTokens: fixture.savedTokens ?? 0,
-    savedCostCents: fixture.savedCostCents ?? 0,
-  };
 }
 
 /** Title, owner, and assignee edits for the popup header, fed from the fixture and loaded description. */
