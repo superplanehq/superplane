@@ -52,6 +52,7 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 		return nil, err
 	}
 	actor := &callerID
+	db = withDispatchInitiator(db, organizationID, callerID)
 
 	line, err := resolvedFactory.FindLineByName(db, lineName)
 	if err != nil {
@@ -104,7 +105,6 @@ type workOrderLineDispatchResult struct {
 	factory      *models.Factory
 	order        *models.FactoryWorkOrder
 	startedSteps []*models.FactoryLineStepResult
-	planningStop *models.RunCancellationResult
 	fromState    string
 	leftColumn   string
 	logger       *log.Entry
@@ -130,15 +130,6 @@ func DispatchWorkOrderOnLine(
 	if err != nil {
 		return nil, nil, err
 	}
-	if result.planningStop != nil && result.planningStop.Run != nil {
-		messages.PublishRunCancellationDrain(result.planningStop.Run.WorkflowID, result.planningStop.Drain)
-		if result.planningStop.NewlyCancelling {
-			if err := messages.NewCanvasRunMessage(result.planningStop.Run.WorkflowID.String(), result.planningStop.Run.ID.String()).Publish(); err != nil {
-				result.logger.WithError(err).Warn("Failed to publish planning run completion")
-			}
-		}
-	}
-
 	publishDispatchedWorkOrder(
 		result.logger,
 		result.factory.OrganizationID,
@@ -239,10 +230,6 @@ func dispatchWorkOrderOnLineTx(
 		return nil, models.ErrFactoryWorkOrderNotDispatchable
 	}
 
-	planningStop, err := order.CompletePlanningForStart(tx, actor)
-	if err != nil {
-		return nil, err
-	}
 	if err := assignWorkOrderStarter(tx, factory, order, actor); err != nil {
 		return nil, err
 	}
@@ -312,7 +299,6 @@ func dispatchWorkOrderOnLineTx(
 			factory:      factory,
 			order:        order,
 			startedSteps: startedSteps,
-			planningStop: planningStop,
 			fromState:    fromState,
 			leftColumn:   leftColumn,
 			logger:       logger,
@@ -342,7 +328,6 @@ func dispatchWorkOrderOnLineTx(
 		factory:      factory,
 		order:        order,
 		startedSteps: append(abandoned, results...),
-		planningStop: planningStop,
 		fromState:    fromState,
 		leftColumn:   leftColumn,
 		logger:       logger,
@@ -551,4 +536,14 @@ func publishPendingStepRun(logger *log.Entry, result *models.FactoryLineStepResu
 		return
 	}
 	runLogger.Info("Published pending canvas run")
+}
+
+// withDispatchInitiator records the user who pressed Start, so runs that the
+// dispatch creates name that user.
+func withDispatchInitiator(db *gorm.DB, organizationID string, userID uuid.UUID) *gorm.DB {
+	users, err := models.FindUsersByIDsInOrganization(db, organizationID, []string{userID.String()})
+	if err != nil || len(users) != 1 {
+		return db
+	}
+	return db.WithContext(models.WithFactoryRunInitiator(db.Statement.Context, users[0]))
 }

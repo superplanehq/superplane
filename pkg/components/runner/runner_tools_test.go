@@ -23,12 +23,19 @@ func TestFlowTools(t *testing.T) {
 		"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 	}
 	for flow, extra := range map[RunnerFlow][]string{
-		RunnerFlowPlanning:        {"propose_plan"},
+		RunnerFlowPlanning:        {},
 		RunnerFlowTask:            {"move_task"},
 		RunnerFlowMergeConfidence: {"report_merge_check", "move_task"},
 	} {
-		assert.Equal(t, append(append([]string{}, shared...), extra...), AllowedRunnerTools(flow, ScopesForFlow(flow)), flow)
+		want := append(append([]string{}, shared...), extra...)
+		want = append(want, "ask_user", "post_message", "list_automations")
+		assert.Equal(t, want, AllowedRunnerTools(flow, ScopesForFlow(flow)), flow)
 	}
+	assert.Equal(t, []string{
+		"list_tasks", "get_task", "list_checks", "list_artifacts", "get_artifact", "list_pull_requests",
+		"ask_user", "post_message", "list_automations", "list_runs", "get_run", "start_automation",
+		"stop_run", "move_task", "search_chat_history",
+	}, AllowedRunnerTools(RunnerFlowAssistant, ScopesForFlow(RunnerFlowAssistant)))
 	assert.Empty(t, ScopesForFlow("deploy"))
 	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
 }

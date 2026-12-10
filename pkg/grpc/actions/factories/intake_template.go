@@ -678,11 +678,16 @@ func intakeRunnerConfiguration(agent *intakeAgent, vcsName string) map[string]an
 	return configuration
 }
 
-// intakeRefinementPrompt supplies the task to the managed planning protocol.
-// Runners inject the planning and scoring rules separately. New and reset
-// Backlog templates use this prompt; saved canvases stay unchanged.
+// intakeRefinementPrompt is the finite planning run. It writes the plan and
+// the checks, asks in the task chat, and stops. New and reset Backlog
+// templates use this prompt. Saved canvases stay unchanged until reset.
 func intakeRefinementPrompt() string {
-	return "Review and score this task\n\n{{ root().data.workOrder }}"
+	rules := models.FinitePlanningInstructions()
+	head, rest, ok := strings.Cut(rules, "\n\n")
+	if !ok {
+		return rules
+	}
+	return head + "\n\n{{ root().data.workOrder }}\n\n" + rest
 }
 
 var intakeThresholdPattern = regexp.MustCompile(`>=\s*(\d+)`)

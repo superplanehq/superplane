@@ -275,10 +275,17 @@ vi.mock("@/hooks/useMe", () => ({
   useMe: () => ({ data: { id: "storybook-user" } }),
 }));
 
-vi.mock("./planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: vi.fn(async () => null),
-  sendPlanningSessionMessage: vi.fn(),
-  answerPlanningSessionSurvey: vi.fn(),
+vi.mock("./work-order-split-run/useTaskChat", () => ({
+  useTaskChat: () => ({
+    chat: { state: "idle", messages: [], actionsEnabled: true, readOnly: false },
+    isLoading: false,
+    errorMessage: "",
+    busy: false,
+    send: vi.fn(),
+    answer: vi.fn(),
+    confirm: vi.fn(),
+    reject: vi.fn(),
+  }),
 }));
 
 vi.mock("./useIntakeWebhookRetry", () => ({
@@ -763,7 +770,7 @@ describe("LinesPage board", () => {
 
       const dialog = screen.getByTestId("work-order-split-run");
       expect(within(dialog).queryByTestId("split-run-intent-decision-tip")).not.toBeInTheDocument();
-      expect(within(dialog).getByRole("status")).toBeInTheDocument();
+      expect(within(dialog).getByRole("status", { name: "Clarity. Analyzing" })).toBeInTheDocument();
       expect(within(dialog).queryByRole("tab", { name: "Task" })).not.toBeInTheDocument();
       expect(within(dialog).queryByRole("tab", { name: "Automations" })).not.toBeInTheDocument();
       expect(within(dialog).queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();

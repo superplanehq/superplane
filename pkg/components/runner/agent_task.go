@@ -54,6 +54,7 @@ func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskF
 		LLMUsageTaskFile(),
 		TurnTelemetryTaskFile(),
 		ActivityStreamTaskFile(),
+		TaskChatFinalReplyTaskFile(),
 		{Path: input.RunScriptName, Content: input.RunScript, Mode: "0644"},
 		{Path: "prepare.sh", Content: input.PrepareScript, Mode: "0644"},
 	}

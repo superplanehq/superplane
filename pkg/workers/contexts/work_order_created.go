@@ -116,6 +116,11 @@ func emitWorkOrderCreated(
 		if onlyCanvas != uuid.Nil && live[i].ID != onlyCanvas {
 			continue
 		}
+		// A new task does not start the assistant. A chat message starts it
+		// by naming this canvas.
+		if factoryModel.AssistantCanvasID != nil && live[i].ID == *factoryModel.AssistantCanvasID && live[i].ID != onlyCanvas {
+			continue
+		}
 		spec, ok := specs[live[i].ID]
 		if !ok {
 			continue
