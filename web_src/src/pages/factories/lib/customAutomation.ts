@@ -38,6 +38,15 @@ const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomA
 export type CustomAutomationSchedule = { cronExpression: string; utcOffset: number };
 export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done" | `custom-${string}`;
 
+export function supportsBoardManual(column: string | undefined): boolean {
+  return (
+    column === "backlog" ||
+    column === "implement" ||
+    column === "verify" ||
+    (column !== undefined && column.startsWith("custom-") && column.length > "custom-".length)
+  );
+}
+
 export function customAutomationColumn(value: string | null | undefined): CustomAutomationColumn {
   if (
     value === "backlog" ||

@@ -224,7 +224,8 @@ func (b CanvasAutomationBackend) compile(
 		}
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
-	if legacy && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
+	_, boardManual := settings.boardManualTrigger()
+	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil

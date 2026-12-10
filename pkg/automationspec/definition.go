@@ -292,6 +292,16 @@ func ValidateDispatch(document *Document) error {
 	return nil
 }
 
+// SupportsBoardManual reports whether a stage allows manual launches without a task.
+func (stage Stage) SupportsBoardManual() bool {
+	switch stage {
+	case Backlog, Implement, Verify:
+		return true
+	default:
+		return strings.HasPrefix(string(stage), "custom-") && len(stage) > len("custom-")
+	}
+}
+
 func ValidateStage(document *Document, stage Stage) error {
 	switch stage {
 	case Backlog, Implement, Verify, Done:
@@ -302,8 +312,8 @@ func ValidateStage(document *Document, stage Stage) error {
 	}
 	for index, trigger := range document.Triggers {
 		triggerPath := itemPath("triggers", index)
-		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
-			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
+		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && !stage.SupportsBoardManual() {
+			return document.Diagnostic(triggerPath+".run_context", "This stage requires a task for manual launches.")
 		}
 		if strings.HasPrefix(string(stage), "custom-") {
 			switch trigger.Uses {
