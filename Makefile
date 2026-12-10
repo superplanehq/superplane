@@ -224,6 +224,10 @@ ci.setup.e2e:
 test.sharding:
 	$(COMPOSE) exec -T app bash scripts/test_sharding_test.sh
 
+.PHONY: test.ci.cache.go
+test.ci.cache.go:
+	$(COMPOSE) exec -T app bash scripts/ci_cache_store_go_test.sh
+
 .PHONY: test.dev.disk
 test.dev.disk:
 	bash scripts/check_dev_disk_space_test.sh

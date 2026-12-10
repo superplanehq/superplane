@@ -301,18 +301,31 @@ describe("captureConsole editor clipboard denials", () => {
   });
 });
 
-describe("captureConsole unknown-touch warnings", () => {
-  it("drops the warning Sentry builds from a two-argument console call", async () => {
-    const captured: string[] = [];
+describe("captureConsole third-party warnings", () => {
+  it("drops known noise from events and console breadcrumbs while keeping other messages", async () => {
+    const captured: Sentry.ErrorEvent[] = [];
+    const playwrightWarning = "Service Worker registration blocked by Playwright";
+    const keptMessages = [
+      "Service Worker registration failed: network unavailable",
+      `Unexpected: ${playwrightWarning}`,
+      `${playwrightWarning}: unexpected failure`,
+      "Something actually broke",
+      "Unexpected token in JSON",
+    ];
     const client = Sentry.init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       autoSessionTracking: false,
       sendClientReports: false,
       ignoreErrors: IGNORED_CONSOLE_MESSAGES,
-      beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
+      beforeBreadcrumb(breadcrumb) {
+        if (breadcrumb.category === "console" && isIgnoredConsoleMessage(breadcrumb.message)) {
+          return null;
         }
+
+        return breadcrumb;
+      },
+      beforeSend(event) {
+        captured.push(event);
         return null;
       },
       integrations: [
@@ -325,15 +338,26 @@ describe("captureConsole unknown-touch warnings", () => {
     expect(client).toBeDefined();
 
     try {
+      Sentry.getIsolationScope().clearBreadcrumbs();
+      Sentry.addBreadcrumb({ category: "automation", message: playwrightWarning });
       const touch = unknownTouch();
       console.warn("move of an UNKNOWN touch", touch);
       console.warn("end of an UNKNOWN touch", touch);
-      console.warn("Something actually broke");
+      console.warn(playwrightWarning);
+      for (const message of keptMessages.slice(0, -1)) {
+        console.warn(message);
+      }
+      console.error(keptMessages.at(-1));
 
       await Sentry.flush(2000);
 
-      expect(captured).toEqual(["Something actually broke"]);
+      expect(captured.map((event) => event.message)).toEqual(keptMessages);
+      expect(captured.at(-1)?.breadcrumbs?.map(({ category, message }) => ({ category, message }))).toEqual([
+        { category: "automation", message: playwrightWarning },
+        ...keptMessages.map((message) => ({ category: "console", message })),
+      ]);
     } finally {
+      Sentry.getIsolationScope().clearBreadcrumbs();
       await client?.close(0);
     }
   });
