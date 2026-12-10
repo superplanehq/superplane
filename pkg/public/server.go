@@ -549,8 +549,12 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		s.organizationAuth()(http.HandlerFunc(s.handleRunnerTaskLogs)),
 	).Methods(http.MethodGet)
 
-	// Protect the gRPC gateway routes with organization authentication
-	orgAuthMiddleware := s.organizationAuth()
+	// These handlers accept browser sessions as well as API credentials.
+	protectOrigin := http.NewCrossOriginProtection().Handler
+	authenticateOrganization := s.organizationAuth()
+	orgAuthMiddleware := func(next http.Handler) http.Handler {
+		return protectOrigin(authenticateOrganization(next))
+	}
 
 	//
 	// This is not part of the proto APIs and gRPC gateway route,
@@ -577,7 +581,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.registerAutomationRoutes(orgAuthMiddleware, authorizer)
 
 	accountAuthMiddleware := middleware.AccountAuthMiddleware(s.jwt)
-	protectedAccountGRPCHandler := accountAuthMiddleware(s.grpcGatewayAccountHandler(grpcGatewayMux))
+	protectedAccountGRPCHandler := protectOrigin(accountAuthMiddleware(s.grpcGatewayAccountHandler(grpcGatewayMux)))
 
 	s.Router.PathPrefix("/api/v1/sso").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/users").Handler(protectedGRPCHandler)
@@ -782,6 +786,7 @@ func (s *Server) RegisterWebRoutes(webBasePath string) {
 
 func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	r := mux.NewRouter().StrictSlash(true)
+	protectOrigin := http.NewCrossOriginProtection().Handler
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			/*
@@ -842,7 +847,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Health check
 	publicRoute.HandleFunc("/health", s.HealthCheck).Methods("GET")
-	publicRoute.HandleFunc("/api/v1/setup-owner", s.setupOwner).Methods("POST")
+	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
 	publicRoute.HandleFunc("/api/v1/setup-owner/status", s.setupOwnerStatus).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/files/{file_id}", s.handlePublicFileDownload).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/organizations/{org}/workspaces/{key}/lines/{lineId}/board", s.handlePublicFactoryBoard).Methods("GET")
@@ -899,6 +904,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Account-based endpoints (use account session, not organization context)
 	accountRoute := r.NewRoute().Subrouter()
+	accountRoute.Use(protectOrigin)
 	accountRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	accountRoute.HandleFunc("/account", s.getAccount).Methods("GET")
 	accountRoute.HandleFunc("/account", s.updateAccount).Methods("PATCH")
@@ -918,6 +924,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	adminRoute := r.PathPrefix("/admin/api").Subrouter()
 	adminRoute.Use(middleware.AdminAuthMiddleware(s.jwt, singleHostFleetManagerToken()))
 	adminRoute.Use(middleware.RequireInstallationAdmin())
+	adminRoute.Use(protectOrigin)
 	adminRoute.HandleFunc("/accounts", s.adminListAccounts).Methods("GET")
 	adminRoute.HandleFunc("/organizations", s.adminListOrganizations).Methods("GET")
 	adminRoute.HandleFunc("/organizations/{orgId}", s.adminGetOrganization).Methods("GET")
