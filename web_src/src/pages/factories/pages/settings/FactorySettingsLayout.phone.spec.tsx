@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { client } from "@/api-client/client.gen";
+import { FEATURE_CURSOR } from "@/lib/experimentalFeatures";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import {
   defaultFactoriesFixture,
@@ -73,12 +74,17 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(await screen.findByTestId("factory-settings-mobile-index")).toBeInTheDocument();
   }, 15000);
 
-  it("opens Cursor from the mobile Account settings", async () => {
+  it("opens Cursor from the mobile Account settings when enabled", async () => {
     const user = userEvent.setup();
-    render(<FactoriesHarness pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`} />);
+    render(
+      <FactoriesHarness
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings`}
+        experimentalFeatures={[FEATURE_CURSOR]}
+      />,
+    );
 
     const index = await screen.findByTestId("factory-settings-mobile-index");
-    await user.click(within(index).getByRole("link", { name: "Cursor" }));
+    await user.click(await within(index).findByRole("link", { name: "Cursor" }));
     expect(await screen.findByRole("heading", { name: "Cursor" })).toBeInTheDocument();
   });
 
