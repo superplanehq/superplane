@@ -105,11 +105,14 @@ func (t *RunnerTask) RequireModelPolicyAdmission(tx *gorm.DB) error {
 	if credentials["source"] == "subscription" {
 		return nil // Subscription admission also validates the owner and lease.
 	}
-	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
+	component, err := execution.ComponentName(tx)
 	if err != nil {
 		return err
 	}
-	component, err := execution.ComponentName(tx)
+	if IsScriptOnlyRunner(component, configuration) {
+		return nil
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package factories
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -24,6 +25,11 @@ func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *model
 	if live == nil {
 		return workspace
 	}
+	for _, node := range live.Nodes {
+		if models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+			return workspace
+		}
+	}
 	current := intakeAgentFromCanvasNodes(live.Nodes)
 	if current == nil {
 		return nil
@@ -37,6 +43,11 @@ func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *model
 }
 
 func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID) (*intakeAgent, error) {
+	// Portable scripts need repository access and a runner. They do not use a model source.
+	if !slices.ContainsFunc(source.Steps, func(s automationspec.Step) bool { return s.Prompt != "" }) &&
+		(source.Agent == nil || source.Agent.Harness == "" && source.Agent.Credentials == nil && source.Agent.Model == "") {
+		return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
+	}
 	agent := configuredAutomationAgent(tx, factory, live)
 	if agent == nil && source.Agent != nil && source.Agent.Model != "" && factory.OnboardingConfigValue().AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
 		agent = &intakeAgent{Component: models.SuperPlaneRunnerComponent}

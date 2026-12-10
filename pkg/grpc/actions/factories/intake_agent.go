@@ -215,17 +215,21 @@ func intakeAgentFromInstallations(tx *gorm.DB, factory *models.Factory) *intakeA
 		return nil
 	}
 
+	selected := preferredAgentIntegration(integrations)
+	if selected == nil {
+		return nil
+	}
+	return intakeAgentFromIntegration(selected)
+}
+
+func preferredAgentIntegration(integrations []models.Integration) *models.Integration {
 	for _, spec := range intakeAgentSpecs {
 		for i := range integrations {
-			if integrations[i].AppName != spec.integrationApp {
-				continue
-			}
-			if agent := intakeAgentFromIntegration(&integrations[i]); agent != nil {
-				return agent
+			if integrations[i].AppName == spec.integrationApp && integrations[i].State == models.IntegrationStateReady {
+				return &integrations[i]
 			}
 		}
 	}
-
 	return nil
 }
 

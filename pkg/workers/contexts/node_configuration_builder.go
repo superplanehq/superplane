@@ -2420,7 +2420,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	credentials, _ := resolved["credentials"].(map[string]any)
