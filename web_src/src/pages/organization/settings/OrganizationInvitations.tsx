@@ -1,4 +1,5 @@
 import { Link, useSearchParams } from "react-router";
+import { useAccount } from "@/contexts/useAccount";
 import { TeamUpgradeAction } from "./TeamUpgradeAction";
 import { useState, type ChangeEvent, type FocusEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,7 @@ export function InviteMemberDialog({
   const [role, setRole] = useState(draft?.role ?? "org_operator");
   const selectedRole = manager.canAssignRoles ? role : "org_operator";
   const duration = manager.invitations.data?.invitationDurationDays ?? 7;
+  const emailDeliveryEnabled = isInvitationEmailDeliveryEnabled(manager);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (rolesLoading || !email.trim()) return;
@@ -68,7 +70,7 @@ export function InviteMemberDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Invite member</DialogTitle>
-          <DialogDescription>Send an invitation by email, then copy its link to share it.</DialogDescription>
+          <DialogDescription>{invitationDialogDescription(emailDeliveryEnabled)}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-2">
@@ -113,6 +115,7 @@ export function InviteMemberDialog({
           <p className="text-sm text-muted-foreground">
             Invitations expire after {duration} {duration === 1 ? "day" : "days"}.
           </p>
+          {!emailDeliveryEnabled && <InvitationEmailNotice />}
           <InvitationCapacityNotice
             manager={manager}
             organizationId={organizationId}
@@ -136,13 +139,47 @@ export function InviteMemberDialog({
               className="h-11 sm:h-8"
               disabled={manager.sendingBlocked || manager.busy || rolesLoading || !email.trim()}
             >
-              {manager.createPending ? "Sending invitation..." : "Send invitation"}
+              {invitationSubmitLabel(emailDeliveryEnabled, manager.createPending)}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   );
+}
+
+const invitationEmailSettingsPath = "/admin/settings?tab=email";
+
+function isInvitationEmailDeliveryEnabled(manager: InvitationManager) {
+  return manager.invitations.data?.invitationEmailEnabled !== false;
+}
+
+function invitationDialogDescription(emailEnabled: boolean) {
+  if (emailEnabled) return "Send an invitation by email, then copy its link to share it.";
+  return "Create the invitation, then copy the link. The member must accept it.";
+}
+
+function InvitationEmailNotice() {
+  const { account } = useAccount();
+  return (
+    <p role="status" aria-label="Email delivery" className="text-sm text-amber-700 dark:text-amber-400">
+      {account?.installation_admin ? (
+        <>
+          SuperPlane cannot send invitation email.{" "}
+          <Link to={invitationEmailSettingsPath} className="font-medium underline underline-offset-2">
+            Configure email
+          </Link>
+        </>
+      ) : (
+        "The member must accept the invitation link."
+      )}
+    </p>
+  );
+}
+
+function invitationSubmitLabel(emailEnabled: boolean, pending: boolean): string {
+  if (!emailEnabled) return pending ? "Creating invitation..." : "Create invitation";
+  return pending ? "Sending invitation..." : "Send invitation";
 }
 
 export function InvitationErrors({ manager }: { manager: InvitationManager }) {
@@ -260,6 +297,7 @@ export function InvitationLinkDialog({
           <DialogTitle>Invitation link</DialogTitle>
           <DialogDescription className="break-all">Only {link?.email} can accept this invitation.</DialogDescription>
         </DialogHeader>
+        {!isInvitationEmailDeliveryEnabled(manager) && <InvitationEmailNotice />}
         <Label htmlFor="invitation-link" className="sr-only">
           Invitation link for {link?.email}
         </Label>

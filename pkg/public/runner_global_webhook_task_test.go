@@ -130,10 +130,10 @@ func TestRunnerStoppedWebhookRunCannotMoveOrAttachTasks(t *testing.T) {
 		token, runID := customAutomationRunnerToken(t, order, "custom-wait", "scheduled", map[string]any{"key": "value"})
 		require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", runID).Update("state", state).Error)
 		rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/move", `{"task":"`+key+`","next":true}`)
-		assert.Equal(t, http.StatusConflict, rec.Code, "a %s run cannot move the task: %s", state, rec.Body.String())
+		assert.Equal(t, http.StatusForbidden, rec.Code, "a %s run cannot move the task: %s", state, rec.Body.String())
 		rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/attach", `{"task":"`+key+`"}`)
-		assert.Equal(t, http.StatusConflict, rec.Code, "a %s run cannot attach: %s", state, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "Calling run is not running")
+		assert.Equal(t, http.StatusForbidden, rec.Code, "a %s run cannot attach: %s", state, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Runner scope is invalid")
 	}
 	require.NoError(t, db.First(dispatch, "id = ?", dispatch.ID).Error)
 	assert.Equal(t, "custom-wait", dispatch.CurrentStageKey)

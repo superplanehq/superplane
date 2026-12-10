@@ -37,6 +37,8 @@ class SuperPlane {
       }
     };
 
+    Object.assign(this, require("./modules/integrations").sdk(createClient));
+
     this.members = { list: () => call("list_members") };
     this.tasks = {
       list: (input) => call("list_tasks", input),

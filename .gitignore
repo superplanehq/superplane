@@ -46,3 +46,6 @@ wrk3.yml
 /api/swagger/*
 !/api/swagger/swagger-ui.html
 server
+
+# Runner integration catalog and editor types
+/pkg/components/runner/superplane_mcp/generated/

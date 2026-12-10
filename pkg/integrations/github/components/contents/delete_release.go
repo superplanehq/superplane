@@ -151,27 +151,30 @@ func (c *DeleteRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *DeleteRelease) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.release", []any{result})
+}
+
+func (c *DeleteRelease) Call(ctx core.ActionCallContext) (any, error) {
 	var config DeleteReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
-	}
-
-	var nodeMetadata common.NodeMetadata
-	if err := mapstructure.Decode(ctx.NodeMetadata.Get(), &nodeMetadata); err != nil {
-		return fmt.Errorf("failed to decode node metadata: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
 	// Fetch the release based on the selected strategy
 	//
-	release, err := fetchReleaseByStrategy(client, config.Repository, config.ReleaseStrategy, config.TagName)
+	release, err := fetchReleaseByStrategy(ctx.Context, client, config.Repository, config.ReleaseStrategy, config.TagName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	//
@@ -191,19 +194,21 @@ func (c *DeleteRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	// Delete the release
 	//
-	_, err = client.DeleteRelease(context.Background(), config.Repository, release.GetID())
+	_, err = client.DeleteRelease(ctx.Context, config.Repository, release.GetID())
 	if err != nil {
-		return fmt.Errorf("failed to delete release: %w", err)
+		return nil, fmt.Errorf("failed to delete release: %w", err)
 	}
 
 	//
 	// Optionally delete the Git tag
 	//
 	if config.DeleteTag {
-		_, err = client.DeleteRef(context.Background(), config.Repository, fmt.Sprintf("tags/%s", release.GetTagName()))
+		_, err = client.DeleteRef(ctx.Context, config.Repository, fmt.Sprintf("tags/%s", release.GetTagName()))
 		if err != nil {
 			// Log warning but don't fail the operation since release deletion succeeded
-			ctx.Logger.Warnf("Release deleted successfully, but failed to delete Git tag %s: %v", release.GetTagName(), err)
+			if ctx.Logger != nil {
+				ctx.Logger.Warnf("Release deleted successfully, but failed to delete Git tag %s: %v", release.GetTagName(), err)
+			}
 		} else {
 			deletedReleaseData["tag_deleted"] = true
 		}
@@ -212,11 +217,7 @@ func (c *DeleteRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	// Emit output with deleted release data
 	//
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.release",
-		[]any{deletedReleaseData},
-	)
+	return deletedReleaseData, nil
 }
 
 func (c *DeleteRelease) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -239,11 +240,11 @@ func (c *DeleteRelease) HandleHook(ctx core.ActionHookContext) error {
 	return nil
 }
 
-func fetchReleaseByStrategy(client *common.Client, repository, strategy, tagName string) (*github.RepositoryRelease, error) {
+func fetchReleaseByStrategy(ctx context.Context, client *common.Client, repository, strategy, tagName string) (*github.RepositoryRelease, error) {
 	switch strategy {
 	case "specific":
 		// Fetch by specific tag name
-		release, _, err := client.GetReleaseByTag(context.Background(), repository, tagName)
+		release, _, err := client.GetReleaseByTag(ctx, repository, tagName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to find release with tag %s: %w", tagName, err)
 		}
@@ -251,7 +252,7 @@ func fetchReleaseByStrategy(client *common.Client, repository, strategy, tagName
 
 	case "latest":
 		// Fetch latest published release
-		release, _, err := client.GetLatestRelease(context.Background(), repository)
+		release, _, err := client.GetLatestRelease(ctx, repository)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch latest release: %w", err)
 		}
@@ -259,7 +260,7 @@ func fetchReleaseByStrategy(client *common.Client, repository, strategy, tagName
 
 	case "latestDraft":
 		// List releases and find the latest draft
-		releases, _, err := client.ListReleases(context.Background(), repository, &github.ListOptions{PerPage: 100})
+		releases, _, err := client.ListReleases(ctx, repository, &github.ListOptions{PerPage: 100})
 		if err != nil {
 			return nil, fmt.Errorf("failed to list releases: %w", err)
 		}
@@ -273,7 +274,7 @@ func fetchReleaseByStrategy(client *common.Client, repository, strategy, tagName
 
 	case "latestPrerelease":
 		// List releases and find the latest prerelease
-		releases, _, err := client.ListReleases(context.Background(), repository, &github.ListOptions{PerPage: 100})
+		releases, _, err := client.ListReleases(ctx, repository, &github.ListOptions{PerPage: 100})
 		if err != nil {
 			return nil, fmt.Errorf("failed to list releases: %w", err)
 		}

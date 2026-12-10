@@ -264,12 +264,19 @@ describe("per-trigger run contexts", () => {
     const parsed = parseAutomationForCanvas(source, "verify");
     const visual = automationDefinitionCanvas(parsed);
     expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
-    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+    for (const stage of ["backlog", "implement", "done", "custom-qa"] as const) {
+      const outsideVerify = parseAutomationForCanvas(source, stage);
+      expect(automationDefinitionTriggers(automationDefinitionCanvas(outsideVerify).triggers, stage)).toEqual(
+        parsed.triggers,
+      );
+    }
   });
   it.each([
     ["backlog", "manual", undefined],
     ["verify", "manual", ["workspace"]],
     ["backlog", "manual", ["workspace", "task"]],
+    ["implement", "manual", ["workspace"]],
+    ["custom-qa", "manual", ["task", "workspace"]],
     ["backlog", "task_enters_stage", ["task"]],
     ["verify", "pull_request_updated", ["task"]],
     ["backlog", "task_leaves_stage", ["task"]],
@@ -305,8 +312,7 @@ describe("per-trigger run contexts", () => {
     ["backlog", "manual", ["task", "task"]],
     ["backlog", "manual", ["both"]],
     ["backlog", "manual", "task"],
-    ["implement", "manual", ["workspace"]],
-    ["custom-qa", "manual", ["task", "workspace"]],
+    ["done", "manual", ["workspace"]],
     ["verify", "pull_request_updated", ["workspace"]],
     ["verify", "pull_request_opened", ["task"]],
     ["backlog", "schedule", ["task"]],
@@ -408,4 +414,25 @@ it.each([
 ])("rejects invalid PR grants $tools", ({ tools }) => {
   const source = dump({ ...newAutomationDefinition("verify"), github_pull_request_tools: tools });
   expect(() => parseAutomationForCanvas(source, "verify")).toThrow("github_pull_request_tools");
+});
+
+it("keeps named integration bindings through visual edits and YAML serialization", () => {
+  const source = `apiVersion: v2
+kind: Automation
+name: Read issues
+integrations:
+  github: {uses: engineering-github}
+  jira: {uses: engineering-jira}
+triggers: [{uses: manual}]
+steps: [{name: Read, javascript: 'console.log("ready")'}]
+`;
+  const parsed = parseAutomationForCanvas(source, "verify");
+  const edited = { ...parsed, name: "Updated name" };
+  expect(parseAutomationForCanvas(automationDefinitionYaml(edited), "verify").integrations).toEqual({
+    github: { uses: "engineering-github" },
+    jira: { uses: "engineering-jira" },
+  });
+  expect(() =>
+    parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),
+  ).toThrow();
 });

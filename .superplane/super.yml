@@ -34,6 +34,9 @@ stages:
 
               Call assign_task_owner with only_if_unassigned set to true.
             thinking_level: high
+      - id: ci-failure-intake
+        name: Fix main CI failures
+        uses: automations/ci-failure-intake.yaml
       - id: cloudflare-security-audit
         name: CloudFlare security audit
         uses: automations/cloudflare-security-audit.yaml
@@ -135,6 +138,9 @@ stages:
             review_findings_body: false
             review_findings_comment: true
             review_threshold: critical
+      - id: resolve-pr-conflicts
+        name: Resolve PR conflicts
+        uses: automations/resolve-pr-conflicts.yaml
   - id: done
     name: Done
     auto_advance: true
