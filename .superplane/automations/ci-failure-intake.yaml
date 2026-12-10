@@ -14,7 +14,7 @@ triggers:
 steps:
   - name: Install and connect the Semaphore CLI
     secrets:
-      - semaphore-superplanehq-credentials
+      - semaphore-ci-failure-intake
     bash: |-
       set -euo pipefail
       : "${SEMAPHORE_API_TOKEN:?SEMAPHORE_API_TOKEN is required}"
