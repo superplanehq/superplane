@@ -1891,7 +1891,7 @@ func TestAdminDeleteAccount(t *testing.T) {
 
 		_, err = models.FindAccountByID(target.ID.String())
 		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
-		_, err = models.FindAccountByEmail("delete-target@example.com")
+		_, err = models.FindAccountByEmail(database.DB(t.Context()), "delete-target@example.com")
 		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		_, err = models.FindOrganizationByID(organization.ID.String())
 		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)

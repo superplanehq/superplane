@@ -1,6 +1,7 @@
 package authentication
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -149,6 +150,29 @@ func TestPasswordLoginAttemptStoreFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPasswordLoginCancelsAccountLookup(t *testing.T) {
+	handler, _ := setupAuthHandler(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	queries := database.DB(t.Context()).Callback().Query()
+	const callback = "test:cancel_password_login_account_lookup"
+	require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "accounts" {
+			cancel()
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+
+	form := url.Values{"email": {"unknown@example.test"}, "password": {fixtureLoginPassword}}
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	passwordLoginRouter(handler).ServeHTTP(response, request)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 }
 
 func createPasswordLoginFixture(t *testing.T, account *models.Account) {

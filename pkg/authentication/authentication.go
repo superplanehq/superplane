@@ -640,7 +640,7 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 
 // Invalid credentials return no account and no error so all such attempts count.
 func verifyPasswordLogin(db *gorm.DB, email, password string) (*models.Account, error) {
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(db, email)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -701,7 +701,7 @@ func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := models.FindAccountByEmail(email); err == nil {
+	if _, err := models.FindAccountByEmail(database.DB(r.Context()), email); err == nil {
 		http.Error(w, "Account already exists", http.StatusConflict)
 		return
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -789,7 +789,7 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(r.Context()), email)
 	if err == nil && account.IsBlocked() {
 		successResponse()
 		return
@@ -1001,7 +1001,7 @@ var errAccountError = fmt.Errorf("Internal server error")
 // checkSignupPolicy verifies account access and whether a new-user signup
 // would be allowed without creating records or consuming a magic code.
 func (a *Handler) checkSignupPolicy(email string, r *http.Request) error {
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(r.Context()), email)
 	if err == nil {
 		logging.AddRequestLogFields(r.Context(), log.Fields{
 			"attempted_account_id": account.ID.String(),
@@ -1031,7 +1031,8 @@ func (a *Handler) checkSignupPolicy(email string, r *http.Request) error {
 // findOrCreateAccountForMagicCode returns the existing account or creates a
 // new one. Signup policy must already be verified by checkSignupPolicy.
 func (a *Handler) findOrCreateAccountForMagicCode(email string, r *http.Request) (*models.Account, bool, error) {
-	account, err := models.FindAccountByEmail(email)
+	db := database.DB(r.Context())
+	account, err := models.FindAccountByEmail(db, email)
 	if err == nil {
 		return account, false, nil
 	}
@@ -1047,7 +1048,7 @@ func (a *Handler) findOrCreateAccountForMagicCode(email string, r *http.Request)
 
 	account, err = models.CreateAccount(name, email)
 	if err != nil {
-		account, err = models.FindAccountByEmail(email)
+		account, err = models.FindAccountByEmail(db, email)
 		if err != nil {
 			log.Errorf("Failed to create or find account for %s: %v", email, err)
 			return nil, false, errAccountError
@@ -1277,7 +1278,7 @@ func (a *Handler) findOrCreateAccountForProvider(ctx context.Context, gothUser g
 		return nil, false, err
 	}
 
-	account, err = models.FindAccountByEmail(gothUser.Email)
+	account, err = models.FindAccountByEmail(database.DB(ctx), gothUser.Email)
 	if err == nil {
 		logging.AddRequestLogFields(ctx, log.Fields{
 			"attempted_account_id": account.ID.String(),

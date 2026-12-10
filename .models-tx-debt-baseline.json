@@ -1,6 +1,6 @@
 {
   "maxAllowedInTransactionDefinitions": 119,
-  "maxAllowedDatabaseConnCalls": 128,
+  "maxAllowedDatabaseConnCalls": 127,
   "inTransactionDefinitionKeys": [
     "pkg/models/account.go:MarkPasswordChangedInTransaction",
     "pkg/models/account.go:CreateAccountInTransaction",
@@ -127,7 +127,6 @@
     "pkg/models/account.go:DemoteFromInstallationAdmin:database.Conn()#1",
     "pkg/models/account.go:CreateAccount:database.Conn()#1",
     "pkg/models/account.go:FindAccountByID:database.Conn()#1",
-    "pkg/models/account.go:FindAccountByEmail:database.Conn()#1",
     "pkg/models/account.go:GetAccountProvider:database.Conn()#1",
     "pkg/models/account.go:FindAccountProviderByID:database.Conn()#1",
     "pkg/models/account.go:UpdateEmail:database.Conn()#1",
@@ -252,5 +251,5 @@
     "pkg/models/webhook.go:FindActiveWebhookNodes:database.Conn()#1",
     "pkg/models/webhook.go:ListDeletedWebhooks:database.Conn()#1"
   ],
-  "updatedAt": "2026-11-25T15:00:21Z"
+  "updatedAt": "2026-12-10T08:39:18Z"
 }

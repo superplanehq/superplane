@@ -82,7 +82,7 @@ func TestSCIMUsers(t *testing.T) {
 		body := `{"userName":"ada@example.com","displayName":"Ada","active":true,"emails":[{"value":"ada.renamed@example.com","primary":true}]}`
 		response := f.scim(http.MethodPut, conn, secret, "/Users/"+userID, body)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		account, err := models.FindAccountByEmail("ada@example.com")
+		account, err := models.FindAccountByEmail(database.DB(t.Context()), "ada@example.com")
 		require.NoError(t, err)
 		require.Equal(t, "ada@example.com", account.Email)
 	})
