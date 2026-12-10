@@ -778,6 +778,8 @@ message ListSelectableLLMModelsRequest {
   string id = 1;
   string factory_id = 2;
   string order_id = 3;
+  string provider = 4;
+  string funding_source = 5;
 }
 
 message SelectableLLMNamedID {
@@ -796,6 +798,10 @@ message SelectableLLMModel {
 
 message ListSelectableLLMModelsResponse {
   repeated SelectableLLMModel models = 1;
+  // Native model ID, when the selected catalog has a usable default.
+  string effective_default_model_id = 2;
+  // For Cursor: ready, refresh_required, or unavailable.
+  string catalog_status = 3;
 }
 
 message ListBYOKLLMModelsRequest {

@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -99,7 +100,7 @@ func UpdateFactoryLLMModels(
 			if err != nil {
 				return err
 			}
-			if err := validateSubscriptionPolicyAdditions(req.GetAllowedModels(), parent, previous); err != nil {
+			if err := validateSubscriptionPolicyAdditions(provider, req.GetAllowedModels(), parent, previous); err != nil {
 				return err
 			}
 		}
@@ -124,16 +125,9 @@ func UpdateFactoryLLMModels(
 }
 
 func factoryLLMPolicyScope(provider, source string) (string, string, error) {
-	normalized, err := models.NormalizeBYOKLLMProvider(provider)
+	normalized, source, err := models.NormalizeFactoryLLMPolicyScope(provider, source)
 	if err != nil {
-		return "", "", grpcerrors.InvalidArgument(err, "Select a supported model provider.")
-	}
-	source = strings.ToLower(strings.TrimSpace(source))
-	if !slices.Contains([]string{models.UsageFundingSourceHosted, models.UsageFundingSourceBYOK, models.UsageFundingSourceSubscription}, source) {
-		return "", "", grpcerrors.InvalidArgument(nil, "Select a supported model source.")
-	}
-	if source == models.UsageFundingSourceSubscription && normalized != models.UsageProviderOpenAI {
-		return "", "", grpcerrors.InvalidArgument(nil, "ChatGPT subscription model policies require provider openai.")
+		return "", "", grpcerrors.InvalidArgument(err, "Select a supported model provider and source.")
 	}
 	return normalized, source, nil
 }
@@ -143,6 +137,15 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 		callerID, err := codexCallerID(ctx)
 		if err != nil {
 			return nil, nil, err
+		}
+		if provider == models.UsageProviderCursor {
+			if err := models.CheckCursorMemberForRead(tx, factory.OrganizationID, callerID); err != nil {
+				if errors.Is(err, models.ErrCursorMemberIneligible) {
+					return nil, nil, grpcerrors.PermissionDenied(nil, "Cursor requires an active workspace member.")
+				}
+				return nil, nil, err
+			}
+			return models.ListEligibleCursorModels(tx, factory.OrganizationID)
 		}
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 			return nil, nil, err
@@ -171,7 +174,7 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 	return parent, nil, err
 }
 
-func validateSubscriptionPolicyAdditions(requested, available []string, previous *models.FactoryLLMModelAllowlist) error {
+func validateSubscriptionPolicyAdditions(provider string, requested, available []string, previous *models.FactoryLLMModelAllowlist) error {
 	var configured []string
 	if previous != nil {
 		configured = models.CompactModelIDs(previous.AllowedModels)
@@ -179,6 +182,9 @@ func validateSubscriptionPolicyAdditions(requested, available []string, previous
 	for _, id := range models.CompactModelIDs(requested) {
 		if slices.Contains(available, id) || slices.Contains(configured, id) {
 			continue
+		}
+		if provider == models.UsageProviderCursor {
+			return grpcerrors.InvalidArgument(nil, "The selected model is not available to any connected Cursor member: "+id)
 		}
 		return grpcerrors.InvalidArgument(nil, "The selected model is not available in your ChatGPT subscription: "+id)
 	}

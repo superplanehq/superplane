@@ -2,8 +2,8 @@ package organizations
 
 import (
 	"context"
-	"github.com/superplanehq/superplane/pkg/features"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,13 +11,133 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	"google.golang.org/grpc/codes"
 )
+
+func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	caller := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	owner := support.CreateUser(t, r, orgID)
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Choose a model", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	request := &pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription", FactoryId: factory.ID.String(), OrderId: order.ID.String()}
+	list := func(req *pb.ListSelectableLLMModelsRequest) *pb.ListSelectableLLMModelsResponse {
+		t.Helper()
+		result, err := ListSelectableLLMModels(caller, nil, orgID.String(), req)
+		require.NoError(t, err)
+		return result
+	}
+	resolve := func(explicit string) (string, error) {
+		return models.ResolveFactoryCursorSubscriptionModel(db, factory, r.User, order.ID.String(), explicit)
+	}
+	connect := func(user uuid.UUID) *models.CursorConnection {
+		t.Helper()
+		attempt, started, err := models.BeginCursorLogin(db, orgID, user, time.Now())
+		require.NoError(t, err)
+		require.True(t, started)
+		require.NoError(t, attempt.CompleteLogin(db, []byte("fixture-ciphertext"), time.Now().Add(time.Hour), time.Now()))
+		return attempt
+	}
+	save := func(user uuid.UUID, catalog []cursor.Model) {
+		t.Helper()
+		claim, admitted, err := models.ClaimCursorCatalogRefresh(db, orgID, user)
+		require.NoError(t, err)
+		require.True(t, admitted)
+		require.NoError(t, claim.FinishCatalogRefresh(db, catalog, nil))
+	}
+	connect(r.User)
+	ownerConnection := connect(owner.ID)
+	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	_, err = resolve("")
+	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
+	_, err = resolve("gpt-shared")
+	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
+	save(r.User, []cursor.Model{{ID: "caller-only", Name: "Caller"}, {ID: "gpt-shared", Name: "Shared"}})
+	save(owner.ID, []cursor.Model{{ID: "gpt-shared", Name: "Shared"}, {ID: "owner-only", Name: "Owner", Default: true}})
+	require.NoError(t, db.Model(ownerConnection).UpdateColumn("catalog_observed_at", time.Now().Add(-16*time.Minute)).Error)
+	assert.Equal(t, "caller-only", list(&pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription"}).EffectiveDefaultModelId)
+	result := list(request)
+	require.Len(t, result.Models, 2)
+	assert.Equal(t, "subscription::cursor::gpt-shared", result.Models[0].Key)
+	assert.Equal(t, "gpt-shared", result.Models[0].PortableId)
+	assert.Equal(t, "Owner", result.Models[1].Label)
+	assert.Equal(t, "owner-only", result.EffectiveDefaultModelId)
+	defaultID, err := resolve("")
+	require.NoError(t, err)
+	assert.Equal(t, "owner-only", defaultID)
+	explicit, err := resolve("gpt-shared")
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-shared", explicit)
+	_, err = resolve("caller-only")
+	require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+
+	otherWorkspace, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	request.FactoryId = otherWorkspace.ID.String()
+	_, err = ListSelectableLLMModels(caller, nil, orgID.String(), request)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	request.FactoryId = factory.ID.String()
+	inherit := false
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, orgID, factory.ID, "cursor", "subscription", []string{"gpt-shared"}, &inherit)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-shared", list(request).EffectiveDefaultModelId)
+	defaultID, err = resolve("")
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-shared", defaultID)
+	explicit, err = resolve("gpt-shared")
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-shared", explicit)
+	_, err = resolve("owner-only")
+	require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, orgID, factory.ID, "cursor", "subscription", nil, &inherit)
+	require.NoError(t, err)
+	assert.Empty(t, list(request).EffectiveDefaultModelId)
+	_, err = resolve("")
+	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
+	inherit = true
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, orgID, factory.ID, "cursor", "subscription", nil, &inherit)
+	require.NoError(t, err)
+	assert.Equal(t, "owner-only", list(request).EffectiveDefaultModelId)
+
+	// An old API can replace a credential without clearing catalog columns.
+	require.NoError(t, db.Model(ownerConnection).UpdateColumn("credential_ciphertext", []byte("replacement")).Error)
+	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	_, err = resolve("owner-only")
+	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
+	save(owner.ID, []cursor.Model{{ID: "gpt-shared", Name: "Shared", Default: true}})
+	explicit, err = resolve("owner-only")
+	require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+	assert.Empty(t, explicit, "a successful refresh must not substitute another model")
+	save(owner.ID, []cursor.Model{})
+	result = list(request)
+	assert.Equal(t, "ready", result.CatalogStatus)
+	assert.Empty(t, result.Models)
+	require.NoError(t, order.ReplaceAssignees(db, nil))
+	assert.Equal(t, "unavailable", list(request).CatalogStatus)
+	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User, owner.ID}))
+	assert.Empty(t, list(request).Models)
+	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
+	assert.Equal(t, "caller-only", list(request).EffectiveDefaultModelId)
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	assert.Equal(t, "unavailable", list(request).CatalogStatus)
+	_, err = resolve("caller-only")
+	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
+}
 
 func Test__ListSelectableLLMModels(t *testing.T) {
 	r := support.Setup(t)
