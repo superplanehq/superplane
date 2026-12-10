@@ -2,12 +2,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
-import { factoriesListFactoryClaudeUsage } from "@/api-client";
+import {
+  factoriesListFactoryClaudeUsage,
+  factoriesListFactoryLlmModels,
+  factoriesUpdateFactoryLlmModels,
+  factoriesListFactoryOwnerEligibility,
+} from "@/api-client";
+import userEvent from "@testing-library/user-event";
 import { ModelSourceBody } from "./llmModelSourceBody";
 import { WorkspaceClaudeMembers } from "./WorkspaceClaudeMembers";
 
 vi.mock("@/api-client", () => ({
   factoriesListFactoryClaudeUsage: vi.fn(),
+  factoriesListFactoryLlmModels: vi.fn(),
+  factoriesUpdateFactoryLlmModels: vi.fn(),
+  factoriesListFactoryOwnerEligibility: vi.fn(),
 }));
 
 function renderWithQuery(node: React.ReactNode) {
@@ -17,6 +26,11 @@ function renderWithQuery(node: React.ReactNode) {
 
 describe("Claude subscription workspace models", () => {
   beforeEach(() => {
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({ data: { members: [] } } as never);
+    vi.mocked(factoriesListFactoryLlmModels).mockResolvedValue({
+      data: { parent: [{ id: "opus", name: "Claude Opus" }], inheritParent: true },
+    } as never);
+    vi.mocked(factoriesUpdateFactoryLlmModels).mockResolvedValue({ data: {} } as never);
     vi.mocked(factoriesListFactoryClaudeUsage)
       .mockReset()
       .mockResolvedValue({
@@ -35,7 +49,7 @@ describe("Claude subscription workspace models", () => {
       } as never);
   });
 
-  it("lists the models of the connected Claude subscriptions", async () => {
+  it("saves the workspace policy for Claude subscriptions", async () => {
     renderWithQuery(
       <ModelSourceBody
         source="claude-subscription"
@@ -49,10 +63,19 @@ describe("Claude subscription workspace models", () => {
       />,
     );
 
-    expect(await screen.findByText("Claude Sonnet (default)")).toBeInTheDocument();
-    expect(screen.getByText("Claude Opus")).toBeInTheDocument();
-    expect(screen.getByText("Claude Haiku")).toBeInTheDocument();
-    expect(screen.getByText("claude-opus-4-5")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "Use all available models" }));
+    await user.click(screen.getByRole("button", { name: "Save models" }));
+    expect(factoriesUpdateFactoryLlmModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({
+          provider: "anthropic",
+          fundingSource: "subscription",
+          inheritParent: false,
+          allowedModels: ["opus"],
+        }),
+      }),
+    );
   });
 
   it("shows the remaining usage of each connected member", async () => {

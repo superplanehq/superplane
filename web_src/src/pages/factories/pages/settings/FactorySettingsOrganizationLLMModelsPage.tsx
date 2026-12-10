@@ -66,7 +66,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
           canUpdate={
             settings.canUpdate &&
             !settings.switcher.saving &&
-            (settings.source !== "subscription" || settings.subscription.offered)
+            (!settings.subscriptionSelected || settings.subscription.offered)
           }
         />
       </FactorySettingsCard>
@@ -82,6 +82,7 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
       ) : null}
       {settings.source === "claude-subscription" ? (
         <WorkspaceClaudeMembers
+          onboarding={settings.factory.onboarding}
           organizationId={settings.organizationId}
           factoryId={settings.factoryId}
           canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}

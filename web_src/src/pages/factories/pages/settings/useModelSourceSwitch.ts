@@ -15,7 +15,7 @@ export function isSubscriptionTarget(target: string): target is SubscriptionSwit
 type ModelSourceDialog =
   | { step: "choose" }
   | { step: SubscriptionSwitchTarget }
-  | { step: "connect" }
+  | { step: "connect"; source: SubscriptionSwitchTarget }
   | LLMModelsSwitchDialog;
 
 function switchedNoticeFor(target: LLMModelsSwitchTarget | SubscriptionSwitchTarget): string {

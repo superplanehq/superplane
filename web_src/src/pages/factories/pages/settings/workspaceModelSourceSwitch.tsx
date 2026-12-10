@@ -1,5 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { cn } from "@/lib/utils";
-import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
+import { ClaudeSignIn } from "../../claude/ClaudeSignIn";
+import { useClaudeConnectionSetup } from "../../claude/useClaudeConnectionSetup";
 import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
@@ -35,7 +36,7 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   const { switcher } = settings;
   const dialog = switcher.dialog;
   const choosing = dialog?.step === "choose";
-  const setup = useWorkspaceCodexSetup(settings);
+  const setup = useWorkspaceSubscriptionSetup(settings);
   const closeDialog = async () => {
     if (switcher.saving || setup.busy) return;
     if (dialog?.step === "connect" && !(await setup.cancelSetup())) return;
@@ -66,9 +67,9 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   );
 }
 
-type CodexSetup = ReturnType<typeof useCodexConnectionSetup>;
+type ConnectionSetup = ReturnType<typeof useWorkspaceSubscriptionSetup>;
 
-function SourceDialogBackButton({ settings, setup }: { settings: Settings; setup: CodexSetup }) {
+function SourceDialogBackButton({ settings, setup }: { settings: Settings; setup: ConnectionSetup }) {
   const { switcher } = settings;
   const dialog = switcher.dialog;
   if (!dialog || dialog.step === "choose") return null;
@@ -96,7 +97,7 @@ function SourceDialogBackButton({ settings, setup }: { settings: Settings; setup
   );
 }
 
-function renderSourceDialogBody(settings: Settings, setup: CodexSetup) {
+function renderSourceDialogBody(settings: Settings, setup: ConnectionSetup) {
   const { dialog } = settings.switcher;
   if (!dialog) return null;
   switch (dialog.step) {
@@ -107,7 +108,7 @@ function renderSourceDialogBody(settings: Settings, setup: CodexSetup) {
     case "claude-subscription":
       return <SubscriptionOwnerStep settings={settings} target="claude-subscription" />;
     case "connect":
-      return <CodexConnectionSetupContent setup={setup} />;
+      return setup.content;
     case "warn":
     case "key":
       return <ProviderSwitchStep settings={settings} dialog={dialog} />;
@@ -141,7 +142,7 @@ function ProviderSwitchStep({ settings, dialog }: { settings: Settings; dialog: 
   );
 }
 
-function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
+function renderSourceDialogHeader(settings: Settings, setup: ConnectionSetup) {
   const { dialog } = settings.switcher;
   if (!dialog) return null;
   if (dialog.step === "warn" || dialog.step === "key") {
@@ -163,9 +164,9 @@ function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
       <DialogHeader className="text-left">
         <div className="flex items-center gap-2 pr-4">
           <SourceDialogBackButton settings={settings} setup={setup} />
-          <DialogTitle>Connect Codex</DialogTitle>
+          <DialogTitle>Connect {setup.name}</DialogTitle>
         </div>
-        <DialogDescription>Connect once to use Codex across this organization’s workspaces.</DialogDescription>
+        <DialogDescription>Connect once to use {setup.name} across this organization’s workspaces.</DialogDescription>
       </DialogHeader>
     );
   }
@@ -181,19 +182,51 @@ function renderSourceDialogHeader(settings: Settings, setup: CodexSetup) {
   );
 }
 
-function useWorkspaceCodexSetup(settings: Settings) {
+function useWorkspaceSubscriptionSetup(settings: Settings) {
   const { currentUserId } = usePermissions();
-  const backToOwner = () => settings.switcher.setDialog({ step: "subscription" });
-  return useCodexConnectionSetup({
+  const queryClient = useQueryClient();
+  const dialog = settings.switcher.dialog;
+  const target = dialog?.step === "connect" ? dialog.source : undefined;
+  const backToOwner = () => {
+    if (target) settings.switcher.setDialog({ step: target });
+  };
+  const onConnected = () => {
+    if (currentUserId) settings.switcher.setDefaultOwnerId(currentUserId);
+    backToOwner();
+  };
+  const codex = useCodexConnectionSetup({
     organizationId: settings.organizationId,
     factoryId: settings.factoryId,
-    open: settings.switcher.dialog?.step === "connect",
+    open: target === "subscription",
     onClose: backToOwner,
-    onConnected: () => {
-      if (currentUserId) settings.switcher.setDefaultOwnerId(currentUserId);
-      backToOwner();
-    },
+    onConnected,
   });
+  const claude = useClaudeConnection(settings.organizationId, target === "claude-subscription");
+  const claudeSetup = useClaudeConnectionSetup(claude, target === "claude-subscription", () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["factories", settings.organizationId, settings.factoryId, "owner-eligibility"],
+      refetchType: "all",
+    });
+    onConnected();
+  });
+  if (target === "claude-subscription") {
+    return {
+      name: "Claude Code",
+      busy: claudeSetup.busy,
+      cancelSetup: claudeSetup.cancelSetup,
+      closeSetup: async () => {
+        if (await claudeSetup.cancelSetup()) backToOwner();
+      },
+      content: <ClaudeSignIn claude={claude} />,
+    };
+  }
+  return {
+    name: "Codex",
+    busy: codex.busy,
+    cancelSetup: codex.cancelSetup,
+    closeSetup: codex.closeSetup,
+    content: <CodexConnectionSetupContent setup={codex} />,
+  };
 }
 
 const SUBSCRIPTION_STEP_COPY = {
@@ -217,15 +250,7 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
   const { organizationId, factoryId, switcher } = settings;
   const copy = SUBSCRIPTION_STEP_COPY[target];
   const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, copy.provider);
-  const [claudeOpen, setClaudeOpen] = useState(false);
-  const claude = useClaudeConnection(organizationId, claudeOpen);
-  const connect = () => {
-    if (target === "claude-subscription") {
-      setClaudeOpen(true);
-      return;
-    }
-    switcher.setDialog({ step: "connect" });
-  };
+  const connect = () => switcher.setDialog({ step: "connect", source: target });
   const changingOwner = settings.source === target;
   const selectedEligible =
     eligibility.data?.members?.some((member) => member.userId === switcher.defaultOwnerId && member.eligible) === true;
@@ -254,19 +279,9 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
           value={switcher.defaultOwnerId}
           onChange={switcher.setDefaultOwnerId}
           disabled={switcher.saving}
-          onConnectCodex={target === "subscription" ? () => switcher.setDialog({ step: "connect" }) : undefined}
+          onConnectSubscription={connect}
         />
       )}
-      {claudeOpen ? (
-        <ClaudeConnectionDialog
-          claude={claude}
-          open
-          onOpenChange={(open) => {
-            setClaudeOpen(open);
-            if (!open) void eligibility.refetch();
-          }}
-        />
-      ) : null}
       <div className="space-y-1 border-t border-border pt-4 text-sm">
         <p className="font-medium">Applies to all intakes</p>
         <p className="text-muted-foreground">

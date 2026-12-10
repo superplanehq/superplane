@@ -7,25 +7,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { useClaudeConnectionSetup } from "./useClaudeConnectionSetup";
 import { ClaudeSignIn } from "./ClaudeSignIn";
-import { claudeConnectionReady, type ClaudeConnection } from "./useClaudeConnection";
+import type { ClaudeConnection } from "./useClaudeConnection";
 
 export function ClaudeConnectionDialog({
   claude,
   open,
   onOpenChange,
+  onConnected,
 }: {
   claude: ClaudeConnection;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onConnected?: () => void;
 }) {
-  const connection = claude.query.data;
-  const ready = claudeConnectionReady(connection);
-  const signingIn = connection?.status === "pending";
-
-  const close = () => {
-    if (signingIn && !ready) claude.cancel.mutate();
-    onOpenChange(false);
+  const { ready, busy, cancelSetup } = useClaudeConnectionSetup(claude, open, onConnected);
+  const close = async () => {
+    if (await cancelSetup()) onOpenChange(false);
   };
 
   return (
@@ -37,7 +36,7 @@ export function ClaudeConnectionDialog({
         </DialogHeader>
         <ClaudeSignIn claude={claude} />
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={close}>
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>
             {ready ? "Done" : "Close"}
           </Button>
         </DialogFooter>

@@ -11,7 +11,7 @@ export function claudeSignInPhase(connection: MeClaudeConnection | undefined): C
   return "starting";
 }
 
-export function formatClaudeExpiry(expiresAt?: string): string {
+function formatClaudeExpiry(expiresAt?: string): string {
   if (!expiresAt) return "";
   return new Date(expiresAt).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 }
@@ -20,7 +20,9 @@ export function claudeStatusText(loading: boolean, connection: MeClaudeConnectio
   if (loading) return "Loading Claude connection...";
   switch (connection?.status) {
     case "ready":
-      return `Connected. Valid until ${formatClaudeExpiry(connection.expiresAt)}.`;
+      return connection.expiresAt
+        ? `Connected. Valid until ${formatClaudeExpiry(connection.expiresAt)}.`
+        : "Connected.";
     case "pending":
       return "Sign-in in progress";
     case "reconnect_required":

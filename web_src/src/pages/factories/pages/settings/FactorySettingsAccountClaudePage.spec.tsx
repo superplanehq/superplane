@@ -1,15 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 
-import { meDescribeClaudeConnection, type MeClaudeConnection } from "@/api-client";
+import { meStartClaudeConnection, meDescribeClaudeConnection, type MeClaudeConnection } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 
 vi.mock("@/api-client", () => ({
   meDescribeClaudeConnection: vi.fn(),
+  meStartClaudeConnection: vi.fn(),
 }));
 
 function renderPage(connection: MeClaudeConnection) {
@@ -48,19 +50,27 @@ describe("Claude Code settings", () => {
     expect(screen.getByText("5-hour limit")).toBeInTheDocument();
     expect(screen.getByText("40% remaining")).toBeInTheDocument();
     expect(screen.getByText("Weekly limit")).toBeInTheDocument();
-    expect(screen.getByText("Claude Sonnet (default), Claude Opus")).toBeInTheDocument();
+    expect(screen.getByText("Claude Sonnet, Claude Opus")).toBeInTheDocument();
   });
 
-  it("explains when usage could not be read", async () => {
+  it("starts a new sign-in for a connected member who selects Reconnect", async () => {
+    vi.mocked(meStartClaudeConnection).mockResolvedValue({ data: { connection: { status: "pending" } } } as never);
+    renderPage({ status: "ready", eligible: true });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Reconnect Claude" }));
+    expect(meStartClaudeConnection).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("dialog", { name: "Connect Claude Code" })).toBeInTheDocument();
+  });
+
+  it("shows a connected subscription before Claude Code reports usage", async () => {
     renderPage({ status: "ready", eligible: true });
 
-    expect(await screen.findByText(/Usage unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/No usage reported yet/)).toBeInTheDocument();
   });
 
   it("shows no usage before the subscription is connected", async () => {
     renderPage({ status: "disconnected", eligible: true });
 
     expect(await screen.findByText("Not connected")).toBeInTheDocument();
-    expect(screen.queryByText(/Usage unavailable/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No usage reported yet/)).not.toBeInTheDocument();
   });
 });

@@ -174,9 +174,6 @@ export type OnboardingAgentCredentialChoice = "own-key" | "hosted" | "subscripti
 
 export type SubscriptionProviderId = "codex" | "claude";
 
-/** Claude Code runs Sonnet on a Claude subscription. All Claude plans with Claude Code include it. */
-export const CLAUDE_SUBSCRIPTION_MODEL = "claude-sonnet-4-6";
-
 export function subscriptionProviderForChoice(
   choice: OnboardingAgentCredentialChoice | null | undefined,
 ): SubscriptionProviderId | undefined {
@@ -185,21 +182,13 @@ export function subscriptionProviderForChoice(
   return undefined;
 }
 
-/** A ChatGPT subscription leaves the model to the task owner's catalog. */
+/** Subscription runs resolve the default model from the task owner's catalog. */
 function subscriptionPlan(provider: SubscriptionProviderId): OnboardingAgentPlan {
-  if (provider === "claude") {
-    return {
-      component: "runnerClaudeCode",
-      credentialsSource: "subscription",
-      harness: "AGENT_HARNESS_CLAUDE_CODE",
-      model: CLAUDE_SUBSCRIPTION_MODEL,
-      planningModel: CLAUDE_SUBSCRIPTION_MODEL,
-    };
-  }
+  const agent = AGENT_PROVIDER_SPECS[provider === "claude" ? "claude" : "openai"];
   return {
-    component: "runnerCodex",
+    component: agent.component,
     credentialsSource: "subscription",
-    harness: "AGENT_HARNESS_CODEX",
+    harness: agent.harness,
     model: "",
     planningModel: "",
   };

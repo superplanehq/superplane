@@ -6,7 +6,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { getApiErrorMessage } from "@/lib/errors";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { claudeSignInPhase, formatClaudeExpiry } from "./claudeConnectionState";
+import { claudeSignInPhase, claudeStatusText } from "./claudeConnectionState";
 import type { ClaudeConnection } from "./useClaudeConnection";
 
 function CodeForm({ claude, connection }: { claude: ClaudeConnection; connection: MeClaudeConnection }) {
@@ -76,14 +76,6 @@ function StartSignIn({ claude, connection }: { claude: ClaudeConnection; connect
   );
 }
 
-function ReadySignIn({ connection }: { connection?: MeClaudeConnection }) {
-  return (
-    <p role="status">
-      Connected. The connection is valid until {formatClaudeExpiry(connection?.expiresAt) || "next year"}.
-    </p>
-  );
-}
-
 /**
  * Runner sign-in: SuperPlane runs `claude setup-token` on a runner, shows its
  * sign-in link, and sends the pasted code back to it.
@@ -95,11 +87,12 @@ export function ClaudeSignIn({ claude }: { claude: ClaudeConnection }) {
   return (
     <div className="space-y-4 text-sm" data-testid="claude-sign-in">
       {connection?.error ? <p role="alert">{connection.error}</p> : null}
-      {phase === "start" ? <StartSignIn claude={claude} connection={connection} /> : null}
+      {claude.query.isLoading ? <Waiting message="Checking Claude connection..." /> : null}
+      {!claude.query.isLoading && phase === "start" ? <StartSignIn claude={claude} connection={connection} /> : null}
       {phase === "starting" ? <Waiting message="Starting a runner... This can take a minute." /> : null}
       {phase === "code" && connection ? <CodeForm claude={claude} connection={connection} /> : null}
       {phase === "verifying" ? <Waiting message="Verifying the code with Claude..." /> : null}
-      {phase === "ready" ? <ReadySignIn connection={connection} /> : null}
+      {phase === "ready" ? <p role="status">{claudeStatusText(false, connection)}</p> : null}
       {inProgress ? (
         <LoadingButton
           type="button"

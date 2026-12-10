@@ -1,0 +1,41 @@
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import { createContext, useContext } from "react";
+import { getApiErrorReason } from "@/lib/errors";
+
+export class SubscriptionActionCancelled extends Error {
+  constructor() {
+    super("Subscription connection canceled.");
+    this.name = "SubscriptionActionCancelled";
+  }
+}
+
+export function isSubscriptionActionCancelled(error: unknown): boolean {
+  return error instanceof SubscriptionActionCancelled;
+}
+
+export const SubscriptionActionContext = createContext<
+  | ((
+      organizationId: string,
+      factoryId: string,
+      provider: SubscriptionProvider,
+      stage?: "prompt" | "setup",
+    ) => Promise<boolean>)
+  | null
+>(null);
+
+/** Let the server validate ownership restrictions before offering a connection. */
+export function useSubscriptionActionGuard(organizationId: string, factoryId: string) {
+  const connect = useContext(SubscriptionActionContext);
+  return async <Result>(action: () => Promise<Result>): Promise<Result> => {
+    try {
+      return await action();
+    } catch (error) {
+      const reason = getApiErrorReason(error);
+      if (!connect || (reason !== "CODEX_CONNECTION_REQUIRED" && reason !== "CLAUDE_CONNECTION_REQUIRED")) throw error;
+      const provider = reason === "CLAUDE_CONNECTION_REQUIRED" ? "claude" : "codex";
+      if (!(await connect(organizationId, factoryId, provider))) throw new SubscriptionActionCancelled();
+      // The request runs all validation again against the refreshed connection.
+      return action();
+    }
+  };
+}

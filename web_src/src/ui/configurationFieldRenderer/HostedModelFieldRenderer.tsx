@@ -140,8 +140,9 @@ function SubscriptionModelField(props: FieldRendererProps & { provider: keyof ty
   );
   const status = modelFieldStatus(props.organizationId, selection.isLoading, selection.isError);
   if (status) return status;
+  const models = selection.models.filter((model) => model.provider.id === props.provider);
   const current = typeof props.value === "string" ? props.value : "";
-  if (selection.models.length === 0 && current === "") {
+  if (models.length === 0 && current === "") {
     return <Text className="text-sm text-gray-500 dark:text-gray-400">{copy.empty}</Text>;
   }
   return (
@@ -152,7 +153,7 @@ function SubscriptionModelField(props: FieldRendererProps & { provider: keyof ty
       thinkingLevel={normalizeThinkingLevel(props.allValues?.[THINKING_LEVEL_KEY])}
       placeholder="Default"
       readOnly={props.readOnly}
-      options={selection.models.map((model) => ({
+      options={models.map((model) => ({
         value: model.model.id,
         label: (props.provider === "anthropic" ? shortClaudeModelLabel(model.model.id) : null) ?? model.model.name,
       }))}

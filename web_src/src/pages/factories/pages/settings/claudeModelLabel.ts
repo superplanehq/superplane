@@ -7,6 +7,6 @@ const ALIAS_LABELS: Record<string, string> = {
 /** Claude Code aliases follow the newest model of each family. */
 export function claudeModelLabel(id: string): string {
   const alias = ALIAS_LABELS[id];
-  if (alias) return id === "sonnet" ? `${alias} (default)` : alias;
+  if (alias) return alias;
   return id;
 }

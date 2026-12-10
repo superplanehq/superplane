@@ -6,6 +6,7 @@ import {
   meSubmitClaudeConnectionCode,
   type MeClaudeConnection,
 } from "@/api-client";
+import { useEffect, useRef } from "react";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
@@ -48,6 +49,22 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
       current.state.status === "error" || claudeSignInActive(current.state.data) ? 2000 : false,
     refetchIntervalInBackground: true,
   });
+
+  const status = query.data?.status;
+  const previous = useRef<{ organizationId: string; status?: string } | null>(null);
+  useEffect(() => {
+    const last = previous.current;
+    previous.current = { organizationId, status };
+    if (!last?.status || !status || last.organizationId !== organizationId || last.status === status) return;
+    if (status !== "ready" && last.status !== "ready") return;
+    void queryClient.invalidateQueries({
+      predicate: ({ queryKey }) =>
+        queryKey[1] === organizationId &&
+        ((queryKey[0] === "factories" &&
+          ["llm-models", "line-runner-models", "owner-eligibility", "claude-usage"].includes(String(queryKey[3]))) ||
+          (queryKey[0] === "organizations" && queryKey[2] === "selectable-llm-models")),
+    });
+  }, [organizationId, queryClient, status]);
 
   const store = (connection: MeClaudeConnection | undefined) => {
     if (connection) queryClient.setQueryData(queryKey, connection);

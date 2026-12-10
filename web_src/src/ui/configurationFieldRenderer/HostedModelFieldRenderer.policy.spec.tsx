@@ -111,7 +111,11 @@ describe("Claude subscription model picker", () => {
 
   it("offers the subscription models and keeps an alias saved by the workspace", async () => {
     // API-key models must not leak in, and a workspace without API keys must still get a usable list.
-    mockSelectableModels([...claudeModels, selectableModel("byok", "anthropic", "claude-opus-5-5")]);
+    mockSelectableModels([
+      ...claudeModels,
+      selectableModel("byok", "anthropic", "claude-opus-5-5"),
+      selectableModel("subscription", "openai", "gpt-native"),
+    ]);
     const onChange = vi.fn();
     const user = userEvent.setup();
     renderField(
@@ -138,6 +142,7 @@ describe("Claude subscription model picker", () => {
     expect(screen.getByRole("menuitem", { name: "opus" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "haiku" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /claude-opus-5-5/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "gpt-native" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "opus" }));
     expect(onChange).toHaveBeenCalledWith("opus");
   });

@@ -83,7 +83,7 @@ function ModelPolicyError({ label, onReload }: { label: string; onReload: () => 
 }
 
 const EMPTY_CATALOG_MESSAGES = {
-  subscription: "Connect Codex or ask a connected member to refresh their models.",
+  subscription: "Connect a subscription in your account settings to make models available.",
   hosted: "Ask an organization admin to make models available.",
   byok: "Check the provider integration, then reload the models.",
 };

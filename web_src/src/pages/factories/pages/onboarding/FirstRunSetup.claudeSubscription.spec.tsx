@@ -93,8 +93,8 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
     expect.objectContaining({
       agentRewrite: {
         component: "runnerClaudeCode",
-        model: "claude-sonnet-4-6",
-        planningModel: "claude-sonnet-4-6",
+        model: "",
+        planningModel: "",
         credentials: { source: "subscription" },
       },
     }),

@@ -3,10 +3,8 @@ import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { HOSTED_LLM_PROVIDERS } from "@/lib/hostedLLMModels";
-import { useFactoryClaudeUsage } from "@/hooks/useFactoryClaudeUsage";
 import { useFactoryLLMModels, type useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 
-import { claudeModelLabel } from "./claudeModelLabel";
 import type { LLMModelsSwitchProvider } from "./FactorySettingsLLMModelsSwitchPreview";
 import { byokProviderProductName, ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
 import type { WorkspaceModelSource } from "./workspaceModelSource";
@@ -28,21 +26,28 @@ type ModelSourceBodyProps = {
 export function ModelSourceBody(props: ModelSourceBodyProps) {
   const { source, organizationId, factoryId, canUpdate } = props;
   const editorProps = { organizationId, factoryId, canUpdate };
-  if (source === "subscription")
+  if (source === "subscription" || source === "claude-subscription") {
+    const claude = source === "claude-subscription";
     return (
-      <div className="space-y-5" data-testid="llm-models-codex-subscription">
-        <p className="text-xs text-muted-foreground">{COPY.subscriptionHelper}</p>
+      <div
+        className="space-y-5"
+        data-testid={claude ? "llm-models-claude-subscription" : "llm-models-codex-subscription"}
+      >
+        <p className="text-xs text-muted-foreground">
+          {claude
+            ? "Choose models for this workspace. Each task owner uses their personal Claude subscription."
+            : COPY.subscriptionHelper}
+        </p>
         <WorkspaceModelPolicyEditor
+          key={source}
           {...editorProps}
-          provider="openai"
+          provider={claude ? "anthropic" : "openai"}
           fundingSource="subscription"
-          label="ChatGPT subscription"
+          label={claude ? "Claude subscription" : "ChatGPT subscription"}
         />
       </div>
     );
-
-  if (source === "claude-subscription")
-    return <ClaudeSubscriptionModels organizationId={organizationId} factoryId={factoryId} />;
+  }
 
   if (source === "hosted")
     return (
@@ -143,50 +148,4 @@ function providerConnectionStatus(query: BYOKQuery | undefined) {
   if (query?.isLoading) return "Checking connection...";
   if (query?.isError) return "Connection unavailable";
   return query?.data?.connected ? "Connected" : "Not connected";
-}
-
-function ClaudeSubscriptionModels({ organizationId, factoryId }: { organizationId: string; factoryId: string }) {
-  const query = useFactoryClaudeUsage(organizationId, factoryId);
-  const available = query.data?.availableModels ?? [];
-  return (
-    <div className="space-y-4" data-testid="llm-models-claude-subscription">
-      <p className="text-xs text-muted-foreground">
-        Each task owner uses their personal Claude subscription. Agents run Claude Code with Claude Sonnet by default.
-        You can select another Claude model in each automation.
-      </p>
-      <section aria-label="Available Claude models" className="space-y-2">
-        <p className="text-[13px] font-medium">Available models</p>
-        {query.isPending ? (
-          <p role="status" className="text-xs text-muted-foreground">
-            Loading models...
-          </p>
-        ) : null}
-        {query.isError ? (
-          <div className="space-y-2">
-            <p role="alert" className="text-xs text-muted-foreground">
-              Could not load the available Claude models.
-            </p>
-            <Button type="button" variant="outline" size="sm" onClick={() => void query.refetch()}>
-              Try again
-            </Button>
-          </div>
-        ) : null}
-        {available.length > 0 ? (
-          <ul className="space-y-1 text-[13px]">
-            {available.map((id) => (
-              <li
-                key={id}
-                className="flex items-baseline justify-between gap-3 rounded-md border border-border px-3 py-2"
-              >
-                <span className="font-medium">{claudeModelLabel(id)}</span>
-                {claudeModelLabel(id) !== id ? (
-                  <span className="font-mono text-xs text-muted-foreground">{id}</span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </section>
-    </div>
-  );
 }

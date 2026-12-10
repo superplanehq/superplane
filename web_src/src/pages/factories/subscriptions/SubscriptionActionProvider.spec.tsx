@@ -6,6 +6,7 @@ import { useContext, useState } from "react";
 import { MemoryRouter } from "react-router";
 
 import {
+  meDescribeClaudeConnection,
   meCancelCodexConnection,
   meDescribeCodexConnection,
   meStartCodexConnection,
@@ -17,12 +18,17 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { factoryCodexConnectionKey, useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
-import { CodexActionProvider } from "./CodexActionProvider";
-import { CodexConnectionSetupDialog } from "./CodexConnectionSetupDialog";
-import { CodexActionContext, isCodexActionCancelled, useCodexActionGuard } from "./codexActionContext";
+import { SubscriptionActionProvider } from "./SubscriptionActionProvider";
+import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
+import {
+  SubscriptionActionContext,
+  isSubscriptionActionCancelled,
+  useSubscriptionActionGuard,
+} from "./subscriptionActionContext";
 
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  meDescribeClaudeConnection: vi.fn(),
   meDescribeCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),
   meStartCodexConnection: vi.fn(),
@@ -38,7 +44,7 @@ let connection: FactoriesFactoryCodexConnection;
 function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
   const [title, setTitle] = useState("My task draft");
   const [status, setStatus] = useState("");
-  const guard = useCodexActionGuard("org", "factory");
+  const guard = useSubscriptionActionGuard("org", "factory");
   return (
     <>
       <Input aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -47,7 +53,7 @@ function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
           void guard(() => save(title))
             .then(() => setStatus("Saved"))
             .catch((error: unknown) => {
-              if (!isCodexActionCancelled(error)) setStatus(getApiErrorMessage(error));
+              if (!isSubscriptionActionCancelled(error)) setStatus(getApiErrorMessage(error));
             });
         }}
       >
@@ -59,8 +65,8 @@ function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
 }
 
 function ReconnectButton() {
-  const connect = useContext(CodexActionContext);
-  return <Button onClick={() => void connect?.("org", "factory", "setup")}>Reconnect ChatGPT</Button>;
+  const connect = useContext(SubscriptionActionContext);
+  return <Button onClick={() => void connect?.("org", "factory", "codex", "setup")}>Reconnect ChatGPT</Button>;
 }
 
 function DismissibleCodexSetup({ onConnected }: { onConnected: () => void }) {
@@ -80,9 +86,9 @@ function mount(save: (title: string) => Promise<void>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <TaskDraft save={save} />
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </QueryClientProvider>,
   );
   return client;
@@ -101,13 +107,27 @@ describe("Codex assignment continuation", () => {
       .mockImplementation(async () => ({ data: { connection } }) as never);
   });
 
+  it("resumes a task after connecting the Claude subscription required by the workspace", async () => {
+    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }] })
+      .mockResolvedValue(undefined);
+    mount(save);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await user.click(await screen.findByRole("button", { name: "Connect Claude" }));
+    await waitFor(() => expect(save.mock.calls).toEqual([["My task draft"], ["My task draft"]]));
+    expect(meDescribeCodexConnection).not.toHaveBeenCalled();
+  });
+
   it("opens connection setup directly for reconnection", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <CodexActionProvider>
+        <SubscriptionActionProvider>
           <ReconnectButton />
-        </CodexActionProvider>
+        </SubscriptionActionProvider>
       </QueryClientProvider>,
     );
 

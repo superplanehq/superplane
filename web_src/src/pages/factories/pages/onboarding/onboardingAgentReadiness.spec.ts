@@ -303,14 +303,14 @@ describe("agentFinishReady", () => {
     ).toBe(false);
   });
 
-  it("plans Claude Code with a Claude model for a Claude subscription", () => {
+  it("leaves the model to the owner for a Claude subscription", () => {
     const args = { connected: connected("openai"), hostedModels: { anthropic: [], openai: [], openrouter: [] } };
     expect(resolveOnboardingAgent({ ...args, subscription: { ready: true, provider: "claude" } })).toEqual({
       component: "runnerClaudeCode",
       credentialsSource: "subscription",
       harness: "AGENT_HARNESS_CLAUDE_CODE",
-      model: "claude-sonnet-4-6",
-      planningModel: "claude-sonnet-4-6",
+      model: "",
+      planningModel: "",
     });
     expect(resolveOnboardingAgent({ ...args, subscription: { ready: true } })?.component).toBe("runnerCodex");
     expect(resolveOnboardingAgent({ ...args, subscription: { ready: false, provider: "claude" } })).toBeUndefined();

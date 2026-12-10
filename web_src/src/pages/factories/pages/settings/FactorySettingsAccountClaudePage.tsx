@@ -64,7 +64,14 @@ function ClaudeConnectionRow({
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <LoadingButton type="button" variant="outline" size="sm" disabled={disabled} onClick={onConnect}>
+        <LoadingButton
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          loading={claude.start.isPending}
+          onClick={onConnect}
+        >
           {claudeConnectLabel(connection)}
         </LoadingButton>
         {claudeCanDisconnect(connection) ? (
@@ -96,12 +103,12 @@ export function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection
     >
       <div className="space-y-4 text-[13px]">
         {connection.status === "reconnect_required" ? (
-          <p>Connect your Claude subscription again to update usage.</p>
+          <p>Reconnect your Claude subscription to run tasks again.</p>
         ) : null}
         {windows.length > 0 ? (
           windows.map((window) => <ClaudeQuotaWindow key={window.id} window={window} />)
         ) : (
-          <p>Usage unavailable. SuperPlane could not read the limits of your Claude subscription yet.</p>
+          <p>No usage reported yet.</p>
         )}
         {models.length > 0 ? (
           <div className="space-y-1">
@@ -110,7 +117,7 @@ export function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection
           </div>
         ) : null}
         <p className="text-[12px] text-muted-foreground">
-          SuperPlane reads usage from your Claude subscription when you open this page.
+          Usage updates when Claude Code reports subscription limits during a run.
         </p>
       </div>
     </FactorySettingsCard>
@@ -131,10 +138,20 @@ export function FactorySettingsAccountClaudePage() {
         description="Connect once to use Claude Code across this organization’s workspaces."
       >
         <div className="space-y-2">
-          <ClaudeConnectionRow claude={claude} disabled={disabled} onConnect={() => setOpen(true)} />
+          <ClaudeConnectionRow
+            claude={claude}
+            disabled={disabled}
+            onConnect={() => {
+              if (claude.query.data?.status === "ready") {
+                claude.start.mutate(undefined, { onSuccess: () => setOpen(true) });
+              } else {
+                setOpen(true);
+              }
+            }}
+          />
           <ClaudeConnectionNotices claude={claude} />
           <p className="text-xs text-muted-foreground">
-            Run Claude Code nodes with the Claude subscription credentials use the connection of the task owner.
+            Claude Code nodes that use a subscription run with the task owner’s connection.
           </p>
         </div>
       </FactorySettingsCard>

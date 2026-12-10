@@ -31,9 +31,7 @@ type Policy = { parent: Model[]; selected: Model[]; inheritParent: boolean; conf
 const policies: Record<string, Policy> = {};
 const connectedProviders = new Set<string>();
 
-function model(id: string, name = id): Model {
-  return { id, name };
-}
+const model = (id: string, name = id): Model => ({ id, name });
 function policy(provider: string, source: string, ids: string[], selected = ids, inheritParent = false) {
   policies[`${source}:${provider}`] = {
     parent: ids.map((id) => model(id)),
@@ -85,6 +83,9 @@ vi.mock("@/hooks/useLLMModelAllowlists", () => ({
 }));
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  meDescribeClaudeConnection: vi.fn(),
+  meStartClaudeConnection: vi.fn(),
+  factoriesListFactoryClaudeUsage: vi.fn(),
   meDescribeCodexConnection: vi.fn(),
   meStartCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),

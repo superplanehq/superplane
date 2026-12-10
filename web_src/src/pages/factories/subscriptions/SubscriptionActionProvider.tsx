@@ -9,28 +9,35 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
-import { CodexConnectionSetupDialog } from "./CodexConnectionSetupDialog";
-import { CodexActionContext } from "./codexActionContext";
+import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
+import { subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import { SubscriptionActionContext } from "./subscriptionActionContext";
 
 type PendingConnection = {
   organizationId: string;
   factoryId: string;
+  provider: SubscriptionProvider;
   stage: "prompt" | "setup";
   resolve: (connected: boolean) => void;
 };
 
-export function CodexActionProvider({ children }: { children: ReactNode }) {
+export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
   const requestConnection = useCallback(
-    (organizationId: string, factoryId: string, stage: PendingConnection["stage"] = "prompt") =>
+    (
+      organizationId: string,
+      factoryId: string,
+      provider: SubscriptionProvider,
+      stage: PendingConnection["stage"] = "prompt",
+    ) =>
       new Promise<boolean>((resolve) => {
         if (pendingRef.current) {
           resolve(false);
           return;
         }
-        const next: PendingConnection = { organizationId, factoryId, stage, resolve };
+        const next: PendingConnection = { organizationId, factoryId, provider, stage, resolve };
         pendingRef.current = next;
         setPending(next);
       }),
@@ -44,8 +51,9 @@ export function CodexActionProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(false), []);
 
+  const name = subscriptionAgent[pending?.provider ?? "codex"];
   return (
-    <CodexActionContext.Provider value={requestConnection}>
+    <SubscriptionActionContext.Provider value={requestConnection}>
       {children}
       <Dialog
         open={pending?.stage === "prompt"}
@@ -54,11 +62,15 @@ export function CodexActionProvider({ children }: { children: ReactNode }) {
         }}
       >
         <DialogContent className="sm:max-w-md">
-          <IntegrationIcon integrationName="openai" className="size-9" size={36} />
+          <IntegrationIcon
+            integrationName={pending?.provider === "claude" ? "claude" : "openai"}
+            className="size-9"
+            size={36}
+          />
           <DialogHeader>
-            <DialogTitle>Connect Codex to continue</DialogTitle>
+            <DialogTitle>Connect {name} to continue</DialogTitle>
             <DialogDescription>
-              This workspace uses Codex subscriptions. Connect your Codex account to take ownership of this task.
+              This workspace uses {name} subscriptions. Connect your {name} account to take ownership of this task.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -69,13 +81,14 @@ export function CodexActionProvider({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
             >
-              Connect Codex
+              Connect {name}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
       {pending ? (
-        <CodexConnectionSetupDialog
+        <SubscriptionConnectionSetupDialog
+          provider={pending.provider}
           organizationId={pending.organizationId}
           factoryId={pending.factoryId}
           open={pending.stage === "setup"}
@@ -85,6 +98,6 @@ export function CodexActionProvider({ children }: { children: ReactNode }) {
           onConnected={() => finish(true)}
         />
       ) : null}
-    </CodexActionContext.Provider>
+    </SubscriptionActionContext.Provider>
   );
 }
