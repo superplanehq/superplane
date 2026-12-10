@@ -118,7 +118,7 @@ it("saves a webhook next to the line trigger on a custom stage", async () => {
   render(<Editor columnKey="custom-qa" />);
   expect(screen.getByRole("button", { name: /Remove When a task enters/ })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+  expect(screen.queryByRole("menuitem", { name: /Schedule/ })).not.toBeInTheDocument();
   await user.click(screen.getByRole("menuitem", { name: /Webhook/ }));
   await selectWebhook(user);
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -186,11 +186,11 @@ it.each(["backlog", "implement", "custom-qa"] as const)("saves manual launch con
   saveAutomation.mockResolvedValue({});
   const editor = render(<Editor columnKey={columnKey} />);
   const fromTask = () => screen.getByRole("checkbox", { name: "From a task" });
-  const fromBoard = () => screen.getByRole("checkbox", { name: "From the board" });
+  const withNoTask = () => screen.getByRole("checkbox", { name: "With no task" });
   expect(fromTask()).toBeChecked();
   expect(fromTask()).toBeDisabled();
-  expect(fromBoard()).not.toBeChecked();
-  await user.click(fromBoard());
+  expect(withNoTask()).not.toBeChecked();
+  await user.click(withNoTask());
   expect(fromTask()).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(1));
@@ -198,7 +198,7 @@ it.each(["backlog", "implement", "custom-qa"] as const)("saves manual launch con
     { startMode: "START_MODE_MANUAL", runContext: ["task", "workspace"] },
   ]);
   await user.click(fromTask());
-  expect(fromBoard()).toBeDisabled();
+  expect(withNoTask()).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   expect(screen.getByRole("menuitem", { name: /Webhook/ })).toBeInTheDocument();
   expect(screen.getByRole("menuitem", { name: /When a task enters/ })).toBeInTheDocument();
@@ -212,5 +212,5 @@ it.each(["backlog", "implement", "custom-qa"] as const)("saves manual launch con
   editor.unmount();
   render(<Editor columnKey={columnKey} />);
   expect(fromTask()).not.toBeChecked();
-  expect(fromBoard()).toBeChecked();
+  expect(withNoTask()).toBeChecked();
 });

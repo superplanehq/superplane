@@ -214,9 +214,14 @@ func customStageEntrypoint(canvas Canvas, spec LiveCanvasSpec) (string, error) {
 				}
 			}
 			entrypoint = node.ID
+		default:
+			template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["startMode"] == FactoryCustomAutomationPROpenedMode || template["startMode"] == FactoryCustomAutomationPRUpdatedMode {
+				hasWorkspaceTrigger = true
+			}
 		}
 	}
-	// Board and webhook runs do not add steps to the task plan.
+	// Workspace triggers do not add steps to the task plan.
 	if entrypoint == "" && !hasWorkspaceTrigger {
 		return "", &FactoryLineStageAutomationError{
 			AutomationName: canvas.Name,

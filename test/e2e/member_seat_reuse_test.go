@@ -165,7 +165,7 @@ func (s *memberSeatReuseSteps) whenTheOwnerInvitesAReplacement() {
 	require.NoError(s.t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Invite member", Exact: pw.Bool(true)}).Click())
 	require.NoError(s.t, page.GetByLabel("Email address", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(s.replacement.Email))
 	response, err := page.ExpectResponse("**/api/v1/organizations/*/invitations", func() error {
-		return page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Send invitation", Exact: pw.Bool(true)}).Click()
+		return page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Create invitation", Exact: pw.Bool(true)}).Click()
 	})
 	require.NoError(s.t, err)
 	require.Equal(s.t, http.MethodPost, response.Request().Method())

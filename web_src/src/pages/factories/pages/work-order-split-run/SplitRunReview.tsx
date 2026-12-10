@@ -115,6 +115,36 @@ function reviewAttentionNote(
   return creditBillingHrefForNote(note, creditBillingHref(organizationId, factoryKey));
 }
 
+type SplitRunReviewProps = {
+  footer: SplitRunFooter;
+  className?: string;
+  organizationId?: string;
+  factoryId?: string;
+  factoryKey?: string;
+  orderId?: string;
+  orderNumber?: string;
+  pullRequests?: FactoriesFactoryPullRequest[];
+  canAct?: boolean;
+  onStart?: () => void | Promise<void>;
+  onArchive?: () => void | Promise<void>;
+  onReject?: () => void | Promise<void>;
+  onContinueFixes?: () => void | Promise<void>;
+  onStop?: (choice: SplitRunStopChoice) => void | Promise<void>;
+  startBusy?: boolean;
+  actionBusy?: boolean;
+  startDisabled?: boolean;
+  modelSelect?: ReactNode;
+  /** `"stacked"` is the compact note in a narrow column: full-width text, actions below. */
+  compact?: boolean | "stacked";
+  actionsOnly?: boolean;
+  /** Pull request title, then optional scores, then the review action. */
+  ctaOnly?: boolean;
+  confirmUnclearStart?: boolean;
+  /** Verdict that sets the Start weight on the refine strip. Defaults to the footer scores. */
+  startTone?: DraftReadinessTone;
+  children?: ReactNode;
+};
+
 /**
  * Decision note under the plan on Description, and under Automations.
  */
@@ -143,35 +173,7 @@ export function SplitRunReview({
   confirmUnclearStart = false,
   startTone,
   children,
-}: {
-  footer: SplitRunFooter;
-  className?: string;
-  organizationId?: string;
-  factoryId?: string;
-  factoryKey?: string;
-  orderId?: string;
-  orderNumber?: string;
-  pullRequests?: FactoriesFactoryPullRequest[];
-  canAct?: boolean;
-  onStart?: () => void | Promise<void>;
-  onArchive?: () => void | Promise<void>;
-  onReject?: () => void | Promise<void>;
-  onContinueFixes?: () => void | Promise<void>;
-  onStop?: (choice: SplitRunStopChoice) => void | Promise<void>;
-  startBusy?: boolean;
-  actionBusy?: boolean;
-  startDisabled?: boolean;
-  modelSelect?: ReactNode;
-  /** `"stacked"` is the compact note in a narrow column: full-width text, actions below. */
-  compact?: boolean | "stacked";
-  actionsOnly?: boolean;
-  /** Pull request title, then optional scores, then the review action. */
-  ctaOnly?: boolean;
-  confirmUnclearStart?: boolean;
-  /** Verdict that sets the Start weight on the refine strip. Defaults to the footer scores. */
-  startTone?: DraftReadinessTone;
-  children?: ReactNode;
-}) {
+}: SplitRunReviewProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [backlogConfirmOpen, setBacklogConfirmOpen] = useState(false);
   if (!footer.attentionCard || !footer.note) {
