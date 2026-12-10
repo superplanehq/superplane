@@ -371,16 +371,6 @@ func buildTaskChatSnapshot(tx *gorm.DB, order *FactoryWorkOrder, chat *TaskChat)
 			fmt.Fprintf(&body, "- %s\n", message.Text)
 		}
 	}
-	decisions, err := chat.messagesByKind(tx, TaskChatMessageDecision, "pinned")
-	if err != nil {
-		return "", err
-	}
-	if len(decisions) > 0 {
-		body.WriteString("Pinned decisions:\n")
-		for _, message := range decisions {
-			fmt.Fprintf(&body, "- %s\n", message.Text)
-		}
-	}
 	return body.String(), nil
 }
 

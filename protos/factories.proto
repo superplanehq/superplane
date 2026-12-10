@@ -1217,13 +1217,6 @@ service Factories {
     };
   }
 
-  rpc UnpinTaskChatDecision(UnpinTaskChatDecisionRequest) returns (UnpinTaskChatDecisionResponse) {
-    option (google.api.http) = {
-      post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/decisions/{message_id}/unpin"
-      body: "*"
-    };
-  }
-
   rpc StopTaskChatAssistant(StopTaskChatAssistantRequest) returns (StopTaskChatAssistantResponse) {
     option (google.api.http) = {
       post: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/stop"
@@ -4221,9 +4214,8 @@ message TaskChat {
   string canvas_run_id = 5;
   repeated TaskChatMessage messages = 6;
   repeated TaskChatMessage open_questions = 7;
-  repeated TaskChatMessage decisions = 8;
-  bool actions_enabled = 9;
-  bool read_only = 10;
+  bool actions_enabled = 8;
+  bool read_only = 9;
 }
 
 message GetTaskChatRequest {
@@ -4269,14 +4261,6 @@ message RejectTaskChatActionRequest {
 }
 
 message RejectTaskChatActionResponse { TaskChat chat = 1; }
-
-message UnpinTaskChatDecisionRequest {
-  string factory_id = 1;
-  string work_order_id = 2;
-  string message_id = 3;
-}
-
-message UnpinTaskChatDecisionResponse { TaskChat chat = 1; }
 
 message StopTaskChatAssistantRequest {
   string factory_id = 1;

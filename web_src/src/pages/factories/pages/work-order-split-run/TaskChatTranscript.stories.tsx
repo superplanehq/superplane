@@ -18,7 +18,6 @@ const meta = {
     onAnswer: noop,
     onConfirm: noop,
     onReject: noop,
-    onUnpin: noop,
   },
 } satisfies Meta<typeof TaskChatTranscript>;
 
@@ -137,7 +136,6 @@ export const ReadOnly: Story = {
     chat: chat([{ id: "u1", kind: "user", text: "What happened?" }], {
       readOnly: true,
       actionsEnabled: false,
-      decisions: [{ id: "d1", kind: "decision", text: "Keep the current plan" }],
     }),
   },
 };

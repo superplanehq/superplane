@@ -55,7 +55,7 @@ export function TaskChatPanel({
     >
       <div
         ref={scroller}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         onScroll={(event) => {
           const node = event.currentTarget;
           stickToLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
@@ -73,7 +73,6 @@ export function TaskChatPanel({
             onAnswer={(messageId, option, questionIndex) => chat.answer({ messageId, option, questionIndex })}
             onConfirm={(messageId, choice) => chat.confirm({ messageId, choice })}
             onReject={(messageId) => chat.reject(messageId)}
-            onUnpin={(messageId) => chat.unpin(messageId)}
             onStop={(messageId) => stopRunningAction(chat, messageId)}
             onStopAssistant={() => chat.stop()}
             runHref={

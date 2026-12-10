@@ -68,7 +68,7 @@ export function TaskChatComposer({
         files={files}
         onRemove={(id) => setFiles((current) => current.filter((item) => item.id !== id))}
       />
-      <div className="flex gap-2">
+      <div className="flex min-w-0 gap-2">
         <Textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -77,6 +77,7 @@ export function TaskChatComposer({
           disabled={busy}
           rows={2}
           aria-label="Message the assistant"
+          className="max-h-48 min-w-0 flex-1 resize-y overflow-y-auto"
         />
         <div className="flex flex-col gap-2">
           <DictateButton dictation={dictation} disabled={busy} copy={dictateCopy} />

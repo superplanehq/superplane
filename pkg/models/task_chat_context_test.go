@@ -100,11 +100,6 @@ func TestBuildTaskChatTurnContextIncludesTheTaskSnapshot(t *testing.T) {
 		Data: datatypes.JSON([]byte(`{"state":"open"}`)), Delivered: true,
 	})
 	require.NoError(t, err)
-	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
-		Kind: models.TaskChatMessageDecision, Text: "Keep the helper.",
-		Data: datatypes.JSON([]byte(`{"state":"pinned"}`)), Delivered: true,
-	})
-	require.NoError(t, err)
 
 	text, err := models.BuildTaskChatTurnContext(db, order, chat)
 	require.NoError(t, err)
@@ -116,7 +111,7 @@ func TestBuildTaskChatTurnContextIncludesTheTaskSnapshot(t *testing.T) {
 	assert.Contains(t, text, "branch fix-refunds")
 	assert.Contains(t, text, "Open runs: none")
 	assert.Contains(t, text, "Open questions:\n- Which owner?")
-	assert.Contains(t, text, "Pinned decisions:\n- Keep the helper.")
+	assert.NotContains(t, text, "Pinned decisions")
 }
 
 func TestTaskChatDispatchInstructionsLeaveTheAutomationUnchanged(t *testing.T) {

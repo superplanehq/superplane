@@ -9,7 +9,7 @@ function run(id: string, state: string): FactoriesTaskChatMessage {
 }
 
 describe("groupTaskChatMessages", () => {
-  it("collapses consecutive finished runs and keeps an active run separate", () => {
+  it("shows each run event as its own line in order", () => {
     const items = groupTaskChatMessages([
       run("1", "finished"),
       run("2", "failed"),
@@ -18,12 +18,17 @@ describe("groupTaskChatMessages", () => {
       run("5", "cancelled"),
     ]);
 
-    expect(items.map((item) => item.kind)).toEqual(["completed-runs", "message", "message", "completed-runs"]);
-    expect(items[0]?.kind === "completed-runs" ? items[0].messages : []).toHaveLength(2);
-    expect(items[2]?.kind === "message" ? items[2].message.text : "").toBe("Why did it fail?");
+    expect(items.map((item) => item.kind)).toEqual(["run-event", "run-event", "run-event", "message", "run-event"]);
+    expect(items.map((item) => (item.kind === "run-event" ? item.active : null))).toEqual([
+      false,
+      false,
+      true,
+      null,
+      false,
+    ]);
   });
 
-  it("folds a started event and a finished event for one run", () => {
+  it("keeps the start and the finish of one run, and only the latest event is active", () => {
     const items = groupTaskChatMessages([
       { id: "s", kind: "run_event", text: "started", dataJson: JSON.stringify({ state: "started", run_id: "run-a" }) },
       { id: "u", kind: "user", text: "What happened?" },
@@ -34,9 +39,8 @@ describe("groupTaskChatMessages", () => {
         dataJson: JSON.stringify({ state: "finished", result: "failed", run_id: "run-a" }),
       },
     ]);
-    const folded = items.filter((item) => item.kind === "completed-runs");
-    expect(folded).toHaveLength(1);
-    expect(folded[0]?.kind === "completed-runs" ? folded[0].messages.map((message) => message.id) : []).toEqual(["f"]);
+    expect(items.map((item) => item.message.id)).toEqual(["s", "u", "f"]);
+    expect(items[0]?.kind === "run-event" ? items[0].active : true).toBe(false);
   });
 
   it("omits the assistant canvas run", () => {
@@ -51,28 +55,6 @@ describe("groupTaskChatMessages", () => {
     ]);
     expect(items.map((item) => item.kind)).toEqual(["message"]);
     expect(items[0]?.kind === "message" ? items[0].message.text : "").toBe("Hello");
-  });
-
-  it("keeps the latest event for one run", () => {
-    const items = groupTaskChatMessages([
-      run("1", "finished"),
-      {
-        id: "2",
-        kind: "run_event",
-        text: "failed later",
-        dataJson: JSON.stringify({ state: "failed", run_id: "run-a" }),
-      },
-      {
-        id: "3",
-        kind: "run_event",
-        text: "finished later",
-        dataJson: JSON.stringify({ state: "finished", run_id: "run-a" }),
-      },
-    ]);
-    const folded = items.filter((item) => item.kind === "completed-runs");
-    expect(
-      folded.map((item) => (item.kind === "completed-runs" ? item.messages.map((message) => message.id) : [])),
-    ).toEqual([["1"], ["3"]]);
   });
 });
 

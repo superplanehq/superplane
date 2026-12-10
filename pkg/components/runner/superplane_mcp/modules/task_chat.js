@@ -86,15 +86,6 @@ async function searchHistory(input, client) {
   return client.request("GET", `/api/v1/runner/task-chat/search${suffix}`);
 }
 
-async function recordDecision(input, client) {
-  const decision = text(input, "text");
-  if (!decision) throw new Error("text is required");
-  return client.request("POST", "/api/v1/runner/task-chat/decisions", {
-    text: decision,
-    source_message_id: text(input, "source_message_id"),
-  });
-}
-
 const questionSchema = {
   type: "object",
   properties: {
@@ -230,18 +221,6 @@ module.exports = {
         },
       },
       handler: searchHistory,
-    },
-    {
-      definition: {
-        name: "record_decision",
-        description: "Pin a decision in the task chat. The user can remove it.",
-        inputSchema: {
-          type: "object",
-          properties: { text: { type: "string" }, source_message_id: { type: "string" } },
-          required: ["text"],
-        },
-      },
-      handler: recordDecision,
     },
   ],
 };

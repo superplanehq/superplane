@@ -152,9 +152,6 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			}); err != nil {
 				return err
 			}
-			if err := pinTaskChatAnswer(tx, chat, answerText, userID); err != nil {
-				return err
-			}
 			if !closed {
 				return nil
 			}
@@ -213,9 +210,6 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			AuthorUserID: &userID,
 			Delivered:    true,
 		}); err != nil {
-			return err
-		}
-		if err := pinTaskChatAnswer(tx, chat, answerText, userID); err != nil {
 			return err
 		}
 		if _, _, err := storeTaskChatStartCard(tx, chat, card, userID, requestID); err != nil {
@@ -412,16 +406,6 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			return err
 		}
 		started = effects
-		_, err = chat.AppendMessage(tx, models.TaskChatMessageInput{
-			Kind:         models.TaskChatMessageDecision,
-			Text:         confirmedDecisionText(&card),
-			Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"card"}`)),
-			AuthorUserID: &userID,
-			Delivered:    true,
-		})
-		if err != nil {
-			return err
-		}
 		woke, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "The action was confirmed.")
 		if err != nil {
 			return err
@@ -444,54 +428,6 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
 	}
 	return &pb.ConfirmTaskChatActionResponse{Chat: body}, nil
-}
-
-func UnpinTaskChatDecision(ctx context.Context, organizationID string, req *pb.UnpinTaskChatDecisionRequest) (*pb.UnpinTaskChatDecisionResponse, error) {
-	_, factoryModel, order, _, err := loadTaskChatOrder(ctx, organizationID, req.GetFactoryId(), req.GetWorkOrderId())
-	if err != nil {
-		return nil, err
-	}
-	if err := order.TaskChatDiscussionAllowed(); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to unpin decision")
-	}
-	messageID, err := uuid.Parse(req.GetMessageId())
-	if err != nil {
-		return nil, grpcerrors.InvalidArgument(err, "Invalid decision.")
-	}
-	db := database.DB(ctx)
-	var chat *models.TaskChat
-	err = db.Transaction(func(tx *gorm.DB) error {
-		var ensureErr error
-		chat, ensureErr = models.EnsureTaskChat(tx, order)
-		if ensureErr != nil {
-			return ensureErr
-		}
-		message, findErr := chat.FindMessage(tx, messageID)
-		if findErr != nil {
-			return findErr
-		}
-		if message.Kind != models.TaskChatMessageDecision {
-			return models.ErrTaskChatActionClosed
-		}
-		data := map[string]any{}
-		if len(message.Data) > 0 {
-			_ = json.Unmarshal(message.Data, &data)
-		}
-		data["state"] = "unpinned"
-		encoded, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		return tx.Model(message).Update("data", datatypes.JSON(encoded)).Error
-	})
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to unpin decision")
-	}
-	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to unpin decision")
-	}
-	return &pb.UnpinTaskChatDecisionResponse{Chat: body}, nil
 }
 
 func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.StopTaskChatAssistantRequest) (*pb.StopTaskChatAssistantResponse, error) {
@@ -642,27 +578,6 @@ func attachTaskChatFiles(tx *gorm.DB, chat *models.TaskChat, messageID, orgID uu
 	return nil
 }
 
-func pinTaskChatAnswer(tx *gorm.DB, chat *models.TaskChat, label string, userID uuid.UUID) error {
-	_, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
-		Kind:         models.TaskChatMessageDecision,
-		Text:         label,
-		Data:         datatypes.JSON([]byte(`{"state":"pinned","source":"question"}`)),
-		AuthorUserID: &userID,
-		Delivered:    true,
-	})
-	return err
-}
-
-func confirmedDecisionText(card *taskChatCard) string {
-	name := strings.TrimSpace(card.AutomationName)
-	if name == "" {
-		name = strings.TrimSpace(card.Stage)
-	}
-	if name == "" {
-		name = "the action"
-	}
-	return "Confirmed " + name
-}
 
 func saveTaskChatCard(tx *gorm.DB, message *models.TaskChatMessage, card *taskChatCard) error {
 	encoded, err := json.Marshal(card)
@@ -833,18 +748,11 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 	if err != nil {
 		return nil, err
 	}
-	decisions, err := chat.ListMessagesByKind(db, models.TaskChatMessageDecision)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]uuid.UUID, 0, len(messages)+len(questions)+len(decisions))
+	ids := make([]uuid.UUID, 0, len(messages)+len(questions))
 	for _, message := range messages {
 		ids = append(ids, message.ID)
 	}
 	for _, message := range questions {
-		ids = append(ids, message.ID)
-	}
-	for _, message := range decisions {
 		ids = append(ids, message.ID)
 	}
 	attachments, err := chat.AttachmentsForMessages(db, ids)
@@ -872,7 +780,7 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		body.CanvasRunId = chat.CanvasRunID.String()
 	}
 	for _, message := range messages {
-		if taskChatHiddenRunEvent(message) {
+		if taskChatHiddenRunEvent(message) || message.Kind == models.TaskChatMessageDecision {
 			continue
 		}
 		body.Messages = append(body.Messages, taskChatMessageProto(message, byMessage[message.ID]))
@@ -880,11 +788,6 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 	for _, message := range questions {
 		if messageState(message) == models.TaskChatQuestionOpen {
 			body.OpenQuestions = append(body.OpenQuestions, taskChatMessageProto(message, byMessage[message.ID]))
-		}
-	}
-	for _, message := range decisions {
-		if messageState(message) == "pinned" {
-			body.Decisions = append(body.Decisions, taskChatMessageProto(message, byMessage[message.ID]))
 		}
 	}
 	_ = factoryModel

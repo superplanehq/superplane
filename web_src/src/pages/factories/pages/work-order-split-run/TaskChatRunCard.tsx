@@ -1,69 +1,86 @@
-import type { FactoriesTaskChatMessage } from "@/api-client";
+import { ChevronRight, CircleCheck, CircleSlash, CircleX, Play } from "lucide-react";
 
-import { taskChatRunCard, taskChatRunFailed, type TaskChatRunCard } from "./taskChatModel";
+import type { FactoriesTaskChatMessage } from "@/api-client";
+import { cn } from "@/lib/utils";
+
+import { taskChatRunCard, type TaskChatRunCard, type TaskChatRunStarter } from "./taskChatModel";
 
 type RunHref = (runId: string, canvasId: string) => string | null;
 
-export function TaskChatRunGroup({ messages, runHref }: { messages: FactoriesTaskChatMessage[]; runHref?: RunHref }) {
-  const only = messages.length === 1 ? taskChatRunCard(messages[0]) : null;
-  if (messages.length === 1 && only?.runId) {
-    return <RunCard message={messages[0]} card={only} runHref={runHref} />;
-  }
-  const failed = messages.some((message) => taskChatRunFailed(message));
-  return (
-    <details className="rounded-md border px-3 py-2 text-sm">
-      <summary>
-        {messages.length} run{messages.length === 1 ? "" : "s"} finished
-        {failed ? ", including a failure" : ""}
-      </summary>
-      <ul className="mt-2 space-y-2">
-        {messages.map((message) => {
-          const card = taskChatRunCard(message);
-          if (!card) return <li key={message.id}>{message.text}</li>;
-          return (
-            <li key={message.id}>
-              <RunBody message={message} card={card} runHref={runHref} />
-            </li>
-          );
-        })}
-      </ul>
-    </details>
-  );
-}
-
-function RunCard({
+/** One run event as a compact line in the timeline: what happened, who started it, and when. */
+export function TaskChatRunEvent({
   message,
-  card,
+  active,
   runHref,
 }: {
   message: FactoriesTaskChatMessage;
-  card: TaskChatRunCard;
+  active: boolean;
   runHref?: RunHref;
 }) {
-  return (
-    <details className="rounded-md border px-3 py-2 text-sm" open={card.active}>
-      <summary>{runTitle(message, card)}</summary>
-      <RunBody message={message} card={card} runHref={runHref} />
-    </details>
-  );
-}
-
-function RunBody({
-  message,
-  card,
-  runHref,
-}: {
-  message: FactoriesTaskChatMessage;
-  card: TaskChatRunCard;
-  runHref?: RunHref;
-}) {
+  const card = taskChatRunCard(message);
+  if (!card) return null;
   const href = card.runId && card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null;
+  const hasDetails =
+    active || Boolean(card.failureReason) || card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href);
+  const meta = [runStarterLabel(card), eventTime(message.createdAt)].filter(Boolean).join(" · ");
+  const line = (
+    <span className="flex min-w-0 items-start gap-2">
+      <RunEventIcon card={card} active={active} />
+      <span className="min-w-0 flex-1">
+        <span className="font-medium text-foreground">{runEventTitle(message, card)}</span>
+        {meta ? (
+          <span className="text-muted-foreground" title={fullTime(message.createdAt)}>
+            {" "}
+            · {meta}
+          </span>
+        ) : null}
+      </span>
+      {hasDetails ? (
+        <ChevronRight
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
+          aria-hidden
+        />
+      ) : null}
+    </span>
+  );
+  return (
+    <div
+      className="flex min-w-0 items-center gap-2 text-xs [overflow-wrap:anywhere]"
+      data-testid="task-chat-run-event"
+      data-state={card.state}
+    >
+      <span className="h-px w-3 shrink-0 bg-border" aria-hidden />
+      <div className="min-w-0 flex-1 rounded-md bg-muted/60 px-2.5 py-1.5">
+        {hasDetails ? (
+          <details className="group" open={active}>
+            <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">{line}</summary>
+            <RunDetails card={card} active={active} href={href} />
+          </details>
+        ) : (
+          line
+        )}
+      </div>
+      <span className="h-px w-3 shrink-0 bg-border" aria-hidden />
+    </div>
+  );
+}
+
+function RunEventIcon({ card, active }: { card: TaskChatRunCard; active: boolean }) {
+  const base = "mt-0.5 size-3.5 shrink-0";
+  if (active) return <Play className={cn(base, "animate-pulse text-sky-600")} aria-hidden />;
+  if (card.failed) return <CircleX className={cn(base, "text-red-600")} aria-hidden />;
+  if (card.state === "cancelled") return <CircleSlash className={cn(base, "text-muted-foreground")} aria-hidden />;
+  if (card.state === "finished") return <CircleCheck className={cn(base, "text-emerald-600")} aria-hidden />;
+  return <Play className={cn(base, "text-muted-foreground")} aria-hidden />;
+}
+
+function RunDetails({ card, active, href }: { card: TaskChatRunCard; active: boolean; href: string | null }) {
   const activity = card.activity.length > 0 ? card.activity : ["The run is in progress."];
   return (
-    <div className="mt-2 space-y-2">
-      {card.active ? (
+    <div className="mt-2 space-y-2 border-t pt-2 pl-5.5 text-foreground">
+      {active ? (
         <div>
-          <p className="text-xs text-muted-foreground">Live activity</p>
+          <p className="text-muted-foreground">Live activity</p>
           <ul className="mt-1 space-y-1">
             {activity.map((line) => (
               <li key={line}>{line}</li>
@@ -92,9 +109,8 @@ function RunBody({
           ))}
         </ul>
       ) : null}
-      {!card.runId ? <p>{message.text}</p> : null}
       {href ? (
-        <a href={href} className="text-xs underline">
+        <a href={href} className="underline">
           Open the run
         </a>
       ) : null}
@@ -102,11 +118,75 @@ function RunBody({
   );
 }
 
-function runTitle(message: FactoriesTaskChatMessage, card: TaskChatRunCard): string {
-  if (card.active) {
-    const name = card.automationName || "This automation";
-    return card.stage ? `${name} is running in ${card.stage}` : `${name} is running`;
+function runEventTitle(message: FactoriesTaskChatMessage, card: TaskChatRunCard): string {
+  const name = card.automationName;
+  if (!name) return message.text || "Run update";
+  const where = card.stage && card.stage !== name ? ` in ${card.stage}` : "";
+  const after = card.durationSeconds > 0 ? ` after ${formatDuration(card.durationSeconds)}` : "";
+  if (card.failed) return `${name}${where} failed${after}`;
+  switch (card.state) {
+    case "finished":
+      return `${name}${where} finished${after}`;
+    case "cancelled":
+      return `${name}${where} was cancelled${after}`;
+    case "running":
+      return `${name}${where} is running`;
+    default:
+      return `${name} started${where}`;
   }
-  if (card.failed) return message.text || "The run failed";
-  return message.text || "The run finished";
+}
+
+/** Says who started the run. Only start events name the starter. */
+function runStarterLabel(card: TaskChatRunCard): string {
+  if (card.state !== "started" && card.state !== "running") return "";
+  return starterLabel(card.startedBy);
+}
+
+function starterLabel(starter: TaskChatRunStarter): string {
+  switch (starter.kind) {
+    case "user":
+      return starter.name ? `by ${starter.name}` : "by a person";
+    case "chat":
+      return starter.name ? `by the chat for ${starter.name}` : "by the chat";
+    case "trigger":
+      return triggerLabel(starter.trigger);
+    default:
+      return "";
+  }
+}
+
+function triggerLabel(trigger: string): string {
+  switch (trigger) {
+    case "Webhook":
+      return "by an external event";
+    case "Scheduled":
+      return "on a schedule";
+    case "Manual":
+      return "manually";
+    default:
+      return "automatically";
+  }
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function eventTime(createdAt?: string): string {
+  if (!createdAt) return "";
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function fullTime(createdAt?: string): string | undefined {
+  if (!createdAt) return undefined;
+  const date = new Date(createdAt);
+  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
 }

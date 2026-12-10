@@ -285,7 +285,6 @@ vi.mock("./work-order-split-run/useTaskChat", () => ({
     answer: vi.fn(),
     confirm: vi.fn(),
     reject: vi.fn(),
-    unpin: vi.fn(),
   }),
 }));
 

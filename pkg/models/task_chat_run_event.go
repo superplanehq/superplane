@@ -36,12 +36,7 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 	if automationName == "" && run.FactoryContext != nil {
 		automationName = run.FactoryContext.Data().AutomationName
 	}
-	startedBy := "trigger"
-	if request, findErr := FindTaskChatRunRequestByRun(tx, run.ID); findErr == nil && request != nil {
-		startedBy = "chat"
-	} else if run.FactoryContext != nil && run.FactoryContext.Data().InitiatorID != "" {
-		startedBy = "user"
-	}
+	starter := taskChatRunStarter(tx, order, run)
 	text := fmt.Sprintf("%s %s", automationName, state)
 	if stageName != "" {
 		text = fmt.Sprintf("%s in %s %s", automationName, stageName, state)
@@ -50,7 +45,7 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 		"state":           state,
 		"automation_name": automationName,
 		"stage":           stageName,
-		"started_by":      startedBy,
+		"started_by":      starter.Kind,
 		"run_id":          run.ID.String(),
 		"run_state":       run.State,
 		"result":          run.Result,
@@ -62,6 +57,15 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 		payload["failure_reason"] = run.Errors[0].Message
 	}
 	payload["canvas_id"] = run.WorkflowID.String()
+	if starter.UserID != "" {
+		payload["started_by_user_id"] = starter.UserID
+	}
+	if starter.UserName != "" {
+		payload["started_by_name"] = starter.UserName
+	}
+	if starter.Trigger != "" {
+		payload["trigger"] = starter.Trigger
+	}
 	assistant, err := taskChatRunIsAssistant(tx, order, run)
 	if err != nil {
 		return err
@@ -258,4 +262,43 @@ func taskChatOrderForRun(tx *gorm.DB, run *CanvasRun) (*FactoryWorkOrder, error)
 		return nil, err
 	}
 	return order, nil
+}
+
+// taskChatRunStarter says who started a run: a person, the chat for a person,
+// or a trigger such as a schedule, a webhook, or a task moving in.
+type taskChatRunStarterInfo struct {
+	Kind     string
+	UserID   string
+	UserName string
+	Trigger  string
+}
+
+func taskChatRunStarter(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun) taskChatRunStarterInfo {
+	starter := taskChatRunStarterInfo{Kind: "trigger"}
+	if run.FactoryContext != nil {
+		starter.Trigger = run.FactoryContext.Data().Trigger
+	}
+	if request, err := FindTaskChatRunRequestByRun(tx, run.ID); err == nil && request != nil {
+		starter.Kind = "chat"
+		if request.ActingUserID != nil {
+			starter.UserID = request.ActingUserID.String()
+			starter.UserName = taskChatUserName(tx, order, *request.ActingUserID)
+		}
+		return starter
+	}
+	if run.FactoryContext != nil && run.FactoryContext.Data().InitiatorID != "" {
+		context := run.FactoryContext.Data()
+		starter.Kind = "user"
+		starter.UserID = context.InitiatorID
+		starter.UserName = context.InitiatorName
+	}
+	return starter
+}
+
+func taskChatUserName(tx *gorm.DB, order *FactoryWorkOrder, userID uuid.UUID) string {
+	user, err := FindMaybeDeletedUserByIDInTransaction(tx, order.OrganizationID.String(), userID.String())
+	if err != nil || user == nil {
+		return ""
+	}
+	return user.Name
 }

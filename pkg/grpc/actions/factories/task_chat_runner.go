@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -421,36 +420,3 @@ func SearchTaskChatMessages(tx *gorm.DB, order *models.FactoryWorkOrder, query s
 	return chat.ListMessagesBefore(tx, before, after, query, limit)
 }
 
-// RecordTaskChatDecision pins a decision the user can see and remove.
-func RecordTaskChatDecision(tx *gorm.DB, order *models.FactoryWorkOrder, actor uuid.UUID, text string, sourceID uuid.UUID) (*models.TaskChatMessage, error) {
-	if err := order.TaskChatActionsAllowed(); err != nil {
-		return nil, err
-	}
-	if actor == uuid.Nil {
-		return nil, models.ErrTaskChatOrigin
-	}
-	chat, err := models.EnsureTaskChat(tx, order)
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(map[string]any{"state": "pinned", "source_message_id": sourceID.String()})
-	if err != nil {
-		return nil, err
-	}
-	var source *uuid.UUID
-	if sourceID != uuid.Nil {
-		source = &sourceID
-	}
-	var author *uuid.UUID
-	if actor != uuid.Nil {
-		author = &actor
-	}
-	return chat.AppendMessage(tx, models.TaskChatMessageInput{
-		Kind:         models.TaskChatMessageDecision,
-		Text:         strings.TrimSpace(text),
-		Data:         data,
-		AuthorUserID: author,
-		SourceID:     source,
-		Delivered:    true,
-	})
-}

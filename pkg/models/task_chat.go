@@ -31,7 +31,8 @@ const (
 	TaskChatMessageQuestion  = "question"
 	TaskChatMessageAnswer    = "answer"
 	TaskChatMessageAction    = "action"
-	TaskChatMessageDecision  = "decision"
+	// TaskChatMessageDecision is a removed pinned decision. Old rows are hidden.
+	TaskChatMessageDecision = "decision"
 	TaskChatMessageNotice    = "notice"
 
 	TaskChatQuestionOpen     = "open"

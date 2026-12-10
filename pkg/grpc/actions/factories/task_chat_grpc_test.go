@@ -226,8 +226,8 @@ func TestAnswerTaskChatQuestionOnAClosedTaskWakesTheAssistant(t *testing.T) {
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND kind = ?", response.GetChat().GetId(), models.TaskChatMessageAnswer).Count(&answers).Error)
 	assert.Equal(t, int64(1), answers)
 	var decisions int64
-	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ? AND text LIKE ?", models.TaskChatMessageDecision, "%Answer: Short").Count(&decisions).Error)
-	assert.Equal(t, int64(1), decisions)
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ?", models.TaskChatMessageDecision).Count(&decisions).Error)
+	assert.Zero(t, decisions)
 	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.TaskChatStateRunning, chat.State)
@@ -370,9 +370,9 @@ func TestConfirmTaskChatActionRecordsTheConfirmer(t *testing.T) {
 	stored := reloadCard(t, db, message.ID)
 	assert.Equal(t, models.TaskChatActionDone, stored.State)
 	assert.Equal(t, r.User.String(), stored.ActingUserID)
-	var decision models.TaskChatMessage
-	require.NoError(t, db.Where("kind = ?", models.TaskChatMessageDecision).First(&decision).Error)
-	assert.Contains(t, decision.Text, "Build")
+	var decisions int64
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("kind = ?", models.TaskChatMessageDecision).Count(&decisions).Error)
+	assert.Zero(t, decisions)
 	storedOrder, err := factory.FindWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderStateOpen, storedOrder.State)

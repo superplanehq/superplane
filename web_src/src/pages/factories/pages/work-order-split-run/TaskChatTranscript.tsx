@@ -1,9 +1,12 @@
 import type { FactoriesTaskChat, FactoriesTaskChatMessage } from "@/api-client";
+import { CircleHelp } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
 
 import { AnimatedThinkingState } from "./AnimatedThinkingState";
-import { TaskChatRunGroup } from "./TaskChatRunCard";
+import { TaskChatRunEvent } from "./TaskChatRunCard";
 import {
   groupTaskChatMessages,
   taskChatActionCard,
@@ -18,7 +21,6 @@ type TaskChatTranscriptProps = {
   onAnswer: (messageId: string, option: string, questionIndex: number) => void;
   onConfirm: (messageId: string, choice?: string) => void;
   onReject: (messageId: string) => void;
-  onUnpin: (messageId: string) => void;
   onStop?: (messageId: string) => void;
   onStopAssistant?: () => void;
   runHref?: (runId: string, canvasId: string) => string | null;
@@ -31,7 +33,6 @@ export function TaskChatTranscript({
   onAnswer,
   onConfirm,
   onReject,
-  onUnpin,
   onStop,
   onStopAssistant,
   runHref,
@@ -41,8 +42,12 @@ export function TaskChatTranscript({
   const canAct = Boolean(canUpdate && chat?.actionsEnabled);
   const canAnswer = Boolean(canUpdate && !chat?.readOnly);
   return (
-    <div className="flex flex-col gap-3 px-3 py-3" role="log" aria-live="polite" data-testid="task-chat-transcript">
-      <TaskChatDecisions decisions={chat?.decisions} canUpdate={canUpdate} busy={busy} onUnpin={onUnpin} />
+    <div
+      className="flex min-w-0 flex-col gap-3 px-3 py-3"
+      role="log"
+      aria-live="polite"
+      data-testid="task-chat-transcript"
+    >
       <TaskChatOpenQuestions
         messages={questionsOutsidePage(chat?.openQuestions, messages)}
         canAct={canAct}
@@ -102,37 +107,6 @@ function TaskChatRunning({
         </Button>
       ) : null}
     </div>
-  );
-}
-
-function TaskChatDecisions({
-  decisions,
-  canUpdate,
-  busy,
-  onUnpin,
-}: {
-  decisions?: FactoriesTaskChat["decisions"];
-  canUpdate: boolean;
-  busy: boolean;
-  onUnpin: (messageId: string) => void;
-}) {
-  if (!decisions || decisions.length === 0) return null;
-  return (
-    <section aria-label="Pinned decisions" className="flex flex-wrap gap-2">
-      <h3 className="w-full text-xs text-muted-foreground">Pinned decisions</h3>
-      {decisions.map((decision) => (
-        <Button
-          key={decision.id}
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!canUpdate || busy || !decision.id}
-          onClick={() => decision.id && onUnpin(decision.id)}
-        >
-          {decision.text} · Remove
-        </Button>
-      ))}
-    </section>
   );
 }
 
@@ -197,8 +171,8 @@ function TranscriptItem({
   onStop?: (messageId: string) => void;
   runHref?: (runId: string, canvasId: string) => string | null;
 }) {
-  if (item.kind === "completed-runs") {
-    return <TaskChatRunGroup messages={item.messages} runHref={runHref} />;
+  if (item.kind === "run-event") {
+    return <TaskChatRunEvent message={item.message} active={item.active} runHref={runHref} />;
   }
   return (
     <MessageRow
@@ -236,7 +210,12 @@ function MessageRow({
   const question = taskChatQuestionCard(message);
   const action = taskChatActionCard(message);
   return (
-    <article className="rounded-md border px-3 py-2 text-sm">
+    <article
+      className={cn(
+        "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
+        question && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
+      )}
+    >
       {question ? null : <MessageText message={message} />}
       {message.attachments && message.attachments.length > 0 ? (
         <ul className="mt-2 flex flex-wrap gap-2">
@@ -278,7 +257,14 @@ const MARKDOWN_MESSAGE_KINDS = new Set(["assistant", "notice"]);
 function MessageText({ message }: { message: FactoriesTaskChatMessage }) {
   const text = message.text ?? "";
   if (MARKDOWN_MESSAGE_KINDS.has(message.kind ?? "")) {
-    return <MarkdownContent content={text} variant="workspace" openLinksInNewTab />;
+    return (
+      <MarkdownContent
+        content={text}
+        variant="workspace"
+        openLinksInNewTab
+        className="min-w-0 [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_table]:w-full [&_table]:table-fixed [&_td]:[overflow-wrap:anywhere] [&_th]:[overflow-wrap:anywhere]"
+      />
+    );
   }
   return <p className="whitespace-pre-wrap">{text}</p>;
 }
@@ -300,35 +286,56 @@ function QuestionCard({
 }) {
   const open = question.state === "open";
   return (
-    <div className="space-y-3" data-testid="task-chat-question">
-      {question.questions.map((item, index) => (
-        <div key={`${item.prompt}-${index}`} className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{question.automationName || "Automation"} asks</p>
-          <p className="whitespace-pre-wrap">{item.prompt}</p>
-          {item.answered ? (
-            <p className="text-xs text-muted-foreground">
-              Answer: <span className="text-foreground">{item.answered}</span>
-            </p>
-          ) : open ? (
+    <div className="space-y-3" data-testid="task-chat-question" data-state={open ? "open" : "closed"}>
+      <p className="flex items-center gap-1.5 text-xs font-medium text-sky-800 dark:text-sky-300">
+        <CircleHelp className="size-3.5" aria-hidden />
+        {question.automationName ? `Question from ${question.automationName}` : "Question"}
+      </p>
+      {question.questions.map((item, index) => {
+        const editable = open && !item.answered;
+        return (
+          <div key={`${item.prompt}-${index}`} className="space-y-1.5">
+            <p className="whitespace-pre-wrap">{item.prompt}</p>
             <div className="flex flex-wrap gap-2">
-              {item.options.map((option) => (
-                <Button
-                  key={option.label}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!(option.startsWork ? canAct : canAnswer) || busy}
-                  onClick={() => messageId && onAnswer(messageId, option.label, index)}
-                >
-                  {optionButtonLabel(option)}
-                </Button>
-              ))}
+              {item.options.map((option) => {
+                const chosen = item.answered === option.label;
+                if (!editable) {
+                  return (
+                    <span
+                      key={option.label}
+                      className={cn(
+                        "max-w-full rounded-md border px-2 py-1 text-xs",
+                        chosen
+                          ? "border-sky-300 bg-white font-medium text-foreground dark:border-sky-800 dark:bg-sky-950"
+                          : "border-transparent text-muted-foreground line-through",
+                      )}
+                    >
+                      {chosen ? "✓ " : ""}
+                      {option.label}
+                    </span>
+                  );
+                }
+                return (
+                  <Button
+                    key={option.label}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-auto max-w-full whitespace-normal bg-white py-1 text-left dark:bg-transparent"
+                    disabled={!(option.startsWork ? canAct : canAnswer) || busy}
+                    onClick={() => messageId && onAnswer(messageId, option.label, index)}
+                  >
+                    {optionButtonLabel(option)}
+                  </Button>
+                );
+              })}
+              {!editable && !item.answered ? (
+                <span className="text-xs text-muted-foreground">Not answered.</span>
+              ) : null}
             </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">Not answered.</p>
-          )}
-        </div>
-      ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -447,6 +454,5 @@ function choiceLabel(choice: string, name: string): string {
 }
 
 function itemKey(item: TaskChatTranscriptItem): string {
-  if (item.kind === "message") return item.message.id ?? item.message.text ?? "message";
-  return item.messages.map((message) => message.id).join("-");
+  return item.message.id ?? item.message.text ?? item.kind;
 }

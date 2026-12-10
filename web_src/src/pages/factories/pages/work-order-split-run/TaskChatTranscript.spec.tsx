@@ -14,7 +14,6 @@ const handlers = {
   onAnswer: vi.fn(),
   onConfirm: vi.fn(),
   onReject: vi.fn(),
-  onUnpin: vi.fn(),
   onStop: vi.fn(),
   onStopAssistant: vi.fn(),
 };
@@ -129,7 +128,7 @@ describe("TaskChatTranscript", () => {
 
     expect(screen.getByText("Which copy?")).toBeTruthy();
     expect(screen.getByText("Start implementation?")).toBeTruthy();
-    expect(screen.getAllByText("Planning asks")).toHaveLength(2);
+    expect(screen.getByText("Question from Planning")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Start Implement" }));
     expect(handlers.onAnswer).toHaveBeenCalledWith("q1", "Implement", 1);
     await user.click(screen.getByRole("button", { name: "Start Lint" }));
@@ -191,19 +190,6 @@ describe("TaskChatTranscript", () => {
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 
-  it("shows a pinned decision when the transcript is empty", () => {
-    render(
-      <TaskChatTranscript
-        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
-        canUpdate
-        {...handlers}
-      />,
-    );
-
-    expect(screen.getByRole("region", { name: "Pinned decisions" })).toBeTruthy();
-    expect(screen.getByText("No messages yet. Ask about this task.")).toBeTruthy();
-  });
-
   it("expands a finished run to the log, checks, artifact version, and run link", async () => {
     const user = userEvent.setup();
     render(
@@ -230,6 +216,7 @@ describe("TaskChatTranscript", () => {
       />,
     );
 
+    expect(screen.queryByText("Log: The build did not pass.")).not.toBeVisible();
     await user.click(screen.getByText("Implement failed"));
     expect(screen.getByText("Log: The build did not pass.")).toBeTruthy();
     expect(screen.getByText("Build (error)")).toBeTruthy();
@@ -258,9 +245,38 @@ describe("TaskChatTranscript", () => {
       />,
     );
 
-    expect(screen.getByText("Implement is running")).toBeTruthy();
+    expect(screen.getByText("Implement started")).toBeTruthy();
     expect(screen.getByText("Live activity")).toBeTruthy();
     expect(screen.getByText("Implement is in progress.")).toBeTruthy();
+  });
+
+  it("names who started a run and when", () => {
+    const start = (id: string, data: Record<string, unknown>) => ({
+      id,
+      kind: "run_event",
+      text: "Implement started",
+      createdAt: "2026-01-02T16:07:00Z",
+      dataJson: JSON.stringify({ state: "started", automation_name: "Implement", stage: "Build", ...data }),
+    });
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          start("r1", { run_id: "run-1", started_by: "user", started_by_name: "Ana" }),
+          start("r2", { run_id: "run-2", started_by: "chat", started_by_name: "Ana" }),
+          start("r3", { run_id: "run-3", started_by: "trigger", trigger: "Webhook" }),
+        ])}
+        canUpdate
+        {...handlers}
+      />,
+    );
+
+    const lines = screen.getAllByTestId("task-chat-run-event");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toHaveTextContent("Implement started in Build");
+    expect(lines[0]).toHaveTextContent("by Ana");
+    expect(lines[0]).toHaveTextContent("Jan 2");
+    expect(lines[1]).toHaveTextContent("by the chat for Ana");
+    expect(lines[2]).toHaveTextContent("by an external event");
   });
 
   it("shows an expired action without a confirm button", () => {
@@ -281,20 +297,6 @@ describe("TaskChatTranscript", () => {
 
     expect(screen.getByText("This action expired. Ask again.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
-  });
-
-  it("removes a pinned decision", async () => {
-    const user = userEvent.setup();
-    render(
-      <TaskChatTranscript
-        chat={chat([], { decisions: [{ id: "d1", kind: "decision", text: "Keep the helper" }] })}
-        canUpdate
-        {...handlers}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Keep the helper · Remove" }));
-    expect(handlers.onUnpin).toHaveBeenCalledWith("d1");
   });
 
   it("shows each answer once on the question card", () => {
@@ -322,9 +324,12 @@ describe("TaskChatTranscript", () => {
     );
 
     expect(screen.getAllByText(prompt)).toHaveLength(1);
-    expect(screen.getByText("Short")).toBeTruthy();
+    expect(screen.getByText("✓ Short")).toBeTruthy();
+    expect(screen.getByText("Long")).toHaveClass("line-through");
     expect(screen.queryByText(/Question: Which copy\?/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Short" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Long" })).toBeNull();
+    expect(screen.getByTestId("task-chat-question")).toHaveAttribute("data-state", "closed");
   });
 
   it("shows the working state after the newest message", () => {

@@ -9,7 +9,6 @@ import {
   factoriesRejectTaskChatAction,
   factoriesSendTaskChatMessage,
   factoriesStopTaskChatAssistant,
-  factoriesUnpinTaskChatDecision,
   type FactoriesTaskChat,
 } from "@/api-client";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
@@ -92,16 +91,7 @@ function useTaskChatMutations({
     },
     onSuccess: store,
   });
-  const unpin = useMutation({
-    mutationFn: async (messageId: string) => {
-      const response = await factoriesUnpinTaskChatDecision(
-        withOrganizationHeader({ organizationId, path: { ...path, messageId }, body: {} }),
-      );
-      return response.data?.chat;
-    },
-    onSuccess: store,
-  });
-  return { send, answer, confirm, reject, stop, unpin };
+  return { send, answer, confirm, reject, stop };
 }
 
 type TaskChatArgs = {
@@ -161,7 +151,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
   };
 
   const chatMutations = useTaskChatMutations({ organizationId, path, store });
-  const { send, answer, confirm, reject, stop, unpin } = chatMutations;
+  const { send, answer, confirm, reject, stop } = chatMutations;
   const stopRun = useMutation({
     mutationFn: async (input: { messageId: string; canvasId: string; runId: string }) => {
       await canvasesCancelRun(
@@ -181,7 +171,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     },
   });
 
-  const mutations = [send, answer, confirm, reject, stop, stopRun, unpin];
+  const mutations = [send, answer, confirm, reject, stop, stopRun];
   const error = mutations.map((item) => item.error).find(Boolean) || query.error;
   return {
     chat: query.data ?? null,
@@ -193,7 +183,6 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     reject: reject.mutate,
     stop: stop.mutate,
     stopRun: stopRun.mutate,
-    unpin: unpin.mutate,
     loadOlder,
     canLoadOlder: oldestSequence > 1,
     loadingOlder,

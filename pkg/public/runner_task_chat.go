@@ -164,52 +164,6 @@ func (s *Server) handleRunnerTaskChatPost(w http.ResponseWriter, r *http.Request
 	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
 }
 
-func (s *Server) handleRunnerTaskChatDecision(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
-	if !ok || !s.requireAssistantFlow(w, scope) {
-		return
-	}
-	var body struct {
-		Text            string `json:"text"`
-		SourceMessageID string `json:"source_message_id"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		http.Error(w, "Invalid decision", http.StatusBadRequest)
-		return
-	}
-	sourceID := uuid.Nil
-	if strings.TrimSpace(body.SourceMessageID) != "" {
-		parsed, err := uuid.Parse(body.SourceMessageID)
-		if err != nil {
-			http.Error(w, "Invalid source message", http.StatusBadRequest)
-			return
-		}
-		sourceID = parsed
-	}
-	db := database.DB(r.Context())
-	factoryModel, order, ok := s.taskChatOrder(w, db, scope)
-	if !ok {
-		return
-	}
-	chat, err := models.EnsureTaskChat(db, order)
-	if err != nil || chat.WaitState != models.TaskChatWaitResolved || chat.WaitMessageID == nil {
-		http.Error(w, "The origin message is not from this turn", http.StatusBadRequest)
-		return
-	}
-	origin, err := chat.FindMessage(db, *chat.WaitMessageID)
-	if err != nil || origin.AuthorUserID == nil {
-		http.Error(w, "The origin message is not from this turn", http.StatusBadRequest)
-		return
-	}
-	message, err := factoryactions.RecordTaskChatDecision(db, order, *origin.AuthorUserID, body.Text, sourceID)
-	if err != nil {
-		writeTaskChatActionError(w, err)
-		return
-	}
-	factoryactions.PublishTaskChatEffects(factoryModel, order, nil)
-	_ = writeJSON(w, http.StatusOK, map[string]any{"message_id": message.ID.String()})
-}
-
 func (s *Server) handleRunnerTaskChatRuns(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChatAct)
 	if !ok || !s.requireAssistantFlow(w, scope) {

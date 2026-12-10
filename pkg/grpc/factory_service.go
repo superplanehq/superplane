@@ -470,11 +470,6 @@ func (s *FactoryService) RejectTaskChatAction(ctx context.Context, req *pb.Rejec
 	return actions.RejectTaskChatAction(ctx, s.intakeDeps, organizationID, req)
 }
 
-func (s *FactoryService) UnpinTaskChatDecision(ctx context.Context, req *pb.UnpinTaskChatDecisionRequest) (*pb.UnpinTaskChatDecisionResponse, error) {
-	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.UnpinTaskChatDecision(ctx, organizationID, req)
-}
-
 func (s *FactoryService) StopTaskChatAssistant(ctx context.Context, req *pb.StopTaskChatAssistantRequest) (*pb.StopTaskChatAssistantResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.StopTaskChatAssistant(ctx, s.intakeDeps, organizationID, req)

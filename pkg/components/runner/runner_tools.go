@@ -89,7 +89,6 @@ var runnerTools = []RunnerTool{
 	{Name: "start_automation", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "stop_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "move_task", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
-	{Name: "record_decision", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 	{Name: "search_chat_history", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 }
 

@@ -31,7 +31,7 @@ export type TaskChatQuestionCard = {
 
 export type TaskChatTranscriptItem =
   | { kind: "message"; message: FactoriesTaskChatMessage }
-  | { kind: "completed-runs"; messages: FactoriesTaskChatMessage[] };
+  | { kind: "run-event"; message: FactoriesTaskChatMessage; active: boolean };
 
 const finishedRunStates = new Set(["finished", "failed", "cancelled"]);
 
@@ -114,37 +114,23 @@ function questionOptions(value: unknown): TaskChatQuestion {
 
 export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): TaskChatTranscriptItem[] {
   const items: TaskChatTranscriptItem[] = [];
-  let completed: FactoriesTaskChatMessage[] = [];
-  const flush = () => {
-    if (completed.length === 0) return;
-    items.push({ kind: "completed-runs", messages: completed });
-    completed = [];
-  };
   const answeredPairs = answeredQuestionTexts(messages);
+  const lastEventByRun = new Map<string, string>();
+  for (const message of messages) {
+    const runID = runEventID(message);
+    if (runID && message.id) lastEventByRun.set(runID, message.id);
+  }
   for (const message of messages) {
     if (isAssistantRunEvent(message)) continue;
     if (mirrorsAnsweredQuestion(message, answeredPairs)) continue;
-    const runID = runEventID(message);
-    if (runID) {
-      flush();
-      const previous = items.findIndex(
-        (item) => item.kind === "completed-runs" && item.messages.some((entry) => runEventID(entry) === runID),
-      );
-      if (previous >= 0 && items[previous]?.kind === "completed-runs") {
-        items[previous] = { kind: "completed-runs", messages: [message] };
-      } else {
-        items.push({ kind: "completed-runs", messages: [message] });
-      }
+    if (message.kind === "run_event") {
+      const runID = runEventID(message);
+      const latest = !runID || lastEventByRun.get(runID) === message.id;
+      items.push({ kind: "run-event", message, active: latest && !isFinishedRunEvent(message) });
       continue;
     }
-    if (isFinishedRunEvent(message)) {
-      completed.push(message);
-      continue;
-    }
-    flush();
     items.push({ kind: "message", message });
   }
-  flush();
   return items;
 }
 
@@ -167,9 +153,10 @@ function questionAnswerText(prompt: string, answer: string): string {
   return `Question: ${prompt.trim()}\nAnswer: ${answer.trim()}`;
 }
 
-/** The question card already shows its answers, so the answer and decision copies are hidden. */
+/** The question card shows its answers, so the answer copies are hidden. Old pinned decisions are hidden too. */
 function mirrorsAnsweredQuestion(message: FactoriesTaskChatMessage, answeredPairs: Set<string>): boolean {
-  if (message.kind !== "answer" && message.kind !== "decision") return false;
+  if (message.kind === "decision") return true;
+  if (message.kind !== "answer") return false;
   return answeredPairs.has((message.text ?? "").trim());
 }
 
@@ -180,6 +167,12 @@ export function taskChatRunFailed(message: FactoriesTaskChatMessage): boolean {
 
 export type TaskChatRunCheck = { name: string; level: string };
 export type TaskChatRunArtifact = { name: string; version: string };
+
+export type TaskChatRunStarter = {
+  kind: string;
+  name: string;
+  trigger: string;
+};
 
 export type TaskChatRunCard = {
   runId: string;
@@ -193,6 +186,8 @@ export type TaskChatRunCard = {
   checks: TaskChatRunCheck[];
   artifacts: TaskChatRunArtifact[];
   activity: string[];
+  startedBy: TaskChatRunStarter;
+  durationSeconds: number;
 };
 
 export function taskChatRunCard(message: FactoriesTaskChatMessage): TaskChatRunCard | null {
@@ -211,6 +206,12 @@ export function taskChatRunCard(message: FactoriesTaskChatMessage): TaskChatRunC
     checks: runChecks(data.checks),
     artifacts: runArtifacts(data.artifact_versions),
     activity: stringList(data.activity),
+    startedBy: {
+      kind: stringField(data.started_by),
+      name: stringField(data.started_by_name),
+      trigger: stringField(data.trigger),
+    },
+    durationSeconds: typeof data.duration_seconds === "number" ? data.duration_seconds : 0,
   };
 }
 
