@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 
 import {
   IGNORED_CONSOLE_MESSAGES,
@@ -335,6 +335,74 @@ describe("captureConsole unknown-touch warnings", () => {
       expect(captured).toEqual(["Something actually broke"]);
     } finally {
       await client?.close(0);
+    }
+  });
+});
+
+it("drops the Polkadot version warning from Sentry events and console breadcrumbs", async () => {
+  const warning = [
+    "@polkadot/util requires direct dependencies exactly matching version 13.1.1.",
+    "Either remove and explicitly install matching versions or dedupe using your package manager.",
+    "The following conflicting packages were found:",
+    "\t13.2.1\t@polkadot/x-textdecoder",
+    "\t13.2.1\t@polkadot/x-textencoder",
+  ].join("\n");
+  const retainedWarnings = [
+    "Account settings response is incomplete",
+    "@polkadot/util requires direct dependencies exactly matching version 13.1.10.",
+  ];
+  const applicationError = new Error("Could not load account settings");
+
+  await Sentry.withScope(new Sentry.Scope(), async (scope) => {
+    const isolationScope = Sentry.getIsolationScope();
+    const previousBreadcrumbs = isolationScope.getScopeData().breadcrumbs;
+    const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
+    const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
+    const init = Sentry.init;
+    const initSpy = spyOn(Sentry, "init").mockImplementation((options: Sentry.BrowserOptions) =>
+      init({
+        ...options,
+        autoSessionTracking: false,
+        sendClientReports: false,
+        transport: () => ({ send: async () => ({}), flush: async () => true }),
+      }),
+    );
+
+    try {
+      isolationScope.clearBreadcrumbs();
+      sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@example.invalid/1";
+      // Rerun the application initializer with the test DSN.
+      const initializer = "./sentry.ts?console-regression";
+      await import(initializer);
+
+      const client = scope.getClient();
+      expect(client).toBeDefined();
+      const captured: Sentry.Event[] = [];
+      client?.on("beforeSendEvent", (event) => captured.push(event));
+
+      console.warn(warning);
+      for (const message of retainedWarnings) {
+        console.warn(message);
+      }
+      Sentry.captureException(applicationError);
+      expect(await Sentry.flush(2000)).toBe(true);
+
+      const exception = captured.find((event) => event.exception?.values?.[0]?.value === applicationError.message);
+      expect(exception).toBeDefined();
+      expect({
+        warnings: captured.filter((event) => event.logger === "console").map((event) => event.message),
+        breadcrumbs: exception?.breadcrumbs
+          ?.filter((crumb) => crumb.category === "console")
+          .map((crumb) => crumb.message),
+      }).toEqual({ warnings: retainedWarnings, breadcrumbs: retainedWarnings });
+    } finally {
+      initSpy.mockRestore();
+      sentryWindow.SUPERPLANE_SENTRY_DSN = previousDsn;
+      await scope.getClient()?.close(0);
+      isolationScope.clearBreadcrumbs();
+      for (const breadcrumb of previousBreadcrumbs) {
+        isolationScope.addBreadcrumb(breadcrumb);
+      }
     }
   });
 });
