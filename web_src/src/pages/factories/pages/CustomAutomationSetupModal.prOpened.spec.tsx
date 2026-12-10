@@ -117,7 +117,7 @@ it.each([true, false])("saves and reopens both PR-opened filters in Verify (draf
   ).toBeInTheDocument();
 });
 
-it("explains why repository access checks are unavailable for Bitbucket", async () => {
+it("disables repository access checks for Bitbucket without helper text", async () => {
   const yaml = savedYaml.replace("task_enters_stage", "pull_request_opened");
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json({ ...savedAutomation, stage: "verify", yaml }),
@@ -125,10 +125,10 @@ it("explains why repository access checks are unavailable for Bitbucket", async 
   mountAutomation("verify", "bitbucket");
   const checkbox = await screen.findByRole("checkbox", { name: membershipLabel });
   expect(checkbox).toBeDisabled();
-  expect(checkbox).toHaveAccessibleDescription(/unavailable for this provider/);
+  expect(checkbox).not.toHaveAccessibleDescription();
 });
 
-it("shows the latest verification warning when editing YAML-backed settings", async () => {
+it("hides verification warnings when editing YAML-backed settings", async () => {
   const warning = "Skipped acme/app PR #42. GitHub denied access to repository permissions.";
   hooks.describe.mockReturnValue({
     data: { settings: { triggers: [{ startMode: "START_MODE_PR_OPENED", orgMembershipWarning: warning }] } },
@@ -139,5 +139,5 @@ it("shows the latest verification warning when editing YAML-backed settings", as
   );
   mountAutomation("verify", "github");
   await screen.findByRole("checkbox", { name: membershipLabel });
-  expect(screen.getByText(warning)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(warning)).not.toBeInTheDocument();
 });
