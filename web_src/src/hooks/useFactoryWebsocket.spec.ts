@@ -2,10 +2,11 @@ import * as apiClient from "@/api-client";
 import type { FactoriesWorkOrder } from "@/api-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it, mock, vi } from "bun:test";
 import { createElement, type ReactNode } from "react";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { setupApiInterceptor } from "@/lib/api-interceptor";
 
 type DescribeWorkOrderResult = Awaited<ReturnType<typeof apiClient.factoriesDescribeWorkOrder>>;
 
@@ -55,6 +56,10 @@ async function emit(payload: unknown) {
   });
 }
 
+function emitOrderUpdated() {
+  return emit({ event: "work_order_updated", payload: { factoryId: "factory-1", orderId: "order-1" } });
+}
+
 describe("useFactoryWebsocket", () => {
   it.each(["factory-1", "other-factory"])("refreshes capacity as a board batch scoped to %s", async (factoryId) => {
     const describeWorkOrder = vi.spyOn(apiClient, "factoriesDescribeWorkOrder");
@@ -88,7 +93,7 @@ describe("useFactoryWebsocket", () => {
       const other = { id: "order-2", title: "Other", key: "SP-43" };
       queryClient.setQueryData(key, state === "new" ? [other] : [{ id: "order-1", title: "Old" }, other]);
       queryClient.setQueryData(otherKey, []);
-      await emit({ event: "work_order_updated", payload: { factoryId: "factory-1", orderId: "order-1" } });
+      await emitOrderUpdated();
       expect(queryClient.getQueryState(key)?.isInvalidated).toBe(state === "archived");
       if (state !== "archived") {
         expect(queryClient.getQueryData(key)).toEqual([
@@ -193,10 +198,7 @@ describe("useFactoryWebsocket", () => {
     const { queryClient } = renderFactoryWebsocket();
     queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [{ id: "order-2", title: "Other" }]);
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
 
     expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
       expect.objectContaining({ id: "order-1", title: "New" }),
@@ -267,14 +269,8 @@ describe("useFactoryWebsocket", () => {
     const { queryClient } = renderFactoryWebsocket();
     queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [{ id: "order-1", title: "Old" }]);
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
+    await emitOrderUpdated();
     releaseOlder(describeResponse({ id: "order-1", title: "Older", checks: [] }));
     await act(async () => {
       await older;
@@ -311,10 +307,7 @@ describe("useFactoryWebsocket", () => {
       title: "Gone",
     });
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
 
     expect(warn).not.toHaveBeenCalled();
     expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
@@ -339,10 +332,7 @@ describe("useFactoryWebsocket", () => {
       title: "Still here",
     });
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
 
     expect(warn).not.toHaveBeenCalled();
     expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
@@ -354,24 +344,39 @@ describe("useFactoryWebsocket", () => {
     });
   });
 
-  it("warns when a live refresh fails for another reason", async () => {
-    const failure = new Error("network down");
-    vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockRejectedValue(failure);
+  it("warns on a gateway failure and keeps the cached task until the next successful refresh", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { queryClient } = renderFactoryWebsocket();
-    queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [
-      { id: "order-1", title: "Still here" },
-    ]);
+    const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
+    const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1");
+    const cached = { id: "order-1", title: "Still here" };
+    const updated = { id: "order-1", title: "Updated" };
+    queryClient.setQueryData(listKey, [cached]);
+    queryClient.setQueryData(detailKey, cached);
+    const originalFetch = globalThis.fetch;
+    const gatewayPage = new Response("<html>Bad gateway</html>", { status: 502 });
+    globalThis.fetch = mock()
+      .mockResolvedValueOnce(gatewayPage)
+      .mockResolvedValueOnce(Response.json({ order: updated }));
+    try {
+      setupApiInterceptor();
+      await emitOrderUpdated();
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+      expect(warn).toHaveBeenCalledWith(
+        "factory ws: failed to refresh work order",
+        expect.objectContaining({ message: "SuperPlane could not complete the request. Try again.", status: 502 }),
+      );
+      expect(queryClient.getQueryData(listKey)).toEqual([cached]);
+      expect(queryClient.getQueryData(detailKey)).toEqual(cached);
 
-    expect(warn).toHaveBeenCalledWith("factory ws: failed to refresh work order", failure);
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
-      { id: "order-1", title: "Still here" },
-    ]);
+      await emitOrderUpdated();
+
+      expect(queryClient.getQueryData(listKey)).toEqual([expect.objectContaining(updated)]);
+      expect(queryClient.getQueryData(detailKey)).toMatchObject(updated);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("keeps a newer task when an older refresh is not found", async () => {
@@ -386,14 +391,8 @@ describe("useFactoryWebsocket", () => {
     const { queryClient } = renderFactoryWebsocket();
     queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [{ id: "order-1", title: "Old" }]);
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
+    await emitOrderUpdated();
     rejectOlder(new Error("Not Found"));
     await act(async () => {
       await older.catch(() => undefined);
@@ -429,10 +428,7 @@ describe("useFactoryWebsocket", () => {
       pages: [{ runs: [{ id: "run-3", task: { id: "order-9", key: "SP-9", title: "Other task" } }] }],
     });
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
 
     expect(queryClient.getQueryData(historyKey)).toEqual({
       pageParams: [undefined, "cursor"],
@@ -476,10 +472,7 @@ describe("useFactoryWebsocket", () => {
       pages: [{ runs: [{ id: "run-3" }] }],
     });
 
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
+    await emitOrderUpdated();
 
     const label = { id: "order-1", key: "SP-42", title: "Created task" };
     expect(queryClient.getQueryData(historyKey)).toEqual({
