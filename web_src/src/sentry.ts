@@ -15,6 +15,9 @@ export const IGNORED_CONSOLE_MESSAGES = [
   // Vue Devtools browser extension warns when multiple versions are installed.
   // Our app is React-only; this noise originates from the user's extensions.
   /^Another version of Vue Devtools/,
+  // Locator is a development tool that cannot inspect the production renderer.
+  /^\[locatorjs\]: loading: Unsupported React renderer, only bundle type 1 \(development\) is supported but 0 \(production\) is found$/,
+  /^\[locator-js\] React instance \(react-dom v\d+\.\d+\.\d+(?:[-+][\w.+-]+)?\) is not supported$/,
   // Monaco's gesture tracker logs these when a touch id was not seen at
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
   /^move of an UNKNOWN touch\b/,

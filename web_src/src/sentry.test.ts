@@ -1,15 +1,22 @@
 import { describe, expect, it } from "bun:test";
+import * as Sentry from "@sentry/react";
 
-import {
+// Set the DSN before loading the app so the test uses its Sentry configuration.
+const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
+const previousClient = Sentry.getClient();
+sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@sentry.example.invalid/0";
+const {
   IGNORED_CONSOLE_MESSAGES,
-  Sentry,
   isIgnoredConsoleMessage,
   filterSentryEvent,
   isMonacoCanceledEvent,
   isMonacoClipboardDeniedEvent,
   normalizeApiRouteTemplate,
   normalizeSentryFingerprint,
-} from "./sentry";
+} = await import("./sentry").finally(() => {
+  delete sentryWindow.SUPERPLANE_SENTRY_DSN;
+});
+const appClient = Sentry.getClient();
 
 const USER_AGENT_PERMISSION_DENIAL =
   "The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.";
@@ -255,6 +262,53 @@ function loggedPermissionDenial(filenames: string[]): DOMException {
 function unknownTouch(): object {
   return Object.defineProperty({}, Symbol.toStringTag, { value: "Touch" });
 }
+
+it("excludes Locator compatibility warnings from Sentry events and console breadcrumbs", async () => {
+  if (!appClient || appClient === previousClient) {
+    throw new Error("The app did not initialize a Sentry client");
+  }
+
+  try {
+    const captured: Sentry.ErrorEvent[] = [];
+    const options = appClient.getOptions();
+    const beforeSend = options.beforeSend;
+    options.beforeSend = async (event, hint) => {
+      const filtered = beforeSend ? await beforeSend(event, hint) : event;
+      if (filtered) {
+        captured.push(filtered);
+      }
+      return null;
+    };
+
+    const unrelatedWarning = "A signup request took longer than expected";
+    const locatorWarning = "[locator-js] Could not find the source file";
+    const appError = "Could not load the welcome page";
+
+    console.warn(
+      "[locatorjs]: loading: Unsupported React renderer, only bundle type 1 (development) is supported but 0 (production) is found",
+    );
+    console.warn("[locator-js] React instance (react-dom v19.2.8) is not supported");
+    console.warn("[locator-js] React instance (react-dom v20.1.0) is not supported");
+    console.warn(unrelatedWarning);
+    console.warn(locatorWarning);
+    console.error(appError);
+
+    expect(await appClient.flush(2000)).toBe(true);
+
+    const errorBreadcrumbs = captured
+      .find((event) => event.message === appError)
+      ?.breadcrumbs?.filter((breadcrumb) => breadcrumb.category === "console" && breadcrumb.level === "warning")
+      .map((breadcrumb) => breadcrumb.message);
+    expect({ messages: captured.map((event) => event.message), errorBreadcrumbs }).toEqual({
+      messages: [unrelatedWarning, locatorWarning, appError],
+      errorBreadcrumbs: [unrelatedWarning, locatorWarning],
+    });
+  } finally {
+    await appClient.close(0);
+    Sentry.getCurrentScope().setClient(previousClient);
+    Sentry.getIsolationScope().clearBreadcrumbs();
+  }
+});
 
 describe("captureConsole editor clipboard denials", () => {
   it("drops the denial Sentry builds from a logged editor error", async () => {
