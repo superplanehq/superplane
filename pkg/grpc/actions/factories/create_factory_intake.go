@@ -21,11 +21,12 @@ import (
 // owns a canvas, so the intake actions have the same dependencies as the canvas
 // actions they delegate to.
 type IntakeDependencies struct {
-	Registry       *registry.Registry
-	Encryptor      crypto.Encryptor
-	AuthService    authorization.Authorization
-	WebhookBaseURL string
-	NewItemSource  IntakeItemSourceFactory
+	Registry             *registry.Registry
+	Encryptor            crypto.Encryptor
+	AuthService          authorization.Authorization
+	WebhookBaseURL       string
+	OAuthCallbackBaseURL string
+	NewItemSource        IntakeItemSourceFactory
 }
 
 type IntakeItem struct {
