@@ -125,6 +125,11 @@ func UpdateFactoryOnboarding(
 		if err != nil {
 			return err
 		}
+		if !wasComplete || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
+			if err := requireSubscriptionFeature(tx, orgID, config.SubscriptionProvider()); err != nil {
+				return err
+			}
+		}
 		if patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
 			if err := validateCodexAssignmentSettings(tx, factory, config); err != nil {
 				return err

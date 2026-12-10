@@ -1,10 +1,6 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
-import {
-  usesSubscriptionRoundRobin,
-  workspaceSubscriptionProvider,
-  subscriptionAgent,
-  type SubscriptionProvider,
-} from "@/lib/subscriptionAssignment";
+import { usesSubscriptionRoundRobin, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -26,14 +22,10 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  if (!layout?.factory?.onboarding?.codexSubscription || usesSubscriptionRoundRobin(layout.factory.onboarding))
-    return null;
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
+  if (!layout?.factory || !subscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
   return (
-    <IntakeOwnerRecovery
-      organizationId={layout.organizationId}
-      factoryId={layout.factoryId}
-      provider={workspaceSubscriptionProvider(layout.factory.onboarding)}
-    />
+    <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} provider={subscription} />
   );
 }
 

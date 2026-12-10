@@ -116,10 +116,10 @@ function renderSourceDialogBody(settings: Settings, setup: ConnectionSetup) {
 }
 
 function ProviderSwitchStep({ settings, dialog }: { settings: Settings; dialog: NonNullable<LLMModelsSwitchDialog> }) {
-  const { switcher, source, currentProvider } = settings;
+  const { switcher } = settings;
   return (
     <SwitchDialogContent
-      source={source === "own-key" ? (currentProvider ?? "anthropic") : source}
+      source={settings.switchFrom}
       dialog={dialog}
       saving={switcher.saving}
       providerSelector={dialog.target !== "hosted" ? <ProviderSelector settings={settings} /> : undefined}
@@ -146,10 +146,7 @@ function renderSourceDialogHeader(settings: Settings, setup: ConnectionSetup) {
   const { dialog } = settings.switcher;
   if (!dialog) return null;
   if (dialog.step === "warn" || dialog.step === "key") {
-    return renderModelSourceSwitchHeader(
-      settings.source === "own-key" ? (settings.currentProvider ?? "anthropic") : settings.source,
-      dialog,
-    );
+    return renderModelSourceSwitchHeader(settings.switchFrom, dialog);
   }
   if (dialog.step === "choose") {
     return (

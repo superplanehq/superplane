@@ -2,7 +2,11 @@ import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
-import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import {
+  FEATURE_CLAUDE_CODE_BYOS,
+  FEATURE_MODEL_STATUS,
+  FEATURE_SUPERPLANE_MCP_SERVER,
+} from "@/lib/experimentalFeatures";
 
 import {
   type FactorySettingsNavGroup,
@@ -30,6 +34,7 @@ function visibleFactorySettingsNavGroups(
   if (!hasExperimentalFeature(FEATURE_MODEL_STATUS)) {
     hiddenNavItemIds.add("organization-model-status");
   }
+  if (!hasExperimentalFeature(FEATURE_CLAUDE_CODE_BYOS)) hiddenNavItemIds.add("account-claude-code");
   if (hiddenNavItemIds.size === 0) {
     return groups;
   }

@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -41,6 +42,10 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 			}
 			return err
 		}
+		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureClaudeCodeBYOS)
+		if err != nil {
+			return err
+		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
 		if errors.Is(err, models.ErrClaudeConnectionNotFound) {
 			connection = nil
@@ -64,22 +69,24 @@ func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*pb
 	if err != nil {
 		return nil, err
 	}
-	if encryptor == nil {
-		return nil, grpcerrors.Internal(errors.New("encryptor is required"), "Claude sign-in is not configured")
-	}
-	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if secret == "" {
-		return nil, grpcerrors.Internal(errors.New("jwt secret is empty"), "Claude sign-in is not configured")
-	}
-	baseURL := runner.RunnerSuperplaneBaseURL("")
-	if baseURL == "" {
-		return nil, grpcerrors.Internal(errors.New("base url is empty"), "Claude sign-in is not configured")
-	}
-
 	var connection *models.FactoryClaudeConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
+		}
+		if err := models.RequireClaudeCodeBYOS(tx, orgID); err != nil {
+			return err
+		}
+		if encryptor == nil {
+			return grpcerrors.Internal(errors.New("encryptor is required"), "Claude sign-in is not configured")
+		}
+		secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+		if secret == "" {
+			return grpcerrors.Internal(errors.New("jwt secret is empty"), "Claude sign-in is not configured")
+		}
+		baseURL := runner.RunnerSuperplaneBaseURL("")
+		if baseURL == "" {
+			return grpcerrors.Internal(errors.New("base url is empty"), "Claude sign-in is not configured")
 		}
 		now := time.Now()
 		connection, err = models.FindOrCreateClaudeConnection(tx, orgID, callerID, now)
@@ -125,17 +132,20 @@ func SubmitClaudeConnectionCode(ctx context.Context, encryptor crypto.Encryptor,
 	if err != nil {
 		return nil, err
 	}
-	code, err := runner.NormalizeClaudeAuthorizeCode(rawCode)
-	if err != nil {
-		return nil, grpcerrors.InvalidArgument(err, err.Error())
-	}
-	if encryptor == nil {
-		return nil, grpcerrors.Internal(errors.New("encryptor is required"), "Claude sign-in is not configured")
-	}
 	var connection *models.FactoryClaudeConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
+		}
+		if err := models.RequireClaudeCodeBYOS(tx, orgID); err != nil {
+			return err
+		}
+		code, err := runner.NormalizeClaudeAuthorizeCode(rawCode)
+		if err != nil {
+			return grpcerrors.InvalidArgument(err, err.Error())
+		}
+		if encryptor == nil {
+			return grpcerrors.Internal(errors.New("encryptor is required"), "Claude sign-in is not configured")
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
 		if errors.Is(err, models.ErrClaudeConnectionNotFound) {
@@ -169,8 +179,13 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		return nil, err
 	}
 	var connection *models.FactoryClaudeConnection
+	var eligible bool
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
+			return err
+		}
+		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureClaudeCodeBYOS)
+		if err != nil {
 			return err
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
@@ -191,7 +206,7 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		return nil, claudeErrorToStatus(err, "failed to cancel Claude sign-in")
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
-	return &pb.CancelClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
+	return &pb.CancelClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, eligible, time.Now())}, nil
 }
 
 // DisconnectClaudeConnection removes the caller's token once active runs finish.
@@ -201,8 +216,13 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 		return nil, err
 	}
 	var connection *models.FactoryClaudeConnection
+	var eligible bool
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
+			return err
+		}
+		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureClaudeCodeBYOS)
+		if err != nil {
 			return err
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
@@ -223,7 +243,7 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 		return nil, claudeErrorToStatus(err, "failed to disconnect Claude")
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
-	return &pb.DisconnectClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
+	return &pb.DisconnectClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, eligible, time.Now())}, nil
 }
 
 // SerializeClaudeConnection never includes the token or a submitted code.
@@ -237,7 +257,6 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	if connection.Status == models.ClaudeConnectionStatusReady && connection.Expired(now) {
 		view.Status = models.ClaudeConnectionStatusReconnectRequired
 	}
-	view.AuthorizeUrl = connection.AuthorizeURL
 	view.Error = connection.LoginError
 	view.AccountLabel = connection.AccountLabel
 	view.CodeSubmitted = connection.CodeSubmitted()
@@ -250,6 +269,10 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	if connection.ExpiresAt != nil {
 		view.ExpiresAt = timestamppb.New(*connection.ExpiresAt)
 	}
+	if !eligible {
+		return view
+	}
+	view.AuthorizeUrl = connection.AuthorizeURL
 	if connection.UsageObservedAt != nil {
 		view.UsageObservedAt = timestamppb.New(*connection.UsageObservedAt)
 	}
@@ -343,7 +366,7 @@ func claudeErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerNoCreditMessage+" Add hosted credit to continue.")
 	case errors.Is(err, models.ErrClaudeConnectionActive), errors.Is(err, models.ErrClaudeConnectionUnavailable):
 		return grpcerrors.FailedPrecondition(err, err.Error())
-	case errors.Is(err, models.ErrClaudeConnectionNotEligible):
+	case errors.Is(err, models.ErrClaudeConnectionNotEligible), errors.Is(err, models.ErrClaudeCodeBYOSDisabled):
 		return grpcerrors.PermissionDenied(err, err.Error())
 	case errors.Is(err, models.ErrClaudeConnectionBusy):
 		return grpcerrors.Conflict(err, "Claude is verifying your code. Wait for sign-in to finish.")

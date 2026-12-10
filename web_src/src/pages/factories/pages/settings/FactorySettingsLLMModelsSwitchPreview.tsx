@@ -31,6 +31,7 @@ export type CustomProviderConnection = {
 };
 
 export type LLMModelsSwitchTarget = "hosted" | LLMModelsSwitchProvider;
+export type LLMModelsSwitchSource = LLMModelsSwitchTarget | "subscription" | "claude-subscription" | "unavailable";
 
 export type LLMModelsSwitchDialog = {
   target: LLMModelsSwitchTarget;
@@ -292,7 +293,7 @@ function ProviderModelChecklist({ provider }: { provider: LLMModelsSwitchProvide
 type SwitchDialogProps = {
   saving?: boolean;
   providerSelector?: ReactNode;
-  source: "hosted" | "subscription" | "claude-subscription" | LLMModelsSwitchProvider;
+  source: LLMModelsSwitchSource;
   dialog: LLMModelsSwitchDialog;
   onCancel: () => void;
   onContinueToKey: () => void;

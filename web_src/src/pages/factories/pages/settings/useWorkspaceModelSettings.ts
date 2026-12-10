@@ -1,3 +1,4 @@
+import { useClaudeSubscriptionEnabled } from "@/hooks/useClaudeSubscriptionEnabled";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -7,7 +8,11 @@ import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
-import type { LLMModelsSwitchProvider, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
+import type {
+  LLMModelsSwitchProvider,
+  LLMModelsSwitchTarget,
+  LLMModelsSwitchSource,
+} from "./FactorySettingsLLMModelsSwitchPreview";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { workspaceModelSource } from "./workspaceModelSource";
 import { isSubscriptionTarget, useModelSourceSwitch, type SubscriptionSwitchTarget } from "./useModelSourceSwitch";
@@ -71,6 +76,15 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
   };
 }
 
+function switchFromSource(
+  selection: ReturnType<typeof useCommittedModelSource>,
+  claudeEnabled: boolean,
+): LLMModelsSwitchSource {
+  if (selection.source === "claude-subscription" && !claudeEnabled) return "unavailable";
+  if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
+  return selection.source;
+}
+
 export function useWorkspaceModelSettings() {
   const changeSourceButtonRef = useRef<HTMLButtonElement>(null);
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
@@ -80,11 +94,13 @@ export function useWorkspaceModelSettings() {
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
-  const subscription = useCodexSubscriptionAccess();
+  const claudeEnabled = useClaudeSubscriptionEnabled(organizationId);
+  const subscription = { offered: canRead, claudeEnabled };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
+    claudeEnabled,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
@@ -131,16 +147,12 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
+    switchFrom: switchFromSource(selection, claudeEnabled),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
     chooseSource,
   };
-}
-
-function useCodexSubscriptionAccess() {
-  const { canAct } = usePermissions();
-  return { offered: canAct("factories", "read") };
 }
 
 function resolveCurrentProvider(

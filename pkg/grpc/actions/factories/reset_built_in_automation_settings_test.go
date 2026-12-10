@@ -1219,6 +1219,7 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 
 func TestResetPreservesExplicitClaudeSubscriptionModel(t *testing.T) {
 	r, factory := resetTestFactory(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	enabled, provider := true, string(models.SubscriptionProviderClaude)
 	owner, repository := r.User.String(), "acme/app"

@@ -94,9 +94,13 @@ func defaultIntakeAgentModel(component string) string {
 	return intakeAgentSpecs[index].model
 }
 
-// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
-// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
-// Older workspaces with no harness still fall back to those installations.
+func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
+	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
+		return models.CheckClaudeCodeBYOS(tx, factory.OrganizationID)
+	}
+	return nil
+}
+
 func (a *intakeAgent) subscription() bool {
 	if a == nil {
 		return false
@@ -105,6 +109,9 @@ func (a *intakeAgent) subscription() bool {
 	return source == runner.CredentialsSourceSubscription
 }
 
+// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
+// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
+// Older workspaces with no harness still fall back to those installations.
 func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	reads := factoryAutomationReads(tx, factory)
 	if reads == nil {

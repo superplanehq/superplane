@@ -7,14 +7,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testing.T) {
 	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -32,6 +36,7 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 		[]models.ClaudeModel{{ID: "claude-opus-4-5"}}, now.Add(-time.Hour)))
 	foreignOrg, err := models.CreateOrganization(support.RandomName("other"), "")
 	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(foreignOrg.ID, features.FeatureClaudeCodeBYOS))
 	foreignUser := support.CreateUser(t, r, foreignOrg.ID)
 	foreign, err := models.FindOrCreateClaudeConnection(db, foreignOrg.ID, foreignUser.ID, now)
 	require.NoError(t, err)
@@ -54,4 +59,8 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 	assert.NotContains(t, string(encoded), "sk-ant-oat01-private")
 	assert.NotContains(t, string(encoded), "private-claude-account")
 	assert.NotContains(t, string(encoded), "foreign")
+
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	_, err = ListFactoryClaudeUsage(t.Context(), r.Organization.ID.String(), &pb.ListFactoryClaudeUsageRequest{FactoryId: factory.ID.String()})
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 }

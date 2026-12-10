@@ -11,7 +11,9 @@ import {
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
 import { subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
-import { SubscriptionActionContext } from "./subscriptionActionContext";
+import { useClaudeSubscriptionEnabled } from "@/hooks/useClaudeSubscriptionEnabled";
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { ClaudeSubscriptionEnabledContext, SubscriptionActionContext } from "./subscriptionActionContext";
 
 type PendingConnection = {
   organizationId: string;
@@ -22,6 +24,8 @@ type PendingConnection = {
 };
 
 export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
+  const layout = useOptionalFactoriesLayout();
+  const claudeEnabled = useClaudeSubscriptionEnabled(layout?.organizationId);
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
@@ -33,7 +37,7 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
       stage: PendingConnection["stage"] = "prompt",
     ) =>
       new Promise<boolean>((resolve) => {
-        if (pendingRef.current) {
+        if (pendingRef.current || (provider === "claude" && !claudeEnabled)) {
           resolve(false);
           return;
         }
@@ -41,7 +45,7 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
         pendingRef.current = next;
         setPending(next);
       }),
-    [],
+    [claudeEnabled],
   );
   const finish = useCallback((connected: boolean) => {
     const current = pendingRef.current;
@@ -51,53 +55,59 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(false), []);
 
+  const blocked = pending?.provider === "claude" && !claudeEnabled;
+  useEffect(() => {
+    if (blocked) finish(false);
+  }, [blocked, finish]);
   const name = subscriptionAgent[pending?.provider ?? "codex"];
   return (
-    <SubscriptionActionContext.Provider value={requestConnection}>
-      {children}
-      <Dialog
-        open={pending?.stage === "prompt"}
-        onOpenChange={(open) => {
-          if (!open) finish(false);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <IntegrationIcon
-            integrationName={pending?.provider === "claude" ? "claude" : "openai"}
-            className="size-9"
-            size={36}
-          />
-          <DialogHeader>
-            <DialogTitle>Connect {name} to continue</DialogTitle>
-            <DialogDescription>
-              This workspace uses {name} subscriptions. Connect your {name} account to take ownership of this task.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => finish(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
-            >
-              Connect {name}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      {pending ? (
-        <SubscriptionConnectionSetupDialog
-          provider={pending.provider}
-          organizationId={pending.organizationId}
-          factoryId={pending.factoryId}
-          open={pending.stage === "setup"}
+    <ClaudeSubscriptionEnabledContext.Provider value={claudeEnabled}>
+      <SubscriptionActionContext.Provider value={requestConnection}>
+        {children}
+        <Dialog
+          open={!blocked && pending?.stage === "prompt"}
           onOpenChange={(open) => {
             if (!open) finish(false);
           }}
-          onConnected={() => finish(true)}
-        />
-      ) : null}
-    </SubscriptionActionContext.Provider>
+        >
+          <DialogContent className="sm:max-w-md">
+            <IntegrationIcon
+              integrationName={pending?.provider === "claude" ? "claude" : "openai"}
+              className="size-9"
+              size={36}
+            />
+            <DialogHeader>
+              <DialogTitle>Connect {name} to continue</DialogTitle>
+              <DialogDescription>
+                This workspace uses {name} subscriptions. Connect your {name} account to take ownership of this task.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => finish(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
+              >
+                Connect {name}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+        {pending && !blocked ? (
+          <SubscriptionConnectionSetupDialog
+            provider={pending.provider}
+            organizationId={pending.organizationId}
+            factoryId={pending.factoryId}
+            open={pending.stage === "setup"}
+            onOpenChange={(open) => {
+              if (!open) finish(false);
+            }}
+            onConnected={() => finish(true)}
+          />
+        ) : null}
+      </SubscriptionActionContext.Provider>
+    </ClaudeSubscriptionEnabledContext.Provider>
   );
 }

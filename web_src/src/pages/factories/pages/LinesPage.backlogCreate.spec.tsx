@@ -327,6 +327,7 @@ describe("LinesPage backlog create", () => {
   );
 
   it("offers Claude sign-in when a new task requires a Claude owner", async () => {
+    enabledExperimentalFeatures.add("claude_code_byos");
     renderSubscriptionBoard("claude");
     await userEvent.setup().click(screen.getByTestId("lines-backlog-create"));
     expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeInTheDocument();

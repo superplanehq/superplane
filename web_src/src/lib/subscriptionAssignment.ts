@@ -14,3 +14,5 @@ export function workspaceSubscriptionProvider(
 
 export const subscriptionName = { codex: "ChatGPT", claude: "Claude" } as const;
 export const subscriptionAgent = { codex: "Codex", claude: "Claude" } as const;
+
+export const MODEL_SOURCE_UNAVAILABLE = "Select another model source in workspace settings to run tasks.";

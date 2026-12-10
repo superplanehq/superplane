@@ -3,6 +3,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/Text/text";
 import { preferredFactoryScope, useCanvasFactoryScope } from "@/hooks/useCanvasFactoryScope";
+import { useClaudeSubscriptionEnabled } from "@/hooks/useClaudeSubscriptionEnabled";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { HOSTED_MODEL_ALL_PROVIDERS, shortClaudeModelLabel } from "@/lib/hostedLLMModels";
@@ -46,7 +47,11 @@ export const HostedModelFieldRenderer: React.FC<FieldRendererProps> = (props) =>
       "source" in credentials &&
       credentials.source === "subscription"
     ) {
-      return <SubscriptionModelField {...props} provider={provider} />;
+      return provider === "anthropic" ? (
+        <ClaudeSubscriptionModelField {...props} />
+      ) : (
+        <SubscriptionModelField {...props} provider="openai" />
+      );
     }
     return <ProviderBYOKModelField {...props} />;
   }
@@ -130,6 +135,16 @@ const SUBSCRIPTION_MODEL_FIELDS = {
     thinkingOptions: THINKING_LEVELS,
   },
 } as const;
+
+function ClaudeSubscriptionModelField(props: FieldRendererProps) {
+  const enabled = useClaudeSubscriptionEnabled(props.organizationId);
+  if (!enabled) {
+    return (
+      <Text className="text-sm text-muted-foreground">Choose an available credential source to select a model.</Text>
+    );
+  }
+  return <SubscriptionModelField {...props} provider="anthropic" />;
+}
 
 function SubscriptionModelField(props: FieldRendererProps & { provider: keyof typeof SUBSCRIPTION_MODEL_FIELDS }) {
   const copy = SUBSCRIPTION_MODEL_FIELDS[props.provider];

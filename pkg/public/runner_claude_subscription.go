@@ -120,9 +120,6 @@ func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter,
 		if err != nil {
 			return err
 		}
-		if err := connection.RequireLogin(scope.TaskID, scope.Generation); err != nil {
-			return err
-		}
 		ciphertext, err := s.encryptor.Encrypt(r.Context(), []byte(token), []byte(connection.ID.String()))
 		if err != nil {
 			return err

@@ -472,6 +472,9 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
+	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
+		return nil, err
+	}
 	requested, err := models.PortableAutomationModelID(input.GetAgent().GetModel(), automationAgentProvider(agent))
 	if err != nil {
 		return nil, invalidArgument("Select an available model for this agent.")

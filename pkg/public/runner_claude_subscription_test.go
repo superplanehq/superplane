@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -33,6 +34,7 @@ type claudeRunnerFixture struct {
 func newClaudeRunnerFixture(t *testing.T) *claudeRunnerFixture {
 	t.Helper()
 	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
@@ -120,6 +122,14 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	ciphertext, err := f.r.Encryptor.Encrypt(context.Background(), []byte("code#state"), []byte(connection.ID.String()))
 	require.NoError(t, err)
 	require.NoError(t, connection.SubmitCode(database.DB(t.Context()), ciphertext, time.Now()))
+	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+	require.Equal(t, http.StatusConflict, response.Code)
+	assert.NotContains(t, response.Body.String(), "code#state")
+	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken})
+	require.Equal(t, http.StatusConflict, response.Code)
+	assert.Empty(t, f.reload().TokenCiphertext)
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"code":"code#state"}`, response.Body.String())
@@ -192,6 +202,13 @@ func TestClaudeRunRestoresAndReportsOnlyItsLeasedToken(t *testing.T) {
 	require.Equal(t, http.StatusOK, grant.Code, grant.Body.String())
 	assert.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, grant.Body.String())
 	assert.Equal(t, "no-store", grant.Header().Get("Cache-Control"))
+
+	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	require.ErrorIs(t, runTask.RequireSubscriptionLeaseAdmission(db), models.ErrClaudeCodeBYOSDisabled)
+	denied = restore()
+	require.Equal(t, http.StatusConflict, denied.Code)
+	assert.NotContains(t, denied.Body.String(), testClaudeToken)
+	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
 
 	observe := func(grant, window string, percent float64) *httptest.ResponseRecorder {
 		return f.call(f.server.handleRunnerClaudeSubscriptionUsage, http.MethodPost, grant, map[string]any{

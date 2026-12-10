@@ -25,13 +25,14 @@ export function useOnboardingAgentPageState(args: {
   customProvider: boolean;
   agentCredentialChoice: OnboardingAgentCredentialChoice | null;
   subscriptionOffered: boolean;
+  claudeOffered: boolean;
   setSelections: SetSelections;
   connectedIntegrations: OrganizationsIntegration[];
   agentIntegrationId: string | undefined;
 }) {
   const provider = args.subscriptionOffered ? subscriptionProviderForChoice(args.agentCredentialChoice) : undefined;
   const codex = useFactoryCodexConnection(args.organizationId, args.factoryId, args.subscriptionOffered);
-  const claude = useClaudeConnection(args.organizationId, args.subscriptionOffered);
+  const claude = useClaudeConnection(args.organizationId, args.claudeOffered);
   const subscriptionReady = onboardingSubscriptionReady(codex.query);
   const claudeSubscriptionReady = !claude.query.isError && claudeConnectionReady(claude.query.data);
   const subscription = provider

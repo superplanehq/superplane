@@ -1,3 +1,4 @@
+import { useClaudeSubscriptionEnabled } from "@/hooks/useClaudeSubscriptionEnabled";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import {
@@ -377,14 +378,19 @@ function useTrimmedIntegrationNames(organizationId: string) {
   return { connectedIntegrations, existingIntegrationNames };
 }
 
-function resolveSavedAgentCredentialChoice(
-  savedChoice: OnboardingAgentCredentialChoice | null,
+function useOnboardingCredentialChoice(
+  organizationId: string,
+  factoryId: string,
   onboarding: FactoriesFactory["onboarding"],
   noHostedDefault: boolean,
-): OnboardingAgentCredentialChoice | null {
-  const choice = savedChoice ?? savedSubscriptionChoice(onboarding);
-  // A stored subscription choice cannot enable subscription setup on hosted installations.
-  return subscriptionProviderForChoice(choice) && !noHostedDefault ? null : choice;
+) {
+  const claudeEnabled = useClaudeSubscriptionEnabled(organizationId);
+  const claudeOffered = noHostedDefault && claudeEnabled;
+  const [saved, setAgentCredentialChoice] = useOnboardingModelSource(factoryId);
+  const choice = saved ?? savedSubscriptionChoice(onboarding);
+  const offered = choice === "claude-subscription" ? claudeOffered : noHostedDefault;
+  const agentCredentialChoice = subscriptionProviderForChoice(choice) && !offered ? null : choice;
+  return { agentCredentialChoice, setAgentCredentialChoice, claudeOffered };
 }
 
 export function useOnboardingPageModel(args: {
@@ -399,10 +405,10 @@ export function useOnboardingPageModel(args: {
   const { canAct } = usePermissions();
   const bringYourOwnKey = useBYOKAccess(args.organizationId);
   const customProvider = bringYourOwnKey.customProviderAllowed;
-  const [savedCredentialChoice, setAgentCredentialChoice] = useOnboardingModelSource(args.factoryId);
   const onboarding = args.factory?.onboarding;
-  const agentCredentialChoice = resolveSavedAgentCredentialChoice(
-    savedCredentialChoice,
+  const { agentCredentialChoice, setAgentCredentialChoice, claudeOffered } = useOnboardingCredentialChoice(
+    args.organizationId,
+    args.factoryId,
     onboarding,
     bringYourOwnKey.noHostedDefault,
   );
@@ -416,6 +422,7 @@ export function useOnboardingPageModel(args: {
       customProvider,
       agentCredentialChoice,
       subscriptionOffered: bringYourOwnKey.noHostedDefault,
+      claudeOffered,
       setSelections: integrations.setSelections,
       connectedIntegrations,
       agentIntegrationId: onboarding?.agentIntegrationId,
@@ -464,6 +471,7 @@ export function useOnboardingPageModel(args: {
   const dialogs = useOnboardingConnectionDialogs({
     ...args,
     bringYourOwnKey,
+    claudeOffered,
     connect,
     integrations,
     connectedIntegrations,
@@ -482,7 +490,9 @@ export function useOnboardingPageModel(args: {
       offered: bringYourOwnKey.noHostedDefault,
       ready: subscriptionReady,
       connect: dialogs.connectSubscription,
-      claude: { ready: claudeSubscriptionReady, connect: dialogs.connectClaudeSubscription },
+      claude: claudeOffered
+        ? { ready: claudeSubscriptionReady, connect: dialogs.connectClaudeSubscription }
+        : undefined,
     },
     agentCredentialChoice,
     setAgentCredentialChoice,

@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import { SubscriptionActionContext } from "../../subscriptions/subscriptionActionContext";
+import {
+  ClaudeSubscriptionEnabledContext,
+  SubscriptionActionContext,
+} from "../../subscriptions/subscriptionActionContext";
 import { FactoriesLayoutContext } from "../../layout/factoriesLayoutContext";
 import { AgentActivityView } from "./AgentActivityView";
 import type { AgentActivity } from "./agentActivity";
@@ -29,23 +32,39 @@ describe("AgentActivityView authentication recovery", () => {
           openCreateWorkOrder: () => {},
         }}
       >
-        <SubscriptionActionContext.Provider value={connect}>
-          <AgentActivityView
-            activity={activityWithItems([
-              {
-                type: "notice",
-                id: "failure",
-                code,
-                text: "Your subscription requires a new sign-in.",
-              },
-            ])}
-          />
-        </SubscriptionActionContext.Provider>
+        <ClaudeSubscriptionEnabledContext.Provider value>
+          <SubscriptionActionContext.Provider value={connect}>
+            <AgentActivityView
+              activity={activityWithItems([
+                {
+                  type: "notice",
+                  id: "failure",
+                  code,
+                  text: "Your subscription requires a new sign-in.",
+                },
+              ])}
+            />
+          </SubscriptionActionContext.Provider>
+        </ClaudeSubscriptionEnabledContext.Provider>
       </FactoriesLayoutContext.Provider>,
     );
 
     await userEvent.setup().click(screen.getByRole("button", { name: `Reconnect ${label}` }));
     expect(connect).toHaveBeenCalledWith("org-1", "factory-id", provider, "setup");
+  });
+
+  it("hides Claude reconnection actions on a historical run after subscriptions are disabled", () => {
+    render(
+      <AgentActivityView
+        activity={activityWithItems([
+          { type: "notice", id: "denied", code: "claude_reconnect_required", text: "Reconnect Claude." },
+        ])}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Model source unavailable");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/Claude/i);
+    expect(screen.queryByRole("button", { name: "Reconnect Claude" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Reconnect Claude" })).not.toBeInTheDocument();
   });
 
   it("shows one recovery outcome for repeated historical authentication notices", () => {

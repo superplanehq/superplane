@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -69,6 +70,10 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	req.AgentHarness = &harness
 	req.CodexSubscription = &subscription
 
+	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+
 	// A ChatGPT connection does not fund a Claude workspace.
 	codex, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
@@ -107,6 +112,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 
 func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -156,6 +162,23 @@ func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceSubscription, "", "", "", r.User.String())
 	require.Error(t, err)
 	assert.Contains(t, status.Convert(err).Message(), "Codex connected")
+
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	_, err = SwitchFactoryModelSource(ctx, r.Registry, r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
+		Id: factory.ID.String(), Source: modelSourceClaudeSubscription, DefaultOwnerId: r.User.String(),
+	})
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	_, err = ListFactoryOwnerEligibility(ctx, r.Organization.ID.String(), &pb.ListFactoryOwnerEligibilityRequest{FactoryId: factory.ID.String()})
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	_, err = ListFactoryLLMModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLLMModelsRequest{
+		FactoryId: factory.ID.String(), Provider: models.UsageProviderAnthropic, FundingSource: models.UsageFundingSourceSubscription,
+	})
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	switched, err := SwitchFactoryModelSource(ctx, r.Registry, r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
+		Id: factory.ID.String(), Source: modelSourceHosted,
+	})
+	require.NoError(t, err)
+	assert.False(t, switched.Factory.Onboarding.CodexSubscription)
 }
 
 func TestTemplateAgentsFollowTheWorkspaceSubscriptionProvider(t *testing.T) {
@@ -202,6 +225,7 @@ func factoryWithOnboarding(t *testing.T, config models.FactoryOnboardingConfig) 
 
 func TestClaudeWorkspaceUsesOwnerCatalogPolicyAndAssignment(t *testing.T) {
 	r, factory := resetTestFactory(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	ctx := onboardingContext(r)
 	enabled, provider, owner := true, string(models.SubscriptionProviderClaude), r.User.String()

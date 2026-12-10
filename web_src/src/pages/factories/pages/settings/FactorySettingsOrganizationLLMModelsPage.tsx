@@ -1,3 +1,4 @@
+import { isSubscriptionTarget } from "./useModelSourceSwitch";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Button } from "@/components/ui/button";
 
@@ -30,14 +31,19 @@ export function FactorySettingsOrganizationLLMModelsPage() {
 }
 
 function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
-  const sourceLabel = workspaceModelSourceLabel(settings.source);
+  const claudeDisabled = settings.switchFrom === "unavailable";
+  const sourceLabel = claudeDisabled ? "Model source unavailable" : workspaceModelSourceLabel(settings.source);
   return (
     <div className="flex flex-col gap-4" data-testid="factory-settings-llm-models">
       <FactorySettingsCard>
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 space-y-1">
             <p className="text-xs text-muted-foreground">Model source</p>
-            <p role="status" aria-label={`${sourceLabel} is active`} className="text-sm font-medium">
+            <p
+              role="status"
+              aria-label={claudeDisabled ? sourceLabel : `${sourceLabel} is active`}
+              className="text-sm font-medium"
+            >
               {sourceLabel}
             </p>
           </div>
@@ -56,40 +62,41 @@ function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useW
         </div>
       </FactorySettingsCard>
       <FactorySettingsCard data-testid="llm-models-list">
-        {settings.switcher.switchedNotice ? (
+        {!claudeDisabled && settings.switcher.switchedNotice ? (
           <p role="status" className="mb-4 text-xs text-muted-foreground">
             {settings.switcher.switchedNotice}
           </p>
         ) : null}
-        <ModelSourceBody
-          {...settings}
-          canUpdate={
-            settings.canUpdate &&
-            !settings.switcher.saving &&
-            (!settings.subscriptionSelected || settings.subscription.offered)
-          }
-        />
+        {claudeDisabled ? (
+          <p>Select another model source to run tasks.</p>
+        ) : (
+          <ModelSourceBody
+            {...settings}
+            canUpdate={
+              settings.canUpdate &&
+              !settings.switcher.saving &&
+              (!settings.subscriptionSelected || settings.subscription.offered)
+            }
+          />
+        )}
       </FactorySettingsCard>
-      {settings.source === "subscription" ? (
-        <WorkspaceCodexMembers
-          organizationId={settings.organizationId}
-          factoryId={settings.factoryId}
-          canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
-          onboarding={settings.factory.onboarding}
-          defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
-          onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("subscription", ownerId)}
-        />
-      ) : null}
-      {settings.source === "claude-subscription" ? (
-        <WorkspaceClaudeMembers
-          onboarding={settings.factory.onboarding}
-          organizationId={settings.organizationId}
-          factoryId={settings.factoryId}
-          canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
-          defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
-          onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog("claude-subscription", ownerId)}
-        />
-      ) : null}
+      {!claudeDisabled && <SubscriptionMembers settings={settings} />}
     </div>
+  );
+}
+
+function SubscriptionMembers({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
+  const source = settings.source;
+  if (!isSubscriptionTarget(source)) return null;
+  const Members = source === "claude-subscription" ? WorkspaceClaudeMembers : WorkspaceCodexMembers;
+  return (
+    <Members
+      onboarding={settings.factory.onboarding}
+      organizationId={settings.organizationId}
+      factoryId={settings.factoryId}
+      canUpdate={settings.canUpdate && !settings.switcher.saving && settings.subscription.offered}
+      defaultOwnerId={settings.factory.onboarding?.codexDefaultOwnerId}
+      onChangeDefaultOwner={(ownerId) => settings.switcher.openDialog(source, ownerId)}
+    />
   );
 }

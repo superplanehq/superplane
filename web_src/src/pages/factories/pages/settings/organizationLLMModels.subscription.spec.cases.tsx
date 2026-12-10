@@ -23,10 +23,29 @@ function expectSingleDialog(name: string) {
 export function subscriptionModelSourceSwitchCases({
   setConnection,
   switchSource,
+  disableClaude,
 }: {
+  disableClaude: () => void;
   setConnection: (connection: FactoriesFactoryCodexConnection) => void;
   switchSource: ReturnType<typeof vi.fn>;
 }) {
+  it("lets an admin leave a disabled Claude subscription without loading its usage", async () => {
+    disableClaude();
+    vi.mocked(factoriesListFactoryClaudeUsage).mockClear();
+    renderPage("AGENT_HARNESS_CLAUDE_CODE", true, undefined, { subscriptionProvider: "claude" });
+    const user = userEvent.setup();
+    expect(await screen.findByRole("status", { name: "Model source unavailable" })).toBeVisible();
+    expect(screen.getByTestId("factory-settings-llm-models")).not.toHaveTextContent(/Claude/i);
+    await user.click(await screen.findByRole("button", { name: "Change model source" }));
+    expect(screen.queryByText("Claude subscriptions", { selector: "h3" })).not.toBeInTheDocument();
+    expect(factoriesListFactoryClaudeUsage).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/Claude/i);
+    await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
+    expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
+  });
+
   it.each([
     { name: "ChatGPT", agent: "Codex", start: "Connect ChatGPT", source: "subscription" },
     { name: "Claude", agent: "Claude Code", start: "Start sign-in", source: "claude-subscription" },

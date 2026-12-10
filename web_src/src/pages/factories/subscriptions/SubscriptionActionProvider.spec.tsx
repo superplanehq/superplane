@@ -38,6 +38,11 @@ vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({ canAct: () => true, currentUserId: "me", isLoading: false }),
 }));
 
+let claudeEnabled = false;
+vi.mock("@/hooks/useExperimentalFeature", () => ({
+  useExperimentalFeature: () => ({ has: (id: string) => id === "claude_code_byos" && claudeEnabled }),
+}));
+
 const connectionRequired = { details: [{ domain: "superplane.com", reason: "CODEX_CONNECTION_REQUIRED" }] };
 let connection: FactoriesFactoryCodexConnection;
 
@@ -96,6 +101,7 @@ function mount(save: (title: string) => Promise<void>) {
 
 describe("Codex assignment continuation", () => {
   beforeEach(() => {
+    claudeEnabled = false;
     connection = { status: "disconnected", eligible: true };
     vi.mocked(meStartCodexConnection).mockReset();
     vi.mocked(showErrorToast).mockClear();
@@ -108,6 +114,7 @@ describe("Codex assignment continuation", () => {
   });
 
   it("resumes a task after connecting the Claude subscription required by the workspace", async () => {
+    claudeEnabled = true;
     vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
     const save = vi
       .fn()

@@ -30,6 +30,66 @@ func FindClaudeRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryClaudeRunLease, 
 	return &lease, nil
 }
 
+// RequireClaudeLoginTaskAdmission checks a queued sign-in without a canvas execution.
+// Other standalone runner tasks can run independently of the feature.
+func (task *RunnerTask) RequireClaudeLoginTaskAdmission(tx *gorm.DB) error {
+	var connection FactoryClaudeConnection
+	err := tx.Select("organization_id", "revocation_pending_at").Where("organization_id = ? AND login_task_id = ?", task.OrganizationID, task.ID).Take(&connection).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if connection.RevocationPendingAt != nil {
+		return ErrClaudeConnectionStale
+	}
+	return RequireClaudeCodeBYOS(tx, task.OrganizationID)
+}
+
+// RejectRunnerTaskWithClaudeCodeBYOSDisabled ends a task that lost its subscription
+// access before delivery. An unregistered runner has no reservation after its
+// creation transaction rolls back. An idle runner can already hold a reservation.
+func RejectRunnerTaskWithClaudeCodeBYOSDisabled(tx *gorm.DB, taskID uuid.UUID, runnerID *uuid.UUID) (RunnerTaskReservationResult, error) {
+	var result RunnerTaskReservationResult
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		lock := clause.Locking{Strength: "UPDATE"}
+		if runnerID != nil {
+			if _, err := FindRunner(tx.Clauses(lock), *runnerID); err != nil {
+				return err
+			}
+		}
+		task, err := FindRunnerTask(tx.Clauses(lock), taskID)
+		if err != nil {
+			return err
+		}
+		if runnerID != nil {
+			if task.State != RunnerTaskStateReserved || task.RunnerID == nil || *task.RunnerID != *runnerID {
+				return nil
+			}
+		} else if !task.isUnassigned() {
+			return nil
+		}
+		err = task.RequireSubscriptionLeaseAdmission(tx)
+		if !errors.Is(err, ErrClaudeCodeBYOSDisabled) {
+			return err
+		}
+		if runnerID != nil {
+			if err := releaseReservedRunnerTask(tx, *runnerID, time.Now()); err != nil {
+				return err
+			}
+			if task.CancelRequestedAt != nil {
+				return nil
+			}
+			task.RunnerID = nil
+			task.ReservedAt = nil
+		}
+		result, err = task.rejectAdmission(tx, ErrClaudeCodeBYOSDisabled)
+		return err
+	})
+	return result, err
+}
+
 func ReserveClaudeRunLease(tx *gorm.DB, organizationID, factoryID, runID, taskID uuid.UUID, model string, now time.Time) (*FactoryClaudeRunLease, error) {
 	var lease FactoryClaudeRunLease
 	err := tx.Transaction(func(tx *gorm.DB) error {

@@ -3,10 +3,11 @@ package organizations
 import (
 	"context"
 	"errors"
+
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
-
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -45,6 +46,9 @@ func ListSelectableLLMModels(
 		if subscription := f.SubscriptionProvider(); subscription != "" {
 			providerID, providerName, sourceName := models.UsageProviderOpenAI, "OpenAI", "ChatGPT subscription"
 			if subscription == models.SubscriptionProviderClaude {
+				if !organization.HasExperimentalFeature(features.FeatureClaudeCodeBYOS) {
+					return nil, grpcerrors.PermissionDenied(models.ErrClaudeCodeBYOSDisabled, models.ErrClaudeCodeBYOSDisabled.Error())
+				}
 				providerID, providerName, sourceName = models.UsageProviderAnthropic, "Anthropic", "Claude subscription"
 			}
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)

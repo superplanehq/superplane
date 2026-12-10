@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +25,25 @@ func (c *FactoryClaudeConnection) AvailableSubscriptionModels() []string {
 	return CompactModelIDs(ids)
 }
 
+func usesClaudeCodeBYOS(node Node) bool {
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	return node.Ref.Component != nil && node.Ref.Component.Name == "runnerClaudeCode" &&
+		configurationStringValue(credentials, "source") == UsageFundingSourceSubscription
+}
+
+// RequireClaudeCodeBYOSNodes allows edits to historical canvases after rollback.
+// Adding a node or switching its credentials to a Claude subscription needs the flag.
+func RequireClaudeCodeBYOSNodes(tx *gorm.DB, organizationID uuid.UUID, previous, next []Node) error {
+	for _, node := range next {
+		if usesClaudeCodeBYOS(node) && !slices.ContainsFunc(previous, func(old Node) bool {
+			return old.ID == node.ID && usesClaudeCodeBYOS(old)
+		}) {
+			return RequireClaudeCodeBYOS(tx, organizationID)
+		}
+	}
+	return nil
+}
+
 // FactorySubscriptionModels intersects the task owner's catalog with workspace policy.
 func FactorySubscriptionModels(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID) ([]string, error) {
 	if provider == SubscriptionProviderCodex {
@@ -31,6 +51,10 @@ func FactorySubscriptionModels(tx *gorm.DB, provider SubscriptionProvider, organ
 	}
 	if provider != SubscriptionProviderClaude {
 		return nil, ErrSubscriptionTaskAssociation
+	}
+	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
+	if err != nil || !enabled {
+		return nil, err
 	}
 	connection, err := FindClaudeConnection(tx, organizationID, ownerID)
 	if errors.Is(err, ErrClaudeConnectionNotFound) {

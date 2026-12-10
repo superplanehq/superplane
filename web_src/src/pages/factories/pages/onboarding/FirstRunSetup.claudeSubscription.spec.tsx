@@ -37,7 +37,7 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function mountAgentStep() {
+function mountAgentStep(enabled = true) {
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
     organizationWorkspaceUsage: NO_GRANT_USAGE_REPORT,
   });
@@ -50,6 +50,7 @@ function mountAgentStep() {
   return render(
     <FactoriesHarness
       mode="app"
+      experimentalFeatures={enabled ? ["claude_code_byos"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -100,3 +101,11 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
     }),
   );
 }, 20000);
+
+it("ignores a saved Claude subscription choice when the feature is off", async () => {
+  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "claude-subscription");
+  mountAgentStep(false);
+  expect(await screen.findByRole("button", { name: /Codex subscription/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
+});

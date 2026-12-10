@@ -3,11 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeAll, describe, expect, it, vi } from "bun:test";
 import type { ConfigurationField } from "@/api-client";
+import { FEATURE_CLAUDE_CODE_BYOS } from "@/lib/experimentalFeatures";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import type { SelectableLLMModel, SelectableLLMSourceID } from "@/lib/selectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: vi.fn() }));
+const featureEnabled = vi.fn((id: string) => id === FEATURE_CLAUDE_CODE_BYOS);
+vi.mock("@/hooks/useExperimentalFeature", () => ({ useExperimentalFeature: () => ({ has: featureEnabled }) }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
   useOrganizationWorkspaceUsage: () => ({
     data: { defaultHostedProvider: "openai", defaultHostedModel: "permitted" },
@@ -108,6 +111,23 @@ describe("subscription model picker", () => {
 
 describe("Claude subscription model picker", () => {
   const claudeModels = ["sonnet", "opus", "haiku"].map((id) => selectableModel("subscription", "anthropic", id));
+
+  it("does not offer or request subscription models for a saved node after the flag is disabled", () => {
+    featureEnabled.mockReturnValueOnce(false);
+    mockSelectableModels(claudeModels);
+    vi.mocked(useSelectableLLMModels).mockClear();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField("anthropic")}
+        value="opus"
+        onChange={vi.fn()}
+        organizationId="org-1"
+        allValues={{ credentials: { source: "subscription" } }}
+      />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).not.toHaveBeenCalled();
+  });
 
   it("offers the subscription models and keeps an alias saved by the workspace", async () => {
     // API-key models must not leak in, and a workspace without API keys must still get a usable list.

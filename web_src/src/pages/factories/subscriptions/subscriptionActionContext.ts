@@ -1,6 +1,16 @@
-import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import type { FactoriesFactoryOnboarding } from "@/api-client";
+import { workspaceSubscriptionProvider, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { createContext, useContext } from "react";
 import { getApiErrorReason } from "@/lib/errors";
+
+export const ClaudeSubscriptionEnabledContext = createContext(false);
+
+export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding): SubscriptionProvider | undefined {
+  const claudeEnabled = useContext(ClaudeSubscriptionEnabledContext);
+  if (!onboarding?.codexSubscription) return undefined;
+  const provider = workspaceSubscriptionProvider(onboarding);
+  return provider === "claude" && !claudeEnabled ? undefined : provider;
+}
 
 export class SubscriptionActionCancelled extends Error {
   constructor() {

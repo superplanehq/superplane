@@ -30,11 +30,16 @@ export function useModelSourceSwitch(
   organizationId: string,
   factoryId: string,
   onSaved: (target: LLMModelsSwitchTarget | SubscriptionSwitchTarget) => void,
+  claudeEnabled: boolean,
   savedDefaultOwnerId = "",
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<ModelSourceDialog>(null);
+  const [requestedDialog, setDialog] = useState<ModelSourceDialog>(null);
+  const requiresClaude =
+    requestedDialog?.step === "claude-subscription" ||
+    (requestedDialog?.step === "connect" && requestedDialog.source === "claude-subscription");
+  const dialog = requiresClaude && !claudeEnabled ? null : requestedDialog;
   const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
   const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
 
@@ -42,6 +47,7 @@ export function useModelSourceSwitch(
     target: LLMModelsSwitchTarget | SubscriptionSwitchTarget,
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
+    if (target === "claude-subscription" && !claudeEnabled) return false;
     try {
       await switchSource.mutateAsync({
         source: target,

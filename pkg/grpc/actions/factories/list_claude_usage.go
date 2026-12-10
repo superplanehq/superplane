@@ -21,6 +21,9 @@ func ListFactoryClaudeUsage(ctx context.Context, organizationID string, req *pb.
 	if _, err := findFactory(db, orgID, req.GetFactoryId()); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load workspace")
 	}
+	if err := models.CheckClaudeCodeBYOS(db, orgID); err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load Claude usage")
+	}
 	now := time.Now()
 	connections, err := models.ListReadyClaudeConnections(db, orgID, now)
 	if err != nil {

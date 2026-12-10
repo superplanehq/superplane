@@ -67,9 +67,7 @@ func (c *RunClaudeCode) Documentation() string {
 
 ## Prerequisites
 - The ` + "`claude`" + ` CLI is installed on the runner machine and available on ` + "`PATH`" + `.
-- Credentials, one of:
-  - an Anthropic API key stored as a SuperPlane secret, or a Claude integration;
-  - **Claude subscription** (Factory workspaces only): the task owner's Claude subscription (Pro, Max, Team or Enterprise). Each member connects it once in **Settings > Claude Code**. SuperPlane runs ` + "`claude setup-token`" + ` on a runner, stores the token encrypted, and passes the task owner's token as ` + "`CLAUDE_CODE_OAUTH_TOKEN`" + `. Usage counts against that subscription's limits, not API billing;
+- An Anthropic API key stored as a SuperPlane secret or a Claude integration.
 
 ## Steps
 Configure an ordered list of **bash** and **prompt** steps:
@@ -87,7 +85,7 @@ Example:
 ## Configuration
 - **Machine type**: Runner fleet available to the organization (required).
 - **Steps**: One or more ordered bash commands or agent prompts.
-- **Credentials**: SuperPlane secret or Claude integration used as ` + "`ANTHROPIC_API_KEY`" + `, or the task owner's connected Claude subscription, which is used as ` + "`CLAUDE_CODE_OAUTH_TOKEN`" + `.
+- **Anthropic API Key**: SuperPlane secret or Claude integration used as ` + "`ANTHROPIC_API_KEY`" + `.
 - **Model**: Select a model from Workspace Models.
 - **Working directory**: Optional starting directory.
 - **Execution timeout**: Optional wall-clock limit in seconds (1–86400). Defaults to **3600** (1 hour).
@@ -104,13 +102,18 @@ Prompt steps stream agent activity to **View logs**. The finished event includes
 }
 
 func (c *RunClaudeCode) Configuration() []configuration.Field {
+	return ConfigurationWithSubscription(true)
+}
+
+// ConfigurationWithSubscription scopes the credential choices shown in the action catalog.
+func ConfigurationWithSubscription(enabled bool) []configuration.Field {
 	return []configuration.Field{
 		runner.MachineTypeField("machineType"),
 		runner.AgentCredentialsField(runner.AgentCredentialsOptions{
 			SecretLabel:       "Anthropic API Key",
 			IntegrationName:   "claude",
 			IntegrationLabel:  "Integration",
-			AllowSubscription: true,
+			AllowSubscription: enabled,
 			SubscriptionLabel: "Claude subscription",
 		}),
 		runner.AgentModelField("anthropic"),

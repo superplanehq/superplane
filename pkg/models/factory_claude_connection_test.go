@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
@@ -24,6 +25,7 @@ func newClaudeFixture(t *testing.T) claudeFixture {
 	t.Helper()
 	require.NoError(t, database.TruncateTables())
 	resource := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(resource.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	f, err := models.CreateFactory(db, resource.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -261,6 +263,60 @@ func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
 	codex, err := models.SubscriptionOwnerEligibleFor(f.db, models.SubscriptionProviderCodex, f.organization, f.factory, f.owner)
 	require.NoError(t, err)
 	assert.False(t, codex)
+}
+
+func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	now := time.Now()
+	runID := f.ownedRun(t, f.owner)
+	taskID := uuid.New()
+	_, err := connection.BeginLogin(f.db, taskID, now)
+	require.NoError(t, err)
+	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
+
+	_, err = models.FindOrCreateClaudeConnection(f.db, f.organization, f.owner, now)
+	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
+	_, err = models.ReserveClaudeRunLease(f.db, f.organization, f.factory, runID, uuid.New(), "", now)
+	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
+	queuedLogin := &models.RunnerTask{ID: taskID, OrganizationID: f.organization}
+	require.ErrorIs(t, queuedLogin.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeCodeBYOSDisabled)
+	eligible, err := models.HasReadyClaudeConnection(f.db, f.organization, f.owner, now)
+	require.NoError(t, err)
+	assert.False(t, eligible)
+
+	previous, err := connection.CancelLogin(f.db, now)
+	require.NoError(t, err)
+	require.Equal(t, &taskID, previous)
+	_, err = connection.Disconnect(f.db, now)
+	require.NoError(t, err)
+	assert.Empty(t, reloadClaudeConnection(t, f.db, connection.ID).TokenCiphertext)
+}
+
+func TestClaudeCanvasCanSwitchToAnAPIKeyAfterRollback(t *testing.T) {
+	f := newClaudeFixture(t)
+	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, nil, nil)
+	node := models.Node{ID: "agent", Ref: models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}}}
+	publish := func(source string) error {
+		node.Configuration = map[string]any{"credentials": map[string]any{"source": source}}
+		nodes := []models.Node{node}
+		return f.db.Transaction(func(tx *gorm.DB) error {
+			version, err := models.CreateCommitVersionWithSpecInTransaction(tx, canvas.ID, f.owner, "Change agent", nodes, nil)
+			if err != nil {
+				return err
+			}
+			return models.PromoteToLiveInTransaction(tx, version, nodes, nil)
+		})
+	}
+	require.NoError(t, publish("subscription"))
+	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
+	node.Name = "Review agent"
+	require.NoError(t, publish("subscription"))
+	require.NoError(t, publish("integration"))
+	require.ErrorIs(t, publish("subscription"), models.ErrClaudeCodeBYOSDisabled)
+	live, err := models.FindLiveCanvasVersionInTransaction(f.db, canvas.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"source": "integration"}, live.Nodes[0].Configuration["credentials"])
 }
 
 func TestMemberRemovalRevokesClaudeAndCancelsItsQueuedTask(t *testing.T) {

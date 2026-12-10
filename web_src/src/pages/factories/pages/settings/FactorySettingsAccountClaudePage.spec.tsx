@@ -2,11 +2,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Routes, Route } from "react-router";
 
 import { meStartClaudeConnection, meDescribeClaudeConnection, type MeClaudeConnection } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
-import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
+import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
+import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
+import { organizationKeys } from "@/hooks/useOrganizationData";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 
 vi.mock("@/api-client", () => ({
@@ -14,16 +16,25 @@ vi.mock("@/api-client", () => ({
   meStartClaudeConnection: vi.fn(),
 }));
 
-function renderPage(connection: MeClaudeConnection) {
+function renderPage(connection: MeClaudeConnection, enabled = true) {
   vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection } } as never);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  queryClient.setQueryData(organizationKeys.details("org-1"), {
+    spec: { enabledExperimentalFeatures: enabled ? ["claude_code_byos"] : [] },
+  });
+  queryClient.setQueryData(experimentalFeaturesKeys.registry(), {
+    features: [{ id: "claude_code_byos", released: false }],
+  });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/org-1/workspaces/RF/settings/account/claude-code"]}>
         <FactorySettingsLayoutContext.Provider
           value={{ organizationId: "org-1", factoryId: "factory-1", factory: REFUND_FACTORY }}
         >
-          <FactorySettingsAccountClaudePage />
+          <Routes>
+            <Route path="/:organizationId" element={<h1>Organization home</h1>} />
+            <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
+          </Routes>
         </FactorySettingsLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -32,6 +43,12 @@ function renderPage(connection: MeClaudeConnection) {
 
 describe("Claude Code settings", () => {
   beforeEach(() => vi.mocked(meDescribeClaudeConnection).mockReset());
+
+  it("redirects a deep link before loading a disabled account connection", async () => {
+    renderPage({ status: "ready", eligible: true }, false);
+    expect(await screen.findByRole("heading", { name: "Organization home" })).toBeInTheDocument();
+    expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
+  });
 
   it("shows the remaining usage and models of a connected subscription", async () => {
     renderPage({

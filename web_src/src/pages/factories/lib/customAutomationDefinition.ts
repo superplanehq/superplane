@@ -313,7 +313,7 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
   if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
     if (harness !== "codex" && harness !== "claude-code") {
-      problem("agent.credentials.source", "A member subscription requires Codex (ChatGPT) or Claude Code.");
+      problem("agent.credentials.source", "This harness does not support member subscriptions.");
     }
     return { source: "subscription" };
   }

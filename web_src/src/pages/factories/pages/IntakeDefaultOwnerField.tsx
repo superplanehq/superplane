@@ -1,3 +1,4 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import {
   usesSubscriptionRoundRobin,
@@ -97,11 +98,8 @@ export function IntakeSourceDefaultOwner({
   onDraftChange: Dispatch<SetStateAction<IntakeSourceSettings>>;
 }) {
   const layout = useOptionalFactoriesLayout();
-  if (
-    !layout?.factory?.onboarding?.codexSubscription ||
-    !intakeSourceSupportsDefaultOwner(sourceId) ||
-    !organizationId
-  ) {
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
+  if (!layout?.factory || !subscription || !intakeSourceSupportsDefaultOwner(sourceId) || !organizationId) {
     return null;
   }
 

@@ -24,7 +24,7 @@ export type OnboardingSubscriptionChoice = {
   offered: boolean;
   ready: boolean;
   connect: () => void;
-  claude: { ready: boolean; connect: () => void };
+  claude?: { ready: boolean; connect: () => void };
 };
 
 type AgentModelSource = {
@@ -91,16 +91,18 @@ function AgentConnectionChoices({
               onSelect={() => modelSource.onSelect("subscription")}
               onConnect={subscription.connect}
             />
-            <ConnectOptionRow
-              icon={<IntegrationChoiceIcon name="claude" />}
-              title="Claude Code subscription"
-              detail="Use your Claude subscription for Claude Code agent runs."
-              connectLabel="Claude"
-              selected={modelSource.choice === "claude-subscription"}
-              connected={subscription.claude.ready}
-              onSelect={() => modelSource.onSelect("claude-subscription")}
-              onConnect={subscription.claude.connect}
-            />
+            {subscription.claude && (
+              <ConnectOptionRow
+                icon={<IntegrationChoiceIcon name="claude" />}
+                title="Claude Code subscription"
+                detail="Use your Claude subscription for Claude Code agent runs."
+                connectLabel="Claude"
+                selected={modelSource.choice === "claude-subscription"}
+                connected={subscription.claude.ready}
+                onSelect={() => modelSource.onSelect("claude-subscription")}
+                onConnect={subscription.claude.connect}
+              />
+            )}
             <AgentStep
               organizationId={organizationId}
               setup={setup}
@@ -187,7 +189,7 @@ export function FirstRunAgentScreen({
     agentReady: setup.agentReady,
     hostedAgentReady,
     subscriptionReady: subscription.ready,
-    claudeSubscriptionReady: subscription.claude.ready,
+    claudeSubscriptionReady: subscription.claude?.ready,
   });
   const showProviders =
     providerKeysOffered &&
@@ -205,7 +207,9 @@ export function FirstRunAgentScreen({
       <FirstRunHeading headline={FIRST_RUN_COPY.agent.headline}>
         <p className="text-[13px] text-muted-foreground">
           {subscription.offered
-            ? FIRST_RUN_COPY.agent.subscriptionOrKeyBody
+            ? subscription.claude
+              ? FIRST_RUN_COPY.agent.subscriptionsOrKeyBody
+              : FIRST_RUN_COPY.agent.subscriptionOrKeyBody
             : agentScreenBody(modelSource, showCustomProvider)}
         </p>
       </FirstRunHeading>

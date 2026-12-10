@@ -6,6 +6,7 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
+let claudeEnabled = false;
 let modelStatusEnabled = false;
 let canReadFactories = true;
 
@@ -20,6 +21,7 @@ vi.mock("@/contexts/usePermissions", () => ({
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
+      if (id === "claude_code_byos") return claudeEnabled;
       if (id === "model_status") return modelStatusEnabled;
       return true;
     },
@@ -63,6 +65,18 @@ describe("Codex navigation", () => {
     expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("href", "/account/codex-usage");
     expect(meListCodexUsage).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])("gates Claude account navigation and search when enabled is %s", (enabled) => {
+  claudeEnabled = enabled;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation query="Claude Code" />
+    </QueryClientProvider>,
+  );
+  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(enabled);
+  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(enabled);
+  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
 });
 
 describe("Model status discovery", () => {

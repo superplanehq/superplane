@@ -35,7 +35,7 @@ function sourceOptions(settings: Settings) {
       value: "claude-subscription",
       label: "Claude subscriptions",
       description: "Use each task owner’s personal Claude subscription for Claude Code.",
-      visible: settings.subscription.offered || settings.source === "claude-subscription",
+      visible: settings.subscription.claudeEnabled && settings.subscription.offered,
       disabled: !settings.subscription.offered && settings.source !== "claude-subscription",
     },
   ].filter((option) => option.visible);

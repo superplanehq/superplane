@@ -16,6 +16,7 @@ export function useOnboardingConnectionDialogs(args: {
   organizationId: string;
   factoryId: string;
   bringYourOwnKey: ReturnType<typeof useBYOKAccess>;
+  claudeOffered: boolean;
   connect: ReturnType<typeof useIntegrationConnectDialog>;
   integrations: ReturnType<typeof useOnboardingIntegrationSelections>;
   connectedIntegrations: Parameters<typeof selectReadyIntegrationInstance>[0];
@@ -53,7 +54,7 @@ export function useOnboardingConnectionDialogs(args: {
         onSelectionsChange: integrations.setSelections,
         onCloseCustomProvider: () => setCustomProviderDialogOpen(false),
       }),
-      subscriptionDialog && bringYourOwnKey.noHostedDefault
+      subscriptionDialog && bringYourOwnKey.noHostedDefault && (subscriptionDialog === "codex" || args.claudeOffered)
         ? createElement(SubscriptionConnectionSetupDialog, {
             provider: subscriptionDialog,
             organizationId: args.organizationId,

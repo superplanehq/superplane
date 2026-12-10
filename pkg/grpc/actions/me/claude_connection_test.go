@@ -20,6 +20,7 @@ import (
 func claudeTestSetup(t *testing.T) *support.ResourceRegistry {
 	t.Helper()
 	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
 	require.NoError(t, fleet.Create(db))
@@ -222,4 +223,27 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 	stored := reloadClaude(t, connection.ID)
 	require.NotNil(t, stored.UsageObservedAt)
 	assert.Len(t, stored.UsageWindows, 2)
+}
+
+func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
+	r := claudeTestSetup(t)
+	ctx := meContext(r)
+	_, err := StartClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+
+	view, err := DescribeClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.False(t, view.Connection.Eligible)
+	require.Empty(t, view.Connection.AuthorizeUrl)
+	_, err = StartClaudeConnection(ctx, r.Encryptor)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	_, err = SubmitClaudeConnectionCode(ctx, r.Encryptor, "sample-auth-code")
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	cancelled, err := CancelClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Empty(t, cancelled.Connection.ActiveTaskId)
+	disconnected, err := DisconnectClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Equal(t, models.ClaudeConnectionStatusDisconnected, disconnected.Connection.Status)
 }
