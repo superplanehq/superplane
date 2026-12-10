@@ -301,18 +301,36 @@ describe("captureConsole editor clipboard denials", () => {
   });
 });
 
-describe("captureConsole unknown-touch warnings", () => {
-  it("drops the warning Sentry builds from a two-argument console call", async () => {
-    const captured: string[] = [];
+describe("Sentry console noise filtering", () => {
+  it("drops known warning reports and breadcrumbs while keeping unrelated console output", async () => {
+    const duplicateVersions = [
+      "@polkadot/util-crypto has multiple versions, ensure that there is only one installed.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\tesm 13.1.1\tnode_modules/@reef-chain/util-lib/dist/module/",
+      "\tesm 13.2.1\tnode_modules/@polkadot/util-crypto/",
+    ].join("\n");
+    const dependencyMismatch = [
+      "@polkadot/util requires direct dependencies exactly matching version 13.1.1.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\t13.2.1\t@polkadot/x-textdecoder",
+      "\t13.2.1\t@polkadot/x-textencoder",
+    ].join("\n");
+    const unrelatedWarning = "@polkadot/util-crypto initialization failed";
+    const applicationError = "Could not load account details";
+    const captured: (string | undefined)[] = [];
+    const consoleBreadcrumbs: (string | undefined)[] = [];
     const client = Sentry.init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       autoSessionTracking: false,
       sendClientReports: false,
       ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeBreadcrumb(breadcrumb) {
+        return breadcrumb.category === "console" && isIgnoredConsoleMessage(breadcrumb.message) ? null : breadcrumb;
+      },
       beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
-        }
+        captured.push(event.message);
         return null;
       },
       integrations: [
@@ -323,17 +341,28 @@ describe("captureConsole unknown-touch warnings", () => {
     });
 
     expect(client).toBeDefined();
+    const stopRecordingBreadcrumbs = client?.on("beforeAddBreadcrumb", ({ category, message }) => {
+      if (category === "console") {
+        consoleBreadcrumbs.push(message);
+      }
+    });
 
     try {
       const touch = unknownTouch();
       console.warn("move of an UNKNOWN touch", touch);
       console.warn("end of an UNKNOWN touch", touch);
-      console.warn("Something actually broke");
+      console.warn(duplicateVersions);
+      console.warn(dependencyMismatch);
+      console.warn(dependencyMismatch.replace("13.1.1", "14.0.0"));
+      console.warn(unrelatedWarning);
+      console.error(applicationError);
 
       await Sentry.flush(2000);
 
-      expect(captured).toEqual(["Something actually broke"]);
+      expect(captured).toEqual([unrelatedWarning, applicationError]);
+      expect(consoleBreadcrumbs).toEqual([unrelatedWarning, applicationError]);
     } finally {
+      stopRecordingBreadcrumbs?.();
       await client?.close(0);
     }
   });

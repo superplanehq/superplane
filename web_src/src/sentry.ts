@@ -15,6 +15,9 @@ export const IGNORED_CONSOLE_MESSAGES = [
   // Vue Devtools browser extension warns when multiple versions are installed.
   // Our app is React-only; this noise originates from the user's extensions.
   /^Another version of Vue Devtools/,
+  // These packages are absent from the app's dependency records. Injected browser code is the likely source.
+  /^@polkadot\/util-crypto has multiple versions, ensure that there is only one installed\./,
+  /^@polkadot\/util requires direct dependencies exactly matching version \d+\.\d+\.\d+\./,
   // Monaco's gesture tracker logs these when a touch id was not seen at
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
   /^move of an UNKNOWN touch\b/,
