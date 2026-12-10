@@ -43,6 +43,10 @@ service Me {
     option (google.api.http) = { delete: "/api/v1/me/cursor-connection" };
   }
 
+  rpc RefreshCursorModels(RefreshCursorModelsRequest) returns (RefreshCursorModelsResponse) {
+    option (google.api.http) = { post: "/api/v1/me/cursor-connection:refresh-models" body: "*" };
+  }
+
   rpc DescribeCodexConnection(DescribeCodexConnectionRequest) returns (DescribeCodexConnectionResponse) {
     option (google.api.http) = { get: "/api/v1/me/codex-connection" };
   }
@@ -563,3 +567,11 @@ message CancelCursorConnectionRequest {}
 message CancelCursorConnectionResponse { CursorConnection connection = 1; }
 message DisconnectCursorConnectionRequest {}
 message DisconnectCursorConnectionResponse { CursorConnection connection = 1; }
+
+message RefreshCursorModelsRequest {}
+message RefreshCursorModelsResponse {
+  // refreshed, refreshing, or retry_later
+  string status = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  google.protobuf.Timestamp retry_at = 3;
+}

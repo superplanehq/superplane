@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -60,6 +61,69 @@ func TestFactoryLLMModelsSeparatesConfiguredAndEffectiveSelections(t *testing.T)
 	_, err = UpdateFactoryLLMModels(t.Context(), r.Organization.ID.String(), request)
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+}
+
+func TestFactoryCursorPolicyKeepsProviderScopesAndDisappearingModelsSeparate(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	member := support.CreateUser(t, r, orgID)
+	for _, fixture := range []struct {
+		id     uuid.UUID
+		unique string
+	}{{r.User, "cursor-a"}, {member.ID, "cursor-b"}} {
+		attempt, started, err := models.BeginCursorLogin(db, orgID, fixture.id, time.Now())
+		require.NoError(t, err)
+		require.True(t, started)
+		require.NoError(t, attempt.CompleteLogin(db, []byte("fixture"), time.Now().Add(time.Hour), time.Now()))
+		claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, fixture.id)
+		require.NoError(t, err)
+		require.True(t, started)
+		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: fixture.unique}, {ID: "gpt-shared"}}, nil))
+		require.NoError(t, db.Model(claim).UpdateColumn("catalog_observed_at", time.Now().Add(-16*time.Minute)).Error)
+	}
+	codex, err := models.CreateCodexConnection(db, orgID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(codex).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+	require.NoError(t, codex.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-shared"}}, time.Now()))
+	update := func(provider string, ids ...string) (*pb.UpdateFactoryLLMModelsResponse, error) {
+		return UpdateFactoryLLMModels(ctx, orgID.String(), &pb.UpdateFactoryLLMModelsRequest{FactoryId: factory.ID.String(), Provider: provider, FundingSource: "subscription", AllowedModels: ids, InheritParent: proto.Bool(false)})
+	}
+	list := func(provider string) *pb.ListFactoryLLMModelsResponse {
+		t.Helper()
+		result, err := ListFactoryLLMModels(ctx, orgID.String(), &pb.ListFactoryLLMModelsRequest{FactoryId: factory.ID.String(), Provider: provider, FundingSource: "subscription"})
+		require.NoError(t, err)
+		return result
+	}
+	_, err = update("openai", "gpt-shared")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"cursor-a", "cursor-b", "gpt-shared"}, codexLineModelIDs(list("cursor").Parent))
+	_, err = update("cursor", "cursor-b")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gpt-shared"}, codexLineModelIDs(list("openai").Selected))
+	assert.Equal(t, []string{"cursor-b"}, codexLineModelIDs(list("cursor").Selected))
+	_, err = update("openai", "cursor-b")
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	account, err := models.FindAccountByID(member.AccountID.String())
+	require.NoError(t, err)
+	require.NoError(t, account.Block(db, time.Now()))
+	response := list("cursor")
+	assert.Equal(t, []string{"cursor-a", "gpt-shared"}, codexLineModelIDs(response.Parent))
+	assert.Empty(t, response.Selected)
+	assert.Equal(t, []string{"cursor-b"}, codexLineModelIDs(response.ConfiguredModels))
+	_, err = update("cursor", "cursor-b", "gpt-shared")
+	require.NoError(t, err)
+	_, err = update("cursor", "unknown")
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	response = list("cursor")
+	assert.Empty(t, response.Parent)
+	assert.Equal(t, []string{"cursor-b", "gpt-shared"}, codexLineModelIDs(response.ConfiguredModels))
+	assert.Equal(t, []string{"gpt-shared"}, codexLineModelIDs(list("openai").Selected))
 }
 
 func TestFactorySubscriptionPolicyCombinesConnectedMembersCatalogs(t *testing.T) {
