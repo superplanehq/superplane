@@ -1831,6 +1831,19 @@ CREATE TABLE public.organizations (
 
 
 --
+-- Name: password_login_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.password_login_attempts (
+    id text NOT NULL,
+    generation uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    attempt_count integer NOT NULL,
+    CONSTRAINT password_login_attempts_attempt_count_check CHECK (((attempt_count >= 0) AND (attempt_count <= 5)))
+);
+
+
+--
 -- Name: plan_feature_definitions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3698,6 +3711,14 @@ ALTER TABLE ONLY public.organization_suspension_events
 
 ALTER TABLE ONLY public.organizations
     ADD CONSTRAINT organizations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: password_login_attempts password_login_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.password_login_attempts
+    ADD CONSTRAINT password_login_attempts_pkey PRIMARY KEY (id);
 
 
 --
@@ -5618,6 +5639,13 @@ CREATE INDEX organization_suspension_events_pending_idx ON public.organization_s
 --
 
 CREATE UNIQUE INDEX organizations_slug_active_key ON public.organizations USING btree (slug) WHERE (deleted_at IS NULL);
+
+
+--
+-- Name: password_login_attempts_expires_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX password_login_attempts_expires_at_idx ON public.password_login_attempts USING btree (expires_at);
 
 
 --
@@ -7674,7 +7702,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207191316	f
+20261210082531	f
 \.
 
 

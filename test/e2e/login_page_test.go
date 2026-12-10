@@ -11,6 +11,7 @@ import (
 	pw "github.com/mxschmitt/playwright-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	q "github.com/superplanehq/superplane/test/e2e/queries"
 	"github.com/superplanehq/superplane/test/e2e/session"
@@ -182,7 +183,7 @@ func (s *providerSSONoAccountSteps) assertAccountCreatedAndSignedIn() {
 	require.NoError(s.t, waitErr)
 	assert.NotContains(s.t, s.session.Page().URL(), "auth_error")
 
-	account, err := models.FindAccountByEmail(googleDevAccountEmail)
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), googleDevAccountEmail)
 	require.NoError(s.t, err)
 	assert.Equal(s.t, googleDevAccountEmail, account.Email)
 }

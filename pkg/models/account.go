@@ -223,11 +223,10 @@ func LockAccountByEmail(tx *gorm.DB, email string) (*Account, error) {
 	return &account, nil
 }
 
-func FindAccountByEmail(email string) (*Account, error) {
+func FindAccountByEmail(db *gorm.DB, email string) (*Account, error) {
 	var account Account
 
-	err := database.Conn().
-		Where("email = ?", utils.NormalizeEmail(email)).
+	err := db.Where("email = ?", utils.NormalizeEmail(email)).
 		First(&account).
 		Error
 

@@ -668,7 +668,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		handler.completeProviderAuth(recorder, req, googleUser)
 
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
-		account, err := models.FindAccountByEmail(googleUser.Email)
+		account, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		require.NoError(t, err)
 		assert.Equal(t, googleUser.Name, account.Name)
 	})
@@ -693,7 +693,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 
-		account, err := models.FindAccountByEmail(googleUser.Email)
+		account, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		require.NoError(t, err)
 		assert.Equal(t, googleUser.Name, account.Name)
 	})
@@ -718,7 +718,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 
 		assert.Equal(t, http.StatusSeeOther, recorder.Code)
 		assert.Equal(t, "/login?auth_error=signup_disabled&provider=google", recorder.Header().Get("Location"))
-		_, err := models.FindAccountByEmail(googleUser.Email)
+		_, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		assert.Error(t, err)
 	})
 
@@ -741,7 +741,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		handler.completeProviderAuth(recorder, req, googleUser)
 
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
-		_, err := models.FindAccountByEmail(googleUser.Email)
+		_, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		assert.Error(t, err)
 	})
 
@@ -1139,7 +1139,7 @@ func TestHandler_handleMagicCodeVerify_AutomaticSignup(t *testing.T) {
 
 	assert.Equal(t, http.StatusSeeOther, recorder.Code)
 	assert.Equal(t, "/welcome?auth_signup_result=created", recorder.Header().Get("Location"))
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(t.Context()), email)
 	require.NoError(t, err)
 	assert.Equal(t, strings.Split(email, "@")[0], account.Name)
 }
@@ -1163,7 +1163,7 @@ func TestHandler_handleMagicCodeVerify_SignupDisabled(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 	assert.JSONEq(t, `{"error":"signup_disabled"}`, recorder.Body.String())
-	_, err = models.FindAccountByEmail(email)
+	_, err = models.FindAccountByEmail(database.DB(t.Context()), email)
 	assert.Error(t, err)
 	_, err = models.FindValidAccountMagicCode(email, codeHash, magicCodeMaxVerifyAttempts)
 	assert.NoError(t, err)

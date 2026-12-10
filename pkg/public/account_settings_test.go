@@ -337,7 +337,7 @@ func TestDeleteAccount_SoftDeletesCreatedOrgAndFreesEmail(t *testing.T) {
 	assert.Equal(t, "account_deletion", events[1].Properties["deletion_source"])
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
-	_, err = models.FindAccountByEmail(originalEmail)
+	_, err = models.FindAccountByEmail(database.DB(t.Context()), originalEmail)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 	_, err = models.FindOrganizationByID(r.Organization.ID.String())
