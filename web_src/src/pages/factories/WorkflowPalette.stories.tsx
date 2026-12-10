@@ -51,7 +51,10 @@ function WorkflowPalette({ empty = false }: { empty?: boolean }) {
                         title={stage.title}
                         testId={`palette-${view}-${stage.title}-menu`}
                         colorId={colorId}
-                        onColorChange={(color) => setColors((current) => ({ ...current, [stage.title]: color }))}
+                        onColorChange={(color) => {
+                          console.log("Change column color", { column: stage.title, color });
+                          setColors((current) => ({ ...current, [stage.title]: color }));
+                        }}
                       />
                     }
                     {...lineBoardColumnLaneProps(colorId, view)}
