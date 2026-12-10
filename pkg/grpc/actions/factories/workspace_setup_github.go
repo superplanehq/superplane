@@ -2,7 +2,7 @@ package factories
 
 import (
 	"context"
-	"crypto/sha1" // Git identifies blobs by their SHA-1 object IDs.
+	"crypto/sha1" // #nosec G505 -- GitHub's Git API identifies blobs by their SHA-1 object IDs.
 	"fmt"
 	"maps"
 	"net/http"
@@ -100,7 +100,7 @@ func (r *setupRepository) inspect(ctx context.Context, root string, files []*pb.
 				treeID = entry.GetSHA()
 				continue
 			}
-			hash := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(file.After), file.After)))
+			hash := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(file.After), file.After))) // #nosec G401 -- Match the blob ID that GitHub returns for these bytes.
 			if entry.GetType() != "blob" || (entry.GetMode() != "100644" && entry.GetMode() != "100755") || entry.GetSHA() != fmt.Sprintf("%x", hash) {
 				return false, nil
 			}
