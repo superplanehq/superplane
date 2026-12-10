@@ -3,6 +3,7 @@ import { ChevronRight, CircleCheck, CircleSlash, CircleX, Play } from "lucide-re
 import type { FactoriesTaskChatMessage } from "@/api-client";
 import { cn } from "@/lib/utils";
 
+import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
 import { taskChatRunCard, type TaskChatRunCard, type TaskChatRunStarter } from "./taskChatModel";
 
 type RunHref = (runId: string, canvasId: string) => string | null;
@@ -22,14 +23,14 @@ export function TaskChatRunEvent({
   const href = card.runId && card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null;
   const hasDetails =
     active || Boolean(card.failureReason) || card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href);
-  const meta = [runStarterLabel(card), eventTime(message.createdAt)].filter(Boolean).join(" · ");
+  const meta = [runStarterLabel(card), taskChatShortTime(message.createdAt)].filter(Boolean).join(" · ");
   const line = (
     <span className="flex min-w-0 items-start gap-2">
       <RunEventIcon card={card} active={active} />
       <span className="min-w-0 flex-1">
         <span className="font-medium text-foreground">{runEventTitle(message, card)}</span>
         {meta ? (
-          <span className="text-muted-foreground" title={fullTime(message.createdAt)}>
+          <span className="text-muted-foreground" title={taskChatFullTime(message.createdAt)}>
             {" "}
             · {meta}
           </span>
@@ -173,20 +174,4 @@ function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function eventTime(createdAt?: string): string {
-  if (!createdAt) return "";
-  const date = new Date(createdAt);
-  if (Number.isNaN(date.getTime())) return "";
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
-function fullTime(createdAt?: string): string | undefined {
-  if (!createdAt) return undefined;
-  const date = new Date(createdAt);
-  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
 }

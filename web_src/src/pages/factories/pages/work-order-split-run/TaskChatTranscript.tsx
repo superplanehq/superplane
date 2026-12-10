@@ -5,8 +5,12 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
 
+import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
+
 import { AnimatedThinkingState } from "./AnimatedThinkingState";
+import { TaskChatAuthorAvatar, TaskChatAuthorProvider } from "./TaskChatAuthor";
 import { TaskChatRunEvent } from "./TaskChatRunCard";
+import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
 import {
   groupTaskChatMessages,
   taskChatActionCard,
@@ -24,6 +28,8 @@ type TaskChatTranscriptProps = {
   onStop?: (messageId: string) => void;
   onStopAssistant?: () => void;
   runHref?: (runId: string, canvasId: string) => string | null;
+  /** Finds a person's name and avatar for the messages they wrote. */
+  resolveUser?: OrgUserDisplayLookup;
 };
 
 export function TaskChatTranscript({
@@ -36,35 +42,22 @@ export function TaskChatTranscript({
   onStop,
   onStopAssistant,
   runHref,
+  resolveUser,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   const items = groupTaskChatMessages(messages);
   const canAct = Boolean(canUpdate && chat?.actionsEnabled);
   const canAnswer = Boolean(canUpdate && !chat?.readOnly);
   return (
-    <div
-      className="flex min-w-0 flex-col gap-3 px-3 py-3"
-      role="log"
-      aria-live="polite"
-      data-testid="task-chat-transcript"
-    >
-      <TaskChatOpenQuestions
-        messages={questionsOutsidePage(chat?.openQuestions, messages)}
-        canAct={canAct}
-        canAnswer={canAnswer}
-        busy={busy}
-        onAnswer={onAnswer}
-        onConfirm={onConfirm}
-        onReject={onReject}
-        onStop={onStop}
-      />
-      {messages.length === 0 ? (
-        <p className="py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>
-      ) : null}
-      {items.map((item) => (
-        <TranscriptItem
-          key={itemKey(item)}
-          item={item}
+    <TaskChatAuthorProvider resolveUser={resolveUser}>
+      <div
+        className="flex min-w-0 flex-col gap-5 px-4 py-4"
+        role="log"
+        aria-live="polite"
+        data-testid="task-chat-transcript"
+      >
+        <TaskChatOpenQuestions
+          messages={questionsOutsidePage(chat?.openQuestions, messages)}
           canAct={canAct}
           canAnswer={canAnswer}
           busy={busy}
@@ -72,14 +65,30 @@ export function TaskChatTranscript({
           onConfirm={onConfirm}
           onReject={onReject}
           onStop={onStop}
-          runHref={runHref}
         />
-      ))}
-      <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
-      {chat?.readOnly ? (
-        <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
-      ) : null}
-    </div>
+        {messages.length === 0 ? (
+          <p className="py-6 text-sm text-muted-foreground">No messages yet. Ask about this task.</p>
+        ) : null}
+        {items.map((item) => (
+          <TranscriptItem
+            key={itemKey(item)}
+            item={item}
+            canAct={canAct}
+            canAnswer={canAnswer}
+            busy={busy}
+            onAnswer={onAnswer}
+            onConfirm={onConfirm}
+            onReject={onReject}
+            onStop={onStop}
+            runHref={runHref}
+          />
+        ))}
+        <TaskChatRunning chat={chat} canUpdate={canUpdate} busy={busy} onStopAssistant={onStopAssistant} />
+        {chat?.readOnly ? (
+          <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
+        ) : null}
+      </div>
+    </TaskChatAuthorProvider>
   );
 }
 
@@ -209,45 +218,58 @@ function MessageRow({
 }) {
   const question = taskChatQuestionCard(message);
   const action = taskChatActionCard(message);
+  const time = taskChatShortTime(message.createdAt);
   return (
-    <article
-      className={cn(
-        "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
-        question && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
-      )}
-    >
-      {question ? null : <MessageText message={message} />}
-      {message.attachments && message.attachments.length > 0 ? (
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {message.attachments.map((file) => (
-            <li key={file.id ?? file.fileId} className="text-xs text-muted-foreground">
-              {file.filename || "Attachment"}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {question ? (
-        <QuestionCard
-          messageId={message.id}
-          question={question}
-          canAct={canAct}
-          canAnswer={canAnswer}
-          busy={busy}
-          onAnswer={onAnswer}
-        />
-      ) : null}
-      {action ? (
-        <ActionCard
-          messageId={message.id ?? ""}
-          action={action}
-          canAct={canAct}
-          busy={busy}
-          onConfirm={onConfirm}
-          onReject={onReject}
-          onStop={onStop}
-        />
-      ) : null}
-    </article>
+    <div className="flex min-w-0 items-start gap-2.5" data-testid="task-chat-message">
+      <TaskChatAuthorAvatar message={message} />
+      <div className="min-w-0 flex-1 space-y-1">
+        <time
+          className="block h-4 text-[11px] leading-4 text-muted-foreground"
+          dateTime={message.createdAt}
+          title={taskChatFullTime(message.createdAt)}
+        >
+          {time}
+        </time>
+        <article
+          className={cn(
+            "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
+            question && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
+          )}
+        >
+          {question ? null : <MessageText message={message} />}
+          {message.attachments && message.attachments.length > 0 ? (
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {message.attachments.map((file) => (
+                <li key={file.id ?? file.fileId} className="text-xs text-muted-foreground">
+                  {file.filename || "Attachment"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {question ? (
+            <QuestionCard
+              messageId={message.id}
+              question={question}
+              canAct={canAct}
+              canAnswer={canAnswer}
+              busy={busy}
+              onAnswer={onAnswer}
+            />
+          ) : null}
+          {action ? (
+            <ActionCard
+              messageId={message.id ?? ""}
+              action={action}
+              canAct={canAct}
+              busy={busy}
+              onConfirm={onConfirm}
+              onReject={onReject}
+              onStop={onStop}
+            />
+          ) : null}
+        </article>
+      </div>
+    </div>
   );
 }
 

@@ -279,6 +279,30 @@ describe("TaskChatTranscript", () => {
     expect(lines[2]).toHaveTextContent("by an external event");
   });
 
+  it("shows the author's avatar and the time on each message", async () => {
+    const user = userEvent.setup();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          { id: "u1", kind: "user", text: "Can you check?", authorUserId: "user-1", createdAt: "2026-01-02T16:07:00Z" },
+          { id: "a1", kind: "assistant", text: "Yes.", createdAt: "2026-01-02T16:08:00Z" },
+        ])}
+        canUpdate
+        resolveUser={(id) => (id === "user-1" ? { id, name: "Ana Lima", initials: "AL" } : null)}
+        {...handlers}
+      />,
+    );
+
+    const authors = screen.getAllByTestId("task-chat-author");
+    expect(authors.map((author) => author.getAttribute("aria-label"))).toEqual(["Ana Lima", "SuperPlane"]);
+    expect(authors[0]).toHaveTextContent("AL");
+    expect(screen.getAllByTestId("task-chat-message")[0]?.querySelector("time")?.getAttribute("datetime")).toBe(
+      "2026-01-02T16:07:00Z",
+    );
+    await user.hover(authors[0]!);
+    expect((await screen.findAllByText("Ana Lima")).length).toBeGreaterThan(0);
+  });
+
   it("shows an expired action without a confirm button", () => {
     render(
       <TaskChatTranscript

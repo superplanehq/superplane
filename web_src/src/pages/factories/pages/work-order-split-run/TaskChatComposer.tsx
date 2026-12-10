@@ -8,6 +8,7 @@ import { useWorkOrderFileUpload, type UploadedWorkOrderFile } from "@/hooks/useW
 
 import { DictateButton } from "../../DictateButton";
 import { useWorkOrderFieldDictation } from "../../useWorkOrderFieldDictation";
+import { isSubmitShortcut } from "./taskChatKeys";
 
 const dictateCopy = {
   dictate: "Dictate",
@@ -73,7 +74,12 @@ export function TaskChatComposer({
           value={text}
           onChange={(event) => setText(event.target.value)}
           onFocus={dictation.rememberDescription}
-          placeholder="Message the assistant"
+          onKeyDown={(event) => {
+            if (!isSubmitShortcut(event)) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
+          placeholder="Message the assistant (⌘ Enter to send)"
           disabled={busy}
           rows={2}
           aria-label="Message the assistant"

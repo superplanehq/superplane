@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { cn } from "@/lib/utils";
 
 import { getWorkOrderRunHref } from "../../lib/workOrderExecutions";
@@ -38,6 +39,7 @@ export function TaskChatPanel({
   fill = false,
 }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
+  const { resolveUser } = useOrgUserLookup(organizationId);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToLatest = useRef(true);
   useEffect(() => {
@@ -67,6 +69,7 @@ export function TaskChatPanel({
           <p className="px-3 py-6 text-sm text-muted-foreground">Loading the chat.</p>
         ) : (
           <TaskChatTranscript
+            resolveUser={resolveUser}
             chat={chat.chat}
             canUpdate={canUpdate && !readOnly}
             busy={chat.busy}
