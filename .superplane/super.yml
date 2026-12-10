@@ -138,6 +138,9 @@ stages:
             review_findings_body: false
             review_findings_comment: true
             review_threshold: critical
+      - id: resolve-pr-conflicts
+        name: Resolve PR conflicts
+        uses: automations/resolve-pr-conflicts.yaml
   - id: done
     name: Done
     auto_advance: true
