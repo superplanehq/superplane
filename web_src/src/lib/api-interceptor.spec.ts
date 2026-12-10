@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { ACCOUNT_BLOCKED_MESSAGE } from "@/lib/account-blocked";
 import { client } from "@/api-client/client.gen";
+import { FIREWALL_BLOCKED_MESSAGE } from "@/lib/errors";
 import { setSupportSessionActive, SUPPORT_SESSION_READ_ONLY_MESSAGE } from "@/lib/supportSession";
 
 describe("api-interceptor", () => {
@@ -247,6 +248,57 @@ describe("api-interceptor", () => {
       await expect(failure).rejects.toMatchObject({ code: JSON.parse(body).code });
     }
     expect(locationHref).toBe("http://localhost/dashboard?tab=overview");
+  });
+
+  const gatewayMessage = "SuperPlane could not complete the request. Try again.";
+  it.each([
+    {
+      name: "a gateway page with a doctype",
+      body: '<!DOCTYPE html><html><a href="https://www.cloudflare.com/5xx-error-landing">Bad gateway</a></html>',
+      status: 502,
+      contentType: "text/html; charset=UTF-8",
+      message: gatewayMessage,
+    },
+    {
+      name: "an HTML-root page served as plain text",
+      body: "\n<HTML><body>Bad gateway</body></HTML>",
+      status: 502,
+      contentType: "text/plain",
+      message: gatewayMessage,
+    },
+    {
+      name: "a firewall page",
+      body: "<!doctype html><title>403 Forbidden</title>",
+      status: 403,
+      contentType: "text/html",
+      message: FIREWALL_BLOCKED_MESSAGE,
+    },
+  ])("replaces $name with a concise error", async ({ body, status, contentType, message }) => {
+    globalThis.fetch = mock().mockResolvedValue(
+      new Response(body, { status, headers: { "Content-Type": contentType } }),
+    );
+    const { setupApiInterceptor } = await import("@/lib/api-interceptor");
+    setupApiInterceptor();
+
+    const failure = client.get({ url: "http://localhost/api/v1/canvases" });
+    await expect(failure).rejects.toBeInstanceOf(Error);
+    await expect(failure).rejects.toMatchObject({ message, status });
+  });
+
+  it("retains JSON error metadata without copying an HTML message back onto the error", async () => {
+    const details = [{ domain: "superplane.com", reason: "UPSTREAM_UNAVAILABLE" }];
+    globalThis.fetch = mock().mockResolvedValue(
+      Response.json({ message: "<html>Bad gateway</html>", code: 14, details }, { status: 502 }),
+    );
+    const { setupApiInterceptor } = await import("@/lib/api-interceptor");
+    setupApiInterceptor();
+
+    await expect(client.get({ url: "http://localhost/api/v1/canvases" })).rejects.toMatchObject({
+      message: gatewayMessage,
+      status: 502,
+      code: 14,
+      details,
+    });
   });
 
   describe("in a support session", () => {
