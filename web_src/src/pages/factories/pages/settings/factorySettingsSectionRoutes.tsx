@@ -4,6 +4,7 @@ import { RequireAnyPermission, RequirePermission } from "@/components/Permission
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
 import {
   FEATURE_CLAUDE_CODE_BYOS,
+  FEATURE_CURSOR,
   FEATURE_MODEL_STATUS,
   FEATURE_SUPERPLANE_MCP_SERVER,
 } from "@/lib/experimentalFeatures";
@@ -102,7 +103,15 @@ export const factorySettingsSectionRoutes = [
       </RequireExperimentalFeature>
     }
   />,
-  <Route key="factory-settings-account-cursor" path="account/cursor" element={<FactorySettingsAccountCursorPage />} />,
+  <Route
+    key="factory-settings-account-cursor"
+    path="account/cursor"
+    element={
+      <RequireExperimentalFeature featureId={FEATURE_CURSOR}>
+        <FactorySettingsAccountCursorPage />
+      </RequireExperimentalFeature>
+    }
+  />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"

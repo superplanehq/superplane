@@ -187,12 +187,17 @@ describe("Email invitation acceptance", () => {
       renderInvitation();
       expect(await screen.findByText(message)).toBeInTheDocument();
       if (reason === "INVITATION_EMAIL_MISMATCH") {
-        expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute(
-          "href",
-          "/logout?redirect=%2Finvitations%2Femail-token",
-        );
+        const submission = vi.fn();
+        const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+          this: HTMLFormElement,
+        ) {
+          submission(this.method, this.getAttribute("action"));
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+        submit.mockRestore();
+        expect(submission).toHaveBeenCalledWith("post", "/logout?redirect=%2Finvitations%2Femail-token");
       } else {
-        expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
       }
     });
   }

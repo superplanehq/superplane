@@ -228,7 +228,7 @@ after_pipeline:
   task:
     env_vars:
       - name: SUPERPLANE_CI_WEBHOOK_URL
-        value: "https://app.superplane.com/api/v1/webhooks/eb119fe5-e11d-4c67-a23e-2ca5d8296c7e"
+        value: "https://app.superplane.com/api/v1/webhooks/17061215-c1dc-4afe-9a8c-ce5953750a10"
     secrets:
       - name: superplane-ci-failures
     jobs:

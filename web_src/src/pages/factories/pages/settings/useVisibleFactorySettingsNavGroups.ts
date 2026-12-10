@@ -4,6 +4,7 @@ import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
 import {
   FEATURE_CLAUDE_CODE_BYOS,
+  FEATURE_CURSOR,
   FEATURE_MODEL_STATUS,
   FEATURE_SUPERPLANE_MCP_SERVER,
 } from "@/lib/experimentalFeatures";
@@ -28,6 +29,9 @@ function visibleFactorySettingsNavGroups(
   hasExperimentalFeature: (featureId: string) => boolean,
 ): FactorySettingsNavGroup[] {
   const hiddenNavItemIds = new Set<string>();
+  if (!hasExperimentalFeature(FEATURE_CURSOR)) {
+    hiddenNavItemIds.add("account-cursor");
+  }
   if (!hasExperimentalFeature(FEATURE_SUPERPLANE_MCP_SERVER)) {
     hiddenNavItemIds.add(WORKSPACE_SUPERPLANE_MCP_SERVER_NAV_ITEM_ID);
   }
