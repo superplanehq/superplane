@@ -26,13 +26,15 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := s.authService.CheckOrganizationPermission(
-		r.Context(),
-		user.ID.String(),
-		user.OrganizationID.String(),
-		"canvases",
-		"read",
-	)
+
+	vars := mux.Vars(r)
+	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
+	if err != nil {
+		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
+		return
+	}
+
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
 	if err != nil {
 		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
@@ -43,12 +45,6 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vars := mux.Vars(r)
-	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
-	if err != nil {
-		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
-		return
-	}
 	executionID, err := uuid.Parse(strings.TrimSpace(vars["execution_id"]))
 	if err != nil {
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
