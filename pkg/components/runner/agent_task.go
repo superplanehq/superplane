@@ -54,8 +54,11 @@ func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskF
 		LLMUsageTaskFile(),
 		TurnTelemetryTaskFile(),
 		ActivityStreamTaskFile(),
-		{Path: input.RunScriptName, Content: input.RunScript, Mode: "0644"},
 		{Path: "prepare.sh", Content: input.PrepareScript, Mode: "0644"},
+	}
+
+	if input.RunScriptName != "" {
+		files = append(files, TaskFile{Path: input.RunScriptName, Content: input.RunScript, Mode: "0644"})
 	}
 
 	setupCommands, setupFiles := BuildIntegrationSetupCommands(input.Setups)
