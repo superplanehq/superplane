@@ -43,9 +43,11 @@ func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *model
 }
 
 func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID) (*intakeAgent, error) {
+	settings := source.Agent
+	usesScriptRunner := settings == nil || ((settings.Harness == "" || settings.Harness == automationspec.SuperPlane) &&
+		settings.Credentials == nil && settings.Model == "")
 	// Portable scripts need repository access and a runner. They do not use a model source.
-	if !slices.ContainsFunc(source.Steps, func(s automationspec.Step) bool { return s.Prompt != "" }) &&
-		(source.Agent == nil || source.Agent.Harness == "" && source.Agent.Credentials == nil && source.Agent.Model == "") {
+	if usesScriptRunner && !slices.ContainsFunc(source.Steps, func(s automationspec.Step) bool { return s.Prompt != "" }) {
 		return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
 	}
 	agent := configuredAutomationAgent(tx, factory, live)
@@ -62,7 +64,6 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 	if err != nil {
 		return nil, err
 	}
-	settings := source.Agent
 	if settings != nil {
 		if settings.Harness != "" && settings.Harness != configured.Harness {
 			return nil, source.Diagnostic("agent.harness", "Use the configured agent. Change the model source in workspace settings.")
