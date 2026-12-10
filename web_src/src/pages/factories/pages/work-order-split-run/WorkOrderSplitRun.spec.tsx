@@ -695,6 +695,27 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("split-run-phase-pr-feedback-run-queued")).not.toBeInTheDocument();
   });
 
+  it("switches an open task between the chat and the run summary", async () => {
+    const user = userEvent.setup();
+    renderPopup({
+      organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
+      factoryKey: PRIMARY_FACTORY_KEY,
+      orderId: OPEN_WORK_ORDER.id,
+      fixture: splitRunFixtureForWorkOrder(OPEN_WORK_ORDER),
+    });
+
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("task-popup-chat-view")).not.toHaveClass("hidden");
+    expect(screen.getByTestId("task-popup-summary-view")).toHaveClass("hidden");
+
+    await user.click(screen.getByRole("tab", { name: "Summary" }));
+
+    expect(screen.getByTestId("task-popup-chat-view")).toHaveClass("hidden");
+    expect(screen.getByTestId("task-popup-summary-view")).not.toHaveClass("hidden");
+    expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
+  });
+
   it("shows pull request activity as a flat timestamp-first timeline", () => {
     renderPopup({
       fixture: splitRunFixtureForWorkOrder(OPEN_WORK_ORDER, {
@@ -1701,7 +1722,10 @@ describe("WorkOrderSplitRunPopup", () => {
       ),
     });
 
-    const verdict = within(screen.getByTestId("task-chat-panel")).getByTestId("split-run-intent-verdict");
+    const verdict = within(screen.getByTestId("task-chat-panel"))
+      .getAllByTestId("split-run-intent-verdict")
+      .find((element) => element.getAttribute("data-tone") === "blocked");
+    if (!verdict) throw new Error("The credit verdict is missing.");
     expect(verdict).toHaveAttribute("data-tone", "blocked");
     expect(within(verdict).getByText("No credit")).toBeInTheDocument();
     expect(verdict).not.toHaveTextContent("This task is ready to start");
@@ -1770,7 +1794,10 @@ describe("WorkOrderSplitRunPopup", () => {
       ),
     });
 
-    const verdict = within(screen.getByTestId("task-chat-panel")).getByTestId("split-run-intent-verdict");
+    const verdict = within(screen.getByTestId("task-chat-panel"))
+      .getAllByTestId("split-run-intent-verdict")
+      .find((element) => element.getAttribute("data-tone") === "blocked");
+    if (!verdict) throw new Error("The credit verdict is missing.");
     expect(verdict).toHaveAttribute("data-tone", "blocked");
     expect(verdict).not.toHaveTextContent("This task is ready to start");
     expect(within(verdict).getByRole("link", { name: "Add credits" })).toHaveAttribute(

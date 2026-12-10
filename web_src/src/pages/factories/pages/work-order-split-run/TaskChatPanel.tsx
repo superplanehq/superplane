@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 import { getWorkOrderRunHref } from "../../lib/workOrderExecutions";
 import { PlanningCreditNotice } from "./PlanningReview";
@@ -17,6 +18,12 @@ type TaskChatPanelProps = {
   workOrderId: string;
   canUpdate: boolean;
   creditVerdict?: ComposerCreditVerdict;
+  /** Task content shown above the messages, in the same scroll area. */
+  leading?: ReactNode;
+  /** Controls shown above the composer, for example the start action. */
+  footer?: ReactNode;
+  /** Height rule for the panel. A stacked page keeps a minimum height. A popup fills its slot. */
+  fill?: boolean;
 };
 
 export function TaskChatPanel({
@@ -26,6 +33,9 @@ export function TaskChatPanel({
   workOrderId,
   canUpdate,
   creditVerdict,
+  leading,
+  footer,
+  fill = false,
 }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const scroller = useRef<HTMLDivElement>(null);
@@ -38,7 +48,11 @@ export function TaskChatPanel({
   const readOnly = Boolean(chat.chat?.readOnly) || !canUpdate;
 
   return (
-    <section className="flex min-h-96 flex-1 flex-col" aria-label="Task chat" data-testid="task-chat-panel">
+    <section
+      className={cn("flex flex-1 flex-col", fill ? "min-h-0" : "min-h-96")}
+      aria-label="Task chat"
+      data-testid="task-chat-panel"
+    >
       <div
         ref={scroller}
         className="min-h-0 flex-1 overflow-y-auto"
@@ -47,19 +61,8 @@ export function TaskChatPanel({
           stickToLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
         }}
       >
-        {chat.canLoadOlder ? (
-          <div className="px-3 pt-3">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={chat.loadingOlder}
-              onClick={() => void chat.loadOlder()}
-            >
-              {chat.loadingOlder ? "Loading older messages" : "Load older"}
-            </Button>
-          </div>
-        ) : null}
+        {leading}
+        <LoadOlderMessages chat={chat} />
         {chat.isLoading && !chat.chat ? (
           <p className="px-3 py-6 text-sm text-muted-foreground">Loading the chat.</p>
         ) : (
@@ -91,6 +94,7 @@ export function TaskChatPanel({
           <PlanningCreditNotice verdict={creditVerdict} />
         </div>
       ) : null}
+      {footer}
       {readOnly ? null : (
         <TaskChatComposer
           organizationId={organizationId}
@@ -109,4 +113,21 @@ function stopRunningAction(chat: ReturnType<typeof useTaskChat>, messageId: stri
   const action = message ? taskChatActionCard(message) : null;
   if (!action?.runId || !action.canvasId) return;
   chat.stopRun({ messageId, canvasId: action.canvasId, runId: action.runId });
+}
+
+function LoadOlderMessages({ chat }: { chat: ReturnType<typeof useTaskChat> }) {
+  if (!chat.canLoadOlder) return null;
+  return (
+    <div className="px-3 pt-3">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={chat.loadingOlder}
+        onClick={() => void chat.loadOlder()}
+      >
+        {chat.loadingOlder ? "Loading older messages" : "Load older"}
+      </Button>
+    </div>
+  );
 }
