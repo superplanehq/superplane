@@ -19,28 +19,9 @@ steps:
       set -euo pipefail
       : "${SEMAPHORE_API_TOKEN:?SEMAPHORE_API_TOKEN is required}"
       : "${SUPERPLANE_TASK_DIR:?SUPERPLANE_TASK_DIR is required}"
-      export PATH="$SUPERPLANE_TASK_DIR/bin:$PATH"
-      mkdir -p "$SUPERPLANE_TASK_DIR/bin" "$SUPERPLANE_TASK_DIR/semaphore-home"
+      mkdir -p "$SUPERPLANE_TASK_DIR/semaphore-home"
       if ! command -v sem >/dev/null 2>&1; then
-        case "$(uname -s)/$(uname -m)" in
-          Linux/x86_64) asset=sem_Linux_x86_64.tar.gz ;;
-          Linux/aarch64|Linux/arm64) asset=sem_Linux_arm64.tar.gz ;;
-          *) echo "Unsupported Semaphore CLI platform" >&2; exit 1 ;;
-        esac
-        version=$(curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
-          https://api.github.com/repos/semaphoreci/cli/releases/latest | jq -er '.tag_name')
-        release="https://github.com/semaphoreci/cli/releases/download/$version"
-        download=$(mktemp -d)
-        trap 'rm -rf "$download"' EXIT
-        curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 180 \
-          "$release/$asset" --output "$download/$asset"
-        curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
-          "$release/sem_checksums.txt" --output "$download/sem_checksums.txt"
-        (cd "$download" && \
-          awk -v asset="$asset" '$2 == asset { print; found = 1 } END { if (!found) exit 1 }' sem_checksums.txt > selected-checksum && \
-          sha256sum --check selected-checksum)
-        tar -xzf "$download/$asset" -C "$SUPERPLANE_TASK_DIR/bin" sem
-        chmod 0755 "$SUPERPLANE_TASK_DIR/bin/sem"
+        curl --fail --silent --show-error --location https://storage.googleapis.com/sem-cli-releases/get.sh | bash
       fi
       sem version
       env HOME="$SUPERPLANE_TASK_DIR/semaphore-home" \
