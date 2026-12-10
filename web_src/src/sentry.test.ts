@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 
 import {
   IGNORED_CONSOLE_MESSAGES,
@@ -334,6 +334,72 @@ describe("captureConsole unknown-touch warnings", () => {
 
       expect(captured).toEqual(["Something actually broke"]);
     } finally {
+      await client?.close(0);
+    }
+  });
+});
+
+describe("production Sentry Locator filtering", () => {
+  it("drops compatibility events and breadcrumbs while retaining unrelated reports", async () => {
+    const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
+    const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
+    const init = spyOn(Sentry, "init").mockImplementation(() => undefined);
+    let options: Parameters<typeof Sentry.init>[0];
+
+    try {
+      sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@o0.ingest.sentry.io/0";
+      // Load the production configuration again without starting network telemetry.
+      const modulePath = "./sentry.ts?locator-regression";
+      await import(modulePath);
+      expect(init).toHaveBeenCalledTimes(1);
+      options = init.mock.calls[0][0];
+    } finally {
+      init.mockRestore();
+      if (previousDsn === undefined) {
+        delete sentryWindow.SUPERPLANE_SENTRY_DSN;
+      } else {
+        sentryWindow.SUPERPLANE_SENTRY_DSN = previousDsn;
+      }
+    }
+
+    const captured: Sentry.ErrorEvent[] = [];
+    const client = Sentry.init({
+      ...options,
+      autoSessionTracking: false,
+      sendClientReports: false,
+      beforeSend(event) {
+        captured.push(event);
+        return null;
+      },
+    });
+    expect(client).toBeDefined();
+    Sentry.getCurrentScope().clearBreadcrumbs();
+    Sentry.getIsolationScope().clearBreadcrumbs();
+
+    try {
+      console.warn("[locator-js] React instance (react-dom v19.2.8) is not supported");
+      console.warn("[locator-js] React instance (react-dom v20.0.1) is not supported");
+      console.warn("[locator-js] Could not locate component");
+      console.warn("React instance (react-dom v19.2.8) is not supported");
+      Sentry.addBreadcrumb({ category: "navigation", message: "Opened canvas" });
+      console.error("Something actually broke");
+
+      await Sentry.flush(2000);
+
+      expect(captured.map((event) => event.message)).toEqual([
+        "[locator-js] Could not locate component",
+        "React instance (react-dom v19.2.8) is not supported",
+        "Something actually broke",
+      ]);
+      expect(captured.at(-1)?.breadcrumbs?.map(({ category, message }) => ({ category, message }))).toEqual([
+        { category: "console", message: "[locator-js] Could not locate component" },
+        { category: "console", message: "React instance (react-dom v19.2.8) is not supported" },
+        { category: "navigation", message: "Opened canvas" },
+        { category: "console", message: "Something actually broke" },
+      ]);
+    } finally {
+      Sentry.getCurrentScope().clearBreadcrumbs();
+      Sentry.getIsolationScope().clearBreadcrumbs();
       await client?.close(0);
     }
   });
