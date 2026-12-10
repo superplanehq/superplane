@@ -5,6 +5,7 @@ max_simultaneous_runs: 1
 fleet: e1-large-amd64
 triggers:
   - uses: manual
+    run_context: [workspace]
   - uses: schedule
     config:
       cron: 0 9 * * *

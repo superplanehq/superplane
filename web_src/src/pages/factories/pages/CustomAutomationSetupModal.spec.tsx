@@ -383,7 +383,7 @@ describe("custom automation YAML draft", () => {
     await screen.findByLabelText("Automation name");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
-    await user.click(screen.getByRole("checkbox", { name: "From the board" }));
+    await user.click(screen.getByRole("checkbox", { name: "With no task" }));
     await user.click(screen.getByRole("checkbox", { name: "From a task" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -439,7 +439,7 @@ describe("custom automation YAML draft", () => {
     current = sourceSync.updated;
     await act(async () => client.invalidateQueries());
     await waitFor(() => expect(screen.getByLabelText("Automation name")).toHaveValue("From GitHub"));
-    expect(screen.getByRole("checkbox", { name: "From the board" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "With no task" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "From a task" })).not.toBeChecked();
     await user.click(screen.getByRole("checkbox", { name: "From a task" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
