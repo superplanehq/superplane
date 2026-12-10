@@ -837,7 +837,7 @@ func TestCodexRunRedactsSubscriptionCredentialsAcrossRotation(t *testing.T) {
 				messagePath := filepath.Join(taskDir, "agent-message")
 				require.NoError(t, os.WriteFile(prompt, []byte("Inspect the credentials without publishing them."), 0o600))
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
-				for _, file := range []string{"codex_subscription.js", "../activity_stream.js"} {
+				for _, file := range []string{"codex_subscription.js", "../activity_stream.js", "../runner_credentials.js"} {
 					content, err := os.ReadFile(file)
 					require.NoError(t, err)
 					require.NoError(t, os.WriteFile(filepath.Join(taskDir, filepath.Base(file)), content, 0o600))

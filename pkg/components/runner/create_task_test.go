@@ -5,11 +5,33 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/superplanehq/superplane/pkg/core"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
+
+func TestCreateTaskStoresAuthorizationWithoutBearerCredentials(t *testing.T) {
+	tasks := &contexts.RunnerTaskContext{}
+	scope := taskRunnerScope()
+	encoded, err := json.Marshal(scope)
+	require.NoError(t, err)
+	id, err := CreateTask(tasks, CreateTaskParams{MachineType: "e1-large-amd64", Environment: []TaskEnvironmentVariable{
+		{Name: EnvSuperplaneRunnerAuthorization, Value: string(encoded)},
+		{Name: EnvSuperplaneRunnerToken, Value: "old-runner-token"},
+		{Name: EnvSuperplaneRunToken, Value: "old-planning-token"},
+		{Name: EnvSuperplaneArtifactToken, Value: "old-artifact-token"},
+	}})
+	require.NoError(t, err)
+	var payload runnerapi.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
+	require.Empty(t, payload.Environment)
+	var saved RunnerScope
+	require.NoError(t, json.Unmarshal(payload.Authorization, &saved))
+	scope.RunnerTaskID = uuid.MustParse(id)
+	require.Equal(t, scope, saved)
+}
 
 func TestCreateTaskBuildsRunnerPayload(t *testing.T) {
 	tasks := &contexts.RunnerTaskContext{}

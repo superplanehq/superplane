@@ -8,6 +8,30 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+test("a long-lived client reads rotated credentials and never falls back from a missing file", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sp-credentials-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "token");
+  const env = {
+    SUPERPLANE_BASE_URL: "https://superplane.test",
+    SUPERPLANE_RUNNER_TOKEN_FILE: file,
+    SUPERPLANE_RUNNER_TOKEN: "stale-token",
+  };
+  const tokens = [];
+  const client = createClient(env, async (_url, init) => {
+    tokens.push(init.headers.Authorization);
+    return new Response("{}");
+  });
+  fs.writeFileSync(file, "first-token");
+  await client.request("GET", "/api/v1/runner/tools");
+  fs.writeFileSync(file, "second-token");
+  await client.request("GET", "/api/v1/runner/tools");
+  assert.deepEqual(tokens, ["Bearer first-token", "Bearer second-token"]);
+  fs.unlinkSync(file);
+  await assert.rejects(client.request("GET", "/api/v1/runner/tools"), /credential/i);
+  assert.equal(tokens.length, 2);
+});
+
 function runEnvironment(t) {
   const previous = { ...process.env };
   process.env.SUPERPLANE_BASE_URL = "https://superplane.test";
