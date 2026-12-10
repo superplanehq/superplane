@@ -9,6 +9,7 @@ triggers:
       cron: 0 9 * * *
       timezone: "1"
   - uses: manual
+    run_context: [workspace]
 steps:
   - name: New step
     prompt: |-
