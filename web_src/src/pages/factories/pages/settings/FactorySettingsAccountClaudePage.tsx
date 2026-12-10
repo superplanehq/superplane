@@ -19,8 +19,10 @@ function claudeConnected(connection: MeClaudeConnection | undefined): boolean {
   return claudeCanDisconnect(connection);
 }
 
-function ClaudeConnectionNotices({ claude }: { claude: ClaudeConnection }) {
+function ClaudeConnectionNotices({ claude, disabled }: { claude: ClaudeConnection; disabled: boolean }) {
   const connection = claude.query.data;
+  const refreshingModels = claude.refreshCatalog.isPending || Boolean(connection?.activeTaskId);
+  const showRefreshModels = connection?.status === "ready" && (Boolean(connection.error) || refreshingModels);
   return (
     <>
       {connection?.eligible === false ? (
@@ -32,6 +34,19 @@ function ClaudeConnectionNotices({ claude }: { claude: ClaudeConnection }) {
         <p role="alert" className="text-xs text-muted-foreground">
           {connection.error}
         </p>
+      ) : null}
+      {showRefreshModels ? (
+        <LoadingButton
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled || claude.start.isPending || claude.disconnect.isPending}
+          loading={refreshingModels}
+          loadingText="Refreshing models..."
+          onClick={() => claude.refreshCatalog.mutate()}
+        >
+          Refresh models
+        </LoadingButton>
       ) : null}
       {claude.query.isError ? (
         <p role="alert" className="text-xs text-muted-foreground">
@@ -141,7 +156,7 @@ export function FactorySettingsAccountClaudePage() {
               }
             }}
           />
-          <ClaudeConnectionNotices claude={claude} />
+          <ClaudeConnectionNotices claude={claude} disabled={disabled} />
           <p className="text-xs text-muted-foreground">
             Claude Code nodes that use a subscription run with the task owner’s connection.
           </p>

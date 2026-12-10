@@ -183,6 +183,17 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 	}
 	var token []byte
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		snapshot, err := models.FindScopedClaudeConnection(tx.Select("owner_user_id"), scope.OrganizationID, scope.ConnectionID)
+		if err != nil {
+			return err
+		}
+		// Member removal locks the member before it revokes the connection.
+		if _, err := models.ActiveClaudeMember(tx, scope.OrganizationID, snapshot.OwnerUserID); err != nil {
+			return err
+		}
+		if err := models.RequireClaudeCodeBYOS(tx, scope.OrganizationID); err != nil {
+			return err
+		}
 		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
 		if err != nil {
 			return err
@@ -201,12 +212,6 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 		if connection.CatalogTaskID == nil || *connection.CatalogTaskID != scope.TaskID ||
 			connection.CredentialVersion != scope.Generation || !connection.HasUsableToken(now) {
 			return models.ErrClaudeConnectionStale
-		}
-		if err := models.RequireClaudeCodeBYOS(tx, scope.OrganizationID); err != nil {
-			return err
-		}
-		if _, err := models.ActiveClaudeMember(tx, scope.OrganizationID, connection.OwnerUserID); err != nil {
-			return err
 		}
 		if r.Method == http.MethodPost {
 			return connection.FinishCatalog(tx, request.Models, now)

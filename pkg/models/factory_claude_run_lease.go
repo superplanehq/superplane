@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -146,11 +147,8 @@ func (lease *FactoryClaudeRunLease) RequireConnection(tx *gorm.DB, task *RunnerT
 	if canvas.FactoryID == nil || *canvas.FactoryID != lease.FactoryID || task.OrganizationID != canvas.OrganizationID {
 		return nil, ErrSubscriptionTaskAssociation
 	}
-	var snapshot FactoryClaudeConnection
-	if err := tx.Where("id = ? AND organization_id = ?", lease.ConnectionID, task.OrganizationID).First(&snapshot).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrClaudeConnectionStale
-		}
+	snapshot, err := FindScopedClaudeConnection(tx.Select("owner_user_id"), task.OrganizationID, lease.ConnectionID)
+	if err != nil {
 		return nil, err
 	}
 	if admission {
@@ -282,4 +280,34 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 		return outcomes, nil
 	}
 	return outcomes, tx.Delete(&current).Error
+}
+
+// Script-only tasks receive no grant. Any unknown step type defaults to a prompt.
+func claudeRunsOnlyScriptSteps(configuration map[string]any) bool {
+	var spec struct {
+		Steps []struct {
+			Type string `mapstructure:"type"`
+		} `mapstructure:"steps"`
+		Prompt              string `mapstructure:"prompt"`
+		EnableSetupCommands bool   `mapstructure:"enable_setup_commands"`
+		SetupCommands       string `mapstructure:"setup_commands"`
+		EnableAfterCommands bool   `mapstructure:"enable_after_commands"`
+		AfterCommands       string `mapstructure:"after_commands"`
+	}
+	if err := mapstructure.WeakDecode(configuration, &spec); err != nil {
+		return false
+	}
+	if len(spec.Steps) == 0 {
+		return strings.TrimSpace(spec.Prompt) == "" &&
+			((spec.EnableSetupCommands && strings.TrimSpace(spec.SetupCommands) != "") ||
+				(spec.EnableAfterCommands && strings.TrimSpace(spec.AfterCommands) != ""))
+	}
+	for _, step := range spec.Steps {
+		switch strings.TrimSpace(step.Type) {
+		case "bash", "javascript":
+		default:
+			return false
+		}
+	}
+	return true
 }

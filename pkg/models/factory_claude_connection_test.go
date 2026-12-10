@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -263,6 +264,34 @@ func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
 	codex, err := models.SubscriptionOwnerEligibleFor(f.db, models.SubscriptionProviderCodex, f.organization, f.factory, f.owner)
 	require.NoError(t, err)
 	assert.False(t, codex)
+}
+
+func TestClaudeAdmissionOnlyRequiresLeaseForPromptSteps(t *testing.T) {
+	f := newClaudeFixture(t)
+	f.connect(t)
+	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: f.organization}
+	support.CreateSubscriptionOwnedRunInWorkspace(t, f.db, f.organization, f.owner, f.factory, task.ID)
+	execution, err := task.FindExecution(f.db)
+	require.NoError(t, err)
+	metadata := datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionFrozenComponentKey: "runnerClaudeCode"})
+	steps := []any{
+		map[string]any{"name": "Bash", "type": "bash", "command": "true"},
+		map[string]any{"name": "JavaScript", "type": "javascript", "command": "console.log('ready')"},
+	}
+	configuration := map[string]any{
+		"machineType": "e1-large-amd64",
+		"credentials": map[string]any{"source": "subscription"},
+		"steps":       steps,
+	}
+	require.NoError(t, f.db.Model(execution).Updates(map[string]any{
+		"configuration": datatypes.NewJSONType(configuration), "metadata": metadata,
+	}).Error)
+	require.NoError(t, task.RequireSubscriptionLeaseAdmission(f.db))
+
+	// An omitted step type defaults to a prompt.
+	configuration["steps"] = append(steps, map[string]any{"name": "Prompt", "prompt": "Summarize the result"})
+	require.NoError(t, f.db.Model(execution).Update("configuration", datatypes.NewJSONType(configuration)).Error)
+	require.ErrorIs(t, task.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeConnectionStale)
 }
 
 func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {

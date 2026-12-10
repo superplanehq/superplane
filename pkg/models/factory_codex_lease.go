@@ -184,7 +184,8 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 		if err != nil {
 			return err
 		}
-		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
+		configuration := execution.Configuration.Data()
+		credentials, _ := configuration["credentials"].(map[string]any)
 		source, _ := credentials["source"].(string)
 		if strings.TrimSpace(source) != "subscription" {
 			return nil
@@ -194,6 +195,9 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 			return err
 		}
 		if component == "runnerClaudeCode" {
+			if claudeRunsOnlyScriptSteps(configuration) {
+				return nil
+			}
 			return ErrClaudeConnectionStale
 		}
 		return ErrCodexConnectionNotFound

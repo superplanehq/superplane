@@ -88,6 +88,56 @@ type ClaudeModel struct {
 	DisplayName string `json:"displayName"`
 }
 
+func NewClaudeConnection(organizationID, ownerUserID uuid.UUID, now time.Time) *FactoryClaudeConnection {
+	return &FactoryClaudeConnection{
+		ID:             uuid.New(),
+		OrganizationID: organizationID,
+		OwnerUserID:    ownerUserID,
+		Status:         ClaudeConnectionStatusDisconnected,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+}
+
+func (FactoryClaudeConnection) TableName() string {
+	return "factory_claude_connections"
+}
+
+// HasUsableToken reports a stored, unexpired token. A reconnect that started
+// from a working connection keeps the previous token usable until it finishes.
+func (c *FactoryClaudeConnection) HasUsableToken(now time.Time) bool {
+	if c == nil || c.RevocationPendingAt != nil || len(c.TokenCiphertext) == 0 || c.CredentialVersion < 1 {
+		return false
+	}
+	if c.ExpiresAt != nil && !now.Before(*c.ExpiresAt) {
+		return false
+	}
+	if c.Status == ClaudeConnectionStatusReady {
+		return true
+	}
+	return c.Status == ClaudeConnectionStatusPending && c.ResumeStatus == ClaudeConnectionStatusReady
+}
+
+// LoginActive reports a sign-in task that still owns the connection.
+func (c *FactoryClaudeConnection) LoginActive() bool {
+	return c != nil && c.Status == ClaudeConnectionStatusPending && c.LoginTaskID != nil
+}
+
+// LoginExpired reports a sign-in that ran past its timeout.
+func (c *FactoryClaudeConnection) LoginExpired(now time.Time) bool {
+	return c.LoginActive() && c.LoginStartedAt != nil && now.After(c.LoginStartedAt.Add(ClaudeLoginTimeout))
+}
+
+// CodeSubmitted reports a code that the sign-in task has not read yet or is verifying.
+func (c *FactoryClaudeConnection) CodeSubmitted() bool {
+	return c != nil && c.Status == ClaudeConnectionStatusPending && c.CodeSubmittedAt != nil
+}
+
+// Expired reports a token past its lifetime.
+func (c *FactoryClaudeConnection) Expired(now time.Time) bool {
+	return c != nil && c.ExpiresAt != nil && len(c.TokenCiphertext) > 0 && !now.Before(*c.ExpiresAt)
+}
+
 // FinishCatalog keeps the previous snapshot if the lookup failed. The caller holds the connection lock.
 func (c *FactoryClaudeConnection) FinishCatalog(tx *gorm.DB, available []ClaudeModel, now time.Time) error {
 	updates := map[string]any{"catalog_task_id": nil, "login_error": ""}
@@ -151,56 +201,6 @@ func ListReadyClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, now time.
 	return connections, err
 }
 
-func NewClaudeConnection(organizationID, ownerUserID uuid.UUID, now time.Time) *FactoryClaudeConnection {
-	return &FactoryClaudeConnection{
-		ID:             uuid.New(),
-		OrganizationID: organizationID,
-		OwnerUserID:    ownerUserID,
-		Status:         ClaudeConnectionStatusDisconnected,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-}
-
-func (FactoryClaudeConnection) TableName() string {
-	return "factory_claude_connections"
-}
-
-// HasUsableToken reports a stored, unexpired token. A reconnect that started
-// from a working connection keeps the previous token usable until it finishes.
-func (c *FactoryClaudeConnection) HasUsableToken(now time.Time) bool {
-	if c == nil || c.RevocationPendingAt != nil || len(c.TokenCiphertext) == 0 || c.CredentialVersion < 1 {
-		return false
-	}
-	if c.ExpiresAt != nil && !now.Before(*c.ExpiresAt) {
-		return false
-	}
-	if c.Status == ClaudeConnectionStatusReady {
-		return true
-	}
-	return c.Status == ClaudeConnectionStatusPending && c.ResumeStatus == ClaudeConnectionStatusReady
-}
-
-// LoginActive reports a sign-in task that still owns the connection.
-func (c *FactoryClaudeConnection) LoginActive() bool {
-	return c != nil && c.Status == ClaudeConnectionStatusPending && c.LoginTaskID != nil
-}
-
-// LoginExpired reports a sign-in that ran past its timeout.
-func (c *FactoryClaudeConnection) LoginExpired(now time.Time) bool {
-	return c.LoginActive() && c.LoginStartedAt != nil && now.After(c.LoginStartedAt.Add(ClaudeLoginTimeout))
-}
-
-// CodeSubmitted reports a code that the sign-in task has not read yet or is verifying.
-func (c *FactoryClaudeConnection) CodeSubmitted() bool {
-	return c != nil && c.Status == ClaudeConnectionStatusPending && c.CodeSubmittedAt != nil
-}
-
-// Expired reports a token past its lifetime.
-func (c *FactoryClaudeConnection) Expired(now time.Time) bool {
-	return c != nil && c.ExpiresAt != nil && len(c.TokenCiphertext) > 0 && !now.Before(*c.ExpiresAt)
-}
-
 func FindClaudeConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*FactoryClaudeConnection, error) {
 	var connection FactoryClaudeConnection
 	err := tx.Where("organization_id = ? AND owner_user_id = ?", organizationID, ownerID).First(&connection).Error
@@ -219,16 +219,17 @@ func LockClaudeConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*Fact
 
 // LockScopedClaudeConnection locks the connection named in a runner token.
 func LockScopedClaudeConnection(tx *gorm.DB, organizationID, connectionID uuid.UUID) (*FactoryClaudeConnection, error) {
+	return FindScopedClaudeConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, connectionID)
+}
+
+func FindScopedClaudeConnection(tx *gorm.DB, organizationID, connectionID uuid.UUID) (*FactoryClaudeConnection, error) {
 	var connection FactoryClaudeConnection
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", connectionID).First(&connection).Error
+	err := tx.Where("id = ? AND organization_id = ?", connectionID, organizationID).First(&connection).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrClaudeConnectionStale
 	}
 	if err != nil {
 		return nil, err
-	}
-	if connection.OrganizationID != organizationID {
-		return nil, ErrClaudeConnectionStale
 	}
 	return &connection, nil
 }
@@ -415,55 +416,6 @@ func (c *FactoryClaudeConnection) StoreToken(tx *gorm.DB, taskID uuid.UUID, gene
 	return c.storeToken(tx, ciphertext, accountLabel, now)
 }
 
-func (c *FactoryClaudeConnection) storeToken(tx *gorm.DB, ciphertext []byte, accountLabel string, now time.Time) error {
-	expires := now.Add(ClaudeTokenLifetime)
-	version := c.CredentialVersion + 1
-	updates := map[string]any{
-		"status":             ClaudeConnectionStatusReady,
-		"resume_status":      "",
-		"login_task_id":      nil,
-		"login_started_at":   nil,
-		"authorize_url":      "",
-		"login_error":        "",
-		"code_ciphertext":    nil,
-		"code_submitted_at":  nil,
-		"token_ciphertext":   ciphertext,
-		"credential_version": version,
-		"account_label":      strings.TrimSpace(accountLabel),
-		"connected_at":       now,
-		"expires_at":         expires,
-		"usage_windows":      datatypes.NewJSONSlice([]ClaudeUsageWindow{}),
-		"available_models":   datatypes.NewJSONSlice([]ClaudeModel{}),
-		"usage_observed_at":  nil,
-		"catalog_loaded_at":  nil,
-		"catalog_task_id":    nil,
-		"updated_at":         now,
-	}
-	if err := tx.Model(c).Updates(updates).Error; err != nil {
-		return err
-	}
-	c.Status = ClaudeConnectionStatusReady
-	c.ResumeStatus = ""
-	c.LoginTaskID = nil
-	c.LoginStartedAt = nil
-	c.AuthorizeURL = ""
-	c.LoginError = ""
-	c.CodeCiphertext = nil
-	c.CodeSubmittedAt = nil
-	c.TokenCiphertext = ciphertext
-	c.CredentialVersion = version
-	c.AccountLabel = strings.TrimSpace(accountLabel)
-	c.ConnectedAt = &now
-	c.ExpiresAt = &expires
-	c.UsageWindows = nil
-	c.AvailableModels = nil
-	c.UsageObservedAt = nil
-	c.CatalogLoadedAt = nil
-	c.CatalogTaskID = nil
-	c.UpdatedAt = now
-	return nil
-}
-
 // CancelLogin restores the status from before the sign-in. It returns the
 // sign-in task so the caller can stop its runner.
 func (c *FactoryClaudeConnection) CancelLogin(tx *gorm.DB, now time.Time) (*uuid.UUID, error) {
@@ -602,6 +554,73 @@ func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now
 	return connection.HasUsableToken(now), nil
 }
 
+// RequireClaudeCodeBYOS serializes new subscription work and runner credential
+// access with flag changes. Disconnect and revocation do not depend on this flag.
+func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
+	return CheckClaudeCodeBYOS(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
+}
+
+// CheckClaudeCodeBYOS checks subscription visibility in a read-only snapshot.
+func CheckClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
+	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return ErrClaudeCodeBYOSDisabled
+	}
+	return nil
+}
+
+func (c *FactoryClaudeConnection) storeToken(tx *gorm.DB, ciphertext []byte, accountLabel string, now time.Time) error {
+	expires := now.Add(ClaudeTokenLifetime)
+	version := c.CredentialVersion + 1
+	updates := map[string]any{
+		"status":             ClaudeConnectionStatusReady,
+		"resume_status":      "",
+		"login_task_id":      nil,
+		"login_started_at":   nil,
+		"authorize_url":      "",
+		"login_error":        "",
+		"code_ciphertext":    nil,
+		"code_submitted_at":  nil,
+		"token_ciphertext":   ciphertext,
+		"credential_version": version,
+		"account_label":      strings.TrimSpace(accountLabel),
+		"connected_at":       now,
+		"expires_at":         expires,
+		"usage_windows":      datatypes.NewJSONSlice([]ClaudeUsageWindow{}),
+		"available_models":   datatypes.NewJSONSlice([]ClaudeModel{}),
+		"usage_observed_at":  nil,
+		"catalog_loaded_at":  nil,
+		"catalog_task_id":    nil,
+		"updated_at":         now,
+	}
+	if err := tx.Model(c).Updates(updates).Error; err != nil {
+		return err
+	}
+	c.Status = ClaudeConnectionStatusReady
+	c.ResumeStatus = ""
+	c.LoginTaskID = nil
+	c.LoginStartedAt = nil
+	c.AuthorizeURL = ""
+	c.LoginError = ""
+	c.CodeCiphertext = nil
+	c.CodeSubmittedAt = nil
+	c.TokenCiphertext = ciphertext
+	c.CredentialVersion = version
+	c.AccountLabel = strings.TrimSpace(accountLabel)
+	c.ConnectedAt = &now
+	c.ExpiresAt = &expires
+	c.UsageWindows = nil
+	c.AvailableModels = nil
+	c.UsageObservedAt = nil
+	c.CatalogLoadedAt = nil
+	c.CatalogTaskID = nil
+	c.UpdatedAt = now
+	return nil
+}
+
 func (c *FactoryClaudeConnection) resumeStatus() string {
 	if c.ResumeStatus == "" || c.ResumeStatus == ClaudeConnectionStatusPending {
 		return ClaudeConnectionStatusDisconnected
@@ -658,24 +677,6 @@ func requireClaudeFactoriesAccess(tx *gorm.DB, organizationID uuid.UUID) error {
 	}
 	if !enabled {
 		return ErrClaudeConnectionUnavailable
-	}
-	return nil
-}
-
-// RequireClaudeCodeBYOS serializes new subscription work and runner credential
-// access with flag changes. Disconnect and revocation do not depend on this flag.
-func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
-	return CheckClaudeCodeBYOS(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
-}
-
-// CheckClaudeCodeBYOS checks subscription visibility in a read-only snapshot.
-func CheckClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrClaudeCodeBYOSDisabled
 	}
 	return nil
 }
