@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import type { FactoriesFactoryAppTemplateAgent, FactoriesFactoryOnboarding } from "@/api-client";
+import { ClaudeSubscriptionAccessContext } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { workspaceAgentFromOnboarding } from "@/pages/factories/lib/customAutomation";
 import { useConnectedIntegrations } from "./useIntegrations";
 
@@ -19,18 +20,26 @@ function automationEditorNeedsConnections(
   );
 }
 
+function usesClaudeSubscription(agent: FactoriesFactoryAppTemplateAgent | undefined): boolean {
+  return agent?.component === "runnerClaudeCode" && agent.credentialSource === "subscription";
+}
+
 export function useCustomAutomationEditorAgent(
   organizationId: string,
   onboarding: FactoriesFactoryOnboarding | undefined,
   automationId: string | undefined,
   saved: FactoriesFactoryAppTemplateAgent | undefined,
 ) {
+  const access = useContext(ClaudeSubscriptionAccessContext);
   const needsConnections = automationEditorNeedsConnections(onboarding, automationId, saved);
   const { data: connections, isError } = useConnectedIntegrations(organizationId, { enabled: needsConnections });
   const agent = useMemo(
     () => (automationId ? saved : workspaceAgentFromOnboarding(onboarding, connections)),
     [automationId, saved, onboarding, connections],
   );
+  if (usesClaudeSubscription(agent) && !access.enabled) {
+    return { agent: undefined, customProvider: false, ready: false, blockedAccess: access };
+  }
   const needsProvider = agent?.component === "runnerOpenRouter" && agent.credentialSource === "integration";
   const connection = needsProvider
     ? connections?.find(({ metadata }) => metadata?.name === agent.credentialIntegrationName)

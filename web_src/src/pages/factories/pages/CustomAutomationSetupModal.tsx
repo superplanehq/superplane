@@ -106,10 +106,11 @@ function LegacyAutomationModal({
   const failure = automationId && model.described.isError ? model.described.error : null;
   return (
     <AutomationDialog automationId={automationId} busy={model.saving || deleting} onClose={onClose}>
-      {loading || failure ? (
+      {loading || failure || model.accessMessage ? (
         <AutomationLoadState
           loading={loading}
           error={failure}
+          accessMessage={model.accessMessage}
           onClose={onClose}
           onRetry={() => void model.described.refetch()}
           canvasHref={
@@ -347,6 +348,7 @@ function AutomationDialog({
 function AutomationLoadState({
   loading,
   error,
+  accessMessage,
   onClose,
   onRetry,
   onEditInForm,
@@ -354,6 +356,7 @@ function AutomationLoadState({
 }: {
   loading: boolean;
   error: unknown;
+  accessMessage?: string;
   onClose: () => void;
   onRetry: () => void;
   onEditInForm?: () => void;
@@ -366,6 +369,8 @@ function AutomationLoadState({
       </div>
     );
   }
+
+  if (accessMessage && !error) return <p role="status">{accessMessage}</p>;
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6">
