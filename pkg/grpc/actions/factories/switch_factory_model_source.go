@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -121,6 +122,15 @@ func isWorkspaceAgentComponent(name string) bool {
 	}
 }
 
+func (rewrite workspaceAgentRewrite) supportsThinkingLevel(level string) bool {
+	normalize := runner.NormalizeThinkingLevel
+	if rewrite.Component == "runnerCodex" {
+		normalize = runner.NormalizeCodexThinkingLevel
+	}
+	_, err := normalize(level)
+	return err == nil
+}
+
 func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite) bool {
 	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
 		return false
@@ -131,6 +141,9 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	node.Ref.Component.Name = rewrite.Component
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
+	}
+	if !rewrite.supportsThinkingLevel(configString(node.Configuration, runner.ThinkingLevelKey)) {
+		delete(node.Configuration, runner.ThinkingLevelKey)
 	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent {
 		delete(node.Configuration, "credentials")
@@ -266,7 +279,7 @@ func rewriteCanvasAgents(
 	}
 
 	if models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID {
-		if err := refreshSwitchedAutomationSource(tx, canvas, live.ID, version); err != nil {
+		if err := refreshSwitchedAutomationSource(tx, canvas, live.ID, version, rewrite); err != nil {
 			return false, err
 		}
 	}
@@ -292,7 +305,7 @@ func rewriteCanvasAgents(
 	return true, nil
 }
 
-func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous uuid.UUID, version *models.CanvasVersion) error {
+func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous uuid.UUID, version *models.CanvasVersion, rewrite workspaceAgentRewrite) error {
 	source, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil || source == nil {
 		return err
@@ -305,7 +318,7 @@ func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previou
 	if err != nil {
 		return err
 	}
-	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent)
+	updated, err := automationspec.SwitchAgentSource(source.Source, agent, rewrite.supportsThinkingLevel)
 	if err != nil {
 		return err
 	}
