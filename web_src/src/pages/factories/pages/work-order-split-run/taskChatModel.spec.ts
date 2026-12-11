@@ -1,0 +1,80 @@
+import { describe, expect, it } from "bun:test";
+
+import type { FactoriesTaskChatMessage } from "@/api-client";
+
+import { groupTaskChatMessages, mergeNewestTaskChatPage } from "./taskChatModel";
+
+function run(id: string, state: string): FactoriesTaskChatMessage {
+  return { id, kind: "run_event", text: state, dataJson: JSON.stringify({ state }) };
+}
+
+describe("groupTaskChatMessages", () => {
+  it("shows each run event as its own line in order", () => {
+    const items = groupTaskChatMessages([
+      run("1", "finished"),
+      run("2", "failed"),
+      run("3", "started"),
+      { id: "4", kind: "user", text: "Why did it fail?" },
+      run("5", "cancelled"),
+    ]);
+
+    expect(items.map((item) => item.kind)).toEqual(["run-event", "run-event", "run-event", "message", "run-event"]);
+    expect(items.map((item) => (item.kind === "run-event" ? item.active : null))).toEqual([
+      false,
+      false,
+      true,
+      null,
+      false,
+    ]);
+  });
+
+  it("keeps the start and the finish of one run, and only the latest event is active", () => {
+    const items = groupTaskChatMessages([
+      { id: "s", kind: "run_event", text: "started", dataJson: JSON.stringify({ state: "started", run_id: "run-a" }) },
+      { id: "u", kind: "user", text: "What happened?" },
+      {
+        id: "f",
+        kind: "run_event",
+        text: "passed",
+        dataJson: JSON.stringify({ state: "finished", result: "failed", run_id: "run-a" }),
+      },
+    ]);
+    expect(items.map((item) => item.message.id)).toEqual(["s", "u", "f"]);
+    expect(items[0]?.kind === "run-event" ? items[0].active : true).toBe(false);
+  });
+
+  it("shows the reply that explains a question before the question", () => {
+    const items = groupTaskChatMessages([
+      { id: "u", kind: "user", text: "CI fails" },
+      { id: "q", kind: "question", text: "How should we fix it?" },
+      { id: "a", kind: "assistant", text: "The packages are one patch behind." },
+      { id: "u2", kind: "user", text: "Thanks" },
+      { id: "q2", kind: "question", text: "Anything else?" },
+    ]);
+    expect(items.map((item) => item.message.id)).toEqual(["u", "a", "q", "u2", "q2"]);
+  });
+
+  it("omits the assistant canvas run", () => {
+    const items = groupTaskChatMessages([
+      {
+        id: "a",
+        kind: "run_event",
+        text: "Assistant started",
+        dataJson: JSON.stringify({ state: "started", run_id: "run-a", assistant: true }),
+      },
+      { id: "u", kind: "user", text: "Hello" },
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["message"]);
+    expect(items[0]?.kind === "message" ? items[0].message.text : "").toBe("Hello");
+  });
+});
+
+describe("mergeNewestTaskChatPage", () => {
+  it("keeps older messages when a newer page arrives", () => {
+    const merged = mergeNewestTaskChatPage(
+      { messages: [{ id: "old", sequence: "1", text: "First" }] },
+      { messages: [{ id: "new", sequence: "4", text: "Later" }] },
+    );
+    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "new"]);
+  });
+});

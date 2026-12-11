@@ -34,7 +34,7 @@ export function usePlanningSettingsDraft({
         if (!agent?.onSave) throw new Error(PLANNING_SETTINGS_COPY.saveError);
         await agent.onSave(editedAgent);
       }
-      await onSave(draft);
+      await onSave({ ...draft, autoStartLineId: "" });
       onClose();
     } catch (error) {
       setLocalSaveError(getApiErrorMessage(error, PLANNING_SETTINGS_COPY.saveError));
@@ -48,7 +48,7 @@ export function usePlanningSettingsDraft({
     setLocalSaveError(undefined);
     try {
       // Pause is an immediate action. Do not publish unsaved form changes.
-      await onSave({ ...settings, enabled });
+      await onSave({ ...settings, enabled, autoStartLineId: "" });
       setDraft((current) => ({ ...current, enabled }));
     } catch (error) {
       setLocalSaveError(getApiErrorMessage(error, PLANNING_SETTINGS_COPY.saveError));

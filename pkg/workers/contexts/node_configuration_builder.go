@@ -127,7 +127,26 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	resolved, err = b.applyTaskChatInstructions(resolved)
+	if err != nil {
+		return nil, err
+	}
 	return b.applyExecutionModelPolicy(resolved)
+}
+
+// applyTaskChatInstructions adds this run's chat instructions to the dispatch
+// copy. The saved automation does not change.
+func (b *NodeConfigurationBuilder) applyTaskChatInstructions(resolved map[string]any) (map[string]any, error) {
+	text, err := models.TaskChatDispatchInstructions(b.tx, b.runID)
+	if err != nil || strings.TrimSpace(text) == "" {
+		return resolved, err
+	}
+	existing, _ := resolved["additionalInstructions"].(string)
+	if strings.TrimSpace(existing) != "" {
+		text = existing + "\n\n" + text
+	}
+	resolved["additionalInstructions"] = text
+	return resolved, nil
 }
 
 func WithoutRunTitleConfiguration(configuration map[string]any) map[string]any {
@@ -1308,7 +1327,7 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindArtifactByKey(b.tx, models.PlanningSpecArtifactKey+":"+order.ID.String())
+	artifact, err := order.FindPlanningSpecArtifact(b.tx)
 	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 		return "", nil
 	}
@@ -2380,7 +2399,7 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 	}
 	session, err := models.FindPlanningSessionByRun(b.tx, run.ID)
 	if errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
-		return resolved, nil
+		return b.applyRefinementModelFromRun(resolved, run.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -2389,6 +2408,20 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 		return resolved, nil
 	}
 	order, err := models.FindPlanningWorkOrder(b.tx, session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.RefinementModel == nil {
+		return resolved, nil
+	}
+	return b.applyModelOverride(resolved, *order.RefinementModel)
+}
+
+func (b *NodeConfigurationBuilder) applyRefinementModelFromRun(resolved map[string]any, runID uuid.UUID) (map[string]any, error) {
+	order, err := models.FindRefinementWorkOrder(b.tx, runID)
+	if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+		return resolved, nil
+	}
 	if err != nil {
 		return nil, err
 	}
