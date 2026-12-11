@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import { CodexActionContext } from "../../codex/codexActionContext";
+import {
+  ClaudeSubscriptionAccessContext,
+  SubscriptionActionContext,
+} from "../../subscriptions/subscriptionActionContext";
 import { FactoriesLayoutContext } from "../../layout/factoriesLayoutContext";
 import { AgentActivityView } from "./AgentActivityView";
 import type { AgentActivity } from "./agentActivity";
@@ -13,7 +16,10 @@ function activityWithItems(items: AgentActivity["items"]): AgentActivity {
 }
 
 describe("AgentActivityView authentication recovery", () => {
-  it("opens Codex reconnection for a permanent refresh failure", async () => {
+  it.each([
+    ["codex", "ChatGPT", "chatgpt_reconnect_required"],
+    ["claude", "Claude", "claude_reconnect_required"],
+  ])("opens %s reconnection for a rejected subscription", async (provider, label, code) => {
     const connect = vi.fn(async () => true);
     render(
       <FactoriesLayoutContext.Provider
@@ -26,23 +32,39 @@ describe("AgentActivityView authentication recovery", () => {
           openCreateWorkOrder: () => {},
         }}
       >
-        <CodexActionContext.Provider value={connect}>
-          <AgentActivityView
-            activity={activityWithItems([
-              {
-                type: "notice",
-                id: "failure",
-                code: "chatgpt_reconnect_required",
-                text: "SuperPlane could not refresh your ChatGPT connection. Reconnect ChatGPT to continue.",
-              },
-            ])}
-          />
-        </CodexActionContext.Provider>
+        <ClaudeSubscriptionAccessContext.Provider value={{ enabled: true }}>
+          <SubscriptionActionContext.Provider value={connect}>
+            <AgentActivityView
+              activity={activityWithItems([
+                {
+                  type: "notice",
+                  id: "failure",
+                  code,
+                  text: "Your subscription requires a new sign-in.",
+                },
+              ])}
+            />
+          </SubscriptionActionContext.Provider>
+        </ClaudeSubscriptionAccessContext.Provider>
       </FactoriesLayoutContext.Provider>,
     );
 
-    await userEvent.setup().click(screen.getByRole("button", { name: "Reconnect ChatGPT" }));
-    expect(connect).toHaveBeenCalledWith("org-1", "factory-id", "setup");
+    await userEvent.setup().click(screen.getByRole("button", { name: `Reconnect ${label}` }));
+    expect(connect).toHaveBeenCalledWith("org-1", "factory-id", provider, "setup");
+  });
+
+  it("hides Claude reconnection actions on a historical run after subscriptions are disabled", () => {
+    render(
+      <AgentActivityView
+        activity={activityWithItems([
+          { type: "notice", id: "denied", code: "claude_reconnect_required", text: "Reconnect Claude." },
+        ])}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Model source unavailable");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/Claude/i);
+    expect(screen.queryByRole("button", { name: "Reconnect Claude" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Reconnect Claude" })).not.toBeInTheDocument();
   });
 
   it("shows one recovery outcome for repeated historical authentication notices", () => {

@@ -2,7 +2,7 @@ import type { FactoriesFactoryPullRequestImportItem } from "@/api-client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
-import { CodexActionCancelled } from "../codex/codexActionContext";
+import { SubscriptionActionCancelled } from "../subscriptions/subscriptionActionContext";
 
 let archivedTask = false;
 let canCreate = true;
@@ -138,7 +138,7 @@ describe("Pull request picker integration", () => {
   });
 
   it("allows retry after connection cancellation during import", async () => {
-    importPR.mockRejectedValueOnce(new CodexActionCancelled());
+    importPR.mockRejectedValueOnce(new SubscriptionActionCancelled());
     render(picker());
     fireEvent.click(screen.getByRole("button", { name: "Import pull request" }));
     fireEvent.click(await screen.findByRole("button", { name: /New PR/ }));
