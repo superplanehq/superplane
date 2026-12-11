@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Routes, Route } from "react-router";
 
 import {
+  factoriesListFactoryLlmModels,
   meCancelClaudeConnection,
   meDescribeClaudeConnection,
   meStartClaudeConnection,
   meSubmitClaudeConnectionCode,
   type MeClaudeConnection,
 } from "@/api-client";
+import { ModelSourceBody } from "./llmModelSourceBody";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
@@ -19,13 +21,14 @@ import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaudeConnection";
 
 vi.mock("@/api-client", () => ({
+  factoriesListFactoryLlmModels: vi.fn(),
   meCancelClaudeConnection: vi.fn(),
   meDescribeClaudeConnection: vi.fn(),
   meStartClaudeConnection: vi.fn(),
   meSubmitClaudeConnectionCode: vi.fn(),
 }));
 
-function renderPage(connection: MeClaudeConnection, enabled = true) {
+function renderPage(connection: MeClaudeConnection, enabled = true, hosted = true) {
   vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection } } as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   queryClient.setQueryData(organizationKeys.details("org-1"), {
@@ -34,6 +37,10 @@ function renderPage(connection: MeClaudeConnection, enabled = true) {
   queryClient.setQueryData(experimentalFeaturesKeys.registry(), {
     features: [{ id: "claude_code_byos", released: false }],
   });
+  queryClient.setQueryData(
+    ["organizations", "org-1", "workspace-usage", 30],
+    hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  );
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/org-1/workspaces/RF/settings/account/claude-code"]}>
@@ -62,6 +69,11 @@ describe("Claude Code settings", () => {
     expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
   });
 
+  it("lets members manage their connection without opt-in when there is no hosted default", async () => {
+    renderPage({ status: "disconnected", eligible: true }, false, false);
+    expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeEnabled();
+  });
+
   it("shows remaining subscription usage without model controls", async () => {
     renderPage({
       status: "ready",
@@ -81,6 +93,29 @@ describe("Claude Code settings", () => {
     expect(screen.getByText("Weekly limit")).toBeInTheDocument();
     expect(screen.queryByText("Available models")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
+  });
+
+  it("shows the resolved version in the workspace model picker", async () => {
+    vi.mocked(factoriesListFactoryLlmModels).mockResolvedValue({
+      data: { inheritParent: true, parent: [{ id: "sonnet", name: "Claude Sonnet 5.5" }] },
+    } as never);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ModelSourceBody
+          source="claude-subscription"
+          providers={[]}
+          currentProvider={null}
+          organizationId="org-1"
+          factoryId="factory-1"
+          byokQueries={{}}
+          canUpdate
+          integrationsHref="/integrations"
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Claude Sonnet 5.5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
+    expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
   });
 
   it("starts a new sign-in for a connected member who selects Reconnect", async () => {
