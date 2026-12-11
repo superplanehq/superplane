@@ -23,10 +23,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	runnerlogsfs "github.com/superplanehq/superplane/pkg/runners/logs/fs"
 	"github.com/superplanehq/superplane/pkg/workers"
@@ -65,10 +67,12 @@ func (c *failedTaskDeliveryConnection) Write(frame []byte) (int, error) {
 }
 
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "queued subscription", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure"} {
+	for _, scenario := range []string{"complete", "cancel", "queued subscription", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
 		t.Run(scenario, func(t *testing.T) {
 			cancelOnHeartbeat := scenario == "cancel" || scenario == "managed early cancellation"
 			managed := strings.HasPrefix(scenario, "managed")
+			claudeSignIn := strings.HasPrefix(scenario, "Claude sign-in")
+			upgradeRequired := strings.HasSuffix(scenario, "runner upgrade required")
 			resource := support.Setup(t)
 			signer := jwt.NewSigner("registration-secret")
 			runner, registration, fleet := createRegistrationFixture(t)
@@ -97,6 +101,14 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			}
 			if scenario == "runner upgrade required" || managed {
 				document["authorization"] = map[string]any{"RunnerTaskID": taskID.String()}
+			}
+			if claudeSignIn {
+				require.NoError(t, models.EnableExperimentalFeature(resource.Organization.ID, features.FeatureClaudeCodeBYOS))
+				login, err := models.FindOrCreateClaudeConnection(db, resource.Organization.ID, resource.User, time.Now())
+				require.NoError(t, err)
+				_, err = login.BeginLogin(db, taskID, time.Now())
+				require.NoError(t, err)
+				document["environment"] = []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvClaudeSubscriptionToken, Value: "sign-in"}}
 			}
 			payload, err := json.Marshal(document)
 			require.NoError(t, err)
@@ -170,8 +182,12 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				Version:  runner.RunnerVersion,
 			}
 			if managed {
-				hello.Capabilities = []string{"runner_token_rotation_v1", "runner_task_receipt_v1"}
+				hello.Capabilities = []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability}
 			}
+			if claudeSignIn && !upgradeRequired {
+				hello.Capabilities = []string{api.RunnerTaskReceiptCapability}
+			}
+			require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
 			require.NoError(t, socket.WriteJSON(hello))
 			if scenario == "managed redelivery" {
 				_, _, err := socket.ReadMessage()
@@ -193,7 +209,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				return
 			}
 
-			if scenario == "runner upgrade required" {
+			if upgradeRequired {
 				var denied protocolErrorMessage
 				require.NoError(t, socket.ReadJSON(&denied))
 				require.Equal(t, "runner_upgrade_required", denied.Code)
@@ -202,11 +218,19 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			var delivered taskMessage
 			require.NoError(t, socket.ReadJSON(&delivered))
 			assert.Equal(t, messageTypeTask, delivered.Type)
-			if managed {
+			if managed || claudeSignIn {
+				require.True(t, delivered.ConfirmReceipt, "the runner must wait for start confirmation")
+				stored, err := models.FindRunnerTask(db, task.ID)
+				require.NoError(t, err)
+				require.Equal(t, models.RunnerTaskStateReserved, stored.State)
 				require.NoError(t, socket.WriteJSON(taskControlMessage{Type: messageTypeTaskReceived, TaskID: task.ID.String()}))
 				var started taskControlMessage
 				require.NoError(t, socket.ReadJSON(&started))
 				require.Equal(t, messageTypeTaskStarted, started.Type)
+				require.Equal(t, task.ID.String(), started.TaskID)
+				stored, err = models.FindRunnerTask(db, task.ID)
+				require.NoError(t, err)
+				require.Equal(t, models.RunnerTaskStateRunning, stored.State)
 			}
 			if subscription != nil {
 				var received struct {

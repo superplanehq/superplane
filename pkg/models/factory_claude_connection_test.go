@@ -1,0 +1,246 @@
+package models_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
+)
+
+type claudeFixture struct {
+	db           *gorm.DB
+	organization uuid.UUID
+	owner        uuid.UUID
+	factory      uuid.UUID
+}
+
+func newClaudeFixture(t *testing.T) claudeFixture {
+	t.Helper()
+	require.NoError(t, database.TruncateTables())
+	resource := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(resource.Organization.ID, features.FeatureClaudeCodeBYOS))
+	db := database.DB(t.Context())
+	f, err := models.CreateFactory(db, resource.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	return claudeFixture{db: db, organization: resource.Organization.ID, owner: resource.User, factory: f.ID}
+}
+
+func (f claudeFixture) connection(t *testing.T) *models.FactoryClaudeConnection {
+	t.Helper()
+	connection, err := models.FindOrCreateClaudeConnection(f.db, f.organization, f.owner, time.Now())
+	require.NoError(t, err)
+	return connection
+}
+
+// connect runs a full sign-in and returns the ready connection.
+func (f claudeFixture) connect(t *testing.T) *models.FactoryClaudeConnection {
+	t.Helper()
+	connection := f.connection(t)
+	taskID := uuid.New()
+	now := time.Now()
+	_, err := connection.BeginLogin(f.db, taskID, now)
+	require.NoError(t, err)
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, connection.LoginGeneration, 1, "https://claude.ai/oauth/authorize?x", "", now))
+	require.NoError(t, connection.StoreToken(f.db, taskID, connection.LoginGeneration, []byte("token-ciphertext"), "", now))
+	return connection
+}
+
+func reloadClaudeConnection(t *testing.T, db *gorm.DB, id uuid.UUID) *models.FactoryClaudeConnection {
+	t.Helper()
+	var connection models.FactoryClaudeConnection
+	require.NoError(t, db.First(&connection, "id = ?", id).Error)
+	return &connection
+}
+
+func TestClaudeSignInStoresATokenValidForOneYear(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connection(t)
+	taskID := uuid.New()
+	now := time.Now()
+
+	_, err := connection.BeginLogin(f.db, taskID, now)
+	require.NoError(t, err)
+	generation := connection.LoginGeneration
+	require.ErrorIs(t, connection.SubmitCode(f.db, []byte("code"), now), models.ErrClaudeCodeNotExpected, "a code needs a sign-in link first")
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 1, "https://claude.ai/oauth/authorize?x", "", now))
+
+	code, err := connection.ReadCode(f.db, taskID, generation)
+	require.NoError(t, err)
+	assert.Nil(t, code, "no code before the member submits one")
+	require.NoError(t, connection.SubmitCode(f.db, []byte("code-ciphertext"), now))
+	assert.True(t, reloadClaudeConnection(t, f.db, connection.ID).CodeSubmitted())
+
+	_, err = connection.ReadCode(f.db, uuid.New(), generation)
+	require.ErrorIs(t, err, models.ErrClaudeConnectionStale, "another task cannot read the code")
+	code, err = connection.ReadCode(f.db, taskID, generation)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("code-ciphertext"), code)
+
+	require.ErrorIs(t, connection.StoreToken(f.db, taskID, generation-1, []byte("token"), "", now), models.ErrClaudeConnectionStale)
+	require.NoError(t, connection.StoreToken(f.db, taskID, generation, []byte("token"), "", now))
+
+	stored := reloadClaudeConnection(t, f.db, connection.ID)
+	assert.Equal(t, models.ClaudeConnectionStatusReady, stored.Status)
+	assert.Equal(t, []byte("token"), stored.TokenCiphertext)
+	assert.Nil(t, stored.LoginTaskID)
+	assert.Empty(t, stored.AuthorizeURL)
+	require.NotNil(t, stored.ExpiresAt)
+	assert.WithinDuration(t, now.Add(365*24*time.Hour), *stored.ExpiresAt, time.Second)
+	assert.True(t, stored.HasUsableToken(now))
+	assert.False(t, stored.HasUsableToken(now.Add(366*24*time.Hour)))
+}
+
+func TestClaudeReconnectKeepsThePreviousTokenUntilItFinishes(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	_, err := connection.BeginLogin(f.db, uuid.New(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, models.ClaudeConnectionStatusPending, connection.Status)
+	assert.True(t, connection.HasUsableToken(time.Now()), "runs continue during a reconnect")
+
+	taskID, err := connection.CancelLogin(f.db, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, taskID)
+	assert.Equal(t, models.ClaudeConnectionStatusReady, reloadClaudeConnection(t, f.db, connection.ID).Status)
+}
+
+func TestClaudeSignInEndsWithAnErrorWhenItsTaskStops(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connection(t)
+	now := time.Now()
+	_, err := connection.BeginLogin(f.db, uuid.New(), now)
+	require.NoError(t, err)
+
+	require.NoError(t, connection.ReconcileLogin(f.db, false, now))
+	assert.Equal(t, models.ClaudeConnectionStatusPending, connection.Status, "a running task keeps the sign-in")
+	require.NoError(t, connection.ReconcileLogin(f.db, true, now))
+
+	stored := reloadClaudeConnection(t, f.db, connection.ID)
+	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, stored.Status)
+	assert.NotEmpty(t, stored.LoginError)
+
+	_, err = stored.BeginLogin(f.db, uuid.New(), now)
+	require.NoError(t, err)
+	require.NoError(t, stored.ReconcileLogin(f.db, false, now.Add(models.ClaudeLoginTimeout+time.Minute)))
+	assert.Contains(t, reloadClaudeConnection(t, f.db, connection.ID).LoginError, "timed out")
+}
+
+func TestClaudeRejectedCodeKeepsTheSignInWithANewLink(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connection(t)
+	taskID := uuid.New()
+	now := time.Now()
+	_, err := connection.BeginLogin(f.db, taskID, now)
+	require.NoError(t, err)
+	generation := connection.LoginGeneration
+	const link = "https://claude.ai/oauth/authorize?a"
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 1, link, "", now))
+	require.NoError(t, connection.SubmitCode(f.db, []byte("wrong"), now))
+	_, err = connection.BeginLogin(f.db, uuid.New(), now)
+	require.ErrorIs(t, err, models.ErrClaudeConnectionBusy, "a submitted code is being verified")
+
+	// The CLI can repeat the URL for a new attempt.
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 2, link, "Claude did not accept the code.", now))
+	stored := reloadClaudeConnection(t, f.db, connection.ID)
+	assert.Equal(t, models.ClaudeConnectionStatusPending, stored.Status)
+	assert.Equal(t, link, stored.AuthorizeURL)
+	assert.Equal(t, "Claude did not accept the code.", stored.LoginError)
+	assert.False(t, stored.CodeSubmitted())
+
+	require.NoError(t, connection.RecordLoginError(f.db, taskID, generation, "Claude sign-in failed.", now))
+	stored = reloadClaudeConnection(t, f.db, connection.ID)
+	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, stored.Status)
+	assert.Equal(t, "Claude sign-in failed.", stored.LoginError)
+	require.ErrorIs(t, stored.RecordAuthorizeURL(f.db, taskID, generation, 3, link, "", now), models.ErrClaudeConnectionStale)
+}
+
+func TestClaudeStartReplacesASignInThatWaitsForACode(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connection(t)
+	first := uuid.New()
+	_, err := connection.BeginLogin(f.db, first, time.Now())
+	require.NoError(t, err)
+	previous, err := connection.BeginLogin(f.db, uuid.New(), time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, previous)
+	assert.Equal(t, first, *previous)
+	assert.Equal(t, int64(2), connection.LoginGeneration)
+	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, connection.ResumeStatus)
+}
+
+func TestClaudeDisconnectRemovesTheToken(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	_, err := connection.Disconnect(f.db, time.Now())
+	require.NoError(t, err)
+	stored := reloadClaudeConnection(t, f.db, connection.ID)
+	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, stored.Status)
+	assert.Nil(t, stored.TokenCiphertext)
+	assert.Nil(t, stored.ExpiresAt)
+	reconnected := f.connect(t)
+	assert.Greater(t, reconnected.CredentialVersion, connection.CredentialVersion)
+	marked, err := models.MarkClaudeConnectionReconnectRequired(f.db, connection.ID, 1, time.Now())
+	require.NoError(t, err)
+	assert.False(t, marked, "a stale failure cannot invalidate a new sign-in")
+}
+
+func TestClaudeRejectedTokenRequiresReconnectOnlyForItsVersion(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	marked, err := models.MarkClaudeConnectionReconnectRequired(f.db, connection.ID, connection.CredentialVersion+1, time.Now())
+	require.NoError(t, err)
+	assert.False(t, marked, "a newer token is not changed")
+	marked, err = models.MarkClaudeConnectionReconnectRequired(f.db, connection.ID, connection.CredentialVersion, time.Now())
+	require.NoError(t, err)
+	assert.True(t, marked)
+	assert.Equal(t, models.ClaudeConnectionStatusReconnectRequired, reloadClaudeConnection(t, f.db, connection.ID).Status)
+}
+
+func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
+	f := newClaudeFixture(t)
+	f.connect(t)
+	claude, err := models.SubscriptionOwnerEligibleFor(f.db, models.SubscriptionProviderClaude, f.organization, f.factory, f.owner)
+	require.NoError(t, err)
+	assert.True(t, claude)
+	codex, err := models.SubscriptionOwnerEligibleFor(f.db, models.SubscriptionProviderCodex, f.organization, f.factory, f.owner)
+	require.NoError(t, err)
+	assert.False(t, codex)
+}
+
+func TestClaudeCredentialsParticipateInKeyMigration(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	_, err := connection.BeginLogin(f.db, uuid.New(), time.Now())
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(connection).Updates(map[string]any{"authorize_url": "https://claude.ai/oauth/authorize?x", "code_ciphertext": []byte("code")}).Error)
+	for name, value := range map[string][]byte{
+		"factory_claude_connections.token_ciphertext": []byte("token-ciphertext"),
+		"factory_claude_connections.code_ciphertext":  []byte("code"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var location *models.EncryptedStorageLocation
+			for _, candidate := range models.ApplicationEncryptedStorage() {
+				if candidate.Name == name {
+					location = &candidate
+					break
+				}
+			}
+			require.NotNil(t, location)
+			rows, err := location.ReadPage(f.db, "", 1)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, connection.ID.String(), rows[0].AssociatedData)
+			assert.Equal(t, value, rows[0].Value)
+			replaced, err := location.Replace(f.db, rows[0], []byte("rotated"))
+			require.NoError(t, err)
+			assert.True(t, replaced)
+		})
+	}
+}
