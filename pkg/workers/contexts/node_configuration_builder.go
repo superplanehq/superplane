@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2517,6 +2518,18 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 			return nil, err
 		}
 		model, _ := resolved["model"].(string)
+		if provider == models.SubscriptionProviderClaude {
+			model, catalogEntry, err := models.ResolveFactoryClaudeSubscriptionModel(b.tx, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+			if err != nil {
+				return nil, err
+			}
+			thinking, _ := resolved[runner.ThinkingLevelKey].(string)
+			if err := validateClaudeSubscriptionThinking(thinking, catalogEntry); err != nil {
+				return nil, err
+			}
+			resolved["model"] = model
+			return resolved, nil
+		}
 		model, err = models.ResolveFactorySubscriptionModel(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
 		if err != nil {
 			return nil, err
@@ -2530,6 +2543,23 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	}
 	resolved["model"] = model
 	return resolved, nil
+}
+
+func validateClaudeSubscriptionThinking(value string, catalogEntry *models.ClaudeModel) error {
+	level, err := runner.NormalizeClaudeThinkingLevel(value)
+	if err != nil || level == "" {
+		return err
+	}
+	if catalogEntry == nil || catalogEntry.SupportedEffortLevels == nil {
+		if level == runner.ThinkingLevelXHigh || level == runner.ThinkingLevelMax {
+			return fmt.Errorf("Claude Code has not reported %q effort for the task owner's model. Select Default", level)
+		}
+		return nil
+	}
+	if !slices.Contains(*catalogEntry.SupportedEffortLevels, level) {
+		return fmt.Errorf("Claude Code does not support %q effort for the task owner's model. Select an available effort or Default", level)
+	}
+	return nil
 }
 
 func isAgentModelRunner(component string) bool {

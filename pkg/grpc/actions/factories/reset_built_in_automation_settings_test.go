@@ -1217,7 +1217,7 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
-func TestResetPreservesExplicitClaudeSubscriptionModel(t *testing.T) {
+func TestResetPreservesClaudeSubscriptionModelAndEffort(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
@@ -1227,19 +1227,39 @@ func TestResetPreservesExplicitClaudeSubscriptionModel(t *testing.T) {
 		CodexSubscription: &enabled, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner, AppRepository: &repository,
 	}))
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
-	scheduled := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, models.ProviderGitHub, func(doc *yaml.Canvas) {
-		agent := findYAMLNode(t, doc, "scheduled-agent")
-		agent.Component = "runnerClaudeCode"
-		agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
-		agent.Configuration[models.AutomationRequestedModelKey] = "opus"
-		findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = owner
-	})
+	cases := []struct {
+		template string
+		node     string
+		effort   string
+		canvas   *models.Canvas
+	}{
+		{template: lineImplementationTemplateID, node: implementationAgentNodeID, effort: "max"},
+		{template: scheduledIntakeTemplateID, node: "scheduled-agent", effort: "xhigh"},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		tc.canvas = resetTestTemplate(t, r, factory, tc.template, models.ProviderGitHub, func(doc *yaml.Canvas) {
+			agent := findYAMLNode(t, doc, tc.node)
+			agent.Component = "runnerClaudeCode"
+			agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
+			agent.Configuration[models.AutomationRequestedModelKey] = "opus"
+			agent.Configuration["thinkingLevel"] = tc.effort
+			if tc.template == scheduledIntakeTemplateID {
+				findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = owner
+			}
+		})
+	}
 	require.NoError(t, resetTestOrganization(t, r))
-	node := findIntakeNode(resetTestLiveVersion(t, scheduled).Nodes, "scheduled-agent")
-	require.NotNil(t, node)
-	assert.Equal(t, "runnerClaudeCode", node.ComponentName())
-	assert.Equal(t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
-	assert.Equal(t, "opus", node.Configuration[models.AutomationRequestedModelKey])
+	for _, tc := range cases {
+		t.Run(tc.template, func(t *testing.T) {
+			node := findIntakeNode(resetTestLiveVersion(t, tc.canvas).Nodes, tc.node)
+			require.NotNil(t, node)
+			assert.Equal(t, "runnerClaudeCode", node.ComponentName())
+			assert.Equal(t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
+			assert.Equal(t, "opus", node.Configuration[models.AutomationRequestedModelKey])
+			assert.Equal(t, tc.effort, node.Configuration["thinkingLevel"])
+		})
+	}
 }
 
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {
