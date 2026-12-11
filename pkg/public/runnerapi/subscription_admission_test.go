@@ -37,6 +37,7 @@ func TestRunnerReservationWithoutTaskKeepsRunnerIdle(t *testing.T) {
 func TestRunnerReleasesReservedClaudeSignInWhenFeatureRemovedBeforeDelivery(t *testing.T) {
 	resource := support.Setup(t)
 	defer resource.Close()
+	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := t.Context()
 	db := database.DB(ctx)
 	runner, _, fleet := createRegistrationFixture(t)

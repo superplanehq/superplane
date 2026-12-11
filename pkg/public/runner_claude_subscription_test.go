@@ -16,9 +16,11 @@ import (
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/metadata"
 )
 
 const testClaudeToken = "sk-ant-oat01-0123456789abcdefABCDEF_-0123456789"
@@ -111,6 +113,8 @@ func TestClaudeRunnerEndpointsRequireTheLoginToken(t *testing.T) {
 
 func TestClaudeRunnerSignInFlow(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
+	support.SetHostedDefaultModel(t, "")
+	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	token := f.loginToken()
 
 	for _, url := range []string{
@@ -130,19 +134,21 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"pending":true}`, response.Body.String())
 
-	connection := f.reload()
-	ciphertext, err := f.r.Encryptor.Encrypt(context.Background(), []byte("code#state"), []byte(connection.ID.String()))
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		"x-organization-id", f.r.Organization.ID.String(), "x-user-id", f.r.User.String(),
+	))
+	_, err := me.SubmitClaudeConnectionCode(ctx, f.r.Encryptor, "code#state")
 	require.NoError(t, err)
-	require.NoError(t, connection.SubmitCode(database.DB(t.Context()), ciphertext, time.Now()))
-	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
-	require.Equal(t, http.StatusConflict, response.Code)
-	assert.NotContains(t, response.Body.String(), "code#state")
 	catalog := []models.ClaudeModel{{ID: "fable", DisplayName: "Fable (claude-fable-5-2)"}}
-	response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]any{"token": testClaudeToken, "models": catalog})
-	require.Equal(t, http.StatusConflict, response.Code)
-	assert.Empty(t, f.reload().TokenCiphertext)
-	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	t.Run("hosted default requires opt-in", func(t *testing.T) {
+		support.SetHostedDefaultModel(t, "sonnet")
+		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+		require.Equal(t, http.StatusConflict, response.Code)
+		assert.NotContains(t, response.Body.String(), "code#state")
+		response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]any{"token": testClaudeToken, "models": catalog})
+		require.Equal(t, http.StatusConflict, response.Code)
+		assert.Empty(t, f.reload().TokenCiphertext)
+	})
 	t.Run("lost code response", func(t *testing.T) {
 		// The request reached the server, but the runner did not receive the response.
 		f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
@@ -239,6 +245,7 @@ func TestStoppedClaudeRunnerCannotReadCodeOrSaveToken(t *testing.T) {
 
 func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	checkpoint := f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, f.loginToken(), map[string]any{"token": testClaudeToken, "models": []models.ClaudeModel{}})
 	require.Equal(t, http.StatusOK, checkpoint.Code)

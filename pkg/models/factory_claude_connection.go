@@ -239,7 +239,7 @@ func FindScopedClaudeConnection(tx *gorm.DB, organizationID, connectionID uuid.U
 
 // FindOrCreateClaudeConnection locks the member's connection and creates it when missing.
 func FindOrCreateClaudeConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.Time) (*FactoryClaudeConnection, error) {
-	if err := RequireClaudeCodeBYOS(tx, organizationID); err != nil {
+	if err := RequireClaudeConnectionAccess(tx, organizationID); err != nil {
 		return nil, err
 	}
 	connection, err := LockClaudeConnection(tx, organizationID, ownerID)
@@ -276,7 +276,7 @@ func ActiveClaudeConnectionOwner(tx *gorm.DB, organizationID, userID uuid.UUID) 
 // BeginLogin holds the connection for a new `claude setup-token` task.
 // The caller cancels a previous task returned in the result.
 func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now time.Time) (*uuid.UUID, error) {
-	if err := RequireClaudeCodeBYOS(tx, c.OrganizationID); err != nil {
+	if err := RequireClaudeConnectionAccess(tx, c.OrganizationID); err != nil {
 		return nil, err
 	}
 	if err := c.requireIdle(tx); err != nil {
@@ -336,7 +336,7 @@ func (c *FactoryClaudeConnection) RequireLogin(tx *gorm.DB, taskID uuid.UUID, ge
 	if c.RevocationPendingAt != nil || !c.LoginActive() || *c.LoginTaskID != taskID || c.LoginGeneration != generation {
 		return ErrClaudeConnectionStale
 	}
-	return RequireClaudeCodeBYOS(tx, c.OrganizationID)
+	return RequireClaudeConnectionAccess(tx, c.OrganizationID)
 }
 
 // RecordAuthorizeURL shows a sign-in link to the member. After a rejected
@@ -376,7 +376,7 @@ func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UU
 // SubmitCode stores the encrypted authorization code for the sign-in task.
 // Each attempt accepts one code so delivery retries return the same code.
 func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now time.Time) error {
-	if err := RequireClaudeCodeBYOS(tx, c.OrganizationID); err != nil {
+	if err := RequireClaudeConnectionAccess(tx, c.OrganizationID); err != nil {
 		return err
 	}
 	if !c.LoginActive() || c.AuthorizeURL == "" {
@@ -554,8 +554,33 @@ func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now
 	return connection.HasUsableToken(now), nil
 }
 
-// RequireClaudeCodeBYOS serializes new subscription work and runner credential
-// access with flag changes. Disconnect and revocation do not depend on this flag.
+// ClaudeConnectionAllowed permits sign-in without organization opt-in when
+// onboarding has no SuperPlane-hosted default. Workspace switches use a separate gate.
+func ClaudeConnectionAllowed(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, features.FeatureClaudeCodeBYOS)
+	if err != nil || enabled {
+		return enabled, err
+	}
+	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx)
+	if err != nil {
+		return false, err
+	}
+	return !defaultModel.IsSet(), nil
+}
+
+// RequireClaudeConnectionAccess serializes sign-in and catalog access with policy changes.
+func RequireClaudeConnectionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
+	allowed, err := ClaudeConnectionAllowed(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrClaudeCodeBYOSDisabled
+	}
+	return nil
+}
+
+// RequireClaudeCodeBYOS serializes flag-gated workspace operations with flag changes.
 func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
 	return CheckClaudeCodeBYOS(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
 }
