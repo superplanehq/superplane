@@ -86,29 +86,6 @@ func ReleaseFinishedClaudeRunLeases(tx *gorm.DB) error {
 		Delete(&FactoryClaudeRunLease{}).Error
 }
 
-// A canceled or lost task can still hold the provider credential until its VM is gone.
-func activeClaudeSubscriptionTasks(tx *gorm.DB) *gorm.DB {
-	return tx.Table("runner_tasks t").Joins("LEFT JOIN runners r ON r.id = t.runner_id").
-		Where("t.state IN ? OR (r.id IS NOT NULL AND r.provider_deleted_at IS NULL AND (t.cancel_requested_at IS NOT NULL OR t.state = ?))",
-			[]string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}, RunnerTaskStateLost)
-}
-
-func (c *FactoryClaudeConnection) requireIdle(tx *gorm.DB) error {
-	if c.RevocationPendingAt != nil {
-		return ErrClaudeConnectionStale
-	}
-	// Account changes need not wait for the next cleanup pass after completion.
-	query := activeClaudeSubscriptionTasks(tx).Joins("JOIN factory_claude_run_leases l ON l.task_id = t.id AND l.connection_id = ?", c.ID)
-	var active int64
-	if err := query.Limit(1).Count(&active).Error; err != nil {
-		return err
-	}
-	if active > 0 {
-		return ErrClaudeConnectionActive
-	}
-	return nil
-}
-
 // RevokeClaudeConnections removes the secrets before membership removal commits.
 // The worker cancels tasks separately to preserve runner/task/member lock order.
 func (u *User) RevokeClaudeConnections(tx *gorm.DB, now time.Time) error {
@@ -124,18 +101,6 @@ func DrainOrganizationClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, n
 	var remaining int64
 	err := tx.Model(&FactoryClaudeConnection{}).Where("organization_id = ?", organizationID).Limit(1).Count(&remaining).Error
 	return remaining == 0, err
-}
-
-func revokeClaudeConnections(query *gorm.DB, now time.Time) error {
-	return query.Model(&FactoryClaudeConnection{}).Where("revocation_pending_at IS NULL").Updates(map[string]any{
-		"status":                ClaudeConnectionStatusDisconnected,
-		"resume_status":         "",
-		"token_ciphertext":      nil,
-		"code_ciphertext":       nil,
-		"authorize_url":         "",
-		"account_label":         "",
-		"revocation_pending_at": now,
-	}).Error
 }
 
 func ListPendingClaudeRevocations(tx *gorm.DB) ([]FactoryClaudeConnection, error) {
@@ -178,4 +143,39 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 		return outcomes, nil
 	}
 	return outcomes, tx.Delete(&current).Error
+}
+
+// A canceled or lost task can still hold the provider credential until its VM is gone.
+func activeClaudeSubscriptionTasks(tx *gorm.DB) *gorm.DB {
+	return tx.Table("runner_tasks t").Joins("LEFT JOIN runners r ON r.id = t.runner_id").
+		Where("t.state IN ? OR (r.id IS NOT NULL AND r.provider_deleted_at IS NULL AND (t.cancel_requested_at IS NOT NULL OR t.state = ?))",
+			[]string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}, RunnerTaskStateLost)
+}
+
+func (c *FactoryClaudeConnection) requireIdle(tx *gorm.DB) error {
+	if c.RevocationPendingAt != nil {
+		return ErrClaudeConnectionStale
+	}
+	// Account changes need not wait for the next cleanup pass after completion.
+	query := activeClaudeSubscriptionTasks(tx).Joins("JOIN factory_claude_run_leases l ON l.task_id = t.id AND l.connection_id = ?", c.ID)
+	var active int64
+	if err := query.Limit(1).Count(&active).Error; err != nil {
+		return err
+	}
+	if active > 0 {
+		return ErrClaudeConnectionActive
+	}
+	return nil
+}
+
+func revokeClaudeConnections(query *gorm.DB, now time.Time) error {
+	return query.Model(&FactoryClaudeConnection{}).Where("revocation_pending_at IS NULL").Updates(map[string]any{
+		"status":                ClaudeConnectionStatusDisconnected,
+		"resume_status":         "",
+		"token_ciphertext":      nil,
+		"code_ciphertext":       nil,
+		"authorize_url":         "",
+		"account_label":         "",
+		"revocation_pending_at": now,
+	}).Error
 }

@@ -108,9 +108,10 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	token := f.loginToken()
 
 	for _, url := range []string{"http://claude.ai/oauth/authorize?x", "https://evil.example/oauth/authorize", "https://claude.ai.evil.example/x"} {
-		assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]string{"authorizeUrl": url}).Code, url)
+		assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]any{"authorizeUrl": url, "attempt": 1}).Code, url)
 	}
-	response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]string{"authorizeUrl": "https://claude.ai/oauth/authorize?abc"})
+	link := map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?abc", "attempt": 1}
+	response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, link)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Equal(t, "https://claude.ai/oauth/authorize?abc", f.reload().AuthorizeURL)
 
@@ -131,11 +132,31 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, response.Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
 	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	t.Run("lost code response", func(t *testing.T) {
+		// The request reached the server, but the runner did not receive the response.
+		f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.JSONEq(t, `{"code":"code#state"}`, response.Body.String())
+	})
+	t.Run("lost link response", func(t *testing.T) {
+		// The member could already see the link and submit a code before this retry.
+		response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, link)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.True(t, f.reload().CodeSubmitted())
+	})
 	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"code":"code#state"}`, response.Body.String())
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-	assert.JSONEq(t, `{"pending":true}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String(), "a code is returned once")
+	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodPost, token, map[string]int{"attempt": 2}).Code)
+	assert.JSONEq(t, `{"code":"code#state"}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String())
+	for range 2 { // The acknowledgement response can also be lost.
+		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodPost, token, map[string]int{"attempt": 1})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	assert.JSONEq(t, `{"pending":true}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String())
+	assert.True(t, f.reload().CodeSubmitted(), "the member still sees verification in progress")
 
 	assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": "sk-ant-api03-key"}).Code)
 	label := strings.Repeat("a", 255)
@@ -170,7 +191,7 @@ func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	oldToken := f.loginToken()
 	_, err := f.connection.BeginLogin(database.DB(t.Context()), uuid.New(), time.Now())
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, oldToken, map[string]string{"authorizeUrl": "https://claude.ai/oauth/authorize?x"}).Code)
+	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, oldToken, map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?x", "attempt": 1}).Code)
 	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, oldToken, map[string]string{"token": testClaudeToken}).Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
 }
