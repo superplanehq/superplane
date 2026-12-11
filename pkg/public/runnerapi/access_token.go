@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"gorm.io/gorm"
 )
 
 // Only the runner process credential can renew a task's tool credential.
@@ -42,18 +44,52 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec api.TaskPayload
-	if json.Unmarshal(payload, &spec) != nil || len(spec.Authorization) == 0 {
+	if json.Unmarshal(payload, &spec) != nil || (len(spec.Authorization) == 0 && !spec.ClaudeSubscription) {
 		writeError(w, http.StatusForbidden, "task does not support renewable credentials")
 		return
 	}
-	var scope runneraction.RunnerScope
-	if json.Unmarshal(spec.Authorization, &scope) != nil || scope.RunnerTaskID != task.ID || scope.OrganizationID != task.OrganizationID {
-		writeError(w, http.StatusForbidden, "runner authorization is invalid")
+	timeout := api.DefaultExecutionTimeoutSeconds
+	if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
+		timeout = *spec.ExecutionTimeoutSeconds
+	}
+	now := time.Now()
+	deadline := task.StartedAt.Add(time.Duration(timeout) * time.Second)
+	expires := now.Add(runneraction.RunnerAccessTokenTTL)
+	if deadline.Before(expires) {
+		expires = deadline
+	}
+	if !expires.After(now) {
+		writeError(w, http.StatusForbidden, "runner execution timed out")
 		return
+	}
+	credential := api.RunnerAccessToken{ExpiresAt: expires, ExecutionDeadline: deadline}
+	if len(spec.Authorization) > 0 {
+		token, ok := s.mintTaskToolToken(w, db, task, spec.Authorization, expires.Sub(now))
+		if !ok {
+			return
+		}
+		credential.Token = token
+	}
+	if spec.ClaudeSubscription {
+		token, ok := s.mintClaudeProxyGrant(w, db, task, expires)
+		if !ok {
+			return
+		}
+		credential.ClaudeSubscriptionToken = token
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, credential)
+}
+
+func (s *Server) mintTaskToolToken(w http.ResponseWriter, db *gorm.DB, task *models.RunnerTask, authorization json.RawMessage, ttl time.Duration) (string, bool) {
+	var scope runneraction.RunnerScope
+	if json.Unmarshal(authorization, &scope) != nil || scope.RunnerTaskID != task.ID || scope.OrganizationID != task.OrganizationID {
+		writeError(w, http.StatusForbidden, "runner authorization is invalid")
+		return "", false
 	}
 	if runneraction.ValidateRunnerScope(db, &scope) != nil {
 		writeError(w, http.StatusForbidden, "runner execution is inactive")
-		return
+		return "", false
 	}
 	for provider := range scope.IntegrationBindings {
 		id, err := runneraction.ActiveIntegrationBinding(db, &scope, provider)
@@ -71,26 +107,55 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		return (grant == runneraction.ScopeIntegrationsCall && len(scope.IntegrationBindings) == 0) ||
 			(runneraction.IsGitHubPullRequestScope(grant) && !slices.Contains(activePRScopes, grant))
 	})
-	timeout := api.DefaultExecutionTimeoutSeconds
-	if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
-		timeout = *spec.ExecutionTimeoutSeconds
-	}
-	now := time.Now()
-	deadline := task.StartedAt.Add(time.Duration(timeout) * time.Second)
-	expires := now.Add(runneraction.RunnerAccessTokenTTL)
-	if deadline.Before(expires) {
-		expires = deadline
-	}
-	if !expires.After(now) {
-		writeError(w, http.StatusForbidden, "runner execution timed out")
-		return
-	}
 	// Never recalculate grants from current defaults. The saved scope is the ceiling.
-	token, err := runneraction.MintRunnerToken(s.signer, scope, expires.Sub(now))
+	token, err := runneraction.MintRunnerToken(s.signer, scope, ttl)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "runner credential creation failed")
-		return
+		return "", false
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, api.RunnerAccessToken{Token: token, ExpiresAt: expires, ExecutionDeadline: deadline})
+	return token, true
+}
+
+func (s *Server) mintClaudeProxyGrant(w http.ResponseWriter, db *gorm.DB, task *models.RunnerTask, expires time.Time) (string, bool) {
+	var lease *models.FactoryClaudeRunLease
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		lease, err = models.FindClaudeRunLease(tx, task.ID)
+		if err != nil {
+			return err
+		}
+		if lease == nil {
+			return models.ErrClaudeConnectionStale
+		}
+		_, err = lease.RequireConnection(tx, task, false)
+		return err
+	})
+	if err != nil {
+		var busy *models.CodexConnectionBusyError
+		status := http.StatusInternalServerError
+		if errors.As(err, &busy) {
+			status = http.StatusServiceUnavailable
+		} else if models.IsPermanentSubscriptionAdmissionError(err) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, "Claude subscription grant is unavailable")
+		return "", false
+	}
+	ttl := time.Until(expires)
+	if ttl <= 0 {
+		writeError(w, http.StatusForbidden, "runner execution timed out")
+		return "", false
+	}
+	token, err := runneraction.MintClaudeSubscriptionToken(s.signer, runneraction.ClaudeSubscriptionScope{
+		Purpose:        runneraction.ClaudeSubscriptionRunPurpose,
+		OrganizationID: task.OrganizationID,
+		ConnectionID:   lease.ConnectionID,
+		TaskID:         task.ID,
+		Generation:     lease.CredentialVersion,
+	}, ttl)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Claude subscription grant creation failed")
+		return "", false
+	}
+	return token, true
 }
