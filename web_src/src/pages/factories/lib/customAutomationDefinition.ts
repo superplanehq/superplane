@@ -78,10 +78,9 @@ export function automationDefinitionYaml(definition: AutomationDefinition): stri
   return dump(definition, { schema: CORE_SCHEMA, lineWidth: -1, noRefs: true, quotingType: '"' });
 }
 
-export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
-  let value: unknown;
+function loadAutomationYaml(source: string): unknown {
   try {
-    value = load(source, {
+    return load(source, {
       schema: CORE_SCHEMA,
       listener(event, state) {
         // Aliases return a value without a scalar, sequence, or mapping of their own.
@@ -96,6 +95,10 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
       cause: error,
     });
   }
+}
+
+export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
+  const value = loadAutomationYaml(source);
   const document = mapping(value, "Automation", [
     "apiVersion",
     "kind",
