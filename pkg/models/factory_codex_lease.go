@@ -171,7 +171,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 		// the credential source, so this task must not run with a stale token.
 		execution, err := t.FindExecution(tx)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+			return t.RequireClaudeLoginTaskAdmission(tx)
 		}
 		if err != nil {
 			return err
