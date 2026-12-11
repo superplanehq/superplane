@@ -51,6 +51,8 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
 		return grpcerrors.FailedPreconditionWithReason("Connect your Codex account to take ownership of this task.", "CODEX_CONNECTION_REQUIRED")
+	case errors.Is(err, errClaudeConnectionRequired):
+		return grpcerrors.FailedPreconditionWithReason("Connect your Claude subscription to take ownership of this task.", "CLAUDE_CONNECTION_REQUIRED")
 	case errors.Is(err, billing.ErrPaymentMethodRequired):
 		return grpcerrors.FailedPrecondition(err, "Add a payment method before you complete workspace setup.")
 	case errors.Is(err, billing.ErrHostedCreditEmpty):
@@ -308,6 +310,17 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 
 var errInvalidArgument = errors.New("invalid argument")
 var errCodexConnectionRequired = errors.New("connect your Codex account to continue")
+var errClaudeConnectionRequired = errors.New("connect your Claude subscription to continue")
+
+// subscriptionConnectionRequired asks the caller to connect the workspace
+// subscription provider.
+func subscriptionConnectionRequired(provider models.SubscriptionProvider) error {
+	if provider == models.SubscriptionProviderClaude {
+		return errClaudeConnectionRequired
+	}
+	return errCodexConnectionRequired
+}
+
 var errFactoryAutomationReserved = errors.New("factory automation is reserved")
 var errFactoryAgentResourceNotConnected = errors.New("connect this MCP server first")
 var errListMCPTools = errors.New("could not list MCP tools")
