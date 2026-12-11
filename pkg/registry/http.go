@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 )
 
@@ -152,6 +153,21 @@ func (c *HTTPContext) transport(tx *gorm.DB, disableKeepAlives bool) *http.Trans
 func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *gorm.DB) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
+	}
+	first := via[0]
+	if core.UsesCredentialRedirectPolicy(first.Context()) {
+		if first.Method != http.MethodGet && first.Method != http.MethodHead {
+			return http.ErrUseLastResponse
+		}
+		previous := via[len(via)-1]
+		if req.URL.Scheme != previous.URL.Scheme || !strings.EqualFold(req.URL.Host, previous.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		// net/http may copy headers from the first request on each hop.
+		if req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Private-Token")
+		}
 	}
 
 	policy, err := c.activePolicy(tx)

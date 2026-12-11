@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -130,27 +129,31 @@ func (c *MarkMergeRequestReadyForReview) Setup(ctx core.SetupContext) error {
 }
 
 func (c *MarkMergeRequestReadyForReview) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequest", c.perform)
+}
+
+func (c *MarkMergeRequestReadyForReview) perform(ctx core.ActionCallContext) (any, error) {
 	var config MarkMergeRequestReadyForReviewConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if config.Project == "" {
-		return errors.New("project is required")
+		return nil, invalidGitLabInput("Project is required.")
 	}
 
 	if config.MergeRequestIID == "" {
-		return errors.New("merge request IID is required")
+		return nil, invalidGitLabInput("Merge request IID is required.")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	mergeRequest, err := client.GetMergeRequest(context.Background(), config.Project, config.MergeRequestIID)
+	mergeRequest, err := client.GetMergeRequest(ctx.Context, config.Project, config.MergeRequestIID)
 	if err != nil {
-		return fmt.Errorf("failed to get merge request: %w", err)
+		return nil, err
 	}
 
 	//
@@ -159,28 +162,24 @@ func (c *MarkMergeRequestReadyForReview) Execute(ctx core.ExecutionContext) erro
 	// note and to keep re-runs idempotent.
 	//
 	if mergeRequest.Draft {
-		_, err = client.CreateMergeRequestNote(context.Background(), config.Project, config.MergeRequestIID, &CreateNoteRequest{
+		_, err = client.CreateMergeRequestNote(ctx.Context, config.Project, config.MergeRequestIID, &CreateNoteRequest{
 			Body: readyQuickAction,
 		})
 		if err != nil {
-			return fmt.Errorf("failed to mark merge request ready for review: %w", err)
+			return nil, fmt.Errorf("failed to mark merge request ready for review: %w", err)
 		}
 
-		mergeRequest, err = client.GetMergeRequest(context.Background(), config.Project, config.MergeRequestIID)
+		mergeRequest, err = client.GetMergeRequest(ctx.Context, config.Project, config.MergeRequestIID)
 		if err != nil {
-			return fmt.Errorf("failed to get merge request: %w", err)
+			return nil, err
 		}
 
 		if mergeRequest.Draft {
-			return errors.New("merge request is still marked as draft after applying the /ready quick action")
+			return nil, errors.New("merge request is still marked as draft after applying the /ready quick action")
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequest",
-		[]any{mergeRequest},
-	)
+	return mergeRequest, nil
 }
 
 func (c *MarkMergeRequestReadyForReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

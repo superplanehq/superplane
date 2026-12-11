@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -101,27 +100,26 @@ func (c *GetTestReportSummary) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetTestReportSummary) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.testReportSummary", c.perform)
+}
+
+func (c *GetTestReportSummary) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetTestReportSummaryConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
-	p, err := strconv.ParseFloat(config.Pipeline, 64)
+	id, err := parseWholeNumberID(config.Pipeline, "pipeline ID")
 	if err != nil {
-		return fmt.Errorf("pipeline ID must be a number: %v", err)
+		return nil, invalidGitLabInput("Enter a valid pipeline ID.")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	summary, err := client.GetPipelineTestReportSummary(config.Project, int(p))
-	if err != nil {
-		return fmt.Errorf("failed to get test report summary: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gitlab.testReportSummary", []any{summary})
+	return client.GetPipelineTestReportSummary(config.Project, id)
 }
 
 func (c *GetTestReportSummary) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
