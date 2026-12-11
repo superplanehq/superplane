@@ -156,6 +156,7 @@ func TestRunnerTaskChatActivityReturnsNoContent(t *testing.T) {
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")

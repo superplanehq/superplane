@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -535,18 +536,33 @@ func FindTaskChat(tx *gorm.DB, id uuid.UUID) (*TaskChat, error) {
 	return &chat, nil
 }
 
-func (o *FactoryWorkOrder) TaskChatDiscussionAllowed() error {
+// TaskChatFeatureEnabled reports whether the organization has the task chat
+// feature. A lookup failure counts as off.
+func TaskChatFeatureEnabled(tx *gorm.DB, organizationID uuid.UUID) bool {
+	organization, err := FindOrganizationByIDInTransaction(tx, organizationID.String())
+	return err == nil && organization.HasExperimentalFeature(features.FeatureTaskChat)
+}
+
+// TaskChatDiscussionAllowed reports whether users and the assistant can
+// write to the chat. Without the task chat feature, only a Backlog task has
+// a chat.
+func (o *FactoryWorkOrder) TaskChatDiscussionAllowed(tx *gorm.DB) error {
 	if o == nil || o.IsArchived() {
+		return ErrTaskChatReadOnly
+	}
+	if o.State != FactoryWorkOrderStateDraft && !TaskChatFeatureEnabled(tx, o.OrganizationID) {
 		return ErrTaskChatReadOnly
 	}
 	return nil
 }
 
-func (o *FactoryWorkOrder) TaskChatActionsAllowed() error {
-	if err := o.TaskChatDiscussionAllowed(); err != nil {
+// TaskChatActionsAllowed reports whether the chat can start, stop, or move
+// work. Only the task chat feature turns actions on.
+func (o *FactoryWorkOrder) TaskChatActionsAllowed(tx *gorm.DB) error {
+	if err := o.TaskChatDiscussionAllowed(tx); err != nil {
 		return err
 	}
-	if o.State == FactoryWorkOrderStateClosed {
+	if o.State == FactoryWorkOrderStateClosed || !TaskChatFeatureEnabled(tx, o.OrganizationID) {
 		return ErrTaskChatActionsDisabled
 	}
 	return nil

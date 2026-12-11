@@ -45,7 +45,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 	}
 	stageNames := taskChatStageNames(tx, factoryModel)
 	lineSteps := lineStepCanvasIDs(tx, factoryModel)
-	closed := order.TaskChatActionsAllowed() != nil
+	closed := order.TaskChatActionsAllowed(tx) != nil
 	views := []TaskChatAutomationView{}
 	for i := range canvases {
 		canvas := &canvases[i]
@@ -160,7 +160,7 @@ func taskChatActionBody(card *taskChatCard, messageID string) map[string]any {
 
 // StopTaskChatRunFromRunner stops a run, or stores a card when policy requires it.
 func StopTaskChatRunFromRunner(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, runID, originID, actor uuid.UUID, intent string) (map[string]any, *TaskChatEffects, error) {
-	if err := order.TaskChatActionsAllowed(); err != nil {
+	if err := order.TaskChatActionsAllowed(tx); err != nil {
 		return nil, nil, err
 	}
 	chat, err := models.EnsureTaskChat(tx, order)
@@ -218,7 +218,7 @@ func StopTaskChatRunFromRunner(tx *gorm.DB, factoryModel *models.Factory, order 
 
 // MoveTaskChatFromRunner moves the task, or stores a card when policy requires it.
 func MoveTaskChatFromRunner(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, stage string, originID, actor uuid.UUID, intent string) (map[string]any, *TaskChatEffects, error) {
-	if err := order.TaskChatActionsAllowed(); err != nil {
+	if err := order.TaskChatActionsAllowed(tx); err != nil {
 		return nil, nil, err
 	}
 	chat, err := models.EnsureTaskChat(tx, order)
@@ -361,7 +361,7 @@ func taskChatRunOnOrder(tx *gorm.DB, order *models.FactoryWorkOrder, chat *model
 
 // AskTaskChatUser stores one open question for the calling run.
 func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID, automationName string, questions []models.TaskChatQuestionInput) (*models.TaskChatMessage, error) {
-	if err := order.TaskChatDiscussionAllowed(); err != nil {
+	if err := order.TaskChatDiscussionAllowed(tx); err != nil {
 		return nil, err
 	}
 	chat, err := models.EnsureTaskChat(tx, order)
@@ -377,7 +377,13 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 	}
 	for _, question := range questions {
 		for _, option := range question.Options {
-			if option.Action == nil || strings.TrimSpace(option.Action.Automation) == "" {
+			if option.Action == nil {
+				continue
+			}
+			if err := order.TaskChatActionsAllowed(tx); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(option.Action.Automation) == "" {
 				continue
 			}
 			canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, option.Action.Automation)
@@ -401,7 +407,7 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 
 // PostTaskChatRunMessage records a progress note from a run.
 func PostTaskChatRunMessage(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID, text string) (*models.TaskChatMessage, error) {
-	if err := order.TaskChatDiscussionAllowed(); err != nil {
+	if err := order.TaskChatDiscussionAllowed(tx); err != nil {
 		return nil, err
 	}
 	chat, err := models.EnsureTaskChat(tx, order)

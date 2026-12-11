@@ -112,7 +112,7 @@ func matchPlacementStage(stages []FactoryLineStage, stageRef string) (FactoryLin
 // PlaceAutomation moves the task to the automation's stage when needed and
 // starts only that automation when it is a line step.
 func (o *FactoryWorkOrder) PlaceAutomation(tx *gorm.DB, appID uuid.UUID, actor *uuid.UUID) (*TaskChatPlacement, error) {
-	if err := o.TaskChatActionsAllowed(); err != nil {
+	if err := o.TaskChatActionsAllowed(tx); err != nil {
 		return nil, err
 	}
 	plan, err := o.planTaskChatStart(tx, appID)

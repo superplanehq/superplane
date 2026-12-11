@@ -306,7 +306,7 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 // MoveToStage moves the task to stageKey and starts that stage's work.
 // The lock order matches MoveFromRun. The caller is the task chat, not a run.
 func (o *FactoryWorkOrder) MoveToStage(tx *gorm.DB, stageKey string, actor *uuid.UUID) (*FactoryTaskMoveResult, error) {
-	if err := o.TaskChatActionsAllowed(); err != nil {
+	if err := o.TaskChatActionsAllowed(tx); err != nil {
 		return nil, err
 	}
 	line, dispatch, err := o.placementLine(tx)

@@ -21,6 +21,7 @@ import (
 
 func TestPlaceAutomationStartsOnlyTheRequestedStep(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -83,6 +84,7 @@ func TestPlaceAutomationStartsOnlyTheRequestedStep(t *testing.T) {
 
 func TestPlaceAutomationCancelsThePreviousStage(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -117,6 +119,7 @@ func TestPlaceAutomationCancelsThePreviousStage(t *testing.T) {
 
 func TestPreviewTaskChatMoveOrdersOpenRuns(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -254,6 +257,7 @@ func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
 
 func TestPlaceAutomationRefusesAnUnknownStage(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -280,6 +284,7 @@ func TestPlaceAutomationRefusesAnUnknownStage(t *testing.T) {
 
 func TestPlacementCountsTheStageCompleteWhenTheStartedAutomationPasses(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -325,6 +330,7 @@ func TestPlacementCountsTheStageCompleteWhenTheStartedAutomationPasses(t *testin
 
 func TestPlaceAutomationRefusesAQueuedStep(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -357,6 +363,7 @@ func TestPlaceAutomationRefusesAQueuedStep(t *testing.T) {
 
 func TestSettleTaskChatAutomationRecordsTheActor(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -399,6 +406,7 @@ func TestSettleTaskChatAutomationRecordsTheActor(t *testing.T) {
 
 func TestFinishedTaskChatRunRecordsTheStage(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -569,6 +577,7 @@ func TestReportAgentChecksSavesPlanningScoresOnlyForPlanning(t *testing.T) {
 
 func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -601,6 +610,7 @@ func TestPreviewTaskChatMoveSkipsAnEmptyStage(t *testing.T) {
 
 func TestMoveToStageReactivatesAFinishedTraversal(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)

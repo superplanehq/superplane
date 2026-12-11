@@ -10,7 +10,7 @@ import type * as FactoryData from "@/hooks/useFactoryData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
 
@@ -70,9 +70,12 @@ vi.mock("@/hooks/useFactoryPullRequestMergeability", () => ({
 const useLiveLogStreamMock = vi.fn();
 const findPlanningSessionMock = vi.fn<(...args: unknown[]) => Promise<PlanningSessionPayload | null>>(async () => null);
 
+const taskChatFeature = vi.hoisted(() => ({ on: true }));
+
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: (feature: string) => feature === FEATURE_FACTORY_PULL_REQUEST_MERGE,
+    has: (feature: string) =>
+      feature === FEATURE_FACTORY_PULL_REQUEST_MERGE || (feature === FEATURE_TASK_CHAT && taskChatFeature.on),
     enabledExperimentalFeatures: [],
     isLoading: false,
   }),
@@ -714,6 +717,26 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.getByTestId("task-popup-chat-view")).toHaveClass("hidden");
     expect(screen.getByTestId("task-popup-summary-view")).not.toHaveClass("hidden");
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
+  });
+
+  it("shows only the run summary on an open task without the task chat feature", () => {
+    taskChatFeature.on = false;
+    try {
+      renderPopup({
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        factoryKey: PRIMARY_FACTORY_KEY,
+        orderId: OPEN_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(OPEN_WORK_ORDER),
+      });
+
+      expect(screen.queryByRole("tablist", { name: "Task views" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("task-chat-panel")).not.toBeInTheDocument();
+      expect(screen.getByTestId("task-popup-summary-view")).not.toHaveClass("hidden");
+      expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
+    } finally {
+      taskChatFeature.on = true;
+    }
   });
 
   it("shows pull request activity as a flat timestamp-first timeline", () => {

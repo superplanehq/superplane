@@ -66,7 +66,7 @@ func prepareTaskChatStart(
 	chat *models.TaskChat,
 	input taskChatStartInput,
 ) (*taskChatCard, *TaskChatEffects, error) {
-	if err := order.TaskChatActionsAllowed(); err != nil {
+	if err := order.TaskChatActionsAllowed(tx); err != nil {
 		return nil, nil, err
 	}
 	if len(input.Instructions) > models.TaskChatInstructionLimit {

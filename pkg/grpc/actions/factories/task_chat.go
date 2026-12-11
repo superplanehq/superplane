@@ -120,7 +120,7 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	if err != nil {
 		return nil, err
 	}
-	if err := order.TaskChatDiscussionAllowed(); err != nil {
+	if err := order.TaskChatDiscussionAllowed(database.DB(ctx)); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
 	}
 	text := strings.TrimSpace(req.GetText())
@@ -179,7 +179,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 	if err != nil {
 		return nil, err
 	}
-	if err := order.TaskChatDiscussionAllowed(); err != nil {
+	if err := order.TaskChatDiscussionAllowed(database.DB(ctx)); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
 	messageID, err := uuid.Parse(req.GetMessageId())
@@ -447,7 +447,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start" || len(card.SideEffects.CancelsRunIDs) > 0
 		if card.Type == models.TaskChatActionStopRun {
-			if err := order.TaskChatActionsAllowed(); err != nil {
+			if err := order.TaskChatActionsAllowed(tx); err != nil {
 				return err
 			}
 			if err := authorizeTaskChatChange(ctx, deps, userID, orgID, cancels); err != nil {
@@ -587,7 +587,7 @@ func loadTaskChatOrder(ctx context.Context, organizationID, factoryID, workOrder
 }
 
 func authorizeTaskChatExecution(ctx context.Context, deps IntakeDependencies, db *gorm.DB, order *models.FactoryWorkOrder, orgID, actor uuid.UUID, cancels bool) error {
-	if err := order.TaskChatActionsAllowed(); err != nil {
+	if err := order.TaskChatActionsAllowed(db); err != nil {
 		return err
 	}
 	if err := authorizeTaskChatChange(ctx, deps, actor, orgID, cancels); err != nil {
@@ -849,14 +849,20 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		WorkOrderId:    chat.WorkOrderID.String(),
 		State:          chat.State,
 		WaitState:      chat.WaitState,
-		ActionsEnabled: order.TaskChatActionsAllowed() == nil,
-		ReadOnly:       order.TaskChatDiscussionAllowed() != nil,
+		ActionsEnabled: order.TaskChatActionsAllowed(db) == nil,
+		ReadOnly:       order.TaskChatDiscussionAllowed(db) != nil,
 	}
 	if chat.CanvasRunID != nil {
 		body.CanvasRunId = chat.CanvasRunID.String()
 	}
+	// Run events are part of the task chat feature. Without it, the Backlog
+	// chat shows the conversation only.
+	showRuns := models.TaskChatFeatureEnabled(db, order.OrganizationID)
 	for _, message := range messages {
 		if taskChatHiddenRunEvent(message) || message.Kind == models.TaskChatMessageDecision {
+			continue
+		}
+		if !showRuns && message.Kind == models.TaskChatMessageRunEvent {
 			continue
 		}
 		body.Messages = append(body.Messages, taskChatMessageProto(message, byMessage[message.ID]))

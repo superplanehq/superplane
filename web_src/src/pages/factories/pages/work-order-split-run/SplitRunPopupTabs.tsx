@@ -21,6 +21,8 @@ import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
 import { consoleColumnList } from "./redesign/consoleColumns";
 import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
 import { TaskChatPanel } from "./TaskChatPanel";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
 import type { RenderConversation } from "./WorkOrderIntentRequest";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
@@ -279,23 +281,27 @@ function RunPopupContent({
   ...rest
 }: PopupContentProps) {
   const [view, setView] = useState<TaskPopupView>("chat");
-  const hasChat = Boolean(organizationId && factoryId && orderId);
+  // After Backlog, only the task chat feature shows the chat.
+  const taskChat = useExperimentalFeature(organizationId);
+  const hasChat = Boolean(organizationId && factoryId && orderId) && taskChat.has(FEATURE_TASK_CHAT);
   const showSummary = !hasChat || view === "summary";
   return (
     <>
       {header(hasChat ? <TaskPopupViewToggle view={view} onChange={setView} /> : null)}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {historyErrorNote}
-        <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
-          <TaskChatSlot
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            orderId={orderId}
-            canUpdate={canUpdate}
-            creditVerdict={creditVerdict}
-          />
-        </div>
+        {hasChat ? (
+          <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
+            <TaskChatSlot
+              organizationId={organizationId}
+              factoryId={factoryId}
+              factoryKey={factoryKey}
+              orderId={orderId}
+              canUpdate={canUpdate}
+              creditVerdict={creditVerdict}
+            />
+          </div>
+        ) : null}
         <div
           className={showSummary ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "hidden"}
           data-testid="task-popup-summary-view"

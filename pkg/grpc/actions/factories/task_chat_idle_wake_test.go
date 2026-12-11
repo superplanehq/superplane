@@ -204,7 +204,7 @@ func TestWakeReturnsTheChatUpdateError(t *testing.T) {
 	factory, order := taskChatFactoryOrder(t, r, "Archived update")
 	order.State = models.FactoryWorkOrderStateClosed
 	order.Result = models.FactoryWorkOrderResultArchived
-	require.Error(t, order.TaskChatDiscussionAllowed())
+	require.Error(t, order.TaskChatDiscussionAllowed(db))
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
 	tx := db.Begin()

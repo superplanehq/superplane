@@ -272,7 +272,7 @@ func agentSettingsNode(agent *intakeAgent, configuration map[string]any) yaml.No
 }
 
 func noteTaskChatWake(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, text string) ([]models.CanvasEvent, error) {
-	if order != nil && order.TaskChatDiscussionAllowed() != nil {
+	if order != nil && order.TaskChatDiscussionAllowed(tx) != nil {
 		return nil, nil
 	}
 	if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
@@ -376,6 +376,10 @@ func finishTaskChatRunWake(ctx context.Context, deps IntakeDependencies, tx *gor
 	if chat.CanvasRunID != nil && *chat.CanvasRunID == runID {
 		return finishAssistantCanvasRun(ctx, deps, tx, factoryModel, order, chat, runID)
 	}
+	// Only the task chat feature wakes the assistant when a run finishes.
+	if !models.TaskChatFeatureEnabled(tx, order.OrganizationID) {
+		return nil, factoryModel, order, nil
+	}
 	events, err := noteTaskChatWake(ctx, deps, tx, factoryModel, order, chat, "A run the chat started has finished.")
 	if err != nil {
 		return nil, nil, nil, err
@@ -442,7 +446,7 @@ func RetryIdleTaskChatWakes(ctx context.Context, deps IntakeDependencies, db *go
 }
 
 func wakeTaskChatAssistant(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat) ([]models.CanvasEvent, error) {
-	if order != nil && order.TaskChatDiscussionAllowed() != nil {
+	if order != nil && order.TaskChatDiscussionAllowed(tx) != nil {
 		return nil, tx.Model(chat).Update("updated_at", time.Now()).Error
 	}
 	if err := chat.LockForUpdate(tx); err != nil {

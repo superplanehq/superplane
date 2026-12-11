@@ -140,6 +140,15 @@ describe("MobileTaskDetailPage without a planning session", () => {
   });
 });
 
+describe("MobileTaskDetailPage task chat feature", () => {
+  it("does not show the chat on a running task without the task chat feature", async () => {
+    renderRunningTask();
+
+    expect(await screen.findByTestId("mobile-task-detail")).toBeInTheDocument();
+    expect(screen.queryByTestId("task-chat-panel")).not.toBeInTheDocument();
+  });
+});
+
 describe("MobileTaskDetailPage stored phase log", () => {
   beforeEach(() => {
     findPlanningSession.mockReset();

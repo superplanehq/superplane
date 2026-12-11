@@ -20,6 +20,7 @@ import (
 
 func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -47,6 +48,7 @@ func TestListTaskChatAutomationsMarksAWorkspaceAutomation(t *testing.T) {
 
 func TestListTaskChatAutomationsRefusesAScheduleAutomation(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -91,6 +93,7 @@ func findTaskChatAutomation(t *testing.T, views []TaskChatAutomationView, canvas
 
 func TestListTaskChatAutomationsRefusesAGitHubOnlyAutomation(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -108,6 +111,7 @@ func TestListTaskChatAutomationsRefusesAGitHubOnlyAutomation(t *testing.T) {
 
 func TestListTaskChatAutomationsAllowsATaskAutomation(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -125,6 +129,7 @@ func TestListTaskChatAutomationsAllowsATaskAutomation(t *testing.T) {
 
 func TestAskTaskChatUserRefusesAnOptionThatCannotStart(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -173,6 +178,7 @@ func TestImmediateStartIntoAFullStageBindsOnAdmission(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -235,6 +241,7 @@ func TestReusedRequestIDDoesNotResetAQueuedStart(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -301,6 +308,7 @@ func TestFinishedQueuedRequestCanBeReused(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -368,6 +376,7 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -419,6 +428,7 @@ func TestCanvasDeletionCancelsAQueuedChatStart(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, occupies, waiting, canvas, _ := queuedChatStart(t, r, db, "r-delete")
 
@@ -441,6 +451,7 @@ func TestClosedOrderAdmissionCancelsAQueuedChatStart(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, occupies, waiting, canvas, line := queuedChatStart(t, r, db, "r-closed")
 	require.NoError(t, db.Model(waiting).Update("state", models.FactoryWorkOrderStateClosed).Error)
@@ -513,6 +524,7 @@ func assertQueuedCardCancelled(t *testing.T, db *gorm.DB, orderID uuid.UUID) {
 
 func TestAssistantRunEventStaysOutOfTheTranscript(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order := taskChatFactoryOrder(t, r, "Hide the assistant run")
 	assistantCanvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Assistant", "start")
@@ -552,6 +564,7 @@ func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -605,6 +618,7 @@ func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)

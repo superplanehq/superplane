@@ -23,6 +23,7 @@ func TestPlanningOnADraftLeavesStartFree(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, line, planning := planningChatLine(t, r)
 
@@ -45,6 +46,7 @@ func TestPlanningCancelsAnOpenTraversal(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, line, planning := planningChatLine(t, r)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -86,6 +88,7 @@ func TestStopAndStartCancelsTheFirstPlanningRun(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
 	_, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
@@ -117,6 +120,7 @@ func TestSecondPlanningStartAsksBeforeItPlacesAnotherRun(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
 	_, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
@@ -141,6 +145,7 @@ func TestConfirmPlanningLeavesTheWriterRunning(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
 	implement, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Writer", "start")
@@ -315,6 +320,7 @@ func TestNewTurnReusesARequestID(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
 	pull, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/9"})

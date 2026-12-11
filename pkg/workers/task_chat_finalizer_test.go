@@ -67,6 +67,7 @@ func TestFinalizerResumesAQueuedCard(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	_, order, _, writerRun := queuedTaskChatCard(t, r, db, "Resume through the finalizer")
 	finalizer := NewRunFinalizer("", r.Registry).WithAuthService(r.AuthService)
@@ -203,6 +204,7 @@ func TestFinalizerDoesNotRetryAfterAnotherRunFails(t *testing.T) {
 
 func TestChatRerunLetsTheStageAdvance(t *testing.T) {
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -371,6 +373,7 @@ func TestFinalizerKeepsTheCardWhenTheStepIsAlreadyQueued(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)

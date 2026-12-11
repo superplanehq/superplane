@@ -46,6 +46,8 @@ import { MobileDraftStartModelSelect } from "./MobileDraftStartModelSelect";
 import { MobileTaskSections, PhoneTaskReview, Section } from "./MobileTaskSections";
 import { useMobileRefineChat } from "./useMobileRefineChat";
 import { mobileTaskChat } from "./mobileTaskChat";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
 
 function taskBackLineId(
   search: string,
@@ -241,6 +243,7 @@ function LoadedMobileTask({
   const model = useMobileTaskModel(order, orderId, lineId, lineName, onBack);
   const { fixture, artifacts, pullRequests } = model;
   const draftStart = useMobileDraftStart(model, lineId || lineName || "");
+  const taskChat = useExperimentalFeature(organizationId);
   useMobileRefineChat({
     organizationId,
     factoryId,
@@ -258,6 +261,8 @@ function LoadedMobileTask({
       withModelSelect={withModelSelect}
     />
   );
+  // After Backlog, only the task chat feature shows the chat.
+  const showChat = fixture.footer.kind === "draft" || taskChat.has(FEATURE_TASK_CHAT);
   const canStopRun = Boolean(model.canUpdate && organizationId && factoryId && orderId);
   const onStopRun = (run: { appId: string; runId: string }) => void model.footerActions.handleStopAutomation(run);
   const onRerunStep = (phase: { stepIndex?: number | null }) =>
@@ -269,10 +274,12 @@ function LoadedMobileTask({
   return (
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
-      {mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate, {
-        creditVerdict: composerCreditVerdict(fixture.footer.note, creditBillingHref(organizationId, routeSegment)),
-        factoryKey: routeSegment,
-      })}
+      {showChat
+        ? mobileTaskChat(organizationId, factoryId, orderId, model.canUpdate, {
+            creditVerdict: composerCreditVerdict(fixture.footer.note, creditBillingHref(organizationId, routeSegment)),
+            factoryKey: routeSegment,
+          })
+        : null}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
         <MobileTaskHeader order={order} model={model} />
         {planningFailure ? (
