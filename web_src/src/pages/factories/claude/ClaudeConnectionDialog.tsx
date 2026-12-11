@@ -34,12 +34,14 @@ export function ClaudeConnectionDialog({
           <DialogTitle>Connect Claude Code</DialogTitle>
           <DialogDescription>Connect once to use Claude Code across this organization’s workspaces.</DialogDescription>
         </DialogHeader>
-        <ClaudeSignIn claude={claude} />
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={close}>
-            {ready ? "Done" : "Close"}
-          </Button>
-        </DialogFooter>
+        <ClaudeSignIn claude={claude} inDialog />
+        {claude.query.data?.status !== "pending" ? (
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>
+              {ready ? "Done" : "Close"}
+            </Button>
+          </DialogFooter>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
