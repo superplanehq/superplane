@@ -196,8 +196,8 @@ func FindFactoryLLMModelAllowlist(tx *gorm.DB, factoryID uuid.UUID, provider, fu
 	if err != nil {
 		return nil, err
 	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI {
-		return nil, errors.New("subscription model policies require provider openai")
+	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
+		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 
 	var row FactoryLLMModelAllowlist
@@ -234,8 +234,8 @@ func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, pro
 	if inheritParent != nil && *inheritParent && len(normalizedModels) > 0 {
 		return nil, ErrInheritedModelSelection
 	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI {
-		return nil, errors.New("subscription model policies require provider openai")
+	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
+		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 	if source == UsageFundingSourceBYOK {
 		if err := RequireOrganizationBYOKAccess(tx, orgID, normalized); err != nil {

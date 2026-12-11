@@ -509,6 +509,29 @@ func MarkClaudeConnectionReconnectRequired(tx *gorm.DB, connectionID uuid.UUID, 
 	return result.RowsAffected == 1, result.Error
 }
 
+// ClaudeSubscriptionOwnerConnection returns the run owner's usable Claude
+// connection. The owner is resolved like a ChatGPT subscription owner.
+func ClaudeSubscriptionOwnerConnection(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID, now time.Time) (*FactoryClaudeConnection, error) {
+	if err := requireClaudeFactoriesAccess(tx, organizationID); err != nil {
+		return nil, err
+	}
+	ownerID, err := RequireSubscriptionRunOwnerFor(tx, SubscriptionProviderClaude, organizationID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := LockClaudeConnection(tx, organizationID, ownerID)
+	if errors.Is(err, ErrClaudeConnectionNotFound) {
+		return nil, ErrClaudeConnectionNotReady
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !connection.HasUsableToken(now) {
+		return nil, ErrClaudeConnectionNotReady
+	}
+	return connection, nil
+}
+
 // ClaudeSubscriptionOwnerEligible reports an active member with a usable token.
 func ClaudeSubscriptionOwnerEligible(tx *gorm.DB, organizationID, userID uuid.UUID, now time.Time) (bool, error) {
 	if _, err := ActiveCodexMember(tx, organizationID, userID); err != nil {
