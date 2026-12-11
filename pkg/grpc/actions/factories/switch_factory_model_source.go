@@ -150,11 +150,16 @@ func isWorkspaceAgentComponent(name string) bool {
 }
 
 func supportsWorkspaceThinkingLevel(component, level string) bool {
-	if component != "runnerClaudeCode" {
+	switch component {
+	case "runnerClaudeCode":
+		_, err := runner.NormalizeThinkingLevel(level)
+		return err == nil
+	case "runnerCodex":
+		_, err := runner.NormalizeCodexThinkingLevel(level)
+		return err == nil
+	default:
 		return true
 	}
-	_, err := runner.NormalizeThinkingLevel(level)
-	return err == nil
 }
 
 func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite) bool {

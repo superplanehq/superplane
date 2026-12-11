@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/integrations/prbody"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
@@ -113,6 +114,9 @@ func (s *factoryAgentSettings) forSubscription(component string) *factoryAgentSe
 	credentials, _ := s.configuration["credentials"].(map[string]any)
 	if s.component != component || credentials["source"] != "subscription" {
 		delete(snapshot.configuration, "model")
+	}
+	if !supportsWorkspaceThinkingLevel(component, configString(snapshot.configuration, runner.ThinkingLevelKey)) {
+		delete(snapshot.configuration, runner.ThinkingLevelKey)
 	}
 	for _, field := range []string{"maxTurns", "llmProvider", "hostedProvider"} {
 		delete(snapshot.configuration, field)
