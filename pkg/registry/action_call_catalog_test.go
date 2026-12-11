@@ -48,6 +48,9 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","priority":"0","labels":[],"assignee":""}`, true},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","labels":"l1"}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","assignee":null}`, false},
 	} {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))
