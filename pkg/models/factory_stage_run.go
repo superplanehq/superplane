@@ -21,6 +21,14 @@ func WithFactoryRunInitiator(ctx context.Context, user User) context.Context {
 	return context.WithValue(ctx, factoryRunInitiatorKey{}, user)
 }
 
+// applyFactoryRunInitiator names the user who started the run, when the
+// request recorded one with WithFactoryRunInitiator.
+func applyFactoryRunInitiator(tx *gorm.DB, context *FactoryRunContext) {
+	if user, ok := tx.Statement.Context.Value(factoryRunInitiatorKey{}).(User); ok {
+		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
+	}
+}
+
 var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 
 // FactoryRunContext records the displayed placement at admission, not today's canvas placement.
@@ -126,9 +134,7 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 			}
 		}
 	}
-	if user, ok := tx.Statement.Context.Value(factoryRunInitiatorKey{}).(User); ok {
-		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
-	}
+	applyFactoryRunInitiator(tx, &context)
 	var lines []FactoryLine
 	if err := tx.Where("factory_id = ?", *canvas.FactoryID).Find(&lines).Error; err != nil {
 		return err
@@ -228,6 +234,9 @@ func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID, lineID, workOrderID 
 	}
 	context.LineID, context.StageKey, context.StageName = lineID.String(), stageKey, stageName
 	context.WorkOrderID = workOrderID.String()
+	if context.InitiatorID == "" {
+		applyFactoryRunInitiator(tx, &context)
+	}
 	var canvas Canvas
 	if err := tx.Select("display_column_key", "name").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
 		return err
