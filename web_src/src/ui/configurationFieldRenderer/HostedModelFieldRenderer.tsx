@@ -25,6 +25,8 @@ import {
   CODEX_THINKING_LEVELS,
   THINKING_LEVEL_KEY,
   THINKING_LEVELS,
+  THINKING_LEVEL_MAX,
+  THINKING_LEVEL_XHIGH,
   normalizeThinkingLevel,
   visibleThinkingLevelLabel,
 } from "@/lib/thinkingLevel";
@@ -186,12 +188,21 @@ function SubscriptionModelField(props: FieldRendererProps & { provider: keyof ty
       unavailableMessage={copy.unavailable}
       triggerClassName={props.triggerClassName}
       onCommit={(model, thinking) => {
-        const nextLevels = usesClaudeThinking && model !== current ? reportedLevels(model) : undefined;
-        const nextThinking = nextLevels && !nextLevels.includes(thinking.trim().toLowerCase()) ? "" : thinking;
+        const nextThinking =
+          usesClaudeThinking && model !== current
+            ? claudeThinkingAfterModelChange(thinking, reportedLevels(model))
+            : thinking;
         commitModelAndThinking(props.field.name, model, nextThinking, props.onChange, props.onValuesChange);
       }}
     />
   );
+}
+
+function claudeThinkingAfterModelChange(thinking: string, reportedLevels?: string[]) {
+  const level = thinking.trim().toLowerCase();
+  // Claude execution requires reported support for advanced effort levels.
+  const supported = reportedLevels?.includes(level) ?? (level !== THINKING_LEVEL_XHIGH && level !== THINKING_LEVEL_MAX);
+  return supported ? thinking : "";
 }
 
 function claudeThinkingLabel(level: string) {

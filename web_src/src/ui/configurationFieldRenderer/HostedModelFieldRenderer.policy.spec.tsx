@@ -234,6 +234,34 @@ describe("Claude subscription model picker", () => {
     expect(onValuesChange.mock.calls).toEqual([[{ model: "sonnet", thinkingLevel: undefined }]]);
   });
 
+  it.each([
+    ["max", undefined],
+    ["xhigh", undefined],
+    ["high", "high"],
+  ])("handles saved %s effort when switching to a model without reported effort levels", async (effort, expected) => {
+    mockSelectableModels([
+      { ...selectableModel("subscription", "anthropic", "opus"), thinkingLevels: ["high", "xhigh", "max"] },
+      selectableModel("subscription", "anthropic", "sonnet"),
+    ]);
+    const onValuesChange = vi.fn();
+    const user = userEvent.setup();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="opus"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        organizationId="org-1"
+        allValues={{ credentials: { source: "subscription" }, thinkingLevel: effort }}
+      />,
+    );
+
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.hover(screen.getByTestId("field-model-hosted-model-list"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "sonnet" }));
+    expect(onValuesChange).toHaveBeenLastCalledWith({ model: "sonnet", thinkingLevel: expected });
+  });
+
   it("warns in Claude terms when the saved model is not offered", () => {
     mockSelectableModels(claudeModels);
     renderField(
