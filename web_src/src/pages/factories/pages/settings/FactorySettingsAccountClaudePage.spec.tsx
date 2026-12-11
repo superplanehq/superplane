@@ -4,7 +4,13 @@ import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Routes, Route } from "react-router";
 
-import { meStartClaudeConnection, meDescribeClaudeConnection, type MeClaudeConnection } from "@/api-client";
+import {
+  meCancelClaudeConnection,
+  meDescribeClaudeConnection,
+  meStartClaudeConnection,
+  meSubmitClaudeConnectionCode,
+  type MeClaudeConnection,
+} from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
@@ -13,8 +19,10 @@ import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaudeConnection";
 
 vi.mock("@/api-client", () => ({
+  meCancelClaudeConnection: vi.fn(),
   meDescribeClaudeConnection: vi.fn(),
   meStartClaudeConnection: vi.fn(),
+  meSubmitClaudeConnectionCode: vi.fn(),
 }));
 
 function renderPage(connection: MeClaudeConnection, enabled = true) {
@@ -81,6 +89,42 @@ describe("Claude Code settings", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Reconnect Claude" }));
     expect(meStartClaudeConnection).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole("dialog", { name: "Connect Claude Code" })).toBeInTheDocument();
+  });
+
+  it("shows a code submission error only for the current sign-in attempt", async () => {
+    const disconnected: MeClaudeConnection = { status: "disconnected" };
+    const firstAttempt: MeClaudeConnection = {
+      status: "pending",
+      activeTaskId: "first-login",
+      authorizeUrl: "https://claude.ai/oauth/authorize?state=first",
+    };
+    const secondAttempt: MeClaudeConnection = {
+      status: "pending",
+      activeTaskId: "second-login",
+      authorizeUrl: "https://claude.ai/oauth/authorize?state=second",
+    };
+    vi.mocked(meSubmitClaudeConnectionCode).mockRejectedValueOnce(new Error("Code submission failed"));
+    vi.mocked(meCancelClaudeConnection).mockResolvedValueOnce({ data: { connection: disconnected } } as never);
+    vi.mocked(meStartClaudeConnection).mockResolvedValueOnce({ data: { connection: secondAttempt } } as never);
+    renderPage(firstAttempt);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Continue sign-in" }));
+    await user.type(screen.getByRole("textbox", { name: "Code from Claude" }), "code");
+    await user.click(screen.getByRole("button", { name: "Submit code" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: disconnected } } as never);
+    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    const start = await screen.findByRole("button", { name: "Start sign-in" });
+    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: secondAttempt } } as never);
+    await user.click(start);
+
+    expect(await screen.findByRole("link", { name: "Open Claude" })).toHaveAttribute(
+      "href",
+      secondAttempt.authorizeUrl!,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("continues polling an active sign-in after a failed status request", async () => {
