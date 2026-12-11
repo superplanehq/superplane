@@ -1,6 +1,11 @@
 import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
-import { usesSubscriptionRoundRobin, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import {
+  confirmedEligibleOwner,
+  usesSubscriptionRoundRobin,
+  subscriptionAgent,
+  type SubscriptionProvider,
+} from "@/lib/subscriptionAssignment";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -66,9 +71,10 @@ function IntakeOwnerRecovery({
         open={connectOpen}
         onOpenChange={setConnectOpen}
         onConnected={async () => {
-          await recovery.refetchEligibility();
-          setConnectedOwnerId(currentUserId);
+          const owner = confirmedEligibleOwner(await recovery.refetchEligibility(), currentUserId);
           setConnectOpen(false);
+          if (!owner) return;
+          setConnectedOwnerId(owner);
           setSetupOpen(true);
         }}
       />
