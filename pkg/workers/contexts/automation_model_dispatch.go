@@ -25,6 +25,9 @@ func (b *NodeConfigurationBuilder) resolveAutomationModel(configuration map[stri
 	if !models.IsAgentRunnerComponent(node.ComponentName()) {
 		return configuration, nil
 	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), configuration) {
+		return configuration, nil
+	}
 	canvas, err := b.automationModelCanvas(configuration)
 	if err != nil {
 		return nil, err
@@ -72,6 +75,11 @@ func (b *NodeConfigurationBuilder) resolveAutomationModel(configuration map[stri
 		}
 	}
 	return configuration, nil
+}
+
+func isScriptOnlyClaudeSubscription(component string, configuration map[string]any) bool {
+	credentials, _ := configuration["credentials"].(map[string]any)
+	return component == "runnerClaudeCode" && credentials["source"] == "subscription" && models.ClaudeRunsOnlyScriptSteps(configuration)
 }
 
 func (b *NodeConfigurationBuilder) automationModelCanvas(configuration map[string]any) (*models.Canvas, error) {
