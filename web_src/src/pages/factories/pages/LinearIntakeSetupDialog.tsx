@@ -199,7 +199,7 @@ function SetupFooter({ setup, onCreated }: { setup: LinearIntakeSetupModel; onCr
       <Button
         type="button"
         className="w-full"
-        disabled={!setup.scope.teamId || setup.createIntake.isPending}
+        disabled={!setup.scope.teamId || setup.owner.ownerMissing || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {
