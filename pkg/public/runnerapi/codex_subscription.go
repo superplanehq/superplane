@@ -39,15 +39,7 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 		if err := task.RequireSubscriptionLeaseAdmission(db); err != nil {
 			return nil, err
 		}
-		return refreshTaskCredential(payload, spec, runneraction.EnvClaudeSubscriptionToken, func(ttl time.Duration) (string, error) {
-			return runneraction.MintClaudeSubscriptionToken(s.signer, runneraction.ClaudeSubscriptionScope{
-				Purpose:        runneraction.ClaudeSubscriptionRunPurpose,
-				OrganizationID: task.OrganizationID,
-				ConnectionID:   claude.ConnectionID,
-				TaskID:         task.ID,
-				Generation:     claude.CredentialVersion,
-			}, ttl)
-		})
+		return payload, nil
 	}
 	if lease.Login() {
 		return payload, nil
