@@ -5813,7 +5813,7 @@ CREATE INDEX sso_logout_replays_expires_at ON public.sso_logout_replays USING bt
 -- Name: unique_api_key_in_organization; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX unique_api_key_in_organization ON public.users USING btree (organization_id, name) WHERE ((type)::text = 'api_key'::text);
+CREATE UNIQUE INDEX unique_api_key_in_organization ON public.users USING btree (organization_id, name) WHERE (((type)::text = 'api_key'::text) AND (deleted_at IS NULL));
 
 
 --
@@ -7674,7 +7674,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207191316	f
+20261208122844	f
 \.
 
 
