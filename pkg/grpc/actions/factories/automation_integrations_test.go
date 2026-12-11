@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,14 +81,21 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
+	for _, provider := range []string{"slack", "datadog"} {
+		t.Run(provider, func(t *testing.T) { checkFactoryConfigurationIntegrationBindingReplacement(t, provider) })
+	}
+}
+
+func checkFactoryConfigurationIntegrationBindingReplacement(t *testing.T, provider string) {
 	f := newConfigurationLifecycleFixture(t)
 	db := database.DB(t.Context())
-	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	name := "engineering-" + provider
+	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	connection.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(connection).Error)
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "sdk", "SDK integrations")
-	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}}\n"
+	bundle.Files[1].Content += fmt.Sprintf("integrations: {%s: {uses: %s}}\n", provider, name)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
@@ -100,7 +108,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		for _, node := range version.Nodes {
 			if isFactoryAgentHarness(node.ComponentName()) {
-				return runner.NodeIntegrationBindings(node.Metadata)["slack"].ID
+				return runner.NodeIntegrationBindings(node.Metadata)[provider].ID
 			}
 		}
 		t.Fatal("runner missing")
@@ -109,20 +117,20 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	require.Equal(t, connection.ID, pinnedID())
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
 	require.NoError(t, err)
-	found := false
-	for _, file := range exported.Bundle.Files {
+	fileIndex := -1
+	for i, file := range exported.Bundle.Files {
 		if file.Path == exported.Bundle.ManifestPath {
 			continue
 		}
 		document, err := automationspec.Parse(file.Content)
 		require.NoError(t, err)
 		if document.Name == "SDK integrations" {
-			found = true
-			require.Equal(t, "engineering-slack", document.Integrations["slack"].Uses)
+			fileIndex = i
+			require.Equal(t, name, document.Integrations[provider].Uses)
 			require.NotContains(t, file.Content, connection.ID.String())
 		}
 	}
-	require.True(t, found)
+	require.NotEqual(t, -1, fileIndex)
 	_, err = ResetOrganizationBuiltInAutomations(f.ctx, f.r.Organization.ID, testIntakeDependencies(f.r))
 	require.NoError(t, err)
 	require.Equal(t, connection.ID, pinnedID())
@@ -130,8 +138,17 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
+	file := bundle.Files[fileIndex]
+	file.Content = strings.Replace(file.Content, "SDK integrations", "SDK integrations edited", 1)
+	edited := f.plan(t, bundle)
+	require.Empty(t, edited.Diagnostics)
+	_, err = f.apply(bundle, edited.BaseStateToken)
+	require.NoError(t, err)
+	require.Equal(t, connection.ID, pinnedID())
+	plan = f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
 	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
-	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	replacement.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(replacement).Error)
 	require.Equal(t, connection.ID, pinnedID())
@@ -144,4 +161,14 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Changed)
 	require.Equal(t, replacement.ID, pinnedID())
+	document, err := automationspec.Parse(file.Content)
+	require.NoError(t, err)
+	document.Definition.Integrations = nil
+	file.Content, err = automationspec.Encode(document.Definition)
+	require.NoError(t, err)
+	removal := f.plan(t, bundle)
+	require.Empty(t, removal.Diagnostics)
+	_, err = f.apply(bundle, removal.BaseStateToken)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Nil, pinnedID())
 }

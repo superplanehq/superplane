@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -146,38 +147,62 @@ func (c *CreateEvent) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateEvent) Execute(ctx core.ExecutionContext) error {
-	spec := CreateEventSpec{}
-	err := mapstructure.Decode(ctx.Configuration, &spec)
+	req, err := eventRequest(ctx.Configuration)
 	if err != nil {
-		return fmt.Errorf("error decoding configuration: %v", err)
+		return err
 	}
-
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("error creating client: %v", err)
+		return fmt.Errorf("error creating client: %w", err)
 	}
+	event, err := client.CreateEvent(req)
+	if err != nil {
+		return fmt.Errorf("failed to create event: %w", err)
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "datadog.event", []any{eventToMap(event)})
+}
 
-	req := CreateEventRequest{
+func (*CreateEvent) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{Description: "Submit an event to Datadog. Use getEvent to check when it is available.",
+		OutputSchema: core.ObjectCallSchema("DatadogEventReceipt", object{"id": stringSchema, "accepted": boolSchema}, "id", "accepted")}
+}
+
+func (*CreateEvent) Call(ctx core.ActionCallContext) (any, error) {
+	req, err := eventRequest(ctx.Configuration)
+	if err != nil {
+		return nil, err
+	}
+	if utf8.RuneCountInString(req.Title) > 100 || utf8.RuneCountInString(req.Text) > 4000 {
+		return nil, invalidInput("Use at most 100 characters for the title and 4000 for the text.")
+	}
+	if len(req.Tags) > 100 {
+		return nil, invalidInput("Supply at most 100 event tags.")
+	}
+	for _, tag := range req.Tags {
+		if utf8.RuneCountInString(tag) > 200 {
+			return nil, invalidInput("Use at most 200 characters per event tag.")
+		}
+	}
+	client, err := newRunnerClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.submitEvent(req)
+}
+
+func eventRequest(configuration any) (CreateEventRequest, error) {
+	spec := CreateEventSpec{}
+	err := mapstructure.Decode(configuration, &spec)
+	if err != nil {
+		return CreateEventRequest{}, fmt.Errorf("error decoding configuration: %w", err)
+	}
+	return CreateEventRequest{
 		Title:     spec.Title,
 		Text:      spec.Text,
 		AlertType: spec.AlertType,
 		Priority:  spec.Priority,
-	}
-
-	if spec.Tags != "" {
-		req.Tags = parseTags(spec.Tags)
-	}
-
-	event, err := client.CreateEvent(req)
-	if err != nil {
-		return fmt.Errorf("failed to create event: %v", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"datadog.event",
-		[]any{eventToMap(event)},
-	)
+		Tags:      parseTags(spec.Tags),
+	}, nil
 }
 
 func (c *CreateEvent) Cancel(ctx core.ExecutionContext) error {

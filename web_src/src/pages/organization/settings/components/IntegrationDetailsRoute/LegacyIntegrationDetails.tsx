@@ -1,4 +1,9 @@
-import type { ConfigurationField, OrganizationsIntegration } from "@/api-client";
+import type {
+  ConfigurationField,
+  IntegrationCapabilityState,
+  IntegrationCapabilityStateState,
+  OrganizationsIntegration,
+} from "@/api-client";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,7 +12,12 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
+import {
+  useAvailableIntegrations,
+  useDeleteIntegration,
+  useUpdateIntegration,
+  useUpdateIntegrationCapabilities,
+} from "@/hooks/useIntegrations";
 import { followBrowserAction } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
@@ -20,6 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { DeleteModal } from "../CapabilityBasedIntegrationDetails/DeleteModal";
+import { CapabilitiesTab } from "../CapabilityBasedIntegrationDetails/CapabilitiesTab";
 import { Header } from "../CapabilityBasedIntegrationDetails/Header";
 import { UsageTab } from "../CapabilityBasedIntegrationDetails/UsageTab";
 import { IntegrationWebhookFailures } from "../IntegrationWebhookFailures";
@@ -36,7 +47,7 @@ interface LegacyIntegrationDetailsProps {
   integration: OrganizationsIntegration;
 }
 
-type LegacyIntegrationTab = "configuration" | "usage";
+type LegacyIntegrationTab = "configuration" | "capabilities" | "usage";
 
 function TabButton({
   activeTab,
@@ -95,6 +106,12 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   const integrationDef = availableIntegrations.find((definition) => definition.name === providerName);
   const updateMutation = useUpdateIntegration(organizationId, integrationId);
   const deleteMutation = useDeleteIntegration(organizationId, integrationId);
+  const capabilitiesMutation = useUpdateIntegrationCapabilities(organizationId, integrationId);
+  const [capabilityStates, setCapabilityStates] = useState<Record<string, IntegrationCapabilityStateState>>({});
+  const hasManagedCapabilities = Boolean(
+    integrationDef?.capabilityGroups?.length &&
+      integrationDef.capabilities?.some((capability) => !capability.type || capability.type === "TYPE_UNKNOWN"),
+  );
 
   usePageTitle(["Integrations", integration.metadata?.name]);
   useEffect(() => {
@@ -145,6 +162,16 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     }
   };
 
+  const applyCapabilityChanges = async (updates: IntegrationCapabilityState[]) => {
+    try {
+      await capabilitiesMutation.mutateAsync(updates);
+      setCapabilityStates({});
+      showSuccessToast("Integration capabilities updated");
+    } catch (error) {
+      showErrorToast(`SuperPlane could not update the capabilities: ${getApiErrorMessage(error)}`);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-3xl px-3 pt-14 pb-10">
       <Header
@@ -186,6 +213,11 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
               <TabButton activeTab={activeTab} value="configuration" onSelect={setActiveTab}>
                 Configuration
               </TabButton>
+              {hasManagedCapabilities ? (
+                <TabButton activeTab={activeTab} value="capabilities" onSelect={setActiveTab}>
+                  Capabilities
+                </TabButton>
+              ) : null}
               <TabButton activeTab={activeTab} value="usage" onSelect={setActiveTab}>
                 Usage
               </TabButton>
@@ -305,6 +337,22 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
               </section>
             ) : null}
           </TabsContent>
+
+          {hasManagedCapabilities ? (
+            <TabsContent value="capabilities" className="mt-4">
+              <CapabilitiesTab
+                organizationId={organizationId}
+                integration={integration}
+                integrationDef={integrationDef}
+                capabilityStates={capabilityStates}
+                setCapabilityStates={setCapabilityStates}
+                canUpdateIntegrations={canUpdateIntegrations}
+                permissionsLoading={permissionsLoading}
+                capabilitiesMutationPending={capabilitiesMutation.isPending}
+                onApplyCapabilityChanges={applyCapabilityChanges}
+              />
+            </TabsContent>
+          ) : null}
 
           <TabsContent value="usage" className="mt-4">
             <UsageTab organizationId={organizationId} workflowGroups={workflowGroups} />
