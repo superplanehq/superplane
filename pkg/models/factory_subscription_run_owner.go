@@ -73,7 +73,7 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 		if err != nil {
 			return err
 		}
-		if !current.UsesCodexRoundRobin() {
+		if !current.UsesSubscriptionRoundRobin() {
 			return gorm.ErrRecordNotFound
 		}
 		if taskless && assignment == nil {
