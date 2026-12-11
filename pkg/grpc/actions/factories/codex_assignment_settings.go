@@ -13,7 +13,7 @@ func validateCodexAssignmentSettings(tx *gorm.DB, factory *models.Factory, confi
 		return nil
 	}
 	if !config.CodexSubscription {
-		return invalidArgument("Round robin requires Codex subscriptions")
+		return invalidArgument("Round robin requires member subscriptions")
 	}
 	seen := make(map[uuid.UUID]bool, len(config.CodexAssignmentMemberIDs))
 	eligible := false
@@ -29,14 +29,14 @@ func validateCodexAssignmentSettings(tx *gorm.DB, factory *models.Factory, confi
 			}
 			return err
 		}
-		connected, err := models.HasReadyCodexConnection(tx, factory.OrganizationID, id)
+		connected, err := models.HasReadySubscriptionConnection(tx, config.SubscriptionProvider(), factory.OrganizationID, id)
 		if err != nil {
 			return err
 		}
 		eligible = eligible || connected
 	}
 	if !eligible {
-		return invalidArgument("Select at least one member with Codex connected")
+		return invalidArgument("Select at least one member with a connected subscription")
 	}
 	return nil
 }

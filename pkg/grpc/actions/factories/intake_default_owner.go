@@ -29,7 +29,8 @@ func intakeSourceSupportsDefaultOwner(source string) bool {
 }
 
 func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, currentOwner string, settings *pb.FactoryIntake_Settings) error {
-	requiresSubscriptionOwner := factory.OnboardingConfigValue().CodexSubscription && !factory.UsesCodexRoundRobin()
+	provider := factory.SubscriptionProvider()
+	requiresSubscriptionOwner := provider != "" && !factory.UsesSubscriptionRoundRobin()
 	ownerID := currentOwner
 	if settings != nil && settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
@@ -39,7 +40,7 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	}
 	if ownerID == "" {
 		if requiresSubscriptionOwner {
-			return invalidArgument("Select a default task owner with Codex connected")
+			return invalidArgument(subscriptionDefaultOwnerRequired(provider))
 		}
 		return nil
 	}
@@ -65,17 +66,26 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	}
 	var connected bool
 	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.readOnly {
-		connected, err = models.HasReadyCodexConnection(tx, factory.OrganizationID, id)
+		connected, err = models.HasReadySubscriptionConnection(tx, provider, factory.OrganizationID, id)
 	} else {
-		connected, err = models.SubscriptionOwnerEligible(tx, factory.OrganizationID, factory.ID, id)
+		connected, err = models.SubscriptionOwnerEligibleFor(tx, provider, factory.OrganizationID, factory.ID, id)
 	}
 	if err != nil {
 		return err
 	}
 	if !connected {
-		return invalidArgument("Select a default task owner with Codex connected")
+		return invalidArgument(subscriptionDefaultOwnerRequired(provider))
 	}
 	return nil
+}
+
+// subscriptionDefaultOwnerRequired names the connection that a default task
+// owner must have.
+func subscriptionDefaultOwnerRequired(provider models.SubscriptionProvider) string {
+	if provider == models.SubscriptionProviderClaude {
+		return "Select a default task owner with Claude connected"
+	}
+	return "Select a default task owner with Codex connected"
 }
 
 // Explicit source confirmation replaces every intake default owner. The actor
@@ -155,7 +165,7 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 // seedSubscriptionIntakeOwner preserves an explicit choice. An unavailable
 // saved default requires a new selection rather than another member's account.
 func seedSubscriptionIntakeOwner(factory *models.Factory, settings *pb.FactoryIntake_Settings) *pb.FactoryIntake_Settings {
-	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesCodexRoundRobin() {
+	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesSubscriptionRoundRobin() {
 		return settings
 	}
 	if settings == nil {
