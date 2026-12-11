@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -172,10 +173,25 @@ func validClaudeCatalog(catalog []models.ClaudeModel) bool {
 		if len(m.ID) > 128 || !claudeCatalogID.MatchString(m.ID) || seen[m.ID] ||
 			(m.ResolvedModel != "" && !models.IsClaudeNativeModelID(m.ResolvedModel)) ||
 			strings.TrimSpace(m.DisplayName) == "" || len(m.DisplayName) > 256 ||
-			strings.IndexFunc(m.DisplayName, unicode.IsControl) >= 0 || strings.Contains(m.ID+m.DisplayName, "sk-ant-") {
+			strings.IndexFunc(m.DisplayName, unicode.IsControl) >= 0 || strings.Contains(m.ID+m.DisplayName, "sk-ant-") ||
+			!validClaudeEffortLevels(m.SupportedEffortLevels) {
 			return false
 		}
 		seen[m.ID] = true
+	}
+	return true
+}
+
+func validClaudeEffortLevels(reported *[]string) bool {
+	if reported == nil {
+		return true
+	}
+	levels := *reported
+	for i, level := range levels {
+		normalized, err := runneraction.NormalizeClaudeThinkingLevel(level)
+		if err != nil || level == "" || level != normalized || slices.Contains(levels[:i], level) {
+			return false
+		}
 	}
 	return true
 }

@@ -65,7 +65,7 @@ func applyRunClaudeCodeSpecDefaults(spec *RunClaudeCodeSpec) {
 	if spec.ExecutionTimeoutSeconds <= 0 {
 		spec.ExecutionTimeoutSeconds = runner.DefaultExecutionTimeoutSeconds
 	}
-	if thinking, err := runner.NormalizeThinkingLevel(spec.ThinkingLevel); err == nil {
+	if thinking, err := spec.normalizeThinkingLevel(); err == nil {
 		spec.ThinkingLevel = thinking
 	}
 	migrateLegacyClaudeCodeSteps(spec)
@@ -120,8 +120,15 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 			return fmt.Errorf("execution timeout must be between 1 and %d seconds, or 0 to use the default (%d seconds)", runner.MaxExecutionTimeoutSecondsRequest, runner.DefaultExecutionTimeoutSeconds)
 		}
 	}
-	_, err := runner.NormalizeThinkingLevel(spec.ThinkingLevel)
+	_, err := spec.normalizeThinkingLevel()
 	return err
+}
+
+func (s RunClaudeCodeSpec) normalizeThinkingLevel() (string, error) {
+	if s.Credentials.Source == runner.CredentialsSourceSubscription {
+		return runner.NormalizeClaudeThinkingLevel(s.ThinkingLevel)
+	}
+	return runner.NormalizeThinkingLevel(s.ThinkingLevel)
 }
 
 func validateClaudeCredentials(credentials runner.AgentCredentials) error {
