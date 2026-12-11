@@ -83,7 +83,12 @@ func WriteFiles(outputDir string) error {
 }
 
 func renderIntegrationDoc(integration core.Integration) ([]byte, error) {
-	actions := integration.Actions()
+	var actions []core.Action
+	for _, action := range integration.Actions() {
+		if !registry.IsRunnerOnlyAction(action) {
+			actions = append(actions, action)
+		}
+	}
 	triggers := integration.Triggers()
 
 	sort.Slice(actions, func(i, j int) bool { return actions[i].Name() < actions[j].Name() })

@@ -67,7 +67,11 @@ func (r *Registry) CallableActions() ([]ActionCall, error) {
 				return nil, fmt.Errorf("duplicate call tool %s", tool.String())
 			}
 			tools[tool.String()] = true
-			calls = append(calls, ActionCall{action.Name(), provider, method, tool.String(), action.Description(), input, definition.OutputSchema, definition.ReadOnly})
+			description := definition.Description
+			if description == "" {
+				description = action.Description()
+			}
+			calls = append(calls, ActionCall{action.Name(), provider, method, tool.String(), description, input, definition.OutputSchema, definition.ReadOnly})
 		}
 	}
 	sort.Slice(calls, func(i, j int) bool { return calls[i].Name < calls[j].Name })

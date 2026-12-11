@@ -31,10 +31,7 @@
     "integrations": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {
-        "github": { "$ref": "#/$defs/integrationBinding" },
-        "jira": { "$ref": "#/$defs/integrationBinding" }
-      }
+      "properties": {}
     },
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {

@@ -4,13 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/superplanehq/superplane/pkg/configuration"
 )
 
-// CallableAction opts an action into synchronous runner execution without canvas state.
+// CallableAction opts an action into bounded runner calls without canvas state.
 type CallableAction interface {
 	Call(ActionCallContext) (any, error)
 	CallDefinition() ActionCallDefinition
@@ -22,6 +24,15 @@ type ActionCallContext struct {
 	HTTP          HTTPContext
 	Integration   IntegrationContext
 	Logger        *log.Entry
+	Execution     *ActionCallExecution
+}
+
+// ActionCallExecution is set by the server after authenticating a runner.
+type ActionCallExecution struct {
+	ID           uuid.UUID
+	RunID        uuid.UUID
+	RunnerTaskID uuid.UUID
+	Deadline     time.Time
 }
 
 func (c ActionCallContext) Validate(action Action) error {

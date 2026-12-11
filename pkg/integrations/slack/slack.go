@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -99,10 +100,10 @@ func (s *Slack) Configuration() []configuration.Field {
 }
 
 func (s *Slack) Actions() []core.Action {
-	return []core.Action{
+	return append([]core.Action{
 		&SendTextMessage{},
 		&WaitForButtonClick{},
-	}
+	}, companionActions()...)
 }
 
 func (s *Slack) Triggers() []core.Trigger {
@@ -137,7 +138,7 @@ func (s *Slack) Sync(ctx core.SyncContext) error {
 	// by using the bot token to send a message to the channel.
 	//
 	if botToken != nil && signingSecret != nil {
-		client, err := NewClient(ctx.Integration)
+		client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 		if err != nil {
 			return err
 		}
@@ -236,6 +237,11 @@ func (s *Slack) appManifest(ctx core.SyncContext) ([]byte, error) {
 					"channels:read",
 					"groups:read",
 					"users:read",
+					"users:read.email",
+					"im:read",
+					"mpim:read",
+					"files:read",
+					"files:write",
 				},
 			},
 		},
@@ -427,6 +433,17 @@ func (s *Slack) handleInteractivity(ctx core.HTTPRequestContext, body []byte) {
 		ctx.Response.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if strings.HasPrefix(action.ActionID, buttonPrefix) {
+		user, _ := payload.User["id"].(string)
+		click := buttonClick{Channel: channelID, TS: messageTS, Value: action.Value, User: user, At: time.Now().UTC().Format(time.RFC3339Nano)}
+		if err := completeRunnerInteraction(ctx, action, click); err != nil {
+			ctx.Logger.Error("could not save Slack interaction result")
+			ctx.Response.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		ctx.Response.WriteHeader(http.StatusOK)
+		return
+	}
 
 	subscription, err := ctx.Integration.FindSubscription(func(sub core.IntegrationSubscriptionContext) bool {
 		config, ok := sub.Configuration().(map[string]any)
@@ -573,7 +590,7 @@ func (s *Slack) readAndVerify(ctx core.HTTPRequestContext) ([]byte, error) {
 		return nil, fmt.Errorf("signing secret not configured")
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Response, ctx.Request.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("error reading request body: %v", err)
 	}
