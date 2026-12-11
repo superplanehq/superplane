@@ -42,7 +42,7 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 			}
 			return err
 		}
-		eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
+		eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
 		if err != nil {
 			return err
 		}
@@ -148,7 +148,7 @@ func SubmitClaudeConnectionCode(ctx context.Context, encryptor crypto.Encryptor,
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeConnectionAccess(tx, orgID); err != nil {
+		if err := models.RequireClaudeSubscriptionAccess(tx, orgID); err != nil {
 			return err
 		}
 		code, err := runner.NormalizeClaudeAuthorizeCode(rawCode)
@@ -195,7 +195,7 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
+		eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 			return err
 		}
 		if eligible {
-			eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
+			eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
 			if err != nil {
 				return err
 			}

@@ -119,7 +119,7 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 		provider = prospectiveSubscriptionProvider(req.GetProspectiveSubscriptionProvider())
 	}
 	if provider == models.SubscriptionProviderClaude {
-		if err := models.CheckClaudeCodeBYOS(db, orgID); err != nil {
+		if err := models.CheckClaudeSubscriptionAccess(db, orgID); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
 		}
 	}
@@ -156,6 +156,13 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 		response.Members = append(response.Members, member)
 	}
 	return response, nil
+}
+
+func requireWorkspaceSubscriptionAccess(tx *gorm.DB, orgID uuid.UUID, provider models.SubscriptionProvider) error {
+	if provider == models.SubscriptionProviderClaude {
+		return models.RequireClaudeSubscriptionAccess(tx, orgID)
+	}
+	return nil
 }
 
 // prospectiveSubscriptionProvider reads the provider of a planned switch.

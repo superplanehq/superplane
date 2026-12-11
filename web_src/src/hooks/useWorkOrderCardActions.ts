@@ -1,4 +1,4 @@
-import { isCodexActionCancelled } from "@/pages/factories/codex/codexActionContext";
+import { isSubscriptionActionCancelled } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { useDispatchWorkOrder, useUpdateWorkOrderAssignees } from "@/hooks/useFactoryData";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
@@ -26,7 +26,7 @@ export function useWorkOrderCardActions(organizationId: string, factoryId: strin
           thinkingLevel: input.thinkingLevel,
         });
       } catch (error) {
-        if (isCodexActionCancelled(error)) return;
+        if (isSubscriptionActionCancelled(error)) return;
         showErrorToast(getApiErrorMessage(error, "Failed to dispatch task."));
       } finally {
         setDispatchingOrderIds((current) => withoutOrderId(current, orderId));
@@ -40,7 +40,7 @@ export function useWorkOrderCardActions(organizationId: string, factoryId: strin
       try {
         await updateAssignees.mutateAsync({ orderId, assigneeIds });
       } catch (error) {
-        if (isCodexActionCancelled(error)) return;
+        if (isSubscriptionActionCancelled(error)) return;
         showErrorToast("Failed to update the owner.");
       }
     },

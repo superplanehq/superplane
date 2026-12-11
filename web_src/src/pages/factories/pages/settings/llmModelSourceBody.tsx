@@ -26,18 +26,28 @@ type ModelSourceBodyProps = {
 export function ModelSourceBody(props: ModelSourceBodyProps) {
   const { source, organizationId, factoryId, canUpdate } = props;
   const editorProps = { organizationId, factoryId, canUpdate };
-  if (source === "subscription")
+  if (source === "subscription" || source === "claude-subscription") {
+    const claude = source === "claude-subscription";
     return (
-      <div className="space-y-5" data-testid="llm-models-codex-subscription">
-        <p className="text-xs text-muted-foreground">{COPY.subscriptionHelper}</p>
+      <div
+        className="space-y-5"
+        data-testid={claude ? "llm-models-claude-subscription" : "llm-models-codex-subscription"}
+      >
+        <p className="text-xs text-muted-foreground">
+          {claude
+            ? "Choose native models for this workspace. Each task owner uses their personal Claude subscription."
+            : COPY.subscriptionHelper}
+        </p>
         <WorkspaceModelPolicyEditor
+          key={source}
           {...editorProps}
-          provider="openai"
+          provider={claude ? "anthropic" : "openai"}
           fundingSource="subscription"
-          label="ChatGPT subscription"
+          label={claude ? "Claude subscription" : "ChatGPT subscription"}
         />
       </div>
     );
+  }
 
   if (source === "hosted")
     return (
