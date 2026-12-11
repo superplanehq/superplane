@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -14,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testing.T) {
@@ -59,6 +61,14 @@ func TestListFactoryClaudeUsageShowsOnlyConnectedMembersInOrganization(t *testin
 	assert.NotContains(t, string(encoded), "sk-ant-oat01-private")
 	assert.NotContains(t, string(encoded), "private-claude-account")
 	assert.NotContains(t, string(encoded), "foreign")
+
+	connection, err = models.FindClaudeConnection(db, r.Organization.ID, owner.ID)
+	require.NoError(t, err)
+	_, err = connection.BeginLogin(db, uuid.New(), now)
+	require.NoError(t, err)
+	reconnecting, err := ListFactoryClaudeUsage(t.Context(), r.Organization.ID.String(), &pb.ListFactoryClaudeUsageRequest{FactoryId: factory.ID.String()})
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(response, reconnecting), "reconnect must preserve member usage and models")
 
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	_, err = ListFactoryClaudeUsage(t.Context(), r.Organization.ID.String(), &pb.ListFactoryClaudeUsageRequest{FactoryId: factory.ID.String()})

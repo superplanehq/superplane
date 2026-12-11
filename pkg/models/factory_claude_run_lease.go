@@ -109,22 +109,23 @@ func ListPendingClaudeRevocations(tx *gorm.DB) ([]FactoryClaudeConnection, error
 	return connections, err
 }
 
-func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) ([]*RunCancellationResult, error) {
+// CleanupRevocation returns cancellation outcomes and whether it removed the connection.
+func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) (outcomes []*RunCancellationResult, removed bool, err error) {
 	var current FactoryClaudeConnection
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("id = ? AND revocation_pending_at IS NOT NULL", c.ID).First(&current).Error
+	err = tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("id = ? AND revocation_pending_at IS NOT NULL", c.ID).First(&current).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	outcomes, pending, err := cancelRemovedSubscriptionOwnerWork(tx, current.OrganizationID, current.OwnerUserID, SubscriptionProviderClaude)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var taskIDs []uuid.UUID
 	if err := tx.Model(&FactoryClaudeRunLease{}).Where("connection_id = ?", c.ID).Order("task_id").Pluck("task_id", &taskIDs).Error; err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if current.LoginTaskID != nil {
 		taskIDs = append(taskIDs, *current.LoginTaskID)
@@ -135,14 +136,15 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 	for _, taskID := range taskIDs {
 		done, err := cancelRevokedSubscriptionTask(tx, taskID, now, "claude_subscription_revoked")
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		pending = pending || !done
 	}
 	if pending {
-		return outcomes, nil
+		return outcomes, false, nil
 	}
-	return outcomes, tx.Delete(&current).Error
+	deleted := tx.Delete(&current)
+	return outcomes, deleted.RowsAffected > 0, deleted.Error
 }
 
 // A canceled or lost task can still hold the provider credential until its VM is gone.
