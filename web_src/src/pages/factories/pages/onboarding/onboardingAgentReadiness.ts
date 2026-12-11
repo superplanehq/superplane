@@ -116,17 +116,11 @@ export function resolveOnboardingAgent(args: {
   defaultHostedModel?: string;
   /** Require a connected provider key instead of falling back to hosted models. */
   preferOwnKey?: boolean;
-  subscription?: { ready: boolean };
+  subscription?: { ready: boolean; provider?: SubscriptionProviderId };
 }): OnboardingAgentPlan | undefined {
   if (args.subscription) {
     if (!args.subscription.ready) return undefined;
-    return {
-      component: "runnerCodex",
-      credentialsSource: "subscription",
-      harness: "AGENT_HARNESS_CODEX",
-      model: "",
-      planningModel: "",
-    };
+    return subscriptionPlan(args.subscription.provider ?? "codex");
   }
   if (args.preferOwnKey) {
     return connectedProviderPlan(args);
@@ -175,7 +169,30 @@ export function isHostedAgentReady(plan: OnboardingAgentPlan | undefined): boole
   return plan?.component === "runnerSuperPlane";
 }
 
-export type OnboardingAgentCredentialChoice = "own-key" | "hosted" | "subscription";
+/** "subscription" is a ChatGPT subscription for Codex. It keeps its older name. */
+export type OnboardingAgentCredentialChoice = "own-key" | "hosted" | "subscription" | "claude-subscription";
+
+export type SubscriptionProviderId = "codex" | "claude";
+
+export function subscriptionProviderForChoice(
+  choice: OnboardingAgentCredentialChoice | null | undefined,
+): SubscriptionProviderId | undefined {
+  if (choice === "subscription") return "codex";
+  if (choice === "claude-subscription") return "claude";
+  return undefined;
+}
+
+/** Subscription runs resolve the default model from the task owner's catalog. */
+function subscriptionPlan(provider: SubscriptionProviderId): OnboardingAgentPlan {
+  const agent = AGENT_PROVIDER_SPECS[provider === "claude" ? "claude" : "openai"];
+  return {
+    component: agent.component,
+    credentialsSource: "subscription",
+    harness: agent.harness,
+    model: "",
+    planningModel: "",
+  };
+}
 
 /**
  * A model source choice must be made before setup finishes. Own-key setup
@@ -188,9 +205,11 @@ export function agentFinishReady(args: {
   agentReady: boolean;
   hostedAgentReady: boolean;
   subscriptionReady?: boolean;
+  claudeSubscriptionReady?: boolean;
 }): boolean {
   if (args.modelSourceChoice && !args.credentialChoice) return false;
   if (args.credentialChoice === "subscription") return args.subscriptionReady === true;
+  if (args.credentialChoice === "claude-subscription") return args.claudeSubscriptionReady === true;
   if (args.credentialChoice === "own-key") return args.providerConnected;
   return args.agentReady || args.hostedAgentReady;
 }
