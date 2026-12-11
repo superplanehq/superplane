@@ -127,11 +127,12 @@ func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
 	connectClaudeForTest(t, db, r.Organization.ID, owner.ID)
 	connection, err := models.FindClaudeConnection(db, r.Organization.ID, owner.ID)
 	require.NoError(t, err)
-	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+	catalog := []models.ClaudeModel{
 		{ID: "opus", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"low", "medium", "high", "xhigh", "max"}},
 		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
 		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
-	}, time.Now()))
+	}
+	require.NoError(t, connection.FinishCatalog(db, catalog, time.Now()))
 	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "opus")
 	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
@@ -192,6 +193,50 @@ func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
 			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		})
 	}
+
+	t.Run("saved retry rejects effort removed from the owner's catalog", func(t *testing.T) {
+		callerConnection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+		require.NoError(t, err)
+		savedModel := catalog[1]
+		savedModel.SupportedEffortLevels = &[]string{"high", "max"}
+		originalCatalog := []models.ClaudeModel{catalog[0], savedModel, catalog[2]}
+		require.NoError(t, callerConnection.FinishCatalog(db, originalCatalog, time.Now()))
+
+		order, err := factory.CreateWorkOrder(db, "Retry with saved effort", "", &r.User, []uuid.UUID{owner.ID}, nil)
+		require.NoError(t, err)
+		steps, err := laterStartLine.ExecutionPlan(db)
+		require.NoError(t, err)
+		prior := support.CreateFactoryLineDispatch(t, r.Organization.ID, factory.ID, order.ID, laterStartLine.ID, laterStartLine.Name, steps)
+		require.NoError(t, db.Model(prior).Updates(map[string]any{
+			"state": models.FactoryWorkOrderLineDispatchStateFinished, "model": savedModel.ID, "thinking_level": "max",
+		}).Error)
+
+		savedModel.SupportedEffortLevels = &[]string{"high"}
+		require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{catalog[0], savedModel, catalog[2]}, time.Now()))
+		request := &pb.DispatchWorkOrderRequest{
+			FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: laterStartLine.Name,
+			StartStepIndex: 1, ReplaceActive: true, Model: "opus", ThinkingLevel: "high",
+		}
+		_, err = DispatchWorkOrder(ctx, r.Organization.ID.String(), request)
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+		assert.Contains(t, grpcerrors.StatusMessage(err), `do not support "max" thinking`)
+		_, err = order.FindActiveLineDispatch(db)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+		require.NoError(t, connection.FinishCatalog(db, originalCatalog, time.Now()))
+		response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), request)
+		require.NoError(t, err)
+		require.Len(t, response.Order.LineDispatches, 1)
+		dispatch := response.Order.LineDispatches[0]
+		assert.Equal(t, prior.ID.String(), dispatch.Id)
+		assert.Equal(t, "max", dispatch.ThinkingLevel)
+		require.Len(t, dispatch.StepExecutions, 1)
+		assert.Equal(t, int32(1), dispatch.StepExecutions[0].StepIndex)
+		active, err := order.FindActiveLineDispatch(db)
+		require.NoError(t, err)
+		assert.Equal(t, savedModel.ID, active.Model)
+	})
 }
 
 func Test__DispatchWorkOrder__ClearsAutoStartLine(t *testing.T) {
