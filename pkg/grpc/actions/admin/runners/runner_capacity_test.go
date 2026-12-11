@@ -10,6 +10,7 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	runneractions "github.com/superplanehq/superplane/pkg/grpc/actions/runners"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -122,4 +123,37 @@ func TestCreateRunnerForPaidTaskWithoutCreditFailsTask(t *testing.T) {
 	assert.Equal(t, models.RunnerTaskStateFailed, stored.State)
 	require.NotNil(t, stored.ErrorMessage)
 	assert.Contains(t, *stored.ErrorMessage, billing.ErrHostedCreditEmpty.Error())
+}
+
+func TestCreateRunnerRejectsUnavailableClaudeLogin(t *testing.T) {
+	for _, reason := range []error{models.ErrClaudeCodeBYOSDisabled, models.ErrClaudeConnectionStale} {
+		t.Run(reason.Error(), func(t *testing.T) {
+			r := support.Setup(t)
+			db := database.DB(t.Context())
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+			fleet := createTestFleet(t, models.RunnerFleetScopeInstallation, nil)
+			task := createTestTask(t, r.Organization.ID, fleet.ID, []byte("encrypted"))
+			connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
+			require.NoError(t, err)
+			_, err = connection.BeginLogin(db, task.ID, time.Now())
+			require.NoError(t, err)
+			if reason == models.ErrClaudeCodeBYOSDisabled {
+				require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+			} else {
+				member := models.User{ID: r.User, OrganizationID: r.Organization.ID}
+				require.NoError(t, member.RevokeClaudeConnections(db, time.Now()))
+			}
+
+			_, err = newTestRunnerService().CreateRunner(t.Context(), &pb.CreateRunnerRequest{
+				FleetId: fleet.Slug, TaskId: stringPointer(task.ID.String()), IdempotencyKey: "claude-login", Ephemeral: true,
+			})
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			stored, err := models.FindRunnerTask(db, task.ID)
+			require.NoError(t, err)
+			require.Equal(t, models.RunnerTaskStateFailed, stored.State)
+			require.NotNil(t, stored.ErrorMessage)
+			assert.Equal(t, reason.Error(), *stored.ErrorMessage)
+			assert.Nil(t, stored.RunnerID)
+		})
+	}
 }
