@@ -15,30 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestThinkingArgsMapsEffortFlags(t *testing.T) {
-	assert.Empty(t, thinkingArgsFromScript(t, ""))
-	assert.Empty(t, thinkingArgsFromScript(t, "default"))
-	assert.Equal(t, []string{"--effort", "low"}, thinkingArgsFromScript(t, "low"))
-	assert.Equal(t, []string{"--effort", "medium"}, thinkingArgsFromScript(t, "MEDIUM"))
-	assert.Equal(t, []string{"--effort", "high"}, thinkingArgsFromScript(t, "high"))
-}
-
-func thinkingArgsFromScript(t *testing.T, thinking string) []string {
-	t.Helper()
-	script, err := filepath.Abs("run.js")
-	require.NoError(t, err)
-	cmd := exec.Command(
-		"node",
-		"-e",
-		`const { thinkingArgs } = require(process.argv[1]); process.stdout.write(JSON.stringify(thinkingArgs(process.argv[2])));`,
-		script,
-		thinking,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	var args []string
-	require.NoError(t, json.Unmarshal(out, &args))
-	return args
+func TestClaudePassesExplicitEffortToTheCLI(t *testing.T) {
+	for _, level := range []string{"low", "MEDIUM", "high", "xhigh", "max"} {
+		t.Run(level, func(t *testing.T) {
+			run := runClaudeWithFakeCLI(t, level)
+			expected := strings.ToLower(level)
+			assert.Equal(t, &expected, run.effort)
+		})
+	}
+	for _, level := range []string{"", "default"} {
+		run := runClaudeWithFakeCLI(t, level)
+		assert.Nil(t, run.effort)
+	}
 }
 
 func TestAllowedClaudeToolsRejectsUnknownPlanningKind(t *testing.T) {
@@ -99,7 +87,7 @@ func TestClaudeStartsOnlyTheGlobalMCPServerWithARunnerToken(t *testing.T) {
 		{name: "merge confidence", env: nil, tools: "Bash,Read,Edit,Write,mcp__superplane_global"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := runClaudeWithFakeCLI(t, append(tc.env, "SUPERPLANE_RUNNER_TOKEN=runner-token")...)
+			run := runClaudeWithFakeCLI(t, "", append(tc.env, "SUPERPLANE_RUNNER_TOKEN=runner-token")...)
 
 			assert.Equal(t, tc.tools, run.allowedTools)
 			assert.Equal(t, map[string]any{
@@ -110,7 +98,7 @@ func TestClaudeStartsOnlyTheGlobalMCPServerWithARunnerToken(t *testing.T) {
 }
 
 func TestClaudeStartsTheLegacyMCPServerWithoutARunnerToken(t *testing.T) {
-	run := runClaudeWithFakeCLI(t)
+	run := runClaudeWithFakeCLI(t, "")
 
 	assert.Equal(t, "Bash,Read,Edit,Write", run.allowedTools)
 	assert.Nil(t, run.mcpServers)
@@ -120,9 +108,10 @@ type claudeRun struct {
 	taskDir      string
 	allowedTools string
 	mcpServers   map[string]any
+	effort       *string
 }
 
-func runClaudeWithFakeCLI(t *testing.T, env ...string) claudeRun {
+func runClaudeWithFakeCLI(t *testing.T, thinking string, env ...string) claudeRun {
 	t.Helper()
 	taskDir := t.TempDir()
 	prompt := filepath.Join(taskDir, "prompt.txt")
@@ -145,7 +134,7 @@ func runClaudeWithFakeCLI(t *testing.T, env ...string) claudeRun {
 
 	script, err := filepath.Abs("run.js")
 	require.NoError(t, err)
-	cmd := exec.Command("node", script, prompt)
+	cmd := exec.Command("node", script, prompt, "", thinking)
 	cmd.Env = append(append(os.Environ(),
 		"PATH="+taskDir+":"+os.Getenv("PATH"),
 		"SUPERPLANE_TASK_DIR="+taskDir,
@@ -161,8 +150,14 @@ func runClaudeWithFakeCLI(t *testing.T, env ...string) claudeRun {
 	args := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
 	run := claudeRun{taskDir: taskDir}
 	for i, arg := range args {
-		if arg == "--allowedTools" && i+1 < len(args) {
+		if i+1 == len(args) {
+			break
+		}
+		switch arg {
+		case "--allowedTools":
 			run.allowedTools = args[i+1]
+		case "--effort":
+			run.effort = &args[i+1]
 		}
 	}
 	content, err := os.ReadFile(configCopy)

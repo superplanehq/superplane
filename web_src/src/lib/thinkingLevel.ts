@@ -5,6 +5,7 @@ export const THINKING_LEVEL_MEDIUM = "medium";
 export const THINKING_LEVEL_HIGH = "high";
 export const THINKING_LEVEL_MINIMAL = "minimal";
 export const THINKING_LEVEL_XHIGH = "xhigh";
+export const THINKING_LEVEL_MAX = "max";
 const OMITTED_DRAFT_START_THINKING = "auto";
 const STORED_THINKING_DEFAULT = "default";
 
@@ -53,6 +54,9 @@ export function visibleThinkingLevelLabel(value: string | undefined): string | u
   }
   if (key === STORED_THINKING_DEFAULT) {
     return "Default";
+  }
+  if (key === THINKING_LEVEL_MAX) {
+    return "Max";
   }
   return CODEX_THINKING_LEVELS.find((level) => level.value === key)?.label;
 }
