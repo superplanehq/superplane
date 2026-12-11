@@ -34,6 +34,15 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const pipeline = await superplane.gitlab.runPipeline({ project: "42", ref: "refs/heads/main" });
+const pipelineState: string = (await superplane.gitlab.getPipeline({ project: pipeline.project, pipeline: pipeline.pipeline })).status;
+const issues = await superplane.gitlab.listIssues({ project: "42", search: "regression" });
+const issueId: number = issues.items[0].iid;
+await superplane.gitlab.updateIssue({ project: "42", issueIid: String(issueId), assignees: [] });
+// @ts-expect-error GitLab multi-resource fields expect an array of IDs.
+await superplane.gitlab.updateIssue({ project: "42", issueIid: "7", assignees: "9" });
+// @ts-expect-error GitLab diffs require the merge request IID.
+await superplane.gitlab.getMergeRequestDiffs({ project: "42" });
 const page = await superplane.linear.listIssues({ team: "t1", includeCompleted: false });
 const issue = await superplane.linear.updateIssue({ team: "t1", issue: page.nodes[0].id, labels: [], assignee: "" });
 const assignee: string | undefined = issue.assignee?.id;

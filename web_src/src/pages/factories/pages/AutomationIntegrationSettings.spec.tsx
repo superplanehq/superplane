@@ -7,6 +7,7 @@ import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
 test.each([
+  ["gitlab", "GitLab"],
   ["linear", "Linear"],
   ["sentry", "Sentry"],
   ["slack", "Slack"],
@@ -20,6 +21,9 @@ test.each([
     { metadata: { id: "selected", name: selection, integrationName: provider }, status: { state: "ready" } },
     { metadata: { id: "pending", name: pending, integrationName: provider }, status: { state: "pending" } },
     { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
+  ]);
+  query.setQueryData(integrationKeys.connected("another-organization"), [
+    { metadata: { id: "foreign", name: "other-connection", integrationName: provider }, status: { state: "ready" } },
   ]);
   const changes: Array<AutomationIntegrationBindings | undefined> = [];
   const user = userEvent.setup();
@@ -40,6 +44,7 @@ test.each([
   await user.click(connection);
   expect(screen.queryByRole("option", { name: pending })).toBeNull();
   expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "other-connection" })).toBeNull();
   await user.click(screen.getByRole("option", { name: selection }));
   expect(changes).toEqual([{ [provider]: { uses: selection }, github: { uses: "engineering-github" } }]);
 });
