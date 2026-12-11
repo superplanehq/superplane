@@ -15,6 +15,7 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
 	polartest "github.com/superplanehq/superplane/ee/billing/testsupport/polar"
+	"github.com/superplanehq/superplane/ee/billing/testsupport/polarfake"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -544,7 +545,7 @@ func TestTeamCheckoutCapacityLifecycle(t *testing.T) {
 			}
 			require.True(t, found, "the target Team plan must be available")
 			selected = tc.selected
-			response, err := SelectBillingPlan(t.Context(), r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: team.Key, Seats: new(int32(selected))}, r.Account.ID.String(), "http://localhost")
+			response, err := SelectBillingPlan(t.Context(), r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: team.Key, Seats: new(int32(selected)), ExpectedPriceCents: &team.PriceCents}, r.Account.ID.String(), "http://localhost")
 			require.NoError(t, err)
 			created := polarCheckouts.checkouts()
 			require.Equal(t, "https://polar.sh/checkout/"+created[len(created)-1].ID, response.CheckoutUrl)
@@ -558,7 +559,7 @@ func TestTeamCheckoutCapacityLifecycle(t *testing.T) {
 	}
 	require.Equal(t, 4, polarCheckouts.createCalls())
 	polarCheckouts.loseResponse = "502"
-	_, err = SelectBillingPlan(t.Context(), r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: team.Key, Seats: new(int32(selected))}, r.Account.ID.String(), "http://localhost")
+	_, err = SelectBillingPlan(t.Context(), r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: team.Key, Seats: new(int32(selected)), ExpectedPriceCents: &team.PriceCents}, r.Account.ID.String(), "http://localhost")
 	require.Error(t, err)
 	unchanged, err := billingmodels.ResolveOrganizationBillingPlan(db, r.Organization.ID)
 	require.NoError(t, err)
@@ -608,7 +609,52 @@ func newTeamCheckoutFixture(t *testing.T) *teamCheckoutFixture {
 
 func (f *teamCheckoutFixture) selectSeats(seats int) (*pb.CreateBusinessCheckoutResponse, error) {
 	f.t.Helper()
-	return SelectBillingPlan(f.t.Context(), f.r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: f.team.Key, Seats: new(int32(seats))}, f.r.Account.ID.String(), "http://localhost")
+	return f.selectSeatsAtPrice(seats, &f.team.PriceCents)
+}
+
+func (f *teamCheckoutFixture) selectSeatsAtPrice(seats int, cents *int64) (*pb.CreateBusinessCheckoutResponse, error) {
+	f.t.Helper()
+	return SelectBillingPlan(f.t.Context(), f.r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: f.team.Key, Seats: new(int32(seats)), ExpectedPriceCents: cents}, f.r.Account.ID.String(), "http://localhost")
+}
+
+func TestTeamCheckoutRequiresConfirmedPriceAndKeepsMismatchedSessionPending(t *testing.T) {
+	f := newTeamCheckoutFixture(t)
+	f.provider.catalogCents = 5000
+	f.provider.catalogArchived = true
+	response, err := f.selectSeatsAtPrice(3, new(int64(5000)))
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.Nil(t, response)
+	f.provider.catalogArchived = false
+	f.provider.catalogRevision = f.provider.catalogRevision.Add(time.Second)
+	for _, price := range []*int64{nil, new(int64(4000))} {
+		response, err := f.selectSeatsAtPrice(3, price)
+		require.Equal(t, codes.Aborted, grpcerrors.Code(err))
+		require.Nil(t, response)
+	}
+	require.Zero(t, f.provider.createCalls())
+	// Polar changes the price after the catalog read, before it creates the session.
+	f.provider.checkoutCents = 6000
+	pending, err := f.selectSeatsAtPrice(3, new(int64(5000)))
+	require.NoError(t, err)
+	require.True(t, pending.CheckoutPending)
+	require.Empty(t, pending.CheckoutUrl)
+	intents := f.intents()
+	require.Len(t, intents, 1)
+	require.Equal(t, billingmodels.BillingCheckoutStateOpen, intents[0].State)
+	require.Equal(t, new(int64(5000)), intents[0].ConfirmedPriceCents)
+	f.provider.catalogCents = 6000
+	f.provider.catalogRevision = f.provider.catalogRevision.Add(time.Second)
+	for _, price := range []int64{5000, 6000} {
+		response, err := f.selectSeatsAtPrice(3, &price)
+		require.NoError(t, err)
+		require.True(t, response.CheckoutPending)
+		require.Empty(t, response.CheckoutUrl)
+	}
+	require.Equal(t, 1, f.provider.createCalls())
+	f.provider.setStatus(f.provider.checkouts()[0], "expired")
+	response, err = f.selectSeatsAtPrice(3, new(int64(6000)))
+	require.NoError(t, err)
+	require.Equal(t, f.checkoutURL(f.provider.checkouts()[1]), response.CheckoutUrl)
 }
 
 func (f *teamCheckoutFixture) intents() []billingmodels.OrganizationBillingCheckout {
@@ -930,11 +976,20 @@ func TestLiveSubscriptionResolvesThePendingTeamCheckout(t *testing.T) {
 	db := database.DB(t.Context())
 	_, err := f.selectSeats(3)
 	require.NoError(t, err)
+	f.provider.catalogCents = 6000
+	f.provider.catalogRevision = f.provider.catalogRevision.Add(time.Second)
+	require.NoError(t, polar.ApplyProductUpdate(t.Context(), db, f.product))
+	pending, err := f.selectSeatsAtPrice(3, new(int64(6000)))
+	require.NoError(t, err)
+	require.True(t, pending.CheckoutPending)
+	require.Empty(t, pending.CheckoutUrl)
+	require.Equal(t, 1, f.provider.createCalls())
 	subscriptionID := "sub_" + uuid.NewString()
 	checkoutID := f.provider.checkouts()[0].ID
 	apply := func(status string, modifiedAt time.Time) {
 		start := modifiedAt.UTC().Truncate(time.Second)
-		payload, err := json.Marshal(map[string]any{"id": subscriptionID, "product_id": f.product, "checkout_id": checkoutID, "status": status, "seats": 3, "external_customer_id": f.r.Organization.ID.String(), "current_period_start": start, "current_period_end": start.AddDate(0, 1, 0), "modified_at": start})
+		payload, err := json.Marshal(map[string]any{"id": subscriptionID, "product_id": f.product, "checkout_id": checkoutID, "status": status, "seats": 3, "external_customer_id": f.r.Organization.ID.String(), "current_period_start": start, "current_period_end": start.AddDate(0, 1, 0), "modified_at": start,
+			"recurring_interval": "month", "recurring_interval_count": 1, "prices": []any{polarfake.SeatPrice(fakeCheckoutPriceID(f.product, 2000), 2000, true)}})
 		require.NoError(t, err)
 		var snapshot polar.SubscriptionData
 		require.NoError(t, json.Unmarshal(payload, &snapshot))
@@ -944,6 +999,10 @@ func TestLiveSubscriptionResolvesThePendingTeamCheckout(t *testing.T) {
 	apply("incomplete", time.Now().Add(-time.Minute))
 	require.Equal(t, billingmodels.BillingCheckoutStateOpen, f.intents()[0].State, "an incomplete subscription is not live")
 	apply("active", time.Now())
+	plan, err := billingmodels.FindOrganizationBillingPlan(db, f.r.Organization.ID)
+	require.NoError(t, err)
+	require.Equal(t, new(int64(2000)), plan.PolarSeatPriceCents)
+	require.EqualValues(t, 6000, plan.Catalog.PriceCents)
 	intents := f.intents()
 	require.Equal(t, billingmodels.BillingCheckoutStateSucceeded, intents[0].State)
 	require.NotNil(t, intents[0].ResolvedAt)
@@ -964,7 +1023,8 @@ func TestPreexistingPolarCheckoutIsAdoptedWithoutAnotherCreate(t *testing.T) {
 		response, err := f.selectSeats(3)
 		require.NoError(t, err)
 		require.Zero(t, f.provider.createCalls())
-		require.Equal(t, f.checkoutURL(legacy), response.CheckoutUrl)
+		require.True(t, response.CheckoutPending)
+		require.Empty(t, response.CheckoutUrl, "legacy checkouts have no recorded price confirmation")
 		intents := f.intents()
 		require.Len(t, intents, 1)
 		require.Equal(t, billingmodels.BillingCheckoutStateOpen, intents[0].State)

@@ -22,6 +22,7 @@ interface TeamUpgradeDialogProps {
   pending: number;
   minimumSeats: number;
   busy?: boolean;
+  checkoutPending?: boolean;
   error?: string;
   onClose: () => void;
   onCheckout: (seats: number) => void;
@@ -35,6 +36,7 @@ export function TeamUpgradeDialog({
   pending,
   minimumSeats,
   busy,
+  checkoutPending,
   error,
   onClose,
   onCheckout,
@@ -100,7 +102,7 @@ export function TeamUpgradeDialog({
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="button" disabled={!valid || busy} onClick={() => onCheckout(seats)}>
+          <Button type="button" disabled={!valid || busy || checkoutPending} onClick={() => onCheckout(seats)}>
             {busy ? "Opening checkout…" : "Continue to checkout"}
           </Button>
         </DialogFooter>

@@ -17,6 +17,8 @@ import (
 // means that another request changed the intent in between.
 const maxCheckoutClaimAttempts = 3
 
+var errUnconfirmedCheckoutPrice = errors.New("pending checkout price is unconfirmed")
+
 type subscriptionCheckoutRequest struct {
 	OrganizationID uuid.UUID
 	PlanKey        string
@@ -24,6 +26,8 @@ type subscriptionCheckoutRequest struct {
 	Seats          *int
 	SuccessURL     string
 	CustomerIP     string
+	Catalog        *billingmodels.BillingPlan
+	ExpectedPrice  *int64
 }
 
 // startSubscriptionCheckout returns a payable Polar checkout for the request.
@@ -40,9 +44,34 @@ func startSubscriptionCheckout(ctx context.Context, request subscriptionCheckout
 	}
 
 	for range maxCheckoutClaimAttempts {
+		var confirmations []billingmodels.CheckoutPriceConfirmation
+		if request.Seats != nil {
+			intent, err := billingmodels.FindUnresolvedOrganizationBillingCheckout(database.DB(ctx), request.OrganizationID)
+			if err != nil {
+				return nil, grpcerrors.Internal(err, "Could not verify the pending checkout.")
+			}
+			if intent != nil {
+				session, err := reconcileUnresolvedCheckout(ctx, lifecycle, intent, request)
+				if err != nil || session != nil {
+					return session, err
+				}
+				continue
+			}
+			price, err := polar.ReconcileCatalogSeatPrice(ctx, database.DB(ctx), request.Catalog, request.Seats)
+			if err != nil {
+				return nil, grpcerrors.FailedPrecondition(err, "Could not verify the plan price. Try again later.")
+			}
+			if request.ExpectedPrice == nil || *request.ExpectedPrice != price.Cents {
+				return nil, checkoutPriceChangedError()
+			}
+			confirmations = append(confirmations, billingmodels.CheckoutPriceConfirmation{ID: price.ID, Cents: price.Cents, SeatLimit: request.Catalog.SeatLimit})
+		}
 		intent, claimed, err := billingmodels.ClaimOrganizationBillingCheckout(
-			database.DB(ctx), request.OrganizationID, request.PlanKey, request.ProductID, request.Seats,
+			database.DB(ctx), request.OrganizationID, request.PlanKey, request.ProductID, request.Seats, confirmations...,
 		)
+		if errors.Is(err, billingmodels.ErrBillingCheckoutPriceChanged) {
+			return nil, checkoutPriceChangedError()
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, grpcerrors.NotFound(err, "Organization not found.")
 		}
@@ -90,6 +119,10 @@ func createClaimedCheckout(ctx context.Context, client *polar.Client, intent *bi
 		// Polar holds the checkout. The intent stays creating, and a later
 		// request finds the checkout through the intent ID in its metadata.
 		return nil, grpcerrors.Internal(err, "Could not start subscription checkout.")
+	}
+	if !checkoutMatchesConfirmedPrice(intent, session) {
+		log.WithField("checkout_intent_id", intent.ID).Warn("Polar checkout price does not match the confirmed offer")
+		return nil, errUnconfirmedCheckoutPrice
 	}
 	return session, nil
 }
@@ -141,10 +174,57 @@ func reusablePendingCheckout(intent *billingmodels.OrganizationBillingCheckout, 
 	if !intent.MatchesSelection(request.PlanKey, request.ProductID, request.Seats) {
 		return nil, checkoutInProgressError()
 	}
+	if !checkoutMatchesConfirmedPrice(intent, checkout) || (intent.Seats != nil &&
+		(request.ExpectedPrice == nil || *request.ExpectedPrice != *intent.ConfirmedPriceCents)) {
+		return nil, errUnconfirmedCheckoutPrice
+	}
 	if intent.CheckoutURLValue() == "" {
 		return nil, grpcerrors.Internal(errors.New("pending checkout has no url"), "Could not start subscription checkout.")
 	}
 	return &polar.CheckoutSession{ID: checkout.ID, URL: intent.CheckoutURLValue(), Status: checkout.Status}, nil
+}
+
+func checkoutMatchesConfirmedPrice(intent *billingmodels.OrganizationBillingCheckout, checkout *polar.CheckoutSession) bool {
+	if intent.Seats == nil {
+		return true
+	}
+	return checkout.Status.Payable() && checkout.ProductID == intent.PolarProductID && checkout.Seats != nil && *checkout.Seats == *intent.Seats &&
+		checkout.SeatPrice != nil && intent.ConfirmedPriceCents != nil && intent.ConfirmedPriceID != nil &&
+		checkout.SeatPrice.ID == *intent.ConfirmedPriceID && checkout.SeatPrice.Cents == *intent.ConfirmedPriceCents
+}
+
+func checkoutPriceChangedError() error {
+	return grpcerrors.Conflict(nil, "The plan price changed. Review the current price and confirm again.")
+}
+
+// A verified checkout at a still displayed rate can be resumed by selecting
+// it again. Other unresolved seat checkouts must settle or expire first.
+func subscriptionCheckoutPending(ctx context.Context, orgID uuid.UUID) (bool, error) {
+	db := database.DB(ctx)
+	intent, err := billingmodels.FindUnresolvedOrganizationBillingCheckout(db, orgID)
+	if err != nil || intent == nil || intent.Seats == nil {
+		return false, err
+	}
+	verification, err := polar.NewCheckoutLifecycle(polar.NewClientFromEnv()).Verify(ctx, intent)
+	if err != nil {
+		return true, nil
+	}
+	switch verification.Outcome {
+	case polar.CheckoutResolved, polar.CheckoutSubscriptionLive:
+		return false, nil
+	case polar.CheckoutPayable:
+		if checkoutMatchesConfirmedPrice(intent, verification.Checkout) {
+			plan, err := billingmodels.FindBillingPlanByProduct(db, intent.PolarProductID)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return false, err
+			}
+			if err == nil && plan.Key == intent.PlanKey && plan.Visibility == "public" && plan.UsesPolarSeatPrice() &&
+				!plan.PolarCheckoutUnavailable && plan.PriceCents == *intent.ConfirmedPriceCents {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // reconcileCheckoutBeforeLocalSelection verifies pending checkouts before a

@@ -43,6 +43,23 @@ describe("Organization billing seats", () => {
     canManageBilling = true;
   });
 
+  it("keeps seat counts visible and pauses purchases when the subscription price is unavailable", async () => {
+    renderBilling({
+      ...TEAM_ORGANIZATION_BILLING,
+      planPriceCents: undefined,
+      subscriptionPriceUnavailable: true,
+      currentMonthlyTotalCents: undefined,
+      expectedRenewalCents: undefined,
+    });
+    const card = await screen.findByTestId("billing-seats");
+    expect(card).toHaveTextContent("9 of 10 seats used");
+    expect(detail(card, "Current monthly total")).toHaveTextContent("Not available");
+    expect(within(card).queryByRole("button", { name: "Buy seats" })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("billing-plans")).getByRole("status")).toHaveTextContent(
+      "Subscription price unavailable",
+    );
+  });
+
   it("shows purchased capacity and API totals independently of the catalog price to members", async () => {
     canManageBilling = false;
     // Different catalog price catches accidental recalculation in the browser.

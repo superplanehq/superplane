@@ -25,10 +25,16 @@ func validateSeatPlanProduct(ctx context.Context, plan *billingmodels.BillingPla
 		middleware.SetServerError(ctx, err, nil)
 		return http.StatusBadGateway, errors.New("Could not validate the Polar product. Check the Polar configuration and try again")
 	}
-	price, err := product.SeatPriceCents(plan.SeatLimit)
+	price, err := product.ActiveSeatPrice(plan.SeatLimit)
 	if err != nil {
 		return http.StatusBadRequest, err
 	}
-	plan.PriceCents = price
+	revision := product.Revision()
+	if revision.IsZero() {
+		return http.StatusBadGateway, errors.New("Polar product has no revision. Try again")
+	}
+	plan.PriceCents = price.Cents
+	plan.PolarPriceID = &price.ID
+	plan.PolarProductRevision = &revision
 	return 0, nil
 }

@@ -1177,6 +1177,8 @@ message DescribeOrganizationBillingResponse {
   // When Team features end after a failed renewal payment. Set only while a
   // grace period keeps them on.
   google.protobuf.Timestamp paid_access_ends_at = 40;
+  bool subscription_price_unavailable = 41;
+  bool subscription_checkout_pending = 42;
 }
 
 message SeatPurchase {
@@ -1231,6 +1233,7 @@ message PurchaseSeatsRequest {
   string confirmed_subscription_id = 5;
   google.protobuf.Timestamp confirmed_period_start = 6;
   google.protobuf.Timestamp confirmed_period_end = 7;
+  optional int64 confirmed_seat_price_cents = 8;
 }
 
 message PurchaseSeatsResponse {
@@ -1249,6 +1252,7 @@ message BillingPlanOption {
   optional int32 parallel_task_limit = 8;
   repeated string product_features = 9;
   bool checkout_available = 10;
+  bool checkout_unavailable = 11;
 }
 
 message SelectBillingPlanRequest {
@@ -1256,6 +1260,7 @@ message SelectBillingPlanRequest {
   string plan_key = 2;
   string return_path = 3;
   optional int32 seats = 4;
+  optional int64 expected_price_cents = 5;
 }
 
 message CreatePaymentMethodSessionRequest {
@@ -1269,6 +1274,7 @@ message CreateBusinessCheckoutRequest {
 message CreateBusinessCheckoutResponse {
   string checkout_url = 1;
   string checkout_id = 2;
+  bool checkout_pending = 3;
 }
 
 message SyncOrganizationBillingRequest {
