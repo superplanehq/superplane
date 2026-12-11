@@ -179,14 +179,9 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates a stored agent selection and preserves execution settings.
-func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
-	return RewriteAgentSelection(source, agent, nil)
-}
-
-// RewriteAgentSelection updates a stored agent selection without making inherited
+// ReplaceExplicitAgent updates a stored agent selection without making inherited
 // choices explicit. If provided, keepThinkingLevel also applies to inherited agents.
-func RewriteAgentSelection(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
+func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err

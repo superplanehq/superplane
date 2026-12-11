@@ -84,8 +84,14 @@ func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *te
 	after, err := DescribeClaudeConnection(ctx, r.Encryptor)
 	require.NoError(t, err)
 	require.Empty(t, after.Connection.ActiveTaskId)
-	require.NotEmpty(t, after.Connection.Error)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 	require.Equal(t, []string{"sonnet"}, after.Connection.AvailableModels)
+
+	legacyMessage := "Claude Code could not load the available models. Refresh models to try again."
+	require.NoError(t, db.Model(c).Update("login_error", legacyMessage).Error)
+	after, err = DescribeClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 }
 
 func TestClaudeConnectionIsPersonalToTheMember(t *testing.T) {
