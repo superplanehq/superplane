@@ -421,6 +421,12 @@ For an action that only runners can use, declare it in the integration's
 `RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
 Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
 
+Use a dotted action name for actions that belong to a service. Start each
+segment with a lowercase ASCII letter, followed by ASCII letters or digits.
+The catalog rejects reserved JavaScript properties and conflicting paths.
+JavaScript uses a nested namespace. Bash and HTTP keep the dotted name.
+MCP joins the snake case segments with underscores and rejects duplicate names.
+
 The generator includes integrations with callable actions in the automation schema
 and editor. Development setup, CI setup, and release builds regenerate these files
 and the runner assets. API and dispatch workers need

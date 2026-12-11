@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +19,47 @@ import (
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runnerintegrations"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 )
+
+type qualifiedSDKAction struct {
+	issues.GetIssue
+	selectedConnection uuid.UUID
+}
+
+func (*qualifiedSDKAction) Name() string { return "github.issueTracker.issues.getIssue" }
+
+func (*qualifiedSDKAction) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{
+		ReadOnly: true,
+		OutputSchema: map[string]any{
+			"type": "object", "required": []string{"number", "repository"}, "additionalProperties": false,
+			"properties": map[string]any{
+				"number":     map[string]any{"type": "number"},
+				"repository": map[string]any{"type": "string"},
+			},
+		},
+	}
+}
+
+func (a *qualifiedSDKAction) Call(ctx core.ActionCallContext) (any, error) {
+	if ctx.Integration.ID() != a.selectedConnection {
+		return nil, errors.New("call did not use the selected connection")
+	}
+	input := ctx.Configuration.(map[string]any)
+	number, err := strconv.Atoi(input["issueNumber"].(string))
+	return map[string]any{"number": number, "repository": input["repository"]}, err
+}
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	r := support.Setup(t)
@@ -56,8 +90,14 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	})}
 	original, err := r.Registry.GetIntegration("github")
 	require.NoError(t, err)
-	providerAction := &recordingIntegrationAction{Action: &issues.GetIssue{}}
+	providerAction := &qualifiedSDKAction{selectedConnection: installation.ID}
 	r.Registry.Integrations["github"] = callableTestIntegration{Integration: original, action: providerAction}
+	calls, err := r.Registry.CallableActions()
+	require.NoError(t, err)
+	assets := t.TempDir()
+	require.NoError(t, runnerintegrations.Generate(assets, calls))
+	catalog, err := os.ReadFile(filepath.Join(assets, "integrations.js"))
+	require.NoError(t, err)
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	// The executor consumes the runner's credential file; issuance has its own HTTP test.
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -79,19 +119,27 @@ import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 assert.equal(await readFile("order.txt", "utf8"), "before");
-assert.equal((await superplane.github.getIssue({repository:"acme/api",issueNumber:"42"})).number,42);
-const cli = spawnSync("node", [process.env.SUPERPLANE_TASK_DIR+"/task_cli.js", "integrations", "call", "github.getIssue", "--file", "-"], {input: JSON.stringify({repository:"acme/api",issueNumber:"42"}), encoding:"utf8"});
-assert.equal(cli.status,0,cli.stderr);
-assert.equal(JSON.parse(cli.stdout).number,42);
+const input = {repository:"acme/api",issueNumber:"42"};
+const actionName = "github.issueTracker.issues.getIssue";
+const result = await superplane.github.issueTracker.issues.getIssue(input);
+assert.deepEqual(result, {number:42,repository:"acme/api"});
+function integrations(...args) {
+  const cli = spawnSync(process.env.SUPERPLANE_TASK_DIR+"/bin/superplane", ["integrations", ...args], {input: JSON.stringify(input), encoding:"utf8"});
+  assert.equal(cli.status, 0, cli.stderr);
+  return JSON.parse(cli.stdout);
+}
+assert.ok(integrations("list").some(action => action.name === actionName));
+assert.equal(integrations("describe", actionName).name, actionName);
+assert.deepEqual(integrations("call", actionName, "--file", "-"), result);
 const require = createRequire(process.env.SUPERPLANE_TASK_DIR+"/runner-check.cjs");
 const handle = require("./superplane_mcp/server").createHandler();
 const replies = [];
 const transport = {sendResult: (id,result) => replies.push({id,result}), sendError: (_id,_code,message) => {throw new Error(message)}};
 await handle({id:1,method:"tools/list"},transport);
-assert.ok(replies[0].result.tools.some(tool => tool.name === "github_get_issue"));
+assert.ok(replies[0].result.tools.some(tool => tool.name === "github_issue_tracker_issues_get_issue"));
 assert.ok(!replies[0].result.tools.some(tool => tool.name === "jira_get_issue"));
-await handle({id:2,method:"tools/call",params:{name:"github_get_issue",arguments:{repository:"acme/api",issueNumber:"42"}}},transport);
-assert.equal(replies[1].result.structuredContent.result.number,42);
+await handle({id:2,method:"tools/call",params:{name:"github_issue_tracker_issues_get_issue",arguments:input}},transport);
+assert.deepEqual(replies[1].result.structuredContent.result, result);
 assert.ok(replies[0].result.tools.some(tool => tool.name === "slack_send_text_message"));
 const slackInput = { channel: "C42", text: "Ready" };
 const sent = await superplane.slack.sendTextMessage(slackInput);
@@ -138,6 +186,11 @@ console.log(task.key);
 				commands, files = task.Commands, task.Files
 			}
 			files = runner.AppendGlobalMCP(environment, files)
+			for i := range files {
+				if files[i].Path == "superplane_mcp/generated/integrations.js" {
+					files[i].Content = string(catalog)
+				}
+			}
 			require.Empty(t, api.ValidateFiles(files))
 			work := t.TempDir()
 			var live bytes.Buffer
@@ -147,7 +200,6 @@ console.log(task.key);
 				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
 			}, &live, filepath.Join(work, "result.json"))
 			require.NoError(t, err, output)
-			require.Equal(t, installation.ID, providerAction.connection)
 			require.Zero(t, exit, output)
 			require.FileExists(t, filepath.Join(work, "after.txt"))
 			require.Contains(t, live.String(), `"kind":"javascript"`)
@@ -159,6 +211,15 @@ console.log(task.key);
 			require.Equal(t, execution.RunID, *order.SourceRunID)
 		})
 	}
+	require.NoError(t, db.Model(installation).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{
+		Name: providerAction.Name(), State: core.IntegrationCapabilityStateDisabled,
+	}})).Error)
+	token := runnerTokenFrom(environment)
+	response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/github/actions/issueTracker.issues.getIssue", `{"repository":"acme/api","issueNumber":"42"}`)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	discovery := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+	require.Equal(t, http.StatusOK, discovery.Code, discovery.Body.String())
+	require.NotContains(t, discovery.Body.String(), "github_issue_tracker_issues_get_issue")
 }
 
 func TestJavaScriptExceptionStopsDispatchedTask(t *testing.T) {
