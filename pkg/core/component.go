@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -92,6 +93,18 @@ type ExpressionContext interface {
  */
 type HTTPContext interface {
 	Do(*http.Request) (*http.Response, error)
+}
+
+type noHTTPRedirects struct{}
+
+// WithoutHTTPRedirects keeps signed requests at the original endpoint.
+func WithoutHTTPRedirects(request *http.Request) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), noHTTPRedirects{}, true))
+}
+
+func HTTPRedirectsDisabled(request *http.Request) bool {
+	disabled, _ := request.Context().Value(noHTTPRedirects{}).(bool)
+	return disabled
 }
 
 /*

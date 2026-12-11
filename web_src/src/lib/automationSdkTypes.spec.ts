@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import ts from "typescript";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -49,47 +45,37 @@ await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
   }
 });
 
-test("generated service namespaces support typed calls and completion", async () => {
-  const assets = await mkdtemp(path.join(tmpdir(), "runner-integrations-"));
-  try {
-    await promisify(execFile)("go", ["run", "./cmd/runner-integrations/testdata/qualified.go", assets], {
-      cwd: root,
-      timeout: 45_000,
-    });
-    const source = `import superplane from "@superplane/sdk";
-const instance = await superplane.sample.compute.instances.getInstance({ id: "instance-1" });
-const running: boolean = instance.running;
-// @ts-expect-error The result field is not a string.
-const text: string = instance.running;
+test("AWS service namespaces support typed calls and completion", () => {
+  const source = `import superplane from "@superplane/sdk";
+const instance = await superplane.aws.ec2.getInstance({ instance: "i-123" });
+const state: string | undefined = instance.state;
 // @ts-expect-error Instance IDs are strings.
-await superplane.sample.compute.instances.getInstance({ id: 1 });
-// @ts-expect-error An input is required.
-await superplane.sample.compute.instances.getInstance();
-// @ts-expect-error No other instance method was generated.
-await superplane.sample.compute.instances.deleteInstance({ id: "instance-1" });
+await superplane.aws.ec2.getInstance({ instance: 123 });
+// @ts-expect-error The instance input is required.
+await superplane.aws.ec2.getInstance();
+const query = await superplane.aws.cloudwatch.queryLogs({ logGroups: ["/app"], queryString: "fields @message" });
+await superplane.aws.cloudwatch.getQueryResults({ region: "us-east-1", queryId: query.queryId });
+// @ts-expect-error The list of log groups cannot be a string.
+await superplane.aws.cloudwatch.queryLogs({ logGroups: "/app", queryString: "fields @message" });
 `;
-    const service = sdkLanguageService(source, [path.join(assets, "integrations.d.ts")]);
-    try {
-      expect(diagnostics(service)).toEqual([]);
-      for (const [prefix, name] of [
-        ["superplane.sample.", "compute"],
-        ["superplane.sample.compute.", "instances"],
-        ["superplane.sample.compute.instances.", "getInstance"],
-      ]) {
-        const position = source.indexOf(prefix) + prefix.length;
-        expect(service.getCompletionsAtPosition(consumer, position, {})?.entries.map((entry) => entry.name)).toContain(
-          name,
-        );
-      }
-    } finally {
-      service.dispose();
+  const service = sdkLanguageService(source);
+  try {
+    expect(diagnostics(service)).toEqual([]);
+    for (const [prefix, name] of [
+      ["superplane.aws.", "ec2"],
+      ["superplane.aws.ec2.", "getInstance"],
+    ]) {
+      const position = source.indexOf(prefix) + prefix.length;
+      expect(service.getCompletionsAtPosition(consumer, position, {})?.entries.map((entry) => entry.name)).toContain(
+        name,
+      );
     }
   } finally {
-    await rm(assets, { recursive: true, force: true });
+    service.dispose();
   }
-}, 55_000);
+});
 
-function sdkLanguageService(source: string, extraFiles: string[] = []) {
+function sdkLanguageService(source: string) {
   const options: ts.CompilerOptions = {
     noEmit: true,
     strict: true,
@@ -105,7 +91,6 @@ function sdkLanguageService(source: string, extraFiles: string[] = []) {
       consumer,
       path.join(directory, "sdk.d.ts"),
       path.join(directory, "generated/integrations.d.ts"),
-      ...extraFiles,
     ],
     getScriptVersion: () => "0",
     getScriptSnapshot(fileName) {

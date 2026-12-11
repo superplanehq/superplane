@@ -6,12 +6,12 @@ import { integrationKeys } from "@/hooks/useIntegrations";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
-test("keeps an unavailable Slack selection until the user selects a ready Slack connection", async () => {
+test("keeps an unavailable AWS selection until the user selects a ready AWS connection", async () => {
   const organizationId = "selected-organization";
   const query = new QueryClient();
   query.setQueryData(integrationKeys.connected(organizationId), [
-    { metadata: { id: "selected", name: "engineering-slack", integrationName: "slack" }, status: { state: "ready" } },
-    { metadata: { id: "pending", name: "pending-slack", integrationName: "slack" }, status: { state: "pending" } },
+    { metadata: { id: "selected", name: "engineering-aws", integrationName: "aws" }, status: { state: "ready" } },
+    { metadata: { id: "pending", name: "pending-aws", integrationName: "aws" }, status: { state: "pending" } },
     { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
   ]);
   const changes: Array<AutomationIntegrationBindings | undefined> = [];
@@ -20,17 +20,17 @@ test("keeps an unavailable Slack selection until the user selects a ready Slack 
     <QueryClientProvider client={query}>
       <AutomationIntegrationSettings
         organizationId={organizationId}
-        value={{ slack: { uses: "unavailable-slack" }, github: { uses: "engineering-github" } }}
+        value={{ aws: { uses: "unavailable-aws" }, github: { uses: "engineering-github" } }}
         onChange={(next) => changes.push(next)}
       />
     </QueryClientProvider>,
   );
-  const slack = screen.getByRole("combobox", { name: "Slack connection" });
-  expect(slack).toHaveTextContent("unavailable-slack");
+  const aws = screen.getByRole("combobox", { name: "AWS connection" });
+  expect(aws).toHaveTextContent("unavailable-aws");
   expect(changes).toEqual([]);
-  await user.click(slack);
-  expect(screen.queryByRole("option", { name: "pending-slack" })).toBeNull();
+  await user.click(aws);
+  expect(screen.queryByRole("option", { name: "pending-aws" })).toBeNull();
   expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
-  await user.click(screen.getByRole("option", { name: "engineering-slack" }));
-  expect(changes).toEqual([{ slack: { uses: "engineering-slack" }, github: { uses: "engineering-github" } }]);
+  await user.click(screen.getByRole("option", { name: "engineering-aws" }));
+  expect(changes).toEqual([{ aws: { uses: "engineering-aws" }, github: { uses: "engineering-github" } }]);
 });

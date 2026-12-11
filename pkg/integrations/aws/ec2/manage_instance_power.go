@@ -206,23 +206,10 @@ func (c *ManageInstancePower) Execute(ctx core.ExecutionContext) error {
 	client := NewClient(ctx.HTTP, creds, region)
 	operation := strings.TrimSpace(config.Operation)
 
-	switch operation {
-	case powerOperationStart:
-		if _, err := client.StartInstances(instanceID); err != nil {
-			return fmt.Errorf("failed to start instance: %w", err)
-		}
-	case powerOperationStop:
-		if _, err := client.StopInstances(instanceID); err != nil {
-			return fmt.Errorf("failed to stop instance: %w", err)
-		}
-	case powerOperationHibernate:
-		if _, err := client.HibernateInstances(instanceID); err != nil {
-			return fmt.Errorf("failed to hibernate instance: %w", err)
-		}
-	case powerOperationReboot:
-		if err := client.RebootInstances(instanceID); err != nil {
-			return fmt.Errorf("failed to reboot instance: %w", err)
-		}
+	if err := requestPowerChange(client, instanceID, operation); err != nil {
+		return err
+	}
+	if operation == powerOperationReboot {
 		// Reboot is fire-and-forget: the instance stays running throughout.
 		// Emit immediately with the current state rather than polling.
 		instance, err := client.DescribeInstance(instanceID)
@@ -234,8 +221,6 @@ func (c *ManageInstancePower) Execute(ctx core.ExecutionContext) error {
 			ManageInstancePowerRebootPayloadType,
 			[]any{instanceDetailsToMap(instance)},
 		)
-	default:
-		return fmt.Errorf("invalid operation %q", operation)
 	}
 
 	if err := ctx.Metadata.Set(ManageInstancePowerExecutionMetadata{
@@ -246,6 +231,26 @@ func (c *ManageInstancePower) Execute(ctx core.ExecutionContext) error {
 	}
 
 	return ctx.Requests.ScheduleActionCall("poll", map[string]any{}, instancePollInterval)
+}
+
+func requestPowerChange(client *Client, instanceID, operation string) error {
+	var err error
+	switch operation {
+	case powerOperationStart:
+		_, err = client.StartInstances(instanceID)
+	case powerOperationStop:
+		_, err = client.StopInstances(instanceID)
+	case powerOperationHibernate:
+		_, err = client.HibernateInstances(instanceID)
+	case powerOperationReboot:
+		err = client.RebootInstances(instanceID)
+	default:
+		return fmt.Errorf("invalid operation %q", operation)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to %s instance: %w", operation, err)
+	}
+	return nil
 }
 
 func (c *ManageInstancePower) Hooks() []core.Hook {

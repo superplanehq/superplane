@@ -130,6 +130,9 @@ func (w *typeWriter) schema(schema map[string]any) (string, error) {
 }
 
 func (w *typeWriter) value(schema map[string]any) (string, error) {
+	if len(schema) == 0 {
+		return "unknown", nil
+	}
 	if alternatives, ok := schema["anyOf"].([]any); ok {
 		parts := []string{}
 		for _, raw := range alternatives {
@@ -255,6 +258,9 @@ func (w *typeWriter) conditionalRequirements(schema map[string]any, fields map[s
 				return nil, fmt.Errorf("unknown conditional field %s", name)
 			}
 			choices, _ := field["enum"].([]any)
+			if field["type"] == "boolean" {
+				choices = []any{false, true}
+			}
 			if len(choices) == 0 {
 				return nil, fmt.Errorf("conditional field %s needs finite choices", name)
 			}

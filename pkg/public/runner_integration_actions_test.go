@@ -236,7 +236,7 @@ type slackTestIntegration struct {
 func (i slackTestIntegration) Actions() []core.Action {
 	actions := i.Slack.Actions()
 	for index, action := range actions {
-		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+		actions[index] = slackTestCanvasAction{action, testActionHTTP{action.(core.CallableIntegrationAction), i.http}}
 	}
 	return actions
 }
@@ -244,14 +244,14 @@ func (i slackTestIntegration) Actions() []core.Action {
 func (i slackTestIntegration) RunnerActions() []core.CallableIntegrationAction {
 	actions := i.Slack.RunnerActions()
 	for index, action := range actions {
-		actions[index] = slackTestAction{action, i.http}
+		actions[index] = testActionHTTP{action, i.http}
 	}
 	return actions
 }
 
 type slackTestCanvasAction struct {
 	core.Action
-	call slackTestAction
+	call testActionHTTP
 }
 
 func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
@@ -259,12 +259,12 @@ func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
 }
 func (a slackTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) { return a.call.Call(ctx) }
 
-type slackTestAction struct {
+type testActionHTTP struct {
 	core.CallableIntegrationAction
 	http core.HTTPContext
 }
 
-func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
+func (a testActionHTTP) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
 	return a.CallableIntegrationAction.Call(ctx)
 }

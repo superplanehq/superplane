@@ -109,7 +109,6 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 	require.NoError(t, err)
 	inputs := map[string]*jsonschema.Schema{}
 	for _, call := range calls {
-		require.NotEqual(t, "aws", call.Provider)
 		t.Run(call.Name, func(t *testing.T) {
 			inputs[call.Name] = compileCallSchema(t, call.InputSchema)
 			compileCallSchema(t, call.OutputSchema)
@@ -127,6 +126,10 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"aws.cloudwatch.queryLogs", `{"logGroups":["/app"],"queryString":"fields @message"}`, true},
+		{"aws.cloudwatch.queryLogs", `{"logGroups":"/app","queryString":"fields @message"}`, false},
+		{"aws.cloudwatch.queryLogs", `{"logGroups":["/app"],"queryString":"fields @message","limit":"100"}`, false},
+		{"aws.lambda.runFunction", `{"functionArn":"arn:aws:lambda:us-east-1:123456789012:function:example","payload":{"enabled":false,"items":[]}}`, true},
 	} {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))

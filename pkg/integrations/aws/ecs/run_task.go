@@ -578,7 +578,7 @@ func (c *RunTask) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	response, err := c.runTask(ctx, config)
+	response, err := c.runTask(core.ActionCallFromExecution(ctx), config)
 	if err != nil {
 		return err
 	}
@@ -605,7 +605,7 @@ func (c *RunTask) Execute(ctx core.ExecutionContext) error {
 	return scheduleRunTaskTimeoutIfNeeded(ctx, config.TimeoutSeconds)
 }
 
-func (c *RunTask) runTask(ctx core.ExecutionContext, config RunTaskConfiguration) (*RunTaskResponse, error) {
+func (c *RunTask) runTask(ctx core.ActionCallContext, config RunTaskConfiguration) (*RunTaskResponse, error) {
 	creds, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get AWS credentials: %w", err)

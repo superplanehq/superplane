@@ -220,11 +220,23 @@ func (c *QueryLogs) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", err.Error())
 	}
 
-	creds, err := common.CredentialsFromInstallation(ctx.Integration)
+	metadata, err := startQueryLogs(core.ActionCallFromExecution(ctx), config)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to get AWS credentials: %v", err))
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	if err := ctx.Metadata.Set(metadata); err != nil {
+		stopQuery(ctx.Logger, ctx.HTTP, ctx.Integration, config.Region, metadata.QueryID)
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to save execution metadata: %v", err))
 	}
 
+	return ctx.Requests.ScheduleActionCall(queryLogsPollHook, map[string]any{}, queryLogsPollInterval)
+}
+
+func startQueryLogs(ctx core.ActionCallContext, config QueryLogsConfiguration) (QueryLogsExecutionMetadata, error) {
+	creds, err := common.CredentialsFromInstallation(ctx.Integration)
+	if err != nil {
+		return QueryLogsExecutionMetadata{}, fmt.Errorf("failed to get AWS credentials: %w", err)
+	}
 	duration := queryLookbackDurations[config.LookbackPeriod]
 	endTime := time.Now().UTC()
 	startTime := endTime.Add(-duration)
@@ -243,24 +255,17 @@ func (c *QueryLogs) Execute(ctx core.ExecutionContext) error {
 		Limit:         limit,
 	})
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to start Logs Insights query: %v", err))
+		return QueryLogsExecutionMetadata{}, fmt.Errorf("failed to start Logs Insights query: %w", err)
 	}
 
-	metadata := QueryLogsExecutionMetadata{
+	return QueryLogsExecutionMetadata{
 		QueryID:     queryID,
 		Region:      config.Region,
 		LogGroups:   config.LogGroups,
 		QueryString: config.QueryString,
 		Start:       startTime.Format(time.RFC3339),
 		End:         endTime.Format(time.RFC3339),
-	}
-
-	if err := ctx.Metadata.Set(metadata); err != nil {
-		stopQuery(ctx.Logger, ctx.HTTP, ctx.Integration, config.Region, queryID)
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to save execution metadata: %v", err))
-	}
-
-	return ctx.Requests.ScheduleActionCall(queryLogsPollHook, map[string]any{}, queryLogsPollInterval)
+	}, nil
 }
 
 func (c *QueryLogs) Hooks() []core.Hook {
