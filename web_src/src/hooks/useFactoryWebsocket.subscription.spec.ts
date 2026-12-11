@@ -6,6 +6,7 @@ import { factoryOwnerEligibilityKey } from "./useFactoryOwnerEligibility";
 import { factoryLineRunnerModelsQueryKey } from "./useFactoryLineRunnerModels";
 import { selectableLLMModelsQueryKey } from "./useSelectableLLMModels";
 import { factoryCodexConnectionKey } from "@/pages/factories/pages/onboarding/useFactoryCodexConnection";
+import { claudeConnectionKey } from "@/pages/factories/claude/useClaudeConnection";
 import { meKeys } from "./useMe";
 import { factoryQueryKeys } from "./useFactoryData";
 import { factoryLLMModelsQueryKey } from "./useLLMModelAllowlists";
@@ -40,64 +41,78 @@ async function emit(payload: unknown) {
 }
 
 describe("useFactoryWebsocket subscription recovery", () => {
-  it.each(["connection event", "reconnect"])("refreshes mounted subscription queries on %s", async (trigger) => {
-    const queryClient = new QueryClient();
-    const scopedKeys = (organizationId: string, factoryId: string) => [
-      factoryOwnerEligibilityKey(organizationId, factoryId, "order-1", "member-1"),
-      factoryLineRunnerModelsQueryKey(organizationId, factoryId, "hotfix", { orderId: "order-1" }),
-      selectableLLMModelsQueryKey(organizationId, factoryId, "", { orderId: "order-1" }),
-      factoryCodexConnectionKey(organizationId, factoryId, "member-1"),
-      factoryLLMModelsQueryKey(organizationId, factoryId, "openai", "subscription"),
-      ["factories", organizationId, factoryId, "codex-usage"],
-      ...(trigger === "reconnect" ? [factoryQueryKeys.detail(organizationId, factoryId)] : []),
-    ];
-    const currentKeys = [
-      ...scopedKeys("org-1", "factory-1"),
-      meKeys.me("org-1"),
-      ["me", "org-1", "codex-usage", "member-1"],
-    ];
-    const unrelatedKeys = [
-      ...scopedKeys("org-1", "other-factory").filter((key) => key[0] !== "factory-codex-connection"),
-      ...scopedKeys("other-org", "factory-1"),
-      meKeys.me("other-org"),
-      ["me", "other-org", "codex-usage", "member-1"],
-    ];
-    const queryFns = [...currentKeys, ...unrelatedKeys].map(() => vi.fn().mockResolvedValue("updated"));
-    const { unmount } = renderHook(
-      () => {
-        useFactoryWebsocket("org-1", "factory-1");
-        return useQueries({
-          queries: [...currentKeys, ...unrelatedKeys].map((queryKey, index) => ({
-            queryKey,
-            queryFn: queryFns[index],
-            initialData: "cached",
-            staleTime: Infinity,
-          })),
-        });
-      },
-      {
-        wrapper: ({ children }: { children: ReactNode }) =>
-          createElement(QueryClientProvider, { client: queryClient }, children),
-      },
-    );
-    const onOpen = lastCall()[1].onOpen as () => void;
-    act(() => onOpen());
-    expect(queryFns.every((queryFn) => queryFn.mock.calls.length === 0)).toBe(true);
-
-    if (trigger === "reconnect") {
+  it.each(["codex_connection", "claude_connection", "reconnect"])(
+    "refreshes mounted subscription queries on %s",
+    async (trigger) => {
+      const queryClient = new QueryClient();
+      const scopedKeys = (organizationId: string, factoryId: string) => [
+        factoryOwnerEligibilityKey(organizationId, factoryId, "order-1", "member-1"),
+        factoryLineRunnerModelsQueryKey(organizationId, factoryId, "hotfix", { orderId: "order-1" }),
+        selectableLLMModelsQueryKey(organizationId, factoryId, "", { orderId: "order-1" }),
+        ...(trigger === "codex_connection"
+          ? []
+          : [
+              claudeConnectionKey(organizationId, "member-1"),
+              ["factories", organizationId, factoryId, "claude-usage"],
+            ]),
+        ...(trigger === "claude_connection"
+          ? []
+          : [
+              factoryCodexConnectionKey(organizationId, factoryId, "member-1"),
+              ["factories", organizationId, factoryId, "codex-usage"],
+            ]),
+        factoryLLMModelsQueryKey(organizationId, factoryId, "openai", "subscription"),
+        ...(trigger === "reconnect" ? [factoryQueryKeys.detail(organizationId, factoryId)] : []),
+      ];
+      const currentKeys = [
+        ...scopedKeys("org-1", "factory-1"),
+        ...(trigger === "claude_connection" ? [] : [meKeys.me("org-1"), ["me", "org-1", "codex-usage", "member-1"]]),
+      ];
+      const unrelatedKeys = [
+        ...scopedKeys("org-1", "other-factory").filter(
+          (key) => key[0] !== "factory-codex-connection" && key[0] !== "claude-connection",
+        ),
+        ...scopedKeys("other-org", "factory-1"),
+        meKeys.me("other-org"),
+        ["me", "other-org", "codex-usage", "member-1"],
+      ];
+      const queryFns = [...currentKeys, ...unrelatedKeys].map(() => vi.fn().mockResolvedValue("updated"));
+      const { unmount } = renderHook(
+        () => {
+          useFactoryWebsocket("org-1", "factory-1");
+          return useQueries({
+            queries: [...currentKeys, ...unrelatedKeys].map((queryKey, index) => ({
+              queryKey,
+              queryFn: queryFns[index],
+              initialData: "cached",
+              staleTime: Infinity,
+            })),
+          });
+        },
+        {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        },
+      );
+      const onOpen = lastCall()[1].onOpen as () => void;
       act(() => onOpen());
-    } else {
-      await emit({ event: "work_order_updated", payload: { factoryId: "other-factory", reason: "codex_connection" } });
       expect(queryFns.every((queryFn) => queryFn.mock.calls.length === 0)).toBe(true);
-      await emit({ event: "work_order_updated", payload: { factoryId: "factory-1", reason: "codex_connection" } });
-    }
 
-    await waitFor(() => {
-      for (const key of currentKeys) expect(queryClient.getQueryData(key)).toBe("updated");
-    });
-    for (const key of unrelatedKeys) expect(queryClient.getQueryData(key)).toBe("cached");
-    unmount();
-  });
+      if (trigger === "reconnect") {
+        act(() => onOpen());
+      } else {
+        await emit({ event: "work_order_updated", payload: { factoryId: "other-factory", reason: trigger } });
+        expect(queryFns.every((queryFn) => queryFn.mock.calls.length === 0)).toBe(true);
+        await emit({ event: "work_order_updated", payload: { factoryId: "factory-1", reason: trigger } });
+      }
+
+      await waitFor(() => {
+        for (const key of currentKeys) expect(queryClient.getQueryData(key)).toBe("updated");
+      });
+      for (const key of unrelatedKeys) expect(queryClient.getQueryData(key)).toBe("cached");
+      unmount();
+    },
+  );
 });
 
 describe("useFactoryWebsocket workspace model policy", () => {

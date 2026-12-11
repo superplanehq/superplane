@@ -1117,6 +1117,15 @@ service Factories {
     option (google.api.http) = { post: "/api/v1/factories/{factory_id}/work-orders/{order_id}:resume-handoff" body: "*" };
   }
 
+  rpc ListFactoryClaudeUsage(ListFactoryClaudeUsageRequest) returns (ListFactoryClaudeUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/claude-usage" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List connected members and Claude usage";
+      description: "Returns saved usage snapshots and available models for connected workspace members.";
+      tags: "Factory";
+    };
+  }
+
   rpc ListFactoryCodexUsage(ListFactoryCodexUsageRequest) returns (ListFactoryCodexUsageResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/codex-usage" };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
@@ -3851,6 +3860,32 @@ message ListFactoryOwnerEligibilityResponse {
   bool ownership_change_allowed = 2;
   string restriction_reason = 3;
   bool subscription = 4;
+}
+
+message ListFactoryClaudeUsageRequest {
+  string factory_id = 1;
+}
+
+message ListFactoryClaudeUsageResponse {
+  repeated ClaudeMemberUsage members = 1;
+  // Models available through the connected subscriptions.
+  repeated string available_models = 2;
+}
+
+message ClaudeMemberUsage {
+  string user_id = 1;
+  string display_name = 2;
+  string email = 3;
+  google.protobuf.Timestamp observed_at = 4;
+  repeated ClaudeUsageWindow windows = 5;
+}
+
+message ClaudeUsageWindow {
+  // five_hour or seven_day.
+  string id = 1;
+  string label = 2;
+  double used_percent = 3;
+  google.protobuf.Timestamp resets_at = 4;
 }
 
 message ListFactoryCodexUsageRequest {
