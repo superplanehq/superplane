@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  if (!layout?.factory?.onboarding?.codexSubscription || usesCodexRoundRobin(layout.factory.onboarding)) return null;
+  if (!layout?.factory?.onboarding?.codexSubscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
   return <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} />;
 }
 
