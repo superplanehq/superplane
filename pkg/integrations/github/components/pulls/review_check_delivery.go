@@ -3,6 +3,7 @@ package pulls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -18,6 +19,10 @@ import (
 
 const reviewCheckDeliveryLease = time.Minute
 const reviewCheckWriteTimeout = 20 * time.Second
+
+type unconfirmedReviewError struct{ detail string }
+
+func (e unconfirmedReviewError) Error() string { return e.detail }
 
 // RefreshReviewCheck runs as an integration hook, after the owning execution
 // transaction commits. All provider requests run outside publication updates.
@@ -96,6 +101,9 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		})
 	}
 	if snapshot.Disabled && state.Delivered != "" && state.Delivered == state.fingerprint() {
+		if err := syncReviewActivity(store, snapshot.Key, snapshot.Revision, state); err != nil {
+			return err
+		}
 		return store.Update(parameters.Key, func(current *core.OrderedPublication) error {
 			if current.Revision != snapshot.Revision || current.WakeAt == nil {
 				return core.ErrPublicationUnchanged
@@ -132,6 +140,8 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		}
 		monitor = true
 	}
+	state.recordVerification(snapshot.Disabled, lookupErr)
+	activityPending := reviewActivitySyncer(store, state) != nil
 	// Provider reads can overlap organization, integration, or canvas removal.
 	if state.Configuration.State != "" {
 		owner, err := store.OwnerStatus(snapshot.OwnerCanvasID, snapshot.OwnerNodeID)
@@ -156,6 +166,7 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	}
 	// Claim delivery and commit recovery work before attempting external delivery.
 	var revision int64
+	var publish bool
 	err = store.Update(parameters.Key, func(current *core.OrderedPublication) error {
 		if current.Revision != snapshot.Revision {
 			return core.ErrPublicationUnchanged
@@ -164,16 +175,17 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 			return disableReviewCheck(current)
 		}
 		current.WakeAt = nil
-		if monitor {
+		if monitor || activityPending {
 			current.WakeAt = reviewCheckWake(5 * time.Minute)
 		}
 		if state.Delivery != nil || state.Delivered != state.fingerprint() {
 			state.Delivery = &reviewCheckDelivery{ID: uuid.New(), ExpiresAt: time.Now().Add(reviewCheckDeliveryLease)}
 			state.Delivered = ""
 			current.WakeAt = &state.Delivery.ExpiresAt
-			revision = current.Revision + 1
+			publish = true
 		}
 		current.Payload, err = json.Marshal(state)
+		revision = current.Revision + 1
 		return err
 	})
 	if err != nil {
@@ -182,8 +194,12 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	if revision == 0 {
 		return lookupErr
 	}
+	if !publish {
+		return errors.Join(lookupErr, finishReviewActivity(store, snapshot.Key, revision, state, !monitor))
+	}
 
 	writeErr := publishReviewCheck(client, &state)
+	var activityRevision int64
 	err = store.Update(parameters.Key, func(current *core.OrderedPublication) error {
 		latest, err := decodeReviewCheckState(current.Payload)
 		if err != nil {
@@ -199,7 +215,7 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		current.WakeAt = reviewCheckWake(5 * time.Minute)
 		if ownsDelivery && writeErr == nil && current.Generation == snapshot.Generation && latest.fingerprint() == state.fingerprint() {
 			latest.Delivered = state.fingerprint()
-			if !monitor {
+			if !monitor && !activityPending {
 				current.WakeAt = nil
 			}
 			if len(latest.Retired) > 0 {
@@ -218,6 +234,8 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		}
 		if !ownsDelivery || current.Revision != revision {
 			current.WakeAt = reviewCheckWake(time.Second)
+		} else {
+			activityRevision = current.Revision + 1
 		}
 		current.Payload, err = json.Marshal(latest)
 		return err
@@ -225,13 +243,79 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	if err != nil {
 		return err
 	}
+	activityErr := finishReviewActivity(store, snapshot.Key, activityRevision, state, !monitor && writeErr == nil)
 	if writeErr != nil {
 		if state.Configuration.State != "" && permanentCheckError(writeErr) {
 			return nil
 		}
-		return writeErr
+		return errors.Join(writeErr, activityErr)
 	}
-	return lookupErr
+	return errors.Join(lookupErr, activityErr)
+}
+
+func (s *reviewCheckState) recordVerification(disabled bool, lookupErr error) {
+	if s.Configuration.State != "" {
+		return
+	}
+	result, reason := s.State, s.Description
+	var unconfirmed unconfirmedReviewError
+	switch {
+	case errors.As(lookupErr, &unconfirmed):
+		reason = "GitHub has not confirmed all review activity. SuperPlane will retry."
+	case lookupErr != nil:
+		reason = "Could not verify pull request reviews. SuperPlane will retry."
+	case disabled:
+		result = "disabled"
+	case s.Configuration.Phase == "no_review" && s.State == "success":
+		reason = "The selection decision does not require a human review."
+	case s.Configuration.Phase == "selection_error" && s.State == "error":
+		reason = "Reviewer selection did not produce a valid decision."
+	case s.Configuration.Phase == "required_reviewers":
+		reason = strings.TrimSuffix(reason, ". "+s.Configuration.Reason)
+	}
+	s.Verification = &reviewVerification{Result: result, Reason: reason}
+}
+
+func reviewActivitySyncer(store core.PublicationStore, state reviewCheckState) core.PublicationPullRequestActivity {
+	if state.Verification == nil || state.Configuration.Context != "superplane/review-request" {
+		return nil
+	}
+	syncer, _ := store.(core.PublicationPullRequestActivity)
+	return syncer
+}
+
+func syncReviewActivity(store core.PublicationStore, key string, revision int64, state reviewCheckState) error {
+	syncer := reviewActivitySyncer(store, state)
+	if revision == 0 || syncer == nil {
+		return nil
+	}
+	number, err := parsePullNumber(state.Configuration.PullNumber)
+	if err != nil {
+		return err
+	}
+	return syncer.SyncPullRequestActivity(key, revision, core.PullRequestVerification{
+		Repository: state.Configuration.Repository,
+		Number:     int64(number),
+		Result:     state.Verification.Result,
+		Reason:     state.Verification.Reason,
+	})
+}
+
+func finishReviewActivity(store core.PublicationStore, key string, revision int64, state reviewCheckState, stopMonitoring bool) error {
+	if revision == 0 || reviewActivitySyncer(store, state) == nil {
+		return nil
+	}
+	if err := syncReviewActivity(store, key, revision, state); err != nil || !stopMonitoring {
+		return err
+	}
+	// Keep the recovery wake until both delivery and activity updates finish.
+	return store.Update(key, func(current *core.OrderedPublication) error {
+		if current.Revision != revision || current.WakeAt == nil {
+			return core.ErrPublicationUnchanged
+		}
+		current.WakeAt = nil
+		return nil
+	})
 }
 
 func publishReviewCheck(client *common.Client, state *reviewCheckState) error {
@@ -362,6 +446,7 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 		if err != nil {
 			return monitor, err
 		}
+		state.recordReviewSubmissions(reviews)
 		users, err := client.ListHumanReviewers(readCtx, config.Repository)
 		if err != nil {
 			return monitor, err
@@ -370,6 +455,7 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 			return monitor, fmt.Errorf("pull request author is missing")
 		}
 		approved, changesRequested := false, false
+		var approvalErr error
 		for _, user := range users {
 			if user.GetID() == pr.GetUser().GetID() || strings.EqualFold(user.GetLogin(), pr.GetUser().GetLogin()) {
 				continue
@@ -386,9 +472,13 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 			if !slices.Contains([]string{"write", "maintain", "admin"}, permission.GetPermission()) {
 				continue
 			}
-			if hasCurrentApproval(reviews, reviewer, config.AssessedSHA) && state.corroborateReviews(reviews, reviewer.ID) == nil {
-				approved = true
-				break
+			if latest.GetState() == "APPROVED" && latest.GetCommitID() == config.AssessedSHA {
+				state.readLegacyReviewSubmissions(readCtx, client, number, reviews, latest)
+				approvalErr = state.corroborateApproval(reviews, latest)
+				if approvalErr == nil {
+					approved = true
+					break
+				}
 			}
 			changesRequested = changesRequested || latest.GetState() == "CHANGES_REQUESTED"
 		}
@@ -407,8 +497,11 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 			return monitor, nil
 		}
 		if !approved {
-			if err := state.corroborateReviews(reviews, 0); err != nil {
+			if err := state.corroborateReviews(reviews, nil); err != nil {
 				return monitor, err
+			}
+			if approvalErr != nil {
+				return monitor, approvalErr
 			}
 		}
 		state.observeRequests(pr, users, reviews)
@@ -429,21 +522,99 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 	return monitor, nil
 }
 
-// Verified activity fences provider propagation delays. The paginated provider
-// history still supplies the effective decision; webhook order cannot undo dismissal.
-func (s *reviewCheckState) corroborateReviews(reviews []*github.PullRequestReview, reviewerID int64) error {
-	for _, activity := range s.ReviewActivity {
-		if activity.SHA != s.Configuration.AssessedSHA || (reviewerID != 0 && activity.Reviewer.ID != reviewerID) {
+// Verified activity fences provider propagation delays. Only the paginated
+// history can supply a decision. A newer submitted decision can make an older
+// event irrelevant, but its ID alone cannot establish submission order.
+func (s *reviewCheckState) corroborateApproval(reviews []*github.PullRequestReview, approval *github.PullRequestReview) error {
+	for _, review := range reviews {
+		if review.GetUser().GetID() != approval.GetUser().GetID() ||
+			review.GetState() == "COMMENTED" || review.GetState() == "PENDING" ||
+			(review.GetState() == "APPROVED" && review.GetCommitID() == approval.GetCommitID()) {
 			continue
 		}
-		index := slices.IndexFunc(reviews, func(review *github.PullRequestReview) bool {
-			return review.GetID() == activity.ID && review.GetUser().GetID() == activity.Reviewer.ID && review.GetCommitID() == activity.SHA
-		})
-		if index < 0 || (reviews[index].GetState() != activity.State && reviews[index].GetState() != "DISMISSED") {
-			return fmt.Errorf("GitHub review history has not confirmed verified review activity %d", activity.ID)
+		if review.GetSubmittedAt().IsZero() || !approval.GetSubmittedAt().After(review.GetSubmittedAt().Time) {
+			return unconfirmedReviewError{fmt.Sprintf("GitHub review history does not establish submission order for reviews %d and %d", review.GetID(), approval.GetID())}
 		}
 	}
+	return s.corroborateReviews(reviews, approval)
+}
+
+func (s *reviewCheckState) corroborateReviews(reviews []*github.PullRequestReview, approval *github.PullRequestReview) error {
+	for _, activity := range s.ReviewActivity {
+		if activity.SHA != s.Configuration.AssessedSHA || (approval != nil && activity.Reviewer.ID != approval.GetUser().GetID()) {
+			continue
+		}
+		if slices.ContainsFunc(reviews, activity.confirmedBy) {
+			continue
+		}
+		if approval != nil && activity.supersededBy(approval) {
+			continue
+		}
+		if approval == nil && slices.ContainsFunc(reviews, activity.supersededBy) {
+			continue
+		}
+		return unconfirmedReviewError{fmt.Sprintf("GitHub review history has not confirmed verified review activity %d", activity.ID)}
+	}
 	return nil
+}
+
+func (a verifiedReviewActivity) supersededBy(review *github.PullRequestReview) bool {
+	return !a.SubmittedAt.IsZero() && a.canBeSupersededBy(review) && review.GetSubmittedAt().After(a.SubmittedAt)
+}
+
+func (a verifiedReviewActivity) matches(review *github.PullRequestReview) bool {
+	return review.GetID() == a.ID && review.GetUser().GetID() == a.Reviewer.ID && review.GetCommitID() == a.SHA
+}
+
+func (a verifiedReviewActivity) confirmedBy(review *github.PullRequestReview) bool {
+	return a.matches(review) && (review.GetState() == a.State || review.GetState() == "DISMISSED")
+}
+
+func (a verifiedReviewActivity) canBeSupersededBy(review *github.PullRequestReview) bool {
+	// submitted_at dates the original submission, not its dismissal.
+	return a.State != "DISMISSED" && review.GetID() != a.ID && review.GetUser().GetID() == a.Reviewer.ID &&
+		review.GetCommitID() == a.SHA && !review.GetSubmittedAt().IsZero() &&
+		slices.Contains([]string{"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}, review.GetState())
+}
+
+func (s *reviewCheckState) recordReviewSubmissions(reviews []*github.PullRequestReview) {
+	for i := range s.ReviewActivity {
+		activity := &s.ReviewActivity[i]
+		if activity.SHA != s.Configuration.AssessedSHA {
+			continue
+		}
+		if index := slices.IndexFunc(reviews, activity.matches); index >= 0 {
+			review := reviews[index]
+			if activity.SubmittedAt.IsZero() {
+				activity.SubmittedAt = review.GetSubmittedAt().Time
+			}
+			if review.GetState() == "DISMISSED" {
+				activity.State = "DISMISSED"
+			}
+		}
+	}
+}
+
+func (s *reviewCheckState) readLegacyReviewSubmissions(ctx context.Context, client *common.Client, number int, reviews []*github.PullRequestReview, decision *github.PullRequestReview) {
+	for i := range s.ReviewActivity {
+		activity := &s.ReviewActivity[i]
+		if activity.SHA != s.Configuration.AssessedSHA || !activity.SubmittedAt.IsZero() || slices.ContainsFunc(reviews, activity.matches) {
+			continue
+		}
+		if !activity.canBeSupersededBy(decision) {
+			continue
+		}
+		// Legacy records lack submission time. A direct read can supply it,
+		// but a missing review or failed read leaves the ordering unresolved.
+		review, err := client.GetReview(ctx, s.Configuration.Repository, number, activity.ID)
+		if err != nil || !activity.confirmedBy(review) {
+			continue
+		}
+		activity.SubmittedAt = review.GetSubmittedAt().Time
+		if review.GetState() == "DISMISSED" {
+			activity.State = "DISMISSED"
+		}
+	}
 }
 
 // Keep request history with the review watermark from the same fresh provider
@@ -616,12 +787,18 @@ func WakeReviewChecks(integration core.IntegrationContext, eventType string, pay
 				if err != nil {
 					return err
 				}
-				activity := verifiedReviewActivity{ID: event.Review.GetID(), Reviewer: ReviewerIdentity{ID: event.Review.GetUser().GetID(), Login: event.Review.GetUser().GetLogin()}, SHA: event.Review.GetCommitID(), State: reviewState}
+				activity := verifiedReviewActivity{ID: event.Review.GetID(), Reviewer: ReviewerIdentity{ID: event.Review.GetUser().GetID(), Login: event.Review.GetUser().GetLogin()}, SHA: event.Review.GetCommitID(), State: reviewState, SubmittedAt: event.Review.GetSubmittedAt().Time}
 				index := slices.IndexFunc(state.ReviewActivity, func(previous verifiedReviewActivity) bool { return previous.ID == activity.ID })
 				if index < 0 {
 					state.ReviewActivity = append(state.ReviewActivity, activity)
-				} else if activity.State == "DISMISSED" {
-					state.ReviewActivity[index] = activity
+				} else {
+					previous := &state.ReviewActivity[index]
+					if previous.SubmittedAt.IsZero() {
+						previous.SubmittedAt = activity.SubmittedAt
+					}
+					if activity.State == "DISMISSED" {
+						previous.State = activity.State
+					}
 				}
 				current.Payload, err = json.Marshal(state)
 				if err != nil {

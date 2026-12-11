@@ -1,0 +1,31 @@
+apiVersion: v2
+kind: Automation
+name: Resolve PR conflicts
+triggers:
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Resolve PR conflicts
+    prompt: |-
+      Resolve conflicts on the existing PR identified by `REPO` and `PR_NUMBER`.
+      Use `gh api "repos/$REPO/pulls/$PR_NUMBER"` to get the open PR's link and head branch (`head_branch`).
+      Record the PR's base repository and branch for the post-push check.
+      Work in the runner's existing PR checkout. Confirm `origin` and the current branch match the PR head.
+      Run `git fetch origin main`, then `git merge --no-ff --no-commit FETCH_HEAD`. Do not use the PR's `base.sha`.
+      If shallow history blocks the merge, deepen only as needed and fetch main again before retrying.
+      If the fetched tip is already included, report that no merge is needed.
+      Edit only conflicting lines. Preserve the intended changes from both branches.
+      Stage the resolutions and confirm `git ls-files -u` returns no entries.
+      Use the runner's Git wrapper to commit the merge and run `git push origin "HEAD:refs/heads/$head_branch"`.
+      Keep the runner's identity, signing, hooks, and push controls. Do not force-push, create a PR, or merge the PR itself.
+      Leave validation to CI. Do not run local tests, lint, builds, dependency installation, or Docker setup.
+      Do not let missing local validation tools block the commit or push.
+
+      After a successful push, read the same PR with `gh api "repos/$REPO/pulls/$PR_NUMBER"`.
+      Use `mergeable` only if the PR is open, its head SHA matches the published commit, and its base repository and branch are unchanged.
+      Retry up to five times, five seconds apart, if GitHub still shows the previous head or returns `mergeable: null`.
+      If `mergeable` is `true`, report that GitHub confirms no merge conflicts.
+      If `mergeable` is `false`, report that merge conflicts remain.
+      If the result is still pending or you cannot verify it, report that you could not confirm the conflict status and give the reason.
+
+      Return the PR link, the commit and conflict status if published, and any fetch, merge, commit, or push error.

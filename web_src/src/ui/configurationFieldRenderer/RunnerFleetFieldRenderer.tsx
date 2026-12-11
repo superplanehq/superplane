@@ -49,7 +49,7 @@ export const RunnerFleetFieldRenderer: React.FC<FieldRendererProps> = ({
       onValueChange={(nextValue) => onChange(nextValue || undefined)}
       disabled={readOnly}
     >
-      <SelectTrigger className="w-full" data-testid={testId}>
+      <SelectTrigger className="w-full" data-testid={testId} aria-label={field.label}>
         <SelectValue placeholder="Select a machine type" />
       </SelectTrigger>
       <SelectContent position="popper" className="max-h-60">

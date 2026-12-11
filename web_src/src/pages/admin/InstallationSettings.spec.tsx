@@ -87,9 +87,9 @@ const mockInstallationSettingsFetch = (
   );
 };
 
-const renderInstallationSettings = () =>
+const renderInstallationSettings = (path = "/admin/settings") =>
   render(
-    <MemoryRouter initialEntries={["/admin/installation-settings"]}>
+    <MemoryRouter initialEntries={[path]}>
       <InstallationSettings />
     </MemoryRouter>,
   );
@@ -119,6 +119,13 @@ describe("InstallationSettings", () => {
     expect(screen.queryByText("Signup access")).not.toBeInTheDocument();
     expect(screen.queryByText("Public signups")).not.toBeInTheDocument();
     expect(screen.queryByTestId("installation-signups-switch")).not.toBeInTheDocument();
+  });
+
+  it("opens SMTP settings from the email tab link", async () => {
+    mockInstallationSettingsFetch();
+    renderInstallationSettings("/admin/settings?tab=email");
+    expect(await screen.findByRole("heading", { name: "SMTP configuration" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Reset one automation" })).not.toBeInTheDocument();
   });
 
   it("shows one settings section at a time", async () => {

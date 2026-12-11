@@ -2,11 +2,7 @@ import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
-import {
-  FEATURE_MODEL_STATUS,
-  FEATURE_SUPERPLANE_MCP_SERVER,
-  WORKSPACE_WEBHOOK_FEATURES,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_CURSOR, FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 
 import {
   type FactorySettingsNavGroup,
@@ -28,14 +24,14 @@ function visibleFactorySettingsNavGroups(
   hasExperimentalFeature: (featureId: string) => boolean,
 ): FactorySettingsNavGroup[] {
   const hiddenNavItemIds = new Set<string>();
+  if (!hasExperimentalFeature(FEATURE_CURSOR)) {
+    hiddenNavItemIds.add("account-cursor");
+  }
   if (!hasExperimentalFeature(FEATURE_SUPERPLANE_MCP_SERVER)) {
     hiddenNavItemIds.add(WORKSPACE_SUPERPLANE_MCP_SERVER_NAV_ITEM_ID);
   }
   if (!hasExperimentalFeature(FEATURE_MODEL_STATUS)) {
     hiddenNavItemIds.add("organization-model-status");
-  }
-  if (!WORKSPACE_WEBHOOK_FEATURES.some(hasExperimentalFeature)) {
-    hiddenNavItemIds.add("workspace-webhooks");
   }
   if (hiddenNavItemIds.size === 0) {
     return groups;

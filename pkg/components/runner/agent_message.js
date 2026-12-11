@@ -1,4 +1,5 @@
 "use strict";
+const { readRunnerToken } = require("./runner_credentials");
 
 const { isCompactStatusText } = require("./analysis_protocol");
 
@@ -10,7 +11,7 @@ function readEnv(name) {
 
 async function requestJSON(method, requestPath, body) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
-  const token = readEnv("SUPERPLANE_RUN_TOKEN");
+  const token = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
   const response = await fetch(`${baseURL}${requestPath}`, {
     method,
     headers: {

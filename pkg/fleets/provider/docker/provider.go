@@ -93,43 +93,6 @@ func (p *Provider) List(
 	ctx context.Context,
 	fleetID string,
 ) ([]provider.Resource, error) {
-	owned, err := p.listRunnerContainers(
-		ctx,
-		fleetID,
-		"label="+labelFleetManagerID+"="+p.config.FleetManagerID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if p.config.Network == "" {
-		return owned, nil
-	}
-	onNetwork, err := p.listRunnerContainers(
-		ctx,
-		fleetID,
-		"network="+p.config.Network,
-	)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(owned))
-	for _, resource := range owned {
-		seen[resource.ID] = struct{}{}
-	}
-	for _, resource := range onNetwork {
-		if _, exists := seen[resource.ID]; exists {
-			continue
-		}
-		owned = append(owned, resource)
-	}
-	return owned, nil
-}
-
-func (p *Provider) listRunnerContainers(
-	ctx context.Context,
-	fleetID string,
-	extraFilter string,
-) ([]provider.Resource, error) {
 	format := strings.Join([]string{
 		"{{.ID}}",
 		`{{.Label "` + labelRunnerID + `"}}`,
@@ -142,7 +105,7 @@ func (p *Provider) listRunnerContainers(
 		"-a",
 		"--filter", "label=" + labelManaged + "=true",
 		"--filter", "label=" + labelFleetID + "=" + fleetID,
-		"--filter", extraFilter,
+		"--filter", "label=" + labelFleetManagerID + "=" + p.config.FleetManagerID,
 		"--format", format,
 	}
 	output, err := p.docker.Run(ctx, args...)
@@ -160,10 +123,7 @@ func (p *Provider) listRunnerContainers(
 			continue
 		}
 		managerID := strings.TrimSpace(fields[4])
-		if managerID != "" && managerID != p.config.FleetManagerID {
-			continue
-		}
-		if managerID == "" && !strings.HasPrefix(extraFilter, "network=") {
+		if managerID != p.config.FleetManagerID {
 			continue
 		}
 		resources = append(resources, provider.Resource{

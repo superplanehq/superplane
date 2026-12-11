@@ -1,13 +1,14 @@
-import { GripVertical, Loader2, Play, Plus, Settings2 } from "lucide-react";
+import { GripVertical, Loader2, Plus } from "lucide-react";
 import { useContext, useRef, type HTMLAttributes } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
+import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { columnAutomationHeadline } from "../lib/columnAutomationHeadline";
 import { COLUMN_AUTOMATIONS_COPY, type ColumnAutomation } from "../lib/columnAutomations";
-import { ColumnAutomationGlyph, type ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
+import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 
 const ROW_CLASSNAME =
   "flex h-6 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-0 text-left text-[12px] leading-4";
@@ -25,8 +26,7 @@ export function ColumnAutomationRows({
   rowCount,
   onRowAction,
   onRun,
-  runPending = false,
-  runningAutomationId,
+  isRunPending,
   onAdd,
   testId,
 }: {
@@ -35,15 +35,19 @@ export function ColumnAutomationRows({
   rowCount: number;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending?: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   onAdd?: () => void;
   testId: string;
 }) {
   const blankCount = Math.max(0, rowCount - Math.max(1, automations.length));
 
   return (
-    <div role="list" aria-label={`${title} automations`} className="flex flex-col gap-0.5" data-testid={testId}>
+    <div
+      role="list"
+      aria-label={`${title} automations`}
+      className="stage-automation-list flex flex-col gap-0.5"
+      data-testid={testId}
+    >
       {automations.length === 0 ? (
         <EmptyAutomationRow title={title} onAdd={onAdd} testId={testId} />
       ) : (
@@ -53,8 +57,7 @@ export function ColumnAutomationRows({
             automation={automation}
             onRowAction={onRowAction}
             onRun={onRun}
-            runPending={runPending}
-            runningAutomationId={runningAutomationId}
+            isRunPending={isRunPending}
             testId={testId}
           />
         ))
@@ -127,15 +130,13 @@ function ColumnAutomationRow({
   automation,
   onRowAction,
   onRun,
-  runPending,
-  runningAutomationId,
+  isRunPending,
   testId,
 }: {
   automation: ColumnAutomation;
   onRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   onRun?: (automation: ColumnAutomation) => void;
-  runPending: boolean;
-  runningAutomationId?: string;
+  isRunPending?: (id: string) => boolean;
   testId: string;
 }) {
   const disabled = automation.health === "disabled";
@@ -144,6 +145,7 @@ function ColumnAutomationRow({
   const run = board.onRun ?? onRun;
   const className = cn(
     ROW_CLASSNAME,
+    "stage-automation-row",
     "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
@@ -151,8 +153,7 @@ function ColumnAutomationRow({
   );
   const details = <AutomationRowDetails automation={automation} testId={testId} />;
   const showRun = Boolean(run && automation.canRunNow);
-  const runningId = board.runningAutomationId ?? runningAutomationId;
-  const starting = Boolean(runningId && runningId === automation.canvasId);
+  const starting = Boolean(automation.canvasId && (board.isRunPending ?? isRunPending)?.(automation.canvasId));
 
   return (
     <div
@@ -186,7 +187,8 @@ function ColumnAutomationRow({
             size="icon-xs"
             type="button"
             aria-label={`Run ${automation.name}`}
-            disabled={board.runPending ?? runPending}
+            title="Run now"
+            disabled={starting}
             aria-busy={starting}
             data-testid={`${testId}-run-${automation.id}`}
             onClick={(event) => {
@@ -198,7 +200,7 @@ function ColumnAutomationRow({
             {starting ? (
               <Loader2 className="size-3.5 animate-spin" aria-hidden />
             ) : (
-              <Play className="size-3.5" aria-hidden />
+              <AutomationPlay className="size-3.5" aria-hidden />
             )}
           </Button>
         </span>
@@ -217,7 +219,7 @@ function ColumnAutomationRow({
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          <Settings2 className="size-3.5" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
+          <AutomationSettings className="size-[13px]" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
@@ -228,7 +230,7 @@ function AutomationRowDetails({ automation, testId }: { automation: ColumnAutoma
   return (
     <>
       <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
-        <ColumnAutomationGlyph automation={automation} className="size-3.5" />
+        <StageAutomationGlyph automation={automation} />
       </span>
       <span className="min-w-0 flex-1 truncate">{columnAutomationHeadline(automation)}</span>
       {automation.health === "needs-repair" ? (

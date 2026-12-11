@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/billing/entitlements"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -216,4 +217,45 @@ func TestMemberRemovalAndAccountDeletionRace_RemovalWins(t *testing.T) {
 	require.NoError(t, finished(t, removal))
 	require.NoError(t, finished(t, deletion), "both requests must finish without a deadlock abort")
 	a.assertNoMembership()
+}
+
+func TestCursorAndAccountDeletionRace_DeletionWins(t *testing.T) {
+	for _, operation := range []string{"start", "complete"} {
+		t.Run(operation, func(t *testing.T) {
+			a := newAcceptanceRace(t)
+			require.NoError(t, a.accept())
+			db := database.DB(t.Context())
+			user, err := models.FindActiveHumanUserByAccountAndOrganization(db, a.r.Organization.ID, a.invitee.ID)
+			require.NoError(t, err)
+			require.NoError(t, models.EnableExperimentalFeature(a.r.Organization.ID, features.FeatureCursor))
+			now := time.Now()
+			var connection *models.CursorConnection
+			if operation == "complete" {
+				connection, _, err = models.BeginCursorLogin(db, a.r.Organization.ID, user.ID, now)
+				require.NoError(t, err)
+			}
+
+			release := a.holdRow(&models.Account{}, a.invitee.ID)
+			deletion := run(a.deleteAccount)
+			a.waitForLockWaiters(1)
+			login := run(func() error {
+				if operation == "complete" {
+					return connection.CompleteLogin(db, []byte("encrypted"), now.Add(time.Hour), now)
+				}
+				_, _, err := models.BeginCursorLogin(db, a.r.Organization.ID, user.ID, now)
+				return err
+			})
+			a.waitForLockWaiters(2)
+			release()
+
+			require.NoError(t, finished(t, deletion), "Cursor must not deadlock account deletion")
+			require.ErrorIs(t, finished(t, login), models.ErrCursorMemberIneligible)
+			a.assertNoMembership()
+			saved, err := models.FindCursorConnection(db, a.r.Organization.ID, user.ID)
+			require.NoError(t, err)
+			if saved != nil {
+				require.Empty(t, saved.CredentialCiphertext, "a deleted account cannot retain Cursor credentials")
+			}
+		})
+	}
 }

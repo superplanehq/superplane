@@ -26,7 +26,9 @@ import {
   fixedHostedCreditPackCents,
   hasCustomHostedCreditPack,
   hostedCreditPackButtonLabel,
-  hostedCreditPackCents,
+  creditQuoteInput,
+  validQuote,
+  parseCreditAmount,
 } from "./hostedCreditPacks";
 
 export function HostedCreditCheckoutDialog({
@@ -244,50 +246,11 @@ function CreditQuoteSummary({
   );
 }
 
-function creditQuoteInput(
-  packs: OrganizationsHostedCreditProduct[],
-  selection: number | "custom" | null,
-  dollars: string,
-) {
-  const custom = selection === "custom";
-  const product = packs.find((pack) => {
-    const cents = hostedCreditPackCents(pack);
-    return cents !== null && (custom ? cents === 0 : cents === selection);
-  });
-  const creditCents = custom ? parseCreditAmount(dollars) : selection;
-  if (!product?.id || creditCents === null || creditCents <= 0) return undefined;
-  return { productId: product.id, creditAmountCents: String(creditCents) };
-}
-
 function quoteErrorMessage(quote: ReturnType<typeof useHostedCreditCheckoutQuote>, hasInput: boolean, valid: boolean) {
   if (!hasInput || quote.isFetching) return "";
   if (quote.isError) return getApiErrorMessage(quote.error, "Unable to calculate the subtotal. Try again.");
   if (quote.isSuccess && !valid) return "Unable to calculate the subtotal. Try again.";
   return "";
-}
-
-function validQuote(quote: OrganizationsQuoteHostedCreditCheckoutResponse, creditAmountCents: string) {
-  const fee = Number(quote.processingFeeCents);
-  const fixedFee = Number(quote.fixedFeeCents);
-  const percentageFee = Number(quote.percentageFeeCents);
-  const percentageBps = Number(quote.percentageFeeBps);
-  const subtotal = Number(quote.subtotalCents);
-  return (
-    quote.creditAmountCents === creditAmountCents &&
-    Number.isSafeInteger(fee) &&
-    fee >= 0 &&
-    Number.isSafeInteger(fixedFee) &&
-    fixedFee >= 0 &&
-    Number.isSafeInteger(percentageFee) &&
-    percentageFee >= 0 &&
-    fixedFee + percentageFee === fee &&
-    Number.isSafeInteger(percentageBps) &&
-    percentageBps >= 0 &&
-    percentageBps < 10000 &&
-    Number.isSafeInteger(subtotal) &&
-    subtotal === Number(creditAmountCents) + fee &&
-    quote.currency?.toLowerCase() === "usd"
-  );
 }
 
 function CreditAmountButton({
@@ -315,11 +278,4 @@ function CreditAmountButton({
       {children}
     </Button>
   );
-}
-
-function parseCreditAmount(value: string): number | null {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
-  if (!match) return null;
-  const cents = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
 }

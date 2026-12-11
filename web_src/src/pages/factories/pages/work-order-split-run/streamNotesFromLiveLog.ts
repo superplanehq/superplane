@@ -126,7 +126,7 @@ function noteFromCommandSection(input: {
   const output = section.kind === "prompt" ? "" : visibleLogText(section.lines);
   const distinctPreview = preview !== name ? preview : "";
   const detail = [distinctPreview, output].filter(Boolean).join("\n\n");
-  const bashScript = section.kind === "bash" ? preview : "";
+  const commandScript = section.kind === "bash" || section.kind === "javascript" ? preview : "";
   const sectionStatus = streamStatus(section.status);
   const prompt = section.kind === "prompt";
   return withCanceledAnalysisWait(
@@ -147,8 +147,8 @@ function noteFromCommandSection(input: {
         : sectionStatus,
       promptStatus: prompt ? sectionStatus : undefined,
       detail: detail || undefined,
-      commandScript: bashScript || undefined,
-      commandStdout: bashScript ? output || undefined : undefined,
+      commandScript: commandScript || undefined,
+      commandStdout: commandScript ? output || undefined : undefined,
       duration: commandSectionDuration(section.duration_ms),
       ...orderKeyProps(orderKey),
     },

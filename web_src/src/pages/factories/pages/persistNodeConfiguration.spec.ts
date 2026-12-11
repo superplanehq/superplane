@@ -54,6 +54,7 @@ describe("persistNodeConfiguration", () => {
     expect(trigger?.name).toBe("On work order");
     expect(trigger?.configuration).toMatchObject({ repository: "operately/website" });
     expect(agent?.configuration).toMatchObject({ model: "opus" });
+    expect(agent?.configuration).not.toHaveProperty("requestedModel");
     expect(agent?.concurrency).toMatchObject({ max: 3 });
     expect(commit).toHaveBeenCalledTimes(1);
   });

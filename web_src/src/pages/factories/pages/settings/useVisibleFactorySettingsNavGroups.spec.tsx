@@ -7,19 +7,22 @@ import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsN
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
 let modelStatusEnabled = false;
-let webhookFeatures: string[] = [];
+let cursorEnabled = false;
+let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
 vi.mock("@/contexts/usePermissions", () => ({
-  usePermissions: () => ({ hasPermission: () => true, isLoading: false }),
+  usePermissions: () => ({
+    hasPermission: (resource: string, action: string) =>
+      resource !== "factories" || action !== "read" || canReadFactories,
+    isLoading: false,
+  }),
 }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
       if (id === "model_status") return modelStatusEnabled;
-      if (["factory-as-code", "factory_webhook_intake", "factory_custom_automations"].includes(id)) {
-        return webhookFeatures.includes(id);
-      }
+      if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
@@ -84,18 +87,34 @@ describe("Model status discovery", () => {
 });
 
 describe("Workspace webhook discovery", () => {
-  for (const features of [[], ["factory_custom_automations"], ["factory-as-code"], ["factory_webhook_intake"]]) {
-    it(`gates webhook navigation with ${features.join(", ") || "no features"}`, () => {
-      webhookFeatures = features;
+  for (const permitted of [false, true]) {
+    it(`${permitted ? "shows" : "hides"} webhook navigation by read permission without optional features`, () => {
+      canReadFactories = permitted;
       const view = render(
         <QueryClientProvider client={new QueryClient()}>
           <SettingsNavigation />
         </QueryClientProvider>,
       );
-      const enabled = features.includes("factory-as-code") || features.includes("factory_webhook_intake");
-      expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(enabled);
+      expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
       view.unmount();
-      webhookFeatures = [];
+      canReadFactories = true;
+    });
+  }
+});
+
+describe("Cursor discovery", () => {
+  for (const enabled of [false, true]) {
+    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+      cursorEnabled = enabled;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation query="personal connection" />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      view.unmount();
+      cursorEnabled = false;
     });
   }
 });

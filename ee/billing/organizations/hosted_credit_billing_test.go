@@ -46,7 +46,7 @@ func Test__ListHostedCreditProducts(t *testing.T) {
 		assert.Empty(t, resp.Products)
 	})
 
-	t.Run("lists only USD credit packs", func(t *testing.T) {
+	t.Run("shows available USD credit packs before plan activation", func(t *testing.T) {
 		server := polartest.APIServer(t, func(w http.ResponseWriter, req *http.Request) {
 			assert.Equal(t, "/products/", req.URL.Path)
 			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
@@ -73,9 +73,6 @@ func Test__ListHostedCreditProducts(t *testing.T) {
 			}))
 		})
 		polartest.UseServer(t, server)
-		_, err := billingmodels.SetAdminOrganizationPlan(database.Conn(), r.Organization.ID, billingmodels.BillingPlanBusiness, nil)
-		require.NoError(t, err)
-
 		resp, err := ListHostedCreditProducts(context.Background(), r.Organization.ID.String(), &pb.ListHostedCreditProductsRequest{})
 		require.NoError(t, err)
 		assert.True(t, resp.BillingEnabled)
@@ -182,11 +179,17 @@ func Test__QuoteHostedCreditCheckout(t *testing.T) {
 		})
 	}
 
-	t.Run("requires an eligible billing plan", func(t *testing.T) {
+	t.Run("can review the price before activating a paid plan", func(t *testing.T) {
 		_, err := billingmodels.SetAdminOrganizationPlan(tx, r.Organization.ID, billingmodels.BillingPlanTrial, nil)
 		require.NoError(t, err)
-		_, err = QuoteHostedCreditCheckout(ctx, r.Organization.ID.String(), &pb.QuoteHostedCreditCheckoutRequest{ProductId: "prod_fixed"})
+		quote, err := QuoteHostedCreditCheckout(ctx, r.Organization.ID.String(), &pb.QuoteHostedCreditCheckoutRequest{ProductId: "prod_fixed"})
+		require.NoError(t, err)
+		assert.Equal(t, int64(10579), quote.SubtotalCents)
+		_, err = CreateHostedCreditCheckout(ctx, r.Organization.ID.String(), &pb.CreateHostedCreditCheckoutRequest{
+			ProductId: "prod_fixed", CreditAmountCents: quote.CreditAmountCents, ExpectedSubtotalCents: quote.SubtotalCents,
+		}, r.Account.ID.String(), "")
 		assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+		assert.Contains(t, err.Error(), "active paid plan")
 	})
 }
 
@@ -305,6 +308,7 @@ func Test__CreateHostedCreditCheckout(t *testing.T) {
 				var body map[string]any
 				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 				assert.Equal(t, []any{"prod_custom"}, body["products"])
+				assert.Equal(t, "http://localhost:8000/org/setup?credit=added&step=credits&checkout_id={CHECKOUT_ID}", body["success_url"])
 				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"url":         "https://buy.example/custom",
 					"customer_id": "cust_custom",
@@ -318,7 +322,7 @@ func Test__CreateHostedCreditCheckout(t *testing.T) {
 		resp, err := CreateHostedCreditCheckout(
 			context.Background(),
 			r.Organization.ID.String(),
-			&pb.CreateHostedCreditCheckoutRequest{ProductId: "prod_custom", CreditAmountCents: 5000, ExpectedSubtotalCents: 5000},
+			&pb.CreateHostedCreditCheckoutRequest{ProductId: "prod_custom", CreditAmountCents: 5000, ExpectedSubtotalCents: 5000, ReturnPath: "/org/setup?step=credits"},
 			r.Account.ID.String(),
 			"http://localhost:8000",
 		)

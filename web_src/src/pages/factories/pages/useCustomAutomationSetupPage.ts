@@ -5,18 +5,21 @@ import {
 } from "@/hooks/useFactoryCustomAutomationData";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
-import type { FactoriesFactory, FactoriesFactoryAppTemplateAgent } from "@/api-client";
+import type {
+  FactoriesFactory,
+  FactoriesFactoryAppTemplateAgent,
+  FactoriesFactoryCustomAutomation,
+} from "@/api-client";
 import {
   customAutomationColumn,
   customAutomationCredentials,
   customAutomationDraft,
-  customAutomationRunsOnTask,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSettingsForTriggers,
   customAutomationTriggers,
-  customAutomationRunContext,
-  customAutomationTriggersForRun,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   newCustomAutomationTrigger,
   type CustomAutomationColumn,
@@ -40,19 +43,23 @@ export function useCustomAutomationSetupPage(args: {
   const [triggers, setTriggers] = useState<CustomAutomationTrigger[]>(() => [
     defaultCustomAutomationTrigger(args.columnKey),
   ]);
-  const [runsOnTask, setRunsOnTask] = useState(true);
   const [icon, setIcon] = useState(DEFAULT_CUSTOM_AUTOMATION_ICON);
   const [edited, setDraft] = useState<PlanningReviewDraft>(() => customAutomationDraft({ settings: {} }));
   const [saveError, setSaveError] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [baseline, setBaseline] = useState<FactoriesFactoryCustomAutomation>();
   const automation = described.data;
+  const editorAutomation = baseline ?? automation;
+  const hasNewerConfiguration = dirty && baseline && JSON.stringify(automation) !== JSON.stringify(baseline);
+  const conflictMessage = "This automation changed. Your draft is kept. Reopen the automation before saving.";
   const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
     args.organizationId,
     args.factory?.onboarding,
     args.automationId,
-    automation?.settings?.agent,
+    editorAutomation?.settings?.agent,
   );
   const draft = useMemo(() => withAgent(edited, agent, customProvider), [edited, agent, customProvider]);
-  const columnKey = customAutomationColumn(automation?.automation?.columnKey ?? args.columnKey);
+  const columnKey = customAutomationColumn(editorAutomation?.automation?.columnKey ?? args.columnKey);
 
   useEffect(() => {
     if (args.automationId) {
@@ -60,47 +67,35 @@ export function useCustomAutomationSetupPage(args: {
     }
     setName("Custom automation");
     setTriggers([defaultCustomAutomationTrigger(args.columnKey)]);
-    setRunsOnTask(true);
     setIcon(DEFAULT_CUSTOM_AUTOMATION_ICON);
     setDraft(customAutomationDraft({ settings: {} }));
     setSaveError("");
+    setDirty(false);
+    setBaseline(undefined);
   }, [args.automationId, args.columnKey]);
 
   useEffect(() => {
-    if (!automation) {
+    if (!automation || dirty) {
       return;
     }
     const savedTriggers = customAutomationTriggers(automation);
     setName(automation.automation?.name?.trim() || "Custom automation");
     setTriggers(savedTriggers);
-    setRunsOnTask(customAutomationRunsOnTask(automation.settings?.runsOnTask, savedTriggers));
     setIcon(automation.settings?.icon?.trim() || DEFAULT_CUSTOM_AUTOMATION_ICON);
     setDraft(customAutomationDraft(automation));
-  }, [automation]);
+    setBaseline(automation);
+  }, [automation, dirty]);
 
   const validationError = useMemo(() => validateDraft(name, draft), [draft, name]);
-  const runContext = customAutomationRunContext(columnKey, triggers, runsOnTask);
 
   const save = async () => {
-    const activeTriggers = customAutomationTriggersForRun(triggers, runContext);
-    if (activeTriggers.length === 0) {
-      setSaveError("Add at least one trigger.");
+    if (hasNewerConfiguration) {
+      setSaveError(conflictMessage);
       return false;
     }
-    const invalidSchedule = activeTriggers.some(
-      (trigger) =>
-        trigger.mode === "scheduled" &&
-        (!trigger.schedule.cronExpression.trim() ||
-          !Number.isFinite(trigger.schedule.utcOffset) ||
-          trigger.schedule.utcOffset < -12 ||
-          trigger.schedule.utcOffset > 14),
-    );
-    if (invalidSchedule) {
-      setSaveError("Enter a cron expression and choose a timezone.");
-      return false;
-    }
-    if (activeTriggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
-      setSaveError("Select a webhook for each webhook trigger.");
+    const triggerError = validateTriggers(triggers);
+    if (triggerError) {
+      setSaveError(triggerError);
       return false;
     }
     if (validationError) {
@@ -108,10 +103,11 @@ export function useCustomAutomationSetupPage(args: {
       return;
     }
     setSaveError("");
-    const input = {
-      name: name.trim(),
-      settings: customAutomationSettingsForTriggers(triggers, draft, icon, runContext),
-    };
+    const settings = customAutomationSettingsForTriggers(triggers, draft, icon);
+    if (draft.components[0]?.concurrency.max === (editorAutomation?.settings?.maxSimultaneousRuns?.toString() ?? "")) {
+      delete settings.maxSimultaneousRuns;
+    }
+    const input = { name: name.trim(), settings };
     try {
       if (args.automationId) {
         await update.mutateAsync({ ...input, expectedLiveVersionId: args.expectedLiveVersionId });
@@ -125,21 +121,26 @@ export function useCustomAutomationSetupPage(args: {
     }
   };
 
+  function edit<T>(setter: Dispatch<SetStateAction<T>>) {
+    return (value: SetStateAction<T>) => {
+      setDirty(true);
+      setter(value);
+    };
+  }
+
   return {
     columnKey,
     described,
     showModel: ready,
     name,
-    setName,
+    setName: edit(setName),
     triggers,
-    setTriggers,
-    runsOnTask: runContext,
-    setRunsOnTask,
+    setTriggers: edit(setTriggers),
     icon,
-    setIcon,
+    setIcon: edit(setIcon),
     draft,
-    setDraft,
-    saveError,
+    setDraft: edit(setDraft),
+    saveError: saveError || (hasNewerConfiguration ? conflictMessage : ""),
     saving: create.isPending || update.isPending,
     save,
   };
@@ -178,6 +179,8 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
   if (!name.trim()) {
     return "Enter an automation name.";
   }
+  const limit = draft.components[0]?.concurrency.max;
+  if (limit && !validAutomationRunLimit(Number(limit))) return RUN_LIMIT_ERROR;
   const rawSteps = draft.components[0]?.configuration.steps;
   const steps = Array.isArray(rawSteps) ? (rawSteps as PlanningReviewStep[]) : [];
   if (steps.length === 0) {
@@ -187,4 +190,25 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
     (step) => !step.name.trim() || (step.type === "prompt" ? !step.prompt?.trim() : !step.command?.trim()),
   );
   return invalid ? "Add a name and content to each automation step." : "";
+}
+
+function validateTriggers(activeTriggers: CustomAutomationTrigger[]): string {
+  if (activeTriggers.length === 0) {
+    return "Add at least one trigger.";
+  }
+  const invalidSchedule = activeTriggers.some(
+    (trigger) =>
+      trigger.mode === "scheduled" &&
+      (!trigger.schedule.cronExpression.trim() ||
+        !Number.isFinite(trigger.schedule.utcOffset) ||
+        trigger.schedule.utcOffset < -12 ||
+        trigger.schedule.utcOffset > 14),
+  );
+  if (invalidSchedule) {
+    return "Enter a cron expression and choose a timezone.";
+  }
+  if (activeTriggers.some((trigger) => trigger.mode === "webhook" && !trigger.webhookId)) {
+    return "Select a webhook for each webhook trigger.";
+  }
+  return "";
 }

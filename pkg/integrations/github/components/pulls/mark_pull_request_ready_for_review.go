@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -119,24 +118,32 @@ func (c *MarkPullRequestReadyForReview) Setup(ctx core.SetupContext) error {
 }
 
 func (c *MarkPullRequestReadyForReview) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.pullRequest", []any{result})
+}
+
+func (c *MarkPullRequestReadyForReview) Call(ctx core.ActionCallContext) (any, error) {
 	var config MarkPullRequestReadyForReviewConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	input, err := buildMarkPullRequestReadyForReviewInput(config)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	pullRequest, _, err := client.GetPullRequest(context.Background(), input.Repository, input.PullNumber)
+	pullRequest, _, err := client.GetPullRequest(ctx.Context, input.Repository, input.PullNumber)
 	if err != nil {
-		return fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
+		return nil, fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
 	}
 
 	//
@@ -145,29 +152,25 @@ func (c *MarkPullRequestReadyForReview) Execute(ctx core.ExecutionContext) error
 	//
 	if pullRequest.GetDraft() {
 		if pullRequest.GetNodeID() == "" {
-			return errors.New("pull request is missing a node ID")
+			return nil, errors.New("pull request is missing a node ID")
 		}
 
-		err = client.MarkPullRequestReadyForReview(context.Background(), pullRequest.GetNodeID())
+		err = client.MarkPullRequestReadyForReview(ctx.Context, pullRequest.GetNodeID())
 		if err != nil {
-			return fmt.Errorf("failed to mark pull request ready for review: %w", explainGitHubError(err))
+			return nil, fmt.Errorf("failed to mark pull request ready for review: %w", explainGitHubError(err))
 		}
 
 		//
 		// The mutation response does not carry the full REST pull request shape,
 		// so it is re-fetched to emit an up-to-date object.
 		//
-		pullRequest, _, err = client.GetPullRequest(context.Background(), input.Repository, input.PullNumber)
+		pullRequest, _, err = client.GetPullRequest(ctx.Context, input.Repository, input.PullNumber)
 		if err != nil {
-			return fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
+			return nil, fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.pullRequest",
-		[]any{pullRequest},
-	)
+	return pullRequest, nil
 }
 
 func (c *MarkPullRequestReadyForReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

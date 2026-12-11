@@ -1,0 +1,94 @@
+apiVersion: v2
+kind: Factory
+name: codex
+stages:
+  - id: backlog
+    name: Backlog
+    auto_advance: true
+    automations:
+      - id: backlog
+        name: Backlog
+        uses: '@superplane/task-analysis'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: high
+  - id: implement
+    name: Implement
+    run: implement
+    auto_advance: true
+    automations:
+      - id: implement
+        name: Implement
+        uses: '@superplane/implement'
+        with:
+          agent:
+            additional_instructions: NEVER CREATE DRAFT PRS
+            model: gpt-6.1-sol
+            thinking_level: xhigh
+            timeout: 4h
+  - id: verify
+    name: Verify
+    auto_advance: false
+    automations:
+      - id: address-pr-feedback
+        name: Address PR feedback
+        uses: '@superplane/pr-discussion'
+        with:
+          pr_feedback:
+            allowed_bots:
+              - greptile-apps
+      - id: fix-pull-request-checks
+        name: Fix pull request checks
+        uses: '@superplane/pr-checks'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: medium
+          pr_feedback:
+            check_names:
+              - 'ci/semaphoreci/pr: CI'
+      - id: merge-confidence
+        name: Merge confidence
+        uses: '@superplane/merge-confidence'
+        with:
+          agent:
+            model: gpt-6.1-sol
+            thinking_level: xhigh
+          template:
+            enabled_checks:
+              - risk
+              - performance
+              - security
+              - correctness
+              - reversibility
+            publish_pr_check: true
+      - id: review-request
+        name: Review request
+        uses: '@superplane/review-request'
+        with:
+          agent:
+            model: gpt-6.1-sol
+          template:
+            fallback_reviewer: lucaspin
+            merge_confidence:
+              automation: merge-confidence
+              stage: verify
+            publish_pr_check: true
+            publish_review_findings: true
+            review_findings_body: false
+            review_findings_comment: true
+  - id: update-docs
+    name: Update docs
+    auto_advance: true
+    automations:
+      - id: update-docs
+        name: Update Docs
+        uses: automations/update-docs.yaml
+  - id: done
+    name: Done
+    auto_advance: true
+    automations:
+      - id: pr-closure
+        name: PR Closure
+        uses: '@superplane/pr-closure'

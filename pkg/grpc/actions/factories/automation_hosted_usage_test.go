@@ -10,12 +10,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/ee/billing/pricebook"
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/superplane"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
@@ -29,7 +29,6 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	upsertHostedOnboardingProvider(t, db)
 	const model = "anthropic/claude-sonnet-4-6"
@@ -45,7 +44,7 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	ctx := onboardingContext(r)
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
 	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
-	for name, yamlModel := range map[string]string{"bare ID": model, "legacy key": "hosted::openrouter::" + model} {
+	for name, yamlModel := range map[string]string{"portable ID": "claude-sonnet-4-6", "native ID": model, "legacy key": "hosted::openrouter::" + model} {
 		t.Run(name, func(t *testing.T) {
 			source := "apiVersion: v2\nkind: Automation\nname: Inspect " + name + "\nagent: {model: " + yamlModel + "}\n" +
 				"triggers: [{uses: manual}]\nsteps: [{name: Inspect, prompt: Inspect the changes.}]\n"
@@ -81,11 +80,12 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 			require.NoError(t, err)
 			for _, pricing := range []struct {
 				name                string
+				versionSuffix       string
 				result              json.RawMessage
 				providerCost, total int64
 			}{
-				{"price book", json.RawMessage(`{"usage":{"input_tokens":1000000,"output_tokens":100000}}`), 4_500_000, 5_400_000},
-				{"provider reported", json.RawMessage(`{"usage":{"input_tokens":1000000,"output_tokens":100000},"total_cost_usd":2.5}`), 2_500_000, 3_000_000},
+				{"price book", "", json.RawMessage(`{"usage":{"input_tokens":1000,"output_tokens":100}}`), 4_500, 5_400},
+				{"provider reported", "+provider", json.RawMessage(`{"usage":{"input_tokens":1000,"output_tokens":100},"total_cost_usd":0.0025}`), 2_500, 3_000},
 			} {
 				t.Run(pricing.name, func(t *testing.T) {
 					execution := &models.CanvasNodeExecution{ID: uuid.New(), RunID: run.ID, NodeID: node.ID}
@@ -101,11 +101,12 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 					require.Equal(t, models.UsageFundingSourceHosted, entry.FundingSource)
 					require.Equal(t, models.UsageProviderOpenRouter, entry.Provider)
 					require.Equal(t, model, entry.Model)
-					require.EqualValues(t, 1_000_000, entry.InputTokens)
-					require.EqualValues(t, 100_000, entry.OutputTokens)
-					require.EqualValues(t, 1_100_000, entry.TotalTokens)
+					require.EqualValues(t, 1_000, entry.InputTokens)
+					require.EqualValues(t, 100, entry.OutputTokens)
+					require.EqualValues(t, 1_100, entry.TotalTokens)
 					require.Equal(t, pricing.providerCost, entry.ProviderCostMicros)
 					require.Equal(t, pricing.total, entry.CostMicros)
+					require.Equal(t, pricebook.Version+pricing.versionSuffix, entry.PriceBookVersion)
 				})
 			}
 		})

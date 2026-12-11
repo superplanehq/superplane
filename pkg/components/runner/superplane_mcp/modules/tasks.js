@@ -328,6 +328,25 @@ const CLOSE_TASK = {
   handler: closeTask,
 };
 
+const IMPORT_PULL_REQUEST = {
+  definition: {
+    name: "import_pull_request",
+    description:
+      "Import an open workspace pull request as a task in Verify on the selected line. If a task already tracks the pull request, return that task with created: false. Use this tool from a workspace run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pull_request_url: { type: "string", minLength: 1, description: "GitHub or Bitbucket pull request URL." },
+        line_id: { type: "string", minLength: 1, description: "ID of the workspace line." },
+        owner_from_pr: { type: "boolean", description: "Try the GitHub author, then the PR assignees, as the new task owner." },
+      },
+      required: ["pull_request_url", "line_id"],
+    },
+  },
+  handler: ({ pull_request_url, line_id, owner_from_pr }, client) =>
+    client.request("POST", "/api/v1/runner/tasks/import-pull-request", { pull_request_url, line_id, owner_from_pr }),
+};
+
 module.exports = {
-  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
+  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, IMPORT_PULL_REQUEST, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
 };

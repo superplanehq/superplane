@@ -32,6 +32,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -48,6 +49,7 @@ import (
 	pbAdminKeys "github.com/superplanehq/superplane/pkg/protos/admin/keys"
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
+	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
 	pbCanvases "github.com/superplanehq/superplane/pkg/protos/canvases"
 	pbFactories "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -58,6 +60,7 @@ import (
 	pbOrg "github.com/superplanehq/superplane/pkg/protos/organizations"
 	pbRoles "github.com/superplanehq/superplane/pkg/protos/roles"
 	pbSecret "github.com/superplanehq/superplane/pkg/protos/secrets"
+	pbSSO "github.com/superplanehq/superplane/pkg/protos/sso"
 	pbTriggers "github.com/superplanehq/superplane/pkg/protos/triggers"
 	pbUsers "github.com/superplanehq/superplane/pkg/protos/users"
 	pbWidgets "github.com/superplanehq/superplane/pkg/protos/widgets"
@@ -103,6 +106,7 @@ type Server struct {
 	WebhooksBaseURL       string
 	wsHub                 *ws.Hub
 	authHandler           *authentication.Handler
+	sso                   enterprise.SSO
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
@@ -202,13 +206,17 @@ func NewServer(
 	templateDir string,
 	authorizationService authorization.Authorization,
 	blockSignup bool,
+	sso enterprise.SSO,
 	middlewares ...mux.MiddlewareFunc,
 ) (*Server, error) {
 
 	// Initialize OAuth providers from environment variables
 	passwordLoginEnabled := os.Getenv("ENABLE_PASSWORD_LOGIN") == "yes"
 	magicCodeEnabled := os.Getenv("ENABLE_MAGIC_CODE_LOGIN") == "yes"
-	authHandler := authentication.NewHandler(jwtSigner, encryptor, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
+	authHandler := authentication.NewHandler(jwtSigner, authorizationService, appEnv, templateDir, blockSignup, passwordLoginEnabled, magicCodeEnabled)
+	if sso != nil {
+		authHandler.SetSSO(authenticationSSOHooks{sso: sso})
+	}
 	providers := getOAuthProviders()
 	authHandler.InitializeProviders(providers)
 
@@ -218,6 +226,7 @@ func NewServer(
 		BasePath:              basePath,
 		wsHub:                 ws.NewHub(),
 		authHandler:           authHandler,
+		sso:                   sso,
 		isDev:                 appEnv == "development",
 		timeoutHandlerTimeout: 15 * time.Second,
 		encryptor:             encryptor,
@@ -237,6 +246,29 @@ func NewServer(
 	eventdistributer.SetPublicBoardBroadcaster(server.wsHub, broadcastPublicFactoryBoard)
 	server.InitRouter(middlewares...)
 	return server, nil
+}
+
+func (s *Server) organizationAuth() mux.MiddlewareFunc {
+	if s.sso == nil {
+		return middleware.OrganizationAuthMiddleware(s.jwt)
+	}
+	return middleware.OrganizationAuthMiddleware(s.jwt, s.sso)
+}
+
+type authenticationSSOHooks struct {
+	sso enterprise.SSO
+}
+
+func (h authenticationSSOHooks) ActiveConnectionExists(ctx context.Context) (bool, error) {
+	return h.sso.ActiveConnectionExists(ctx)
+}
+
+func (h authenticationSSOHooks) EndSession(ctx context.Context, accountID string, ssoClaim string) (string, bool) {
+	id, err := uuid.Parse(accountID)
+	if err != nil {
+		return "", false
+	}
+	return h.sso.LogoutRedirect(ctx, id, enterprise.SSOAccessSession{AccountID: id, SSO: ssoClaim})
 }
 
 func getOAuthProviders() map[string]authentication.ProviderConfig {
@@ -368,6 +400,11 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		return err
 	}
 
+	err = pbSSO.RegisterSSOHandlerServer(ctx, grpcGatewayMux, services.SSOAPI)
+	if err != nil {
+		return err
+	}
+
 	err = pbActions.RegisterActionsHandlerServer(ctx, grpcGatewayMux, services.Actions)
 	if err != nil {
 		return err
@@ -432,6 +469,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	if err := pbAdminEnterprise.RegisterEnterpriseFeaturesHandlerServer(ctx, adminGatewayMux, services.AdminEnterpriseFeatures); err != nil {
 		return err
 	}
+	if err := pbAdminSSO.RegisterAdminSSOHandlerServer(ctx, adminGatewayMux, services.AdminSSO); err != nil {
+		return err
+	}
 	adminGatewayHandler := s.grpcGatewayAccountHandler(adminGatewayMux)
 	s.adminRouter.PathPrefix("/installation/fleets").Handler(adminGatewayHandler)
 	s.adminRouter.PathPrefix("/installation/keys").Handler(adminGatewayHandler)
@@ -441,6 +481,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.adminRouter.Handle("/organizations/{organization_id}/enterprise-features", adminGatewayHandler).Methods(http.MethodGet, http.MethodPut)
 	s.adminRouter.PathPrefix("/installation/enterprise-features").Handler(adminGatewayHandler)
 	s.adminRouter.Handle("/installation/license/activations", adminGatewayHandler).Methods(http.MethodGet)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso", adminGatewayHandler).Methods(http.MethodGet)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso/disable", adminGatewayHandler).Methods(http.MethodPost)
+	s.adminRouter.Handle("/organizations/{organization_id}/sso/domains/{domain_id}/verify", adminGatewayHandler).Methods(http.MethodPost)
 
 	// Public health check
 	s.Router.HandleFunc("/api/v1/canvases/is-alive", func(w http.ResponseWriter, r *http.Request) {
@@ -463,9 +506,11 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/planning-sessions/activities/{activity_id}", s.handleRunnerPlanningActivity).Methods("PUT")
 	s.Router.HandleFunc("/api/v1/runner/tasks/suggest-owners", s.handleRunnerTaskSuggestOwners).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/tasks/owner", s.handleRunnerTaskAssignOwner).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/integrations/{provider}/actions/{method}", s.handleRunnerIntegrationAction).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/tools", s.handleRunnerTools).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerListTasks).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerCreateTask).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/tasks/import-pull-request", s.handleRunnerImportPullRequest).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/get", s.handleRunnerGetTask).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/close", s.handleRunnerCloseTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/move", s.handleRunnerMoveTask).Methods(http.MethodPost)
@@ -486,21 +531,30 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/task/markdown", s.handleRunnerGlobalArtifactMarkdown).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerListPullRequests).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerOpenPullRequest).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/review-candidates", runnerGitHubPullRequestHandler(s, runner.ScopeReviewCandidates, listRunnerReviewCandidates)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/reviewers", runnerGitHubPullRequestHandler(s, runner.ScopeEnsureReviewers, ensureRunnerReviewers)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/comments", runnerGitHubPullRequestHandler(s, runner.ScopeCommentPullRequest, addRunnerPullRequestComment)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/close", runnerGitHubPullRequestHandler(s, runner.ScopeClosePullRequest, closeRunnerPullRequest)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/merge", runnerGitHubPullRequestHandler(s, runner.ScopeMergePullRequest, mergeRunnerPullRequest)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts", s.handleRunnerArtifactUpload).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/links", s.handleRunnerArtifactLink).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/markdown", s.handleRunnerArtifactMarkdown).Methods(http.MethodPost)
 
 	s.Router.Handle(
 		"/api/v1/canvases/{canvas_id}/node-executions/{execution_id}/runner-live-logs/session",
-		middleware.OrganizationAuthMiddleware(s.jwt)(http.HandlerFunc(s.handleRunnerLiveLogSession)),
+		s.organizationAuth()(http.HandlerFunc(s.handleRunnerLiveLogSession)),
 	).Methods("GET")
 	s.Router.Handle(
 		"/api/v1/canvases/{canvas_id}/node-executions/{execution_id}/runner-logs",
-		middleware.OrganizationAuthMiddleware(s.jwt)(http.HandlerFunc(s.handleRunnerTaskLogs)),
+		s.organizationAuth()(http.HandlerFunc(s.handleRunnerTaskLogs)),
 	).Methods(http.MethodGet)
 
-	// Protect the gRPC gateway routes with organization authentication
-	orgAuthMiddleware := middleware.OrganizationAuthMiddleware(s.jwt)
+	// These handlers accept browser sessions as well as API credentials.
+	protectOrigin := http.NewCrossOriginProtection().Handler
+	authenticateOrganization := s.organizationAuth()
+	orgAuthMiddleware := func(next http.Handler) http.Handler {
+		return protectOrigin(authenticateOrganization(next))
+	}
 
 	//
 	// This is not part of the proto APIs and gRPC gateway route,
@@ -527,8 +581,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.registerAutomationRoutes(orgAuthMiddleware, authorizer)
 
 	accountAuthMiddleware := middleware.AccountAuthMiddleware(s.jwt)
-	protectedAccountGRPCHandler := accountAuthMiddleware(s.grpcGatewayAccountHandler(grpcGatewayMux))
+	protectedAccountGRPCHandler := protectOrigin(accountAuthMiddleware(s.grpcGatewayAccountHandler(grpcGatewayMux)))
 
+	s.Router.PathPrefix("/api/v1/sso").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/users").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/groups").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/roles").Handler(protectedGRPCHandler)
@@ -596,13 +651,14 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 				return
 			}
 			r2.Header.Set("x-Token-Scopes", string(scopes))
-		} else if user.HasAPIKeyCanvasScope() {
+		}
+		if user.HasAPIKeyCanvasScope() {
 			scopes, err := json.Marshal(apiKeyCanvasScopes(user.APIKeyCanvasIDs))
 			if err != nil {
 				http.Error(w, "Failed to encode API key scopes", http.StatusInternalServerError)
 				return
 			}
-			r2.Header.Set("x-Token-Scopes", string(scopes))
+			r2.Header.Add("x-Token-Scopes", string(scopes))
 		}
 
 		middleware.TraceGatewayServe(r.Context(), w, gateway, r2.WithContext(r.Context()))
@@ -669,14 +725,14 @@ func (s *Server) RegisterWebSocketRoutes() {
 	// WebSocket endpoint - protected by organization scoped authentication
 	s.Router.Handle(
 		"/ws/{workflowId}",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleWebSocket)),
 	)
 
 	// Factory WebSocket: org-scoped work-order updates for a single factory.
 	s.Router.Handle(
 		"/ws/factories/{factoryId}",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleFactoryWebSocket)),
 	)
 
@@ -689,12 +745,12 @@ func (s *Server) RegisterWebSocketRoutes() {
 	// User notifications WebSocket: live alerts for the authenticated user.
 	s.Router.Handle(
 		"/ws/users/notifications",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleUserNotificationsWebSocket)),
 	)
 	s.Router.Handle(
 		"/ws/integrations/webhook-setup",
-		middleware.OrganizationAuthMiddleware(s.jwt).
+		s.organizationAuth().
 			Middleware(http.HandlerFunc(s.handleWebhookSetupWebSocket)),
 	)
 }
@@ -730,6 +786,7 @@ func (s *Server) RegisterWebRoutes(webBasePath string) {
 
 func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	r := mux.NewRouter().StrictSlash(true)
+	protectOrigin := http.NewCrossOriginProtection().Handler
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			/*
@@ -775,6 +832,11 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	))
 	r.Use(middleware.LoggingMiddleware(log.StandardLogger()))
 
+	if s.sso != nil {
+		r.PathPrefix("/auth/sso").Handler(s.sso.AuthHandler())
+		r.PathPrefix("/scim/v2").Handler(s.sso.SCIMHandler())
+	}
+
 	// Register authentication routes (no auth required)
 	s.authHandler.RegisterRoutes(r)
 
@@ -785,7 +847,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Health check
 	publicRoute.HandleFunc("/health", s.HealthCheck).Methods("GET")
-	publicRoute.HandleFunc("/api/v1/setup-owner", s.setupOwner).Methods("POST")
+	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
 	publicRoute.HandleFunc("/api/v1/setup-owner/status", s.setupOwnerStatus).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/files/{file_id}", s.handlePublicFileDownload).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/organizations/{org}/workspaces/{key}/lines/{lineId}/board", s.handlePublicFactoryBoard).Methods("GET")
@@ -842,6 +904,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Account-based endpoints (use account session, not organization context)
 	accountRoute := r.NewRoute().Subrouter()
+	accountRoute.Use(protectOrigin)
 	accountRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	accountRoute.HandleFunc("/account", s.getAccount).Methods("GET")
 	accountRoute.HandleFunc("/account", s.updateAccount).Methods("PATCH")
@@ -861,6 +924,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	adminRoute := r.PathPrefix("/admin/api").Subrouter()
 	adminRoute.Use(middleware.AdminAuthMiddleware(s.jwt, singleHostFleetManagerToken()))
 	adminRoute.Use(middleware.RequireInstallationAdmin())
+	adminRoute.Use(protectOrigin)
 	adminRoute.HandleFunc("/accounts", s.adminListAccounts).Methods("GET")
 	adminRoute.HandleFunc("/organizations", s.adminListOrganizations).Methods("GET")
 	adminRoute.HandleFunc("/organizations/{orgId}", s.adminGetOrganization).Methods("GET")
@@ -1558,6 +1622,7 @@ type AccountOrganizationPendingDeletion struct {
 }
 
 type AccountResponse struct {
+	AvailableSignupCreditCents   int64                                `json:"available_signup_credit_cents"`
 	ID                           string                               `json:"id"`
 	Name                         string                               `json:"name"`
 	Email                        string                               `json:"email"`
@@ -1566,6 +1631,7 @@ type AccountResponse struct {
 	HasPassword                  bool                                 `json:"has_password"`
 	Providers                    []AccountProviderResponse            `json:"providers"`
 	LinkedAccounts               []AccountLinkedAccountResponse       `json:"linked_accounts"`
+	LinkableProviders            []string                             `json:"linkable_providers"`
 	OrganizationsPendingDeletion []AccountOrganizationPendingDeletion `json:"organizations_pending_deletion"`
 	SupportSession               *AccountSupportSession               `json:"support_session,omitempty"`
 	License                      AccountLicense                       `json:"license"`
@@ -1699,6 +1765,7 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 		HasPassword:                  hasPassword,
 		Providers:                    accountProviderResponses(providers),
 		LinkedAccounts:               accountLinkedAccountResponses(linkedAccounts),
+		LinkableProviders:            accountLinkableProviders(),
 		OrganizationsPendingDeletion: accountOrganizationsPendingDeletion(pendingOrgs),
 		License: accountLicense(
 			s.licenseStatus(),
@@ -1706,6 +1773,10 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 			organizationCountForLicenseBanner(r.Context(), account.IsInstallationAdmin()),
 		),
 		BillingEnabled: billing.Enabled(),
+	}
+
+	if accountResponse.BillingEnabled && !account.HasReceivedWelcomeCredit() {
+		accountResponse.AvailableSignupCreditCents = billing.SignupCreditCents
 	}
 
 	if info, ok := middleware.GetSupportSessionFromContext(r.Context()); ok && info.Active {
@@ -1981,6 +2052,11 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if webhook.IsConfigurationSync() {
+		s.handleConfigurationSyncWebhook(w, r, webhook, body)
+		return
+	}
+
 	if webhook.IsManaged() {
 		if code, err := s.authenticateFactoryWebhook(r.Context(), webhook, r.Header, body); err != nil {
 			track.complete(r.Context(), code, 0)
@@ -2099,9 +2175,10 @@ type lazyWebhookFactory struct {
 	inner       *contexts.FactoryContext
 	err         error
 	onNewEvents func([]models.CanvasEvent)
+	accessCheck contexts.PullRequestAccessCheck
 }
 
-func newLazyWebhookFactory(tx *gorm.DB, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) core.FactoryContext {
+func newLazyWebhookFactory(tx *gorm.DB, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) *lazyWebhookFactory {
 	return &lazyWebhookFactory{tx: tx, node: node, onNewEvents: onNewEvents}
 }
 
@@ -2238,7 +2315,10 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 }
 
 func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
-	tx := database.Conn()
+	tx := database.DB(ctx)
+	if delivery := headers.Get("X-GitHub-Delivery"); delivery != "" {
+		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
+	}
 	skip, err := contexts.SkipPausedIntakeFeed(tx, node.WorkflowID)
 	if err != nil {
 		return http.StatusInternalServerError, nil, "", err
@@ -2258,14 +2338,24 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 	if node.AppInstallationID != nil {
 		loaded, integrationErr := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)
 		if integrationErr != nil {
-			return http.StatusInternalServerError, nil, "", integrationErr
+			template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["id"] != models.FactoryAppTemplateCustomAutomationID || template["startMode"] != models.FactoryCustomAutomationPROpenedMode || template["onlyOrgMembers"] != true || !errors.Is(integrationErr, gorm.ErrRecordNotFound) {
+				return http.StatusInternalServerError, nil, "", integrationErr
+			}
+		} else {
+			integration = loaded
+			integrationCtx = contexts.NewIntegrationContext(tx, &node, integration, s.encryptor, s.registry, onNewEvents)
 		}
-
-		integration = loaded
-		integrationCtx = contexts.NewIntegrationContext(tx, &node, integration, s.encryptor, s.registry, onNewEvents)
 	}
 
-	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents))
+	httpContext := s.registry.HTTPContextInTransaction(tx)
+	var accessCheck contexts.PullRequestAccessCheck
+	if integration != nil && integration.AppName == models.ProviderGitHub && integration.State == models.IntegrationStateReady {
+		accessCheck = contexts.NewPullRequestAccessCheck(ctx, integrationCtx, httpContext)
+	}
+	factory := newLazyWebhookFactory(tx, &node, onNewEvents)
+	factory.accessCheck = accessCheck
+	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestAccessCheck(accessCheck))
 	if track := linearWebhookTrackFrom(ctx); track != nil {
 		events = &linearReceiptEvents{inner: events, track: track}
 	}
@@ -2283,7 +2373,7 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 		Webhook:       contexts.NewNodeWebhookContext(ctx, tx, s.encryptor, &node, s.BaseURL+s.BasePath),
 		Events:        events,
 		Integration:   integrationCtx,
-		Factory:       newLazyWebhookFactory(tx, &node, onNewEvents),
+		Factory:       factory,
 	})
 	return code, response, integrationOrganizationID(integration), err
 }
@@ -2415,10 +2505,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vars := mux.Vars(r)
-	workflowID := vars["workflowId"]
-
-	parsedWorkflowID, err := uuid.Parse(workflowID)
+	canvasID, err := uuid.Parse(mux.Vars(r)["workflowId"])
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -2429,7 +2516,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = models.FindCanvas(user.OrganizationID, parsedWorkflowID)
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	if err != nil || !allowed {
+		telemetry.RecordWebSocketConnectionOutcome(
+			r.Context(),
+			ws.KindCanvas,
+			telemetry.WebSocketConnectionOutcomeAuthError,
+		)
+		if err != nil {
+			middleware.SetServerError(r.Context(), err, nil)
+			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+			return
+		}
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	_, err = models.FindCanvas(user.OrganizationID, canvasID)
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -2454,7 +2557,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := s.wsHub.NewClient(conn, workflowID)
+	client := s.wsHub.NewClient(conn, canvasID.String())
 
 	<-client.Done
 }
@@ -2600,7 +2703,7 @@ func makeOriginChecker(allowed []string) func(*http.Request) bool {
 
 func (l *lazyWebhookFactory) EmitPullRequestEvent(nodeID, payloadType string, payload any) error {
 	if nodeID == l.node.NodeID {
-		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents)
+		return contexts.EmitFactoryPullRequestEvent(l.tx, l.node, payloadType, payload, l.onNewEvents, l.accessCheck)
 	}
 	inner, err := l.load()
 	if err != nil {

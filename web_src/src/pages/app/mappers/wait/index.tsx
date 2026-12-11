@@ -68,7 +68,6 @@ export const waitMapper: ComponentBaseMapper = {
     const outputs = context.execution.outputs as { default?: OutputPayload[] } | undefined;
     const payload = outputs?.default?.[0];
     const data = payload?.data as WaitOutputData | undefined;
-    const actor = data?.actor;
     const metadata = context.execution.metadata as { interval_duration?: number; start_time?: string } | undefined;
 
     const startedAt = formatDateValue(data?.started_at) || formatDateValue(metadata?.start_time);
@@ -81,17 +80,7 @@ export const waitMapper: ComponentBaseMapper = {
       details["Finished At"] = finishedAt;
     }
 
-    if (data?.result) {
-      details["Result"] = String(data.result);
-    }
-
-    if (data?.reason) {
-      details["Reason"] = String(data.reason);
-    }
-
-    if (actor?.display_name || actor?.email) {
-      details["Actor"] = actor.display_name || actor.email || "";
-    }
+    Object.assign(details, getWaitResultDetails(data));
 
     if (metadata?.interval_duration && metadata.interval_duration > 0) {
       details["Interval Duration"] = calcRelativeTimeFromDiff(metadata.interval_duration);
@@ -100,6 +89,25 @@ export const waitMapper: ComponentBaseMapper = {
     return details;
   },
 };
+
+function getWaitResultDetails(data: WaitOutputData | undefined): Record<string, unknown> {
+  const details: Record<string, unknown> = {};
+  const actor = data?.actor;
+
+  if (data?.result) {
+    details["Result"] = String(data.result);
+  }
+
+  if (data?.reason) {
+    details["Reason"] = String(data.reason);
+  }
+
+  if (actor?.display_name || actor?.email) {
+    details["Actor"] = actor.display_name || actor.email || "";
+  }
+
+  return details;
+}
 
 function getWaitCustomField(context: ComponentBaseContext): React.ReactNode {
   const lastExecution = context.lastExecutions.length > 0 ? context.lastExecutions[0] : null;

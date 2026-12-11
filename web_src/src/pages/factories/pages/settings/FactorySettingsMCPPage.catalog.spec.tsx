@@ -1,8 +1,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
+import { toast } from "sonner";
 
 import { client } from "@/api-client/client.gen";
+import { setupApiInterceptor } from "@/lib/api-interceptor";
 import { FEATURE_WORKSPACE_SKILLS } from "@/lib/experimentalFeatures";
 import { OAUTH_CONNECTED_RESOURCE, OAUTH_NOT_CONNECTED_RESOURCE } from "../../__fixtures__/agentResourceFixtures";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
@@ -42,6 +44,8 @@ describe("FactorySettingsMCPPage catalog", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    client.setConfig({ fetch: undefined });
   });
 
   it("opens the MCP catalog from the query string", async () => {
@@ -278,6 +282,62 @@ describe("FactorySettingsMCPPage catalog", () => {
     expect(await screen.findByTestId("mcp-catalog-setup-site")).toHaveTextContent("US5 (us5.datadoghq.com)");
   }, 10000);
 
+  it.each([
+    { region: "EU", endpoint: "https://mcp.eu.bronto.io/mcp", connectedRegion: "us" },
+    { region: "US", endpoint: "https://mcp.us.bronto.io/mcp", connectedRegion: "eu" },
+  ])(
+    "starts Bronto $region sign-in when the other region is connected",
+    async ({ region, endpoint, connectedRegion }) => {
+      const assign = vi.fn();
+      stubLocationAssign(assign);
+      const user = userEvent.setup();
+      const connectedResource = {
+        ...OAUTH_CONNECTED_RESOURCE,
+        id: "resource-bronto-connected",
+        name: `bronto-${connectedRegion}`,
+        url: `https://mcp.${connectedRegion}.bronto.io/mcp`,
+      };
+      render(
+        <FactoriesHarness
+          pathSuffix={`${agentPath}?dialog=add`}
+          factoriesFixture={{
+            ...defaultFactoriesFixture,
+            agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [connectedResource] },
+          }}
+          experimentalFeatures={agentPageFeatures}
+        />,
+      );
+
+      const brontoEntries = await screen.findAllByRole("button", { name: /^Bronto/ }, { timeout: 8000 });
+      expect(brontoEntries).toHaveLength(1);
+      const [bronto] = brontoEntries;
+      expect(bronto).toHaveAccessibleName("Bronto");
+      await user.click(bronto);
+
+      const selector = await screen.findByRole("combobox", { name: "Region" });
+      const signIn = screen.getByRole("button", { name: "Sign in" });
+      expect(signIn).toBeDisabled();
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: connectedRegion.toUpperCase() }));
+      await user.click(signIn);
+      expect(assign).not.toHaveBeenCalled();
+
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: region }));
+      await user.click(signIn);
+
+      await waitFor(() => {
+        expect(assign).toHaveBeenCalledWith("https://auth.example.com/authorize?client_id=storybook");
+      });
+      expect(screen.getByTestId(`agent-resource-edit-${connectedResource.id}`)).toBeInTheDocument();
+      await user.click(screen.getByTestId("agent-resource-edit-resource-2"));
+      expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(endpoint);
+      await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.edit }));
+      expect(await screen.findByRole("dialog", { name: `Bronto (${region})` })).toBeInTheDocument();
+    },
+    10000,
+  );
+
   it("opens Sentry from the catalog with Sign in", async () => {
     const user = userEvent.setup();
     render(
@@ -381,6 +441,59 @@ describe("FactorySettingsMCPPage catalog", () => {
     expect(screen.getByTestId("agent-resource-name")).toHaveValue("");
     expect(screen.getByTestId("agent-resource-url")).toHaveValue("");
     expect(screen.getByTestId("agent-resource-auth")).toHaveTextContent("Sign-in");
+  }, 10000);
+
+  it("keeps a custom connection after a duplicate-name rejection and saves a corrected retry", async () => {
+    const duplicateNameMessage = "an agent resource with this name already exists";
+    const errorToast = vi.spyOn(toast, "error");
+    const successToast = vi.spyOn(toast, "success");
+    setupApiInterceptor();
+    client.setConfig({
+      fetch: async (request) => {
+        if (
+          request instanceof Request &&
+          request.method === "POST" &&
+          new URL(request.url).pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/agent-resources`
+        ) {
+          const body = await request.clone().json();
+          if (body.name === "docs") {
+            return Response.json({ code: 6, message: duplicateNameMessage }, { status: 409 });
+          }
+        }
+        return globalThis.fetch(request);
+      },
+    });
+    const user = userEvent.setup();
+    render(
+      <FactoriesHarness
+        pathSuffix={`${agentPath}?dialog=add`}
+        factoriesFixture={emptyAgentResourcesFixture()}
+        experimentalFeatures={agentPageFeatures}
+      />,
+    );
+
+    await user.click(await screen.findByTestId("mcp-catalog-custom", {}, { timeout: 8000 }));
+    await user.type(await screen.findByTestId("agent-resource-name"), "docs");
+    await user.type(screen.getByTestId("agent-resource-url"), "https://custom.example.com/mcp");
+    await user.click(screen.getByTestId("agent-resource-save"));
+
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(duplicateNameMessage));
+    expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(successToast).not.toHaveBeenCalled();
+    expect(screen.getByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-resource-name")).toHaveValue("docs");
+    expect(screen.getByTestId("agent-resource-url")).toHaveValue("https://custom.example.com/mcp");
+    expect(screen.getByTestId("agent-resource-auth")).toHaveTextContent("Sign-in");
+    await waitFor(() => expect(screen.getByTestId("agent-resource-save")).toBeEnabled());
+
+    await user.clear(screen.getByTestId("agent-resource-name"));
+    await user.type(screen.getByTestId("agent-resource-name"), "custom-docs");
+    await user.click(screen.getByTestId("agent-resource-save"));
+
+    expect(await screen.findByTestId("agent-resources-connections-list")).toHaveTextContent(/custom-docs/i);
+    expect(screen.queryByTestId("agent-resource-connection-dialog")).not.toBeInTheDocument();
+    expect(successToast).toHaveBeenCalledTimes(1);
+    expect(errorToast).toHaveBeenCalledTimes(1);
   }, 10000);
 
   it("resumes Sign in from Add when the catalog OAuth server already exists", async () => {

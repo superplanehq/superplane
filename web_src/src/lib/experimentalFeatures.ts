@@ -1,3 +1,6 @@
+/** Organization experimental feature: personal Cursor connections and workspace runs. */
+export const FEATURE_CURSOR = "cursor";
+
 /** Organization experimental feature: real factories (tasks, lines, factory apps). */
 export const FEATURE_FACTORIES = "factories";
 
@@ -24,8 +27,6 @@ export const FEATURE_MODEL_STATUS = "model_status";
 /** Organization experimental feature: custom model provider on the BYOK settings page. Requires organization BYOK. */
 export const FEATURE_ORGANIZATION_BYOK_CUSTOM_PROVIDER = "organization_byok_custom_provider";
 
-export const FEATURE_FACTORY_AS_CODE = "factory-as-code";
-
 /** Organization experimental feature: Pull request status and Mergeable badge on task cards. */
 export const FEATURE_FACTORY_PULL_REQUEST_MERGE = "factory_pull_request_merge";
 
@@ -35,14 +36,10 @@ export const FEATURE_SUPERPLANE_MCP_SERVER = "superplane_mcp_server";
 /** Organization experimental feature: scheduled task proposals in Backlog. */
 export const FEATURE_FACTORY_SCHEDULED_INTAKE = "factory_scheduled_intake";
 
-/** Organization experimental feature: webhook intake from the Backlog column menu. */
-export const FEATURE_FACTORY_WEBHOOK_INTAKE = "factory_webhook_intake";
-
-/** Custom automation triggers and webhook intakes both use workspace webhooks. */
-export const WORKSPACE_WEBHOOK_FEATURES = [FEATURE_FACTORY_AS_CODE, FEATURE_FACTORY_WEBHOOK_INTAKE];
-
 /** Organization experimental feature: Actions timeline on a step card. Off until the organization enables it. */
 export const FEATURE_FACTORY_STEP_ACTIONS = "factory_step_actions";
+
+/** Organization experimental feature: active runs, run history, run toasts, and restyled task cards on the board. */
 
 /** Organization experimental feature: request reviewers after Merge confidence completes. */
 export const FEATURE_FACTORY_REVIEW_REQUEST = "factory_review_request";

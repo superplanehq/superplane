@@ -482,3 +482,35 @@ func TestInvitationEmailRoleLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestInvitationListReportsEmailDelivery(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	ctx := context.Background()
+	list := func(mail services.EmailService) bool {
+		t.Helper()
+		s := InvitationService{AuthService: r.AuthService, EmailService: mail, BaseURL: "https://example.com"}
+		listed, err := s.List(ctx, r.Organization.ID.String())
+		require.NoError(t, err)
+		return listed.GetInvitationEmailEnabled()
+	}
+
+	require.False(t, list(nil))
+	require.False(t, list(services.NewNoopEmailService()))
+	require.True(t, list(services.NewResendEmailService("re_test", "SuperPlane", "noreply@example.com", t.TempDir())))
+
+	require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	smtp := services.NewSMTPEmailService(nil, t.TempDir())
+	require.False(t, list(smtp))
+
+	require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{
+		Provider:      models.EmailProviderSMTP,
+		SMTPHost:      "smtp.example.com",
+		SMTPPort:      587,
+		SMTPFromEmail: "noreply@example.com",
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	})
+	require.True(t, list(smtp))
+}

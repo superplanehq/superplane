@@ -642,8 +642,9 @@ func intakeRunnerConfiguration(agent *intakeAgent, vcsName string) map[string]an
 	}
 
 	configuration := map[string]any{
-		"machineType":             intakeAnalysisMachineType,
-		"executionTimeoutSeconds": intakeAnalysisTimeoutSeconds,
+		models.AutomationRequestedModelKey: "",
+		"machineType":                      intakeAnalysisMachineType,
+		"executionTimeoutSeconds":          intakeAnalysisTimeoutSeconds,
 		"environmentFrom": []any{
 			map[string]any{
 				"source": "integration",

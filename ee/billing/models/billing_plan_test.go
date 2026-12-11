@@ -63,7 +63,10 @@ func TestCatalogPlanAssignmentAndProtection(t *testing.T) {
 	require.ErrorIs(t, billingmodels.SaveBillingPlan(db, &plan), billingmodels.ErrCatalogPlan)
 	plan.PolarProductID = &product
 	plan.PriceCents = 2000
-	require.ErrorIs(t, billingmodels.SaveBillingPlan(db, &plan), billingmodels.ErrCatalogPlan)
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	stored, err = billingmodels.FindBillingPlan(db, plan.Key)
+	require.NoError(t, err)
+	require.EqualValues(t, 3000, stored.PriceCents)
 	manual, err := billingmodels.FindBillingPlan(db, "business_manual")
 	require.NoError(t, err)
 	require.ErrorIs(t, billingmodels.DeleteBillingPlan(db, manual.ID), billingmodels.ErrCatalogPlan)
