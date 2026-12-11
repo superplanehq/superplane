@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,14 +75,16 @@ func TestClaudeKeepsBareModeWithAnAPIKey(t *testing.T) {
 func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Unix()
 	for _, test := range []struct {
-		name     string
-		event    string
-		expected string
+		name             string
+		event            string
+		expected         string
+		temporaryFailure bool
 	}{
 		{
-			name:     "legacy window",
-			event:    `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.25}}`,
-			expected: `{"model":"claude-sonnet-4-6","windows":[{"id":"five_hour","usedPercent":25}]}`,
+			name:             "legacy window after temporary credential failure",
+			event:            `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.25}}`,
+			expected:         `{"model":"claude-sonnet-4-6","windows":[{"id":"five_hour","usedPercent":25}]}`,
+			temporaryFailure: true,
 		},
 		{
 			name: "unified windows from Claude Code",
@@ -98,6 +101,7 @@ func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			const testToken = "sk-ant-oat01-synthetic-test-token"
 			usage := make(chan json.RawMessage, 1)
+			var credentialsRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer task-grant", r.Header.Get("Authorization"))
 				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/claude-subscription/usage" {
@@ -108,6 +112,10 @@ func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
 					return
 				}
 				assert.Equal(t, "/api/v1/runner/claude-subscription/credentials", r.URL.Path)
+				if test.temporaryFailure && credentialsRequests.Add(1) == 1 {
+					http.Error(w, "The Claude subscription connection is busy", http.StatusServiceUnavailable)
+					return
+				}
 				_ = json.NewEncoder(w).Encode(map[string]string{"token": testToken})
 			}))
 			defer server.Close()
