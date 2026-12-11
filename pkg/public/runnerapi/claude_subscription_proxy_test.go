@@ -32,6 +32,7 @@ func (transport claudeProviderTransport) RoundTrip(r *http.Request) (*http.Respo
 
 func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 	resource := support.Setup(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	signer := jwt.NewSigner("test-claude-proxy")
 	server := &Server{router: mux.NewRouter(), signer: signer, encryptor: resource.Encryptor}
