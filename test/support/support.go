@@ -1,6 +1,7 @@
 package support
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -76,6 +77,30 @@ func Setup(t require.TestingT) *ResourceRegistry {
 		Stage:     true,
 		Approvals: 1,
 	})
+}
+
+// SetHostedDefaultModel configures the installation's hosted default for a test.
+// An empty model clears the default. No provider connection is needed.
+func SetHostedDefaultModel(t *testing.T, model string) {
+	t.Helper()
+	db := database.DB(t.Context())
+	previous, err := models.GetInstallationLLMSettings(db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, database.DB(context.Background()).Model(previous).Updates(map[string]any{
+			"default_hosted_provider": previous.DefaultHostedProvider,
+			"default_hosted_model":    previous.DefaultHostedModel,
+		}).Error)
+	})
+	var provider, name *string
+	if model != "" {
+		anthropic := models.UsageProviderAnthropic
+		provider, name = &anthropic, &model
+	}
+	require.NoError(t, db.Model(&models.InstallationLLMSettings{ID: previous.ID}).Updates(map[string]any{
+		"default_hosted_provider": provider,
+		"default_hosted_model":    name,
+	}).Error)
 }
 
 func SetupWithOptions(t require.TestingT, options SetupOptions) *ResourceRegistry {
