@@ -6,6 +6,30 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestConfigureForInstallation(t *testing.T) {
+	tests := []struct {
+		name             string
+		selfHosted       string
+		installationType string
+		wantReleased     bool
+	}{
+		{name: "hosted Kubernetes", installationType: "kubernetes"},
+		{name: "self-hosted Helm", selfHosted: "yes", installationType: "kubernetes", wantReleased: true},
+		{name: "single-host package", installationType: "single-host", wantReleased: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SUPERPLANE_SELF_HOSTED", tt.selfHosted)
+			t.Setenv("SUPERPLANE_INSTALLATION_TYPE", tt.installationType)
+			t.Cleanup(WithRegistryForTest(All()))
+
+			ConfigureForInstallation()
+
+			assert.Equal(t, tt.wantReleased, IsReleased(FeatureClaudeCodeBYOS))
+		})
+	}
+}
+
 func Test__Get(t *testing.T) {
 	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
 		assert.True(t, IsReleased("factory_stage_runs"))
