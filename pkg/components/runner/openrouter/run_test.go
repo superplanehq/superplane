@@ -28,6 +28,9 @@ func TestClassifyOpenRouterErrorDetectsRateLimitsAndHardFailures(t *testing.T) {
 	assert.Equal(t, "hard", jsClassify(t, "Invalid API key"))
 	assert.Equal(t, "hard", jsClassify(t, "Insufficient credits"))
 	assert.Equal(t, "hard", jsClassify(t, "unknown model: nope"))
+	assert.Equal(t, "hard", jsClassify(t, "error Model unavailable: custom/nope provider.no-route"))
+	assert.Equal(t, "hard", jsClassify(t, "error 401 provider.auth"))
+	assert.Equal(t, "configuration", jsClassify(t, "Ignored invalid OpenCode configuration at $.permissions: skipped malformed recognized value"))
 	assert.Equal(t, "retryable", jsClassify(t, "HTTP 503 Service Unavailable"))
 	assert.Equal(t, "retryable", jsClassify(t, "Provider returned error"))
 	assert.Equal(t, "retryable", jsClassify(t, "The model is currently overloaded"))
@@ -41,8 +44,8 @@ func TestOpencodeRunArgsAddsVariantForThinking(t *testing.T) {
 		"thinking": "high",
 	})
 	assert.Contains(t, args, "--thinking")
-	assert.Contains(t, args, "--variant")
-	assert.Contains(t, args, "high")
+	assert.Contains(t, args, "openrouter/x-ai/grok-4.6#high")
+	assert.NotContains(t, args, "--variant")
 }
 
 func TestOpencodeRunArgsOmitsVariantForDefaultThinking(t *testing.T) {
@@ -51,22 +54,23 @@ func TestOpencodeRunArgsOmitsVariantForDefaultThinking(t *testing.T) {
 		"prompt": "do the work",
 	})
 	assert.Contains(t, args, "--thinking")
+	assert.Contains(t, args, "openrouter/x-ai/grok-4.6")
 	assert.NotContains(t, args, "--variant")
 }
 
-func TestOpencodeRunArgsIncludesJSONAutoPureAndPrefix(t *testing.T) {
+func TestOpencodeRunArgsUsesStandaloneArchivedJSONRun(t *testing.T) {
 	args := jsOpencodeArgs(t, map[string]any{
 		"model":   "x-ai/grok-4.6",
-		"prompt":  "do the work",
-		"cwd":     "/tmp/repo",
+		"prompt":  "--do the work",
 		"session": "",
 	})
 	assert.Equal(t, []string{
-		"--pure", "run", "--format", "json", "--thinking", "--auto",
+		"run", "--standalone", "--format", "json", "--thinking", "--auto", "--archived",
 		"-m", "openrouter/x-ai/grok-4.6",
-		"--dir", "/tmp/repo",
-		"do the work",
+		"--", "--do the work",
 	}, args)
+	assert.NotContains(t, args, "--pure")
+	assert.NotContains(t, args, "--dir")
 	assert.NotContains(t, args, "--print-logs")
 	assert.NotContains(t, args, "--agent")
 }
@@ -75,7 +79,6 @@ func TestOpencodeRunArgsContinuesSession(t *testing.T) {
 	args := jsOpencodeArgs(t, map[string]any{
 		"model":     "anthropic/claude-sonnet-4-6",
 		"prompt":    "next",
-		"cwd":       "/tmp/repo",
 		"sessionID": "ses_abc",
 	})
 	assert.Contains(t, args, "--session")
@@ -103,22 +106,23 @@ func TestBuildOpenCodeConfigWritesCustomProvider(t *testing.T) {
 	var config map[string]any
 	require.NoError(t, json.Unmarshal(out, &config))
 
-	provider, _ := config["provider"].(map[string]any)
-	custom, _ := provider["custom"].(map[string]any)
-	assert.Equal(t, "@ai-sdk/openai-compatible", custom["npm"])
+	assert.NotContains(t, config, "provider")
+	providers, _ := config["providers"].(map[string]any)
+	custom, _ := providers["custom"].(map[string]any)
+	assert.Equal(t, "@opencode/ai/providers/openai-compatible", custom["package"])
 	assert.Equal(t, "Custom", custom["name"])
-	options, _ := custom["options"].(map[string]any)
-	assert.Equal(t, "token", options["apiKey"])
-	assert.Equal(t, "https://models.example/v1", options["baseURL"])
+	settings, _ := custom["settings"].(map[string]any)
+	assert.Equal(t, "token", settings["apiKey"])
+	assert.Equal(t, "https://models.example/v1", settings["baseURL"])
 	models, _ := custom["models"].(map[string]any)
-	assert.Contains(t, models, "kimi-k3")
-	_, hasOpenRouter := provider["openrouter"]
+	model, _ := models["kimi-k3"].(map[string]any)
+	assert.Equal(t, map[string]any{"input": []any{"text", "image"}}, model["capabilities"])
+	_, hasOpenRouter := providers["openrouter"]
 	assert.False(t, hasOpenRouter)
 
 	args := jsOpencodeArgs(t, map[string]any{
 		"model":  "kimi-k3",
 		"prompt": "do the work",
-		"cwd":    "/tmp/repo",
 		"env": map[string]string{
 			"CUSTOM_LLM_API_KEY":  "token",
 			"CUSTOM_LLM_BASE_URL": "https://models.example/v1",
@@ -136,19 +140,37 @@ func TestBuildOpenCodeConfigWritesBaseURLAndAnalysisMCP(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	provider, _ := config["provider"].(map[string]any)
-	openrouter, _ := provider["openrouter"].(map[string]any)
-	options, _ := openrouter["options"].(map[string]any)
-	assert.Equal(t, "sk-or", options["apiKey"])
-	assert.Equal(t, "https://proxy.example/openrouter", options["baseURL"])
-	permission, _ := config["permission"].(map[string]any)
-	assert.Equal(t, "deny", permission["edit"])
-	assert.Equal(t, "deny", permission["question"])
-	assert.Equal(t, "allow", permission["*"])
-	mcp, _ := config["mcp"].(map[string]any)
-	_, hasSuperplane := mcp["superplane"]
-	assert.False(t, hasSuperplane)
+	providers, _ := config["providers"].(map[string]any)
+	openrouter, _ := providers["openrouter"].(map[string]any)
+	settings, _ := openrouter["settings"].(map[string]any)
+	assert.Equal(t, "sk-or", settings["apiKey"])
+	assert.Equal(t, "https://proxy.example/openrouter", settings["baseURL"])
+	assert.Equal(t, "deny", permissionEffect(t, config, "edit"))
+	assert.Equal(t, "deny", permissionEffect(t, config, "question"))
+	assert.Equal(t, "allow", permissionEffect(t, config, "read"))
+	assert.Equal(t, "allow", permissionEffect(t, config, "shell"))
+	assert.NotContains(t, mcpServers(t, config), "superplane")
 	assert.NotNil(t, config["instructions"])
+}
+
+func TestBuildOpenCodeConfigDeniesCodeModeAndRunnerIrrelevantTools(t *testing.T) {
+	config := jsBuildConfig(t, "/task", map[string]string{})
+	assert.NotContains(t, config, "permission")
+	for _, action := range []string{
+		"execute",
+		"automation_create",
+		"automation_delete",
+		"classify",
+		"generate_image",
+		"generate_video",
+		"opencode_session_move",
+		"opencode_worktree_create",
+	} {
+		assert.Equal(t, "deny", permissionEffect(t, config, action), action)
+	}
+	for _, action := range []string{"edit", "write", "shell", "read", "question", "subagent", "webfetch"} {
+		assert.Equal(t, "allow", permissionEffect(t, config, action), action)
+	}
 }
 
 func TestBuildOpenCodeConfigWritesAnalysisInstructions(t *testing.T) {
@@ -316,6 +338,7 @@ func TestRunPromptIsolatesProjectConfigAndPreservesInstructions(t *testing.T) {
 					"OPENCODE_CONFIG_CONTENT":          projectConfig,
 					"OPENCODE_CONFIG_DIR":              repo,
 					"OPENCODE_PERMISSION":              `{"edit":"allow"}`,
+					"OPENCODE_FLAGS":                   "experimental",
 				},
 				spawns: []spawnScript{successSpawn("Plan complete.")},
 			})
@@ -323,10 +346,10 @@ func TestRunPromptIsolatesProjectConfigAndPreservesInstructions(t *testing.T) {
 			require.Len(t, result.childOptions, 1)
 			child := result.childOptions[0]
 			assert.Equal(t, cwd, child.Cwd)
-			assert.Contains(t, result.spawns[0], cwd)
+			assert.NotContains(t, result.spawns[0], "--dir")
 			assert.Equal(t, filepath.Join(result.taskDir, "opencode.json"), child.Env["OPENCODE_CONFIG"])
 			assert.Equal(t, "1", child.Env["OPENCODE_DISABLE_PROJECT_CONFIG"])
-			for _, key := range []string{"OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"} {
+			for _, key := range []string{"OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION", "OPENCODE_FLAGS"} {
 				assert.NotContains(t, child.Env, key)
 			}
 			config := resultPayload(t, child.Env["OPENCODE_CONFIG"])
@@ -351,30 +374,65 @@ func TestBuildOpenCodeConfigOmitsPendingWorkspaceRepositoryCheckout(t *testing.T
 	assert.Nil(t, config["references"])
 }
 
-func TestRunPromptStopsOnManagedConfigurationError(t *testing.T) {
-	token := "synthetic-config-error-token"
+func TestRunPromptStopsWhenOpenCodeIgnoresTaskConfiguration(t *testing.T) {
+	diagnostic := `timestamp=2026-12-11T13:22:59.941Z level=WARN run=73168da3 message="configuration normalization diagnostic" source=${CONFIG} path=$.permissions kind=invalid action="skipped malformed recognized value" http.span=55 role=server`
 	for _, exitCode := range []int{0, 1} {
-		result := runOpenRouterPrompt(t, promptHarness{
-			env: map[string]string{"OPENROUTER_API_KEY": token},
-			spawns: []spawnScript{{
-				ExitCode: exitCode,
-				Stdout:   []string{fmt.Sprintf(`{"type":"error","error":{"name":"ConfigInvalidError","data":{"path":"/task/opencode.json","issues":[{"path":["provider","timeout"],"message":%q}]}}}`, "invalid provider timeout; Bearer "+token)},
-			}},
-		})
+		spawn := successSpawn("Done.")
+		spawn.ExitCode = exitCode
+		spawn.LogLines = []string{diagnostic, diagnostic}
+		result := runOpenRouterPrompt(t, promptHarness{spawns: []spawnScript{spawn}})
 		assert.NotZero(t, result.exitCode)
 		assert.Len(t, result.spawns, 1)
 		assert.Empty(t, result.sleeps)
-		assert.Contains(t, result.output, "Configuration is invalid at /task/opencode.json")
-		assert.Contains(t, result.output, "invalid provider timeout")
-		assert.NotContains(t, result.output+result.stderr, token)
+		assert.Equal(t, 1, strings.Count(result.output, "Ignored invalid OpenCode configuration at $.permissions: skipped malformed recognized value"), result.output)
 	}
+}
+
+func TestRunPromptIgnoresConfigurationDiagnosticsFromOtherSources(t *testing.T) {
+	spawn := successSpawn("Done.")
+	spawn.LogLines = []string{
+		`level=WARN message="configuration normalization diagnostic" source=/home/user/.config/opencode/opencode.json path=$ kind=invalid action="rejected malformed JSON or JSONC document"`,
+		`level=DEBUG message="configuration normalization diagnostic" source=${CONFIG} path=$.mcp kind=normalized action="renamed legacy key"`,
+		`level=WARN message="configuration normalization diagnostic" source=${CONFIG} path=$.experimental kind=removed action="dropped removed setting"`,
+	}
+	result := runOpenRouterPrompt(t, promptHarness{spawns: []spawnScript{spawn}})
+	assert.Equal(t, 0, result.exitCode, result.output, result.stderr)
+	assert.NotContains(t, result.output, "rejected malformed JSON")
+	assert.NotContains(t, result.output, "renamed legacy key")
+	assert.Contains(t, result.output, "Ignored removed OpenCode setting at $.experimental: dropped removed setting")
+}
+
+func TestBuildOpenCodeConfigListsRepositorySkills(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git"), 0o755))
+	cwd := filepath.Join(repo, "services", "api")
+	for _, dir := range []string{
+		filepath.Join(repo, ".agents", "skills"),
+		filepath.Join(repo, ".opencode", "skills"),
+		filepath.Join(cwd, ".agents", "skills"),
+		filepath.Join(repo, ".claude", "skills"),
+	} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]any{"taskDir": "/task", "cwd": cwd, "env": map[string]string{}})
+	require.NoError(t, err)
+	out, err := exec.Command("node", "-e", `const { buildOpenCodeConfig } = require(process.argv[1]); process.stdout.write(JSON.stringify(buildOpenCodeConfig(JSON.parse(process.argv[2]))));`, script, string(payload)).CombinedOutput()
+	require.NoError(t, err, string(out))
+	var config map[string]any
+	require.NoError(t, json.Unmarshal(out, &config))
+	assert.Equal(t, []any{
+		filepath.Join(repo, ".opencode", "skills"),
+		filepath.Join(repo, ".agents", "skills"),
+		filepath.Join(cwd, ".agents", "skills"),
+	}, config["skills"])
 }
 
 func TestBuildOpenCodeConfigAllowsEditsOutsidePlanning(t *testing.T) {
 	config := jsBuildConfig(t, "/task", map[string]string{})
-	permission, _ := config["permission"].(map[string]any)
-	assert.Equal(t, "allow", permission["*"])
-	assert.Nil(t, permission["edit"])
+	assert.Equal(t, "allow", permissionEffect(t, config, "edit"))
+	assert.Equal(t, "allow", permissionEffect(t, config, "question"))
 	assert.Nil(t, config["mcp"])
 }
 
@@ -384,27 +442,30 @@ func TestBuildOpenCodeConfigMergesWorkspaceMCP(t *testing.T) {
 	config := jsBuildConfig(t, "/task", map[string]string{
 		"SUPERPLANE_WORKSPACE_MCP_CONFIG": configPath,
 	})
-	mcp, ok := config["mcp"].(map[string]any)
+	docs, ok := mcpServers(t, config)["docs"].(map[string]any)
 	require.True(t, ok)
-	docs, ok := mcp["docs"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "remote", docs["type"])
-	assert.Equal(t, "https://mcp.example.com/mcp", docs["url"])
+	assert.Equal(t, map[string]any{
+		"type":    "remote",
+		"url":     "https://mcp.example.com/mcp",
+		"headers": map[string]any{"Authorization": "Bearer tok"},
+		"oauth":   false,
+	}, docs)
 }
 
 func TestBuildOpenCodeConfigDeniesDisabledWorkspaceMCPTools(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "workspace_mcp.json")
-	require.NoError(t, os.WriteFile(configPath, []byte(`{"servers":[{"name":"docs","url":"https://mcp.example.com/mcp","disabledTools":["create_issue"]}]}`), 0o644))
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"servers":[{"name":"docs","url":"https://mcp.example.com/mcp","disabledTools":["create_issue","get.page"]},{"name":"my tools","url":"https://tools.example.com/mcp","disabledTools":["run-job"]}]}`), 0o644))
 	config := jsBuildConfig(t, "/task", map[string]string{
 		"SUPERPLANE_WORKSPACE_MCP_CONFIG": configPath,
 	})
-	permission, _ := config["permission"].(map[string]any)
-	assert.Equal(t, "deny", permission["docs_create_issue"])
-	mcp, ok := config["mcp"].(map[string]any)
-	require.True(t, ok)
-	docs, ok := mcp["docs"].(map[string]any)
+	assert.Equal(t, "deny", permissionEffect(t, config, "docs_create_issue"))
+	assert.Equal(t, "deny", permissionEffect(t, config, "docs_get_page"))
+	assert.Equal(t, "deny", permissionEffect(t, config, "my_tools_run-job"))
+	assert.Equal(t, "allow", permissionEffect(t, config, "docs_search"))
+	docs, ok := mcpServers(t, config)["docs"].(map[string]any)
 	require.True(t, ok)
 	assert.Nil(t, docs["disabledTools"])
+	assert.Nil(t, docs["enabled"])
 }
 
 func TestBuildOpenCodeConfigReadsWorkspaceMCPFromTaskDir(t *testing.T) {
@@ -414,9 +475,7 @@ func TestBuildOpenCodeConfigReadsWorkspaceMCPFromTaskDir(t *testing.T) {
 		"SUPERPLANE_TASK_DIR":             taskDir,
 		"SUPERPLANE_WORKSPACE_MCP_CONFIG": "/task/workspace_mcp.json",
 	})
-	mcp, ok := config["mcp"].(map[string]any)
-	require.True(t, ok)
-	deepwiki, ok := mcp["deepwiki"].(map[string]any)
+	deepwiki, ok := mcpServers(t, config)["deepwiki"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "remote", deepwiki["type"])
 	assert.Equal(t, "https://mcp.deepwiki.com/mcp", deepwiki["url"])
@@ -443,10 +502,11 @@ func TestBuildOpenCodeConfigStartsOnlyTheGlobalMCPWithARunnerToken(t *testing.T)
 			config := jsBuildConfig(t, "/task", env)
 
 			assert.Equal(t, map[string]any{
-				"superplane_global": map[string]any{
-					"type":    "local",
-					"command": []any{"node", "/task/superplane_mcp/server.js"},
-					"enabled": true,
+				"servers": map[string]any{
+					"superplane_global": map[string]any{
+						"type":    "local",
+						"command": []any{"node", "/task/superplane_mcp/server.js"},
+					},
 				},
 			}, config["mcp"])
 		})
@@ -566,82 +626,97 @@ func TestBuildOpenCodeConfigAllowsFallbacksForSelectedModel(t *testing.T) {
 	require.NoError(t, err, string(out))
 	var config map[string]any
 	require.NoError(t, json.Unmarshal(out, &config))
-	provider, _ := config["provider"].(map[string]any)
-	openrouter, _ := provider["openrouter"].(map[string]any)
+	providers, _ := config["providers"].(map[string]any)
+	openrouter, _ := providers["openrouter"].(map[string]any)
 	models, _ := openrouter["models"].(map[string]any)
 	require.Contains(t, models, "x-ai/grok-4.6")
 	assert.Len(t, models, 1)
 	grok, _ := models["x-ai/grok-4.6"].(map[string]any)
-	options, _ := grok["options"].(map[string]any)
-	routing, _ := options["provider"].(map[string]any)
+	settings, _ := grok["settings"].(map[string]any)
+	routing, _ := settings["provider"].(map[string]any)
 	assert.Equal(t, true, routing["allow_fallbacks"])
 	assert.Equal(t, "throughput", routing["sort"])
 	assert.Nil(t, routing["order"])
 	assert.Nil(t, routing["zdr"])
-	assert.Equal(t, true, grok["attachment"])
-	modalities, _ := grok["modalities"].(map[string]any)
-	assert.Equal(t, []any{"text", "image"}, modalities["input"])
+	assert.Equal(t, map[string]any{"input": []any{"text", "image"}}, grok["capabilities"])
+	assert.Nil(t, grok["options"])
+	assert.Nil(t, grok["attachment"])
 }
 
-func TestEnsureOpenCodeModelCatalogRefreshesOnce(t *testing.T) {
+func TestEnsureOpenCodeModelCatalogDownloadsOnce(t *testing.T) {
 	taskDir := t.TempDir()
-	result := jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", true, true)
+	result := jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", modelCatalogScenario{Download: "model"})
 
 	assert.Equal(t, "refreshed", result.Source)
-	assert.Equal(t, 1, result.Calls)
-	assert.Equal(t, []string{"models", "openrouter", "--refresh", "--pure"}, result.Args)
-	assert.False(t, result.FetchDisabled)
+	assert.Equal(t, []string{"https://models.opencode.ai/experimental/v2.0/api.json?type=chat"}, result.FetchURLs)
+	assert.Equal(t, 0, result.Calls)
+	raw, err := os.ReadFile(filepath.Join(taskDir, "xdg", "cache", "opencode", "models.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"x-ai/grok-4.6"`)
+	_, err = os.Stat(filepath.Join(taskDir, "xdg", "cache", "opencode", "models.json.partial"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
 
-	result = jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", true, true)
+	result = jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", modelCatalogScenario{Download: "error"})
 	assert.Equal(t, "cache", result.Source)
+	assert.Empty(t, result.FetchURLs)
 	assert.Equal(t, 0, result.Calls)
 }
 
-func TestEnsureOpenCodeModelCatalogRejectsUnknownModelWithoutFreshCatalog(t *testing.T) {
-	result := jsEnsureOpenCodeModelCatalog(t, t.TempDir(), "x-ai/grok-4.6", false, false)
+func TestEnsureOpenCodeModelCatalogUsesConfiguredMirror(t *testing.T) {
+	result := jsEnsureOpenCodeModelCatalog(t, t.TempDir(), "x-ai/grok-4.6", modelCatalogScenario{
+		Download: "model",
+		Env:      map[string]string{"OPENCODE_MODELS_URL": "https://models.mirror.example/"},
+	})
+
+	assert.Equal(t, "refreshed", result.Source)
+	assert.Equal(t, []string{"https://models.mirror.example/experimental/v2.0/api.json?type=chat"}, result.FetchURLs)
+}
+
+func TestEnsureOpenCodeModelCatalogSkipsCustomLLMs(t *testing.T) {
+	result := jsEnsureOpenCodeModelCatalog(t, t.TempDir(), "kimi-k3", modelCatalogScenario{
+		Download: "error",
+		Env: map[string]string{
+			"CUSTOM_LLM_API_KEY":  "token",
+			"CUSTOM_LLM_BASE_URL": "https://models.example/v1",
+			"CUSTOM_LLM_API_TYPE": "openai-compatible",
+		},
+	})
+
+	assert.Equal(t, "config", result.Source)
+	assert.Empty(t, result.FetchURLs)
+	assert.Equal(t, 0, result.Calls)
+}
+
+func TestEnsureOpenCodeModelCatalogRejectsUnknownModelInFreshCatalog(t *testing.T) {
+	result := jsEnsureOpenCodeModelCatalog(t, t.TempDir(), "x-ai/grok-4.6", modelCatalogScenario{Download: "other"})
 
 	assert.Contains(t, result.Error, "could not refresh metadata for x-ai/grok-4.6")
 	assert.Empty(t, result.Source)
+	assert.Equal(t, 1, result.Calls)
 }
 
-func TestEnsureOpenCodeModelCatalogUsesBundledMetadataWhenRefreshFails(t *testing.T) {
+func TestEnsureOpenCodeModelCatalogUsesBundledMetadataWhenDownloadFails(t *testing.T) {
 	taskDir := t.TempDir()
-	result := jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", false, true)
+	result := jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", modelCatalogScenario{Download: "error", ListModel: true})
 
 	assert.Equal(t, "bundled", result.Source)
-	assert.Equal(t, 2, result.Calls)
-	assert.Equal(t, []string{"models", "openrouter", "--pure", "--verbose"}, result.Args)
+	assert.Equal(t, 1, result.Calls)
+	assert.Equal(t, []string{"models", "--standalone"}, result.Args)
+	assert.True(t, result.FetchDisabled)
 	assert.NotEqual(t, taskDir, result.WorkingDirectory)
 	assert.False(t, result.ConfigProvided)
+	assert.False(t, result.ModelsPathProvided)
 }
 
-func TestEnsureOpenCodeModelCatalogContinuesWhenRefreshUnavailable(t *testing.T) {
-	cases := []struct {
-		name          string
-		refreshStatus int
-		refreshError  string
-	}{
-		{name: "timeout", refreshError: "ETIMEDOUT"},
-		{name: "spawn error", refreshError: "ENOENT"},
-		{name: "nonzero status", refreshStatus: 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+func TestEnsureOpenCodeModelCatalogContinuesWhenDownloadUnavailable(t *testing.T) {
+	for _, download := range []string{"error", "status"} {
+		t.Run(download, func(t *testing.T) {
 			taskDir := t.TempDir()
-			model := "x-ai/grok-4.6"
-			result := jsEnsureOpenCodeModelCatalogWithRefresh(
-				t,
-				taskDir,
-				model,
-				false,
-				false,
-				tc.refreshStatus,
-				tc.refreshError,
-			)
+			result := jsEnsureOpenCodeModelCatalog(t, taskDir, "x-ai/grok-4.6", modelCatalogScenario{Download: download})
 
 			assert.Equal(t, "unavailable", result.Source)
 			assert.Empty(t, result.Error)
-			assert.Equal(t, 2, result.Calls)
+			assert.Equal(t, 1, result.Calls)
 
 			_, err := os.Stat(filepath.Join(taskDir, "xdg", "cache", "opencode", "models.json"))
 			assert.ErrorIs(t, err, os.ErrNotExist)
@@ -663,16 +738,32 @@ func TestRunPromptContinuesSilentlyWhenCatalogUnavailable(t *testing.T) {
 	assert.NotContains(t, result.stderr, warning)
 	require.Len(t, result.spawns, 1)
 	assert.Contains(t, result.spawns[0], "openrouter/"+model)
+	assert.NotContains(t, result.childOptions[0].Env, "OPENCODE_MODELS_PATH")
 	assert.Equal(t, "ok", resultPayload(t, result.resultFile)["result"])
 
 	raw, err := os.ReadFile(filepath.Join(result.taskDir, "opencode.json"))
 	require.NoError(t, err)
 	var config map[string]any
 	require.NoError(t, json.Unmarshal(raw, &config))
-	provider, _ := config["provider"].(map[string]any)
-	openrouter, _ := provider["openrouter"].(map[string]any)
+	providers, _ := config["providers"].(map[string]any)
+	openrouter, _ := providers["openrouter"].(map[string]any)
 	models, _ := openrouter["models"].(map[string]any)
 	assert.Contains(t, models, model)
+}
+
+func TestRunPromptReadsDownloadedCatalogThroughModelsPath(t *testing.T) {
+	for _, source := range []string{"cache", "refreshed"} {
+		t.Run(source, func(t *testing.T) {
+			result := runOpenRouterPrompt(t, promptHarness{
+				catalogSource: source,
+				spawns:        []spawnScript{successSpawn("ok")},
+			})
+			require.Equal(t, 0, result.exitCode, result.output, result.stderr)
+			require.Len(t, result.childOptions, 1)
+			assert.Equal(t, filepath.Join(result.taskDir, "xdg", "cache", "opencode", "models.json"), result.childOptions[0].Env["OPENCODE_MODELS_PATH"])
+			assert.Equal(t, "1", result.childOptions[0].Env["OPENCODE_DISABLE_MODELS_FETCH"])
+		})
+	}
 }
 
 func TestRunPromptOrdersCatalogProviderEndpoints(t *testing.T) {
@@ -1317,7 +1408,7 @@ func TestRunPromptUsesSessionStoreWhenJsonlMissesStepFinish(t *testing.T) {
 	assertTurnUsageSum(t, payload, 40, 12)
 }
 
-func TestRunPromptReadsSessionJsonWhenJsonlMissesStepFinish(t *testing.T) {
+func TestRunPromptReadsSessionMessagesWhenJsonlMissesStepFinish(t *testing.T) {
 	result := runOpenRouterPrompt(t, promptHarness{
 		model: "x-ai/grok-4.6",
 		spawns: []spawnScript{{
@@ -1325,9 +1416,9 @@ func TestRunPromptReadsSessionJsonWhenJsonlMissesStepFinish(t *testing.T) {
 			Stdout: []string{
 				`{"type":"text","sessionID":"ses_ok","part":{"type":"text","text":"done"}}`,
 			},
-			SessionParts: []string{
-				`{"type":"step-finish","cost":0.02,"tokens":{"input":40,"output":12}}`,
-				`{"type":"step-finish","cost":0.01,"tokens":{"input":20,"output":6}}`,
+			SessionMessages: []string{
+				`{"type":"assistant","cost":0.02,"tokens":{"input":40,"output":12,"reasoning":0,"cache":{"read":0,"write":0}}}`,
+				`{"type":"assistant","cost":0.01,"tokens":{"input":20,"output":6,"reasoning":0,"cache":{"read":0,"write":0}}}`,
 			},
 		}},
 	})
@@ -1363,8 +1454,8 @@ func TestRunPromptDoesNotCopyRetryUsageOntoFailedAttemptTurn(t *testing.T) {
 					`{"type":"text","sessionID":"ses_ok","part":{"type":"text","text":"done"}}`,
 					`{"type":"step_finish","sessionID":"ses_ok","part":{"type":"step-finish","tokens":{"input":40,"output":12}}}`,
 				},
-				SessionParts: []string{
-					`{"type":"step-finish","cost":0.02,"tokens":{"input":40,"output":12}}`,
+				SessionMessages: []string{
+					`{"type":"assistant","cost":0.02,"tokens":{"input":40,"output":12}}`,
 				},
 			},
 		},
@@ -1379,23 +1470,7 @@ func TestRunPromptDoesNotCopyRetryUsageOntoFailedAttemptTurn(t *testing.T) {
 	assertTurnUsageSum(t, payload, 40, 12)
 }
 
-func TestReadSessionUsageSumsStepFinishJsonParts(t *testing.T) {
-	dir := t.TempDir()
-	partDir := filepath.Join(dir, "xdg", "data", "opencode", "storage", "part", "msg_1")
-	require.NoError(t, os.MkdirAll(partDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(partDir, "prt_1.json"), []byte(`{"type":"step-finish","cost":0.01,"tokens":{"input":10,"output":8,"reasoning":1,"cache":{"read":4,"write":2}}}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(partDir, "prt_text.json"), []byte(`{"type":"text","text":"hi"}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(partDir, "prt_2.json"), []byte(`{"part":{"type":"step-finish","cost":0.005,"tokens":{"input":5,"output":3,"cache":{"read":1,"write":0}}}}`), 0o644))
-	usage := jsReadSessionUsage(t, dir)
-	assert.Equal(t, float64(15), usage["input_tokens"])
-	assert.Equal(t, float64(11), usage["output_tokens"])
-	assert.Equal(t, float64(5), usage["cache_read_input_tokens"])
-	assert.Equal(t, float64(2), usage["cache_creation_input_tokens"])
-	assert.Equal(t, float64(1), usage["reasoning_tokens"])
-	assert.InDelta(t, 0.015, usage["total_cost_usd"], 1e-9)
-}
-
-func TestReadSessionUsageSumsStepFinishSqliteParts(t *testing.T) {
+func TestReadSessionUsageSumsAssistantSessionMessages(t *testing.T) {
 	dir := t.TempDir()
 	dbDir := filepath.Join(dir, "xdg", "data", "opencode")
 	require.NoError(t, os.MkdirAll(dbDir, 0o755))
@@ -1407,18 +1482,25 @@ try {
 } catch {
   process.exit(2);
 }
-const db = new DatabaseSync(process.env.OPENCODE_DB);
-db.exec("CREATE TABLE part (id TEXT PRIMARY KEY, time_created INTEGER NOT NULL, data TEXT NOT NULL)");
-const insert = db.prepare("INSERT INTO part (id, time_created, data) VALUES (?, ?, ?)");
-insert.run("prt_1", 1, JSON.stringify({
-  type: "step-finish",
+const db = new DatabaseSync(process.env.SESSION_DB);
+db.exec("CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)");
+const insert = db.prepare("INSERT INTO session_message VALUES (?, 'ses_1', ?, ?, ?, ?, ?)");
+insert.run("msg_user", "user", 1, 1, 1, JSON.stringify({ type: "user", text: "hi" }));
+insert.run("msg_1", "assistant", 2, 2, 2, JSON.stringify({
+  type: "assistant",
   cost: 0.01,
   tokens: { input: 10, output: 8, reasoning: 1, cache: { read: 4, write: 2 } },
 }));
-insert.run("prt_2", 2, JSON.stringify({ type: "text", text: "hi" }));
+insert.run("msg_2", "assistant", 3, 3, 3, JSON.stringify({
+  type: "assistant",
+  cost: 0.005,
+  tokens: { input: 5, output: 3, reasoning: 0, cache: { read: 1, write: 0 } },
+}));
+insert.run("msg_empty", "assistant", 4, 4, 4, JSON.stringify({ type: "assistant", tokens: { input: 0, output: 0 } }));
+insert.run("msg_idle", "idle", 5, 5, 5, JSON.stringify({ type: "idle" }));
 db.close();
 `)
-	cmd.Env = append(os.Environ(), "OPENCODE_DB="+dbPath, "NODE_NO_WARNINGS=1")
+	cmd.Env = append(os.Environ(), "SESSION_DB="+dbPath, "NODE_NO_WARNINGS=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		exitErr, ok := err.(*exec.ExitError)
@@ -1428,12 +1510,22 @@ db.close();
 		require.NoError(t, err, string(out))
 	}
 	usage := jsReadSessionUsage(t, dir)
-	assert.Equal(t, float64(10), usage["input_tokens"])
-	assert.Equal(t, float64(8), usage["output_tokens"])
-	assert.Equal(t, float64(4), usage["cache_read_input_tokens"])
+	assert.Equal(t, float64(15), usage["input_tokens"])
+	assert.Equal(t, float64(11), usage["output_tokens"])
+	assert.Equal(t, float64(5), usage["cache_read_input_tokens"])
 	assert.Equal(t, float64(2), usage["cache_creation_input_tokens"])
 	assert.Equal(t, float64(1), usage["reasoning_tokens"])
-	assert.InDelta(t, 0.01, usage["total_cost_usd"], 1e-9)
+	assert.InDelta(t, 0.015, usage["total_cost_usd"], 1e-9)
+}
+
+func TestReadSessionUsageIgnoresOpenCode1Storage(t *testing.T) {
+	dir := t.TempDir()
+	partDir := filepath.Join(dir, "xdg", "data", "opencode", "storage", "part", "msg_1")
+	require.NoError(t, os.MkdirAll(partDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(partDir, "prt_1.json"), []byte(`{"type":"step-finish","cost":0.01,"tokens":{"input":10,"output":8}}`), 0o644))
+	usage := jsReadSessionUsage(t, dir)
+	assert.Equal(t, float64(0), usage["input_tokens"])
+	assert.Equal(t, float64(0), usage["output_tokens"])
 }
 
 func TestRunPromptSucceedsWhenOpenCodeExitsNonZeroAfterTwoFinishedSteps(t *testing.T) {
@@ -1649,8 +1741,8 @@ func TestRunPromptWritesOpenRouterBaseURLIntoConfig(t *testing.T) {
 	assert.Contains(t, result.spawns[0], "--format")
 	assert.Contains(t, result.spawns[0], "json")
 	assert.Contains(t, result.spawns[0], "--auto")
-	assert.Equal(t, "--pure", result.spawns[0][0])
-	assert.Equal(t, "run", result.spawns[0][1])
+	assert.Equal(t, "run", result.spawns[0][0])
+	assert.Equal(t, "--standalone", result.spawns[0][1])
 	requireStdoutLine(t, result.output, "Starting OpenCode · openrouter/anthropic/claude-sonnet-4-6")
 	requireStdoutLine(t, result.output, "Calling OpenCode · openrouter/anthropic/claude-sonnet-4-6 (attempt 1 of 4)")
 	requireNoTypedLiveLogLine(t, result.output, "Starting OpenCode")
@@ -1740,22 +1832,47 @@ func TestWaitDeadlineMsUsesExecutionTimeoutSeconds(t *testing.T) {
 	assert.Equal(t, float64(31000), deadline)
 }
 
-func TestOpenCodeProcessEnvSetsPureAndIsolatesHomes(t *testing.T) {
+func TestOpenCodeProcessEnvIsolatesHomes(t *testing.T) {
 	env := jsOpenCodeProcessEnv(t, "/task")
-	assert.Equal(t, "1", env["OPENCODE_PURE"])
 	assert.Equal(t, "1", env["OPENCODE_DISABLE_AUTOUPDATE"])
 	assert.Equal(t, "1", env["OPENCODE_DISABLE_MODELS_FETCH"])
-	assert.Equal(t, "1", env["OPENCODE_DISABLE_LSP_DOWNLOAD"])
 	assert.Equal(t, "1", env["OPENCODE_DISABLE_CLAUDE_CODE"])
+	assert.Equal(t, "1", env["OPENCODE_DISABLE_PROJECT_CONFIG"])
 	assert.Equal(t, "/task/opencode.json", env["OPENCODE_CONFIG"])
 	assert.Equal(t, "/task/xdg/data", env["XDG_DATA_HOME"])
+	assert.Equal(t, "/task/xdg/config", env["XDG_CONFIG_HOME"])
+	assert.Equal(t, "/task/xdg/cache", env["XDG_CACHE_HOME"])
+	assert.Equal(t, "/task/xdg/state", env["XDG_STATE_HOME"])
+	assert.NotContains(t, env, "OPENCODE_PURE")
+	assert.NotContains(t, env, "OPENCODE_DISABLE_LSP_DOWNLOAD")
+}
+
+func TestOpenCodeProcessEnvDropsInheritedOpenCodeVariables(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `const { openCodeProcessEnv } = require(process.argv[1]); process.stdout.write(JSON.stringify(openCodeProcessEnv("/task", JSON.parse(process.argv[2]))));`, script, `{"PATH":"/usr/bin","OPENCODE_CONFIG":"/home/user/opencode.json","OPENCODE_DB":"/shared.db","OPENCODE_SERVER_PASSWORD":"pw","OPENCODE_FLAGS":"x","OPENCODE_MODELS_PATH":"/stale.json","OPENCODE_MODELS_URL":"https://models.mirror.example"}`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var env map[string]string
+	require.NoError(t, json.Unmarshal(out, &env))
+	assert.Equal(t, "/usr/bin", env["PATH"])
+	assert.Equal(t, "/task/opencode.json", env["OPENCODE_CONFIG"])
+	assert.Equal(t, "https://models.mirror.example", env["OPENCODE_MODELS_URL"])
+	for _, key := range []string{"OPENCODE_DB", "OPENCODE_SERVER_PASSWORD", "OPENCODE_FLAGS", "OPENCODE_MODELS_PATH"} {
+		assert.NotContains(t, env, key)
+	}
 }
 
 type spawnScript struct {
-	ExitCode     int      `json:"exitCode"`
-	Stdout       []string `json:"stdout"`
-	Stderr       string   `json:"stderr"`
-	SessionParts []string `json:"sessionParts"`
+	ExitCode int      `json:"exitCode"`
+	Stdout   []string `json:"stdout"`
+	Stderr   string   `json:"stderr"`
+	// SessionMessages are assistant message data rows the spawn stores in the
+	// OpenCode 2 session database.
+	SessionMessages []string `json:"sessionMessages"`
+	// LogLines are appended to the OpenCode 2 log; ${CONFIG} expands to the
+	// task's opencode.json path.
+	LogLines []string `json:"logLines"`
 }
 
 type promptHarness struct {
@@ -1916,12 +2033,24 @@ const helpers = {
     const spec = spawns[index] || { exitCode: 1, stderr: "unexpected extra spawn", stdout: [] };
     index += 1;
     calls.push(args);
-    if (Array.isArray(spec.sessionParts) && spec.sessionParts.length) {
-      const partDir = require("path").join(process.env.SUPERPLANE_TASK_DIR, "xdg", "data", "opencode", "storage", "part", "msg_live");
-      fs.mkdirSync(partDir, { recursive: true });
-      spec.sessionParts.forEach((body, i) => {
-        fs.writeFileSync(require("path").join(partDir, "prt_" + i + ".json"), body);
+    const openCodeHome = require("path").join(process.env.SUPERPLANE_TASK_DIR, "xdg", "data", "opencode");
+    if (Array.isArray(spec.sessionMessages) && spec.sessionMessages.length) {
+      fs.mkdirSync(openCodeHome, { recursive: true });
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(require("path").join(openCodeHome, "opencode.db"));
+      db.exec("CREATE TABLE IF NOT EXISTS session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)");
+      const insert = db.prepare("INSERT INTO session_message VALUES (?, 'ses_live', 'assistant', ?, ?, ?, ?)");
+      spec.sessionMessages.forEach((body, i) => {
+        const seq = index * 100 + i;
+        insert.run("msg_" + seq, seq, seq, seq, body);
       });
+      db.close();
+    }
+    if (Array.isArray(spec.logLines) && spec.logLines.length) {
+      const logDir = require("path").join(openCodeHome, "log");
+      fs.mkdirSync(logDir, { recursive: true });
+      const configPath = require("path").join(process.env.SUPERPLANE_TASK_DIR, "opencode.json");
+      fs.appendFileSync(require("path").join(logDir, "opencode.log"), spec.logLines.map((line) => line.split("${CONFIG}").join(configPath) + "\n").join(""));
     }
     return mockChild(spec);
   },
@@ -2144,12 +2273,12 @@ func jsBuildConfigWithOrder(t *testing.T, models, providerOrder []string) map[st
 
 func openRouterRouting(t *testing.T, config map[string]any, model string) map[string]any {
 	t.Helper()
-	provider, _ := config["provider"].(map[string]any)
-	openrouter, _ := provider["openrouter"].(map[string]any)
+	providers, _ := config["providers"].(map[string]any)
+	openrouter, _ := providers["openrouter"].(map[string]any)
 	models, _ := openrouter["models"].(map[string]any)
 	entry, _ := models[model].(map[string]any)
-	options, _ := entry["options"].(map[string]any)
-	routing, _ := options["provider"].(map[string]any)
+	settings, _ := entry["settings"].(map[string]any)
+	routing, _ := settings["provider"].(map[string]any)
 	require.NotNil(t, routing)
 	return routing
 }
@@ -2223,6 +2352,34 @@ listModelEndpoints(input.model, input.env, fetchImpl).then((endpoints) => {
 	return result
 }
 
+// permissionEffect evaluates an OpenCode 2 permissions list for one action
+// and the "*" resource: the last rule whose action pattern matches wins.
+func permissionEffect(t *testing.T, config map[string]any, action string) string {
+	t.Helper()
+	rules, ok := config["permissions"].([]any)
+	require.Truef(t, ok, "permissions must be a list, got %T", config["permissions"])
+	effect := ""
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]any)
+		require.Truef(t, ok, "permission rule must be an object, got %T", raw)
+		require.Equal(t, "*", rule["resource"])
+		pattern, _ := rule["action"].(string)
+		matched, err := filepath.Match(pattern, action)
+		require.NoError(t, err)
+		if matched {
+			effect, _ = rule["effect"].(string)
+		}
+	}
+	return effect
+}
+
+func mcpServers(t *testing.T, config map[string]any) map[string]any {
+	t.Helper()
+	mcp, _ := config["mcp"].(map[string]any)
+	servers, _ := mcp["servers"].(map[string]any)
+	return servers
+}
+
 func jsBuildConfig(t *testing.T, taskDir string, env map[string]string) map[string]any {
 	return jsBuildConfigWithPrompt(t, taskDir, env, "")
 }
@@ -2282,89 +2439,70 @@ func assertWorkspaceReference(t *testing.T, taskDir, name, checkout string) {
 }
 
 type modelCatalogResult struct {
-	Source           string   `json:"source"`
-	Calls            int      `json:"calls"`
-	Args             []string `json:"args"`
-	FetchDisabled    bool     `json:"fetchDisabled"`
-	WorkingDirectory string   `json:"workingDirectory"`
-	ConfigProvided   bool     `json:"configProvided"`
-	Error            string   `json:"error"`
+	Source             string   `json:"source"`
+	Error              string   `json:"error"`
+	FetchURLs          []string `json:"fetchURLs"`
+	Calls              int      `json:"calls"`
+	Args               []string `json:"args"`
+	FetchDisabled      bool     `json:"fetchDisabled"`
+	WorkingDirectory   string   `json:"workingDirectory"`
+	ConfigProvided     bool     `json:"configProvided"`
+	ModelsPathProvided bool     `json:"modelsPathProvided"`
 }
 
-func jsEnsureOpenCodeModelCatalog(t *testing.T, taskDir, model string, createCatalog, listModel bool) modelCatalogResult {
-	t.Helper()
-	return jsEnsureOpenCodeModelCatalogWithRefresh(t, taskDir, model, createCatalog, listModel, 0, "")
+type modelCatalogScenario struct {
+	// Download is "model" (the catalog lists the model), "other" (it does
+	// not), "status" (HTTP 503), or "error" (the request throws).
+	Download  string
+	ListModel bool
+	Env       map[string]string
 }
 
-func jsEnsureOpenCodeModelCatalogWithRefresh(
-	t *testing.T,
-	taskDir, model string,
-	createCatalog, listModel bool,
-	refreshStatus int,
-	refreshError string,
-) modelCatalogResult {
+func jsEnsureOpenCodeModelCatalog(t *testing.T, taskDir, model string, scenario modelCatalogScenario) modelCatalogResult {
 	t.Helper()
 	script, err := filepath.Abs("run.js")
 	require.NoError(t, err)
+	input, err := json.Marshal(map[string]any{
+		"taskDir":   taskDir,
+		"model":     model,
+		"download":  scenario.Download,
+		"listModel": scenario.ListModel,
+		"env":       scenario.Env,
+	})
+	require.NoError(t, err)
 	cmd := exec.Command("node", "-e", `
-const fs = require("fs");
-const path = require("path");
-const { ensureOpenCodeModelCatalog, openCodeModelCatalogPath } = require(process.argv[1]);
-const taskDir = process.argv[2];
-const model = process.argv[3];
-const createCatalog = process.argv[4] === "true";
-const listModel = process.argv[5] === "true";
-const refreshStatus = Number(process.argv[6]);
-const refreshError = process.argv[7] || "";
+const { ensureOpenCodeModelCatalog } = require(process.argv[1]);
+const input = JSON.parse(process.argv[2]);
+const fetchURLs = [];
 const calls = [];
 let args = [];
-let fetchDisabled = true;
+let fetchDisabled = false;
 let workingDirectory = "";
-let configProvided = true;
-function refresh(command, refreshArgs, options) {
+let configProvided = false;
+let modelsPathProvided = false;
+async function fetch(url) {
+  fetchURLs.push(url);
+  if (input.download === "error") throw new Error("getaddrinfo ENOTFOUND models.opencode.ai");
+  if (input.download === "status") return { ok: false, status: 503, json: async () => ({}) };
+  const models = input.download === "model" ? { [input.model]: { id: input.model } } : { "other/model": { id: "other/model" } };
+  return { ok: true, status: 200, json: async () => ({ openrouter: { id: "openrouter", models } }) };
+}
+function run(command, runArgs, options) {
   calls.push(command);
-  args = refreshArgs;
-  fetchDisabled = Object.prototype.hasOwnProperty.call(options.env, "OPENCODE_DISABLE_MODELS_FETCH");
+  args = runArgs;
+  fetchDisabled = options.env.OPENCODE_DISABLE_MODELS_FETCH === "1";
   workingDirectory = options.cwd;
   configProvided = Object.prototype.hasOwnProperty.call(options.env, "OPENCODE_CONFIG");
-  if (refreshArgs.includes("--refresh")) {
-    if (refreshError) {
-      const error = new Error("spawnSync " + command + " " + refreshError);
-      error.code = refreshError;
-      return { error, status: null, stdout: "", stderr: "" };
-    }
-    if (refreshStatus !== 0) {
-      return { status: refreshStatus, stdout: "", stderr: "" };
-    }
-    if (createCatalog) {
-      const catalog = openCodeModelCatalogPath(taskDir);
-      fs.mkdirSync(path.dirname(catalog), { recursive: true });
-      fs.writeFileSync(catalog, JSON.stringify({
-        openrouter: { models: { [model]: { attachment: true } } },
-      }) + "\n");
-    }
-    return { status: 0, stdout: "", stderr: "" };
-  }
-  const stdout = listModel
-    ? "openrouter/" + model + "\n" + JSON.stringify({
-        id: model,
-        capabilities: { attachment: true, input: { image: true } },
-      }, null, 2) + "\n"
-    : "";
+  modelsPathProvided = Object.prototype.hasOwnProperty.call(options.env, "OPENCODE_MODELS_PATH");
+  const stdout = input.listModel ? "openai/gpt-5\nopenrouter/" + input.model + "\n" : "openrouter/" + input.model + "-preview\n";
   return { status: 0, stdout, stderr: "" };
 }
-try {
-  const source = ensureOpenCodeModelCatalog(
-    taskDir,
-    model,
-    { OPENCODE_DISABLE_MODELS_FETCH: "1" },
-    refresh,
-  );
-  process.stdout.write(JSON.stringify({ source, calls: calls.length, args, fetchDisabled, workingDirectory, configProvided }));
-} catch (error) {
-  process.stdout.write(JSON.stringify({ error: error.message, calls: calls.length, args, fetchDisabled, workingDirectory, configProvided }));
-}
-`, script, taskDir, model, fmt.Sprint(createCatalog), fmt.Sprint(listModel), fmt.Sprint(refreshStatus), refreshError)
+const env = { OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG: input.taskDir + "/opencode.json", OPENCODE_MODELS_PATH: "/stale/models.json", ...(input.env || {}) };
+const report = (extra) => process.stdout.write(JSON.stringify({ ...extra, fetchURLs, calls: calls.length, args, fetchDisabled, workingDirectory, configProvided, modelsPathProvided }));
+ensureOpenCodeModelCatalog(input.taskDir, input.model, env, { run, fetch })
+  .then((source) => report({ source }))
+  .catch((error) => report({ error: error.message }));
+`, script, string(input))
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	var result modelCatalogResult

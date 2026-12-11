@@ -18,6 +18,8 @@ const DEFAULT_WAIT_CAP_MS = 3_600_000;
 const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 30_000;
 const MODEL_CATALOG_REFRESH_MAX_BUFFER = 32 * 1024 * 1024;
 const MODEL_ENDPOINT_LOOKUP_TIMEOUT_MS = 5_000;
+const DEFAULT_OPENCODE_MODELS_URL = "https://models.opencode.ai";
+const OPENCODE_MODELS_CATALOG_PATH = "/experimental/v2.0/api.json?type=chat";
 const DEFAULT_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
 const AVAILABLE_ENDPOINT_STATUS = 0;
 const SESSION_FILE = "opencode_session";
@@ -171,28 +173,35 @@ function workspaceMCPServers(env = process.env) {
   }
 }
 
+// OpenCode 2 names MCP tool actions <server>_<tool> and replaces every
+// character other than letters, digits, "_", and "-" with "_".
+function mcpToolAction(server, tool) {
+  const clean = (value) => String(value || "").replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${clean(server)}_${clean(tool)}`;
+}
+
 function applyWorkspaceMCPDenylist(config, servers) {
-  const permission = { ...(config.permission || {}) };
-  const mcp = { ...(config.mcp || {}) };
-  let changed = Object.keys(servers).length > 0;
-  for (const [name, server] of Object.entries(servers)) {
-    const disabledTools = Array.isArray(server.disabledTools) ? server.disabledTools : [];
-    mcp[name] = {
-      type: server.type,
-      url: server.url,
-      enabled: server.enabled,
-      headers: server.headers,
-    };
-    for (const tool of disabledTools) {
-      permission[`${name}_${tool}`] = "deny";
-      changed = true;
-    }
-  }
-  if (!changed) {
+  if (Object.keys(servers).length === 0) {
     return config;
   }
-  config.mcp = mcp;
-  config.permission = permission;
+  const mcpServers = { ...((config.mcp && config.mcp.servers) || {}) };
+  const permissions = [...(config.permissions || [])];
+  for (const [name, server] of Object.entries(servers)) {
+    const disabledTools = Array.isArray(server.disabledTools) ? server.disabledTools : [];
+    mcpServers[name] = {
+      type: server.type,
+      url: server.url,
+      headers: server.headers,
+      // Workspace servers authenticate with headers. OAuth would wait for a browser.
+      oauth: false,
+      ...(server.enabled === false ? { disabled: true } : {}),
+    };
+    for (const tool of disabledTools) {
+      permissions.push({ action: mcpToolAction(name, tool), resource: "*", effect: "deny" });
+    }
+  }
+  config.mcp = { servers: mcpServers };
+  config.permissions = permissions;
   return config;
 }
 
@@ -219,10 +228,12 @@ function catalogModelId(model) {
     .replace(/^(?:openrouter|custom)\//, "");
 }
 
+// Native OpenCode 2 provider packages ship in the binary, so the runner does
+// not download an AI SDK package from npm during a task.
 const CUSTOM_API_PACKAGES = {
-  anthropic: "@ai-sdk/anthropic",
-  openai: "@ai-sdk/openai",
-  "openai-compatible": "@ai-sdk/openai-compatible",
+  anthropic: "@opencode/ai/providers/anthropic",
+  openai: "@opencode/ai/providers/openai",
+  "openai-compatible": "@opencode/ai/providers/openai-compatible",
 };
 
 function customLLMFromEnv(env) {
@@ -232,11 +243,11 @@ function customLLMFromEnv(env) {
   const baseURL = String(env.CUSTOM_LLM_BASE_URL || "").trim();
   const apiKey = String(env.CUSTOM_LLM_API_KEY || "").trim();
   const apiType = String(env.CUSTOM_LLM_API_TYPE || "").trim();
-  const npm = CUSTOM_API_PACKAGES[apiType];
-  if (!baseURL || !apiKey || !npm) {
+  const providerPackage = CUSTOM_API_PACKAGES[apiType];
+  if (!baseURL || !apiKey || !providerPackage) {
     return null;
   }
-  return { baseURL, apiKey, apiType, npm };
+  return { baseURL, apiKey, apiType, package: providerPackage };
 }
 
 function openRouterModelId(model) {
@@ -263,14 +274,14 @@ function classifyOpenRouterError(text) {
   const raw = String(text || "");
   const lower = raw.toLowerCase();
   if (
-    /configinvaliderror|configjsonerror|configuration is invalid|config file at .* is not valid json|v2 permissions are not supported/.test(
+    /configinvaliderror|configjsonerror|configuration is invalid|config file at .* is not valid json|ignored invalid opencode configuration/.test(
       lower,
     )
   ) {
     return "configuration";
   }
   if (
-    /invalid api key|incorrect api key|unauthorized|authentication|insufficient credit|insufficient credits|unknown model|model not found|context (length|window|overflow)|maximum context|prompt is too long/.test(
+    /invalid api key|incorrect api key|unauthorized|authentication|provider\.auth|insufficient credit|insufficient credits|unknown model|model not found|model unavailable|provider\.no-route|context (length|window|overflow)|maximum context|prompt is too long/.test(
       lower,
     )
   ) {
@@ -686,37 +697,45 @@ function writeSessionID(taskDir, sessionID) {
   fs.writeFileSync(path.join(taskDir, SESSION_FILE), `${id}\n`);
 }
 
-function thinkingArgs(thinking) {
+function thinkingVariant(thinking) {
   const level = String(thinking || "")
     .trim()
     .toLowerCase();
   if (level === "low" || level === "medium" || level === "high") {
-    return ["--variant", level];
+    return level;
   }
-  return [];
+  return "";
 }
 
-function opencodeRunArgs({ model, sessionID, prompt, cwd, thinking, env }) {
-  const args = ["--pure", "run", "--format", "json", "--thinking", "--auto"];
+// OpenCode 2 runs in the spawn cwd and takes the variant as model#variant.
+// --standalone keeps each task on a private server, so the task's
+// OPENCODE_* and XDG settings apply instead of a shared background service.
+function opencodeRunArgs({ model, sessionID, prompt, thinking, env }) {
+  const args = [
+    "run",
+    "--standalone",
+    "--format",
+    "json",
+    "--thinking",
+    "--auto",
+    "--archived",
+  ];
   const prefixed = agentModelId(model, env);
   if (prefixed) {
-    args.push("-m", prefixed);
-  }
-  args.push(...thinkingArgs(thinking));
-  if (cwd) {
-    args.push("--dir", cwd);
+    const variant = thinkingVariant(thinking);
+    args.push("-m", variant ? `${prefixed}#${variant}` : prefixed);
   }
   if (sessionID) {
     args.push("--session", sessionID);
   }
-  args.push(prompt);
+  args.push("--", prompt);
   return args;
 }
 
 // Match V1 instruction selection: AGENTS.md wins over CONTEXT.md, and all
 // ancestors of that name are included up to the repository boundary. Claude
 // compatibility stays disabled. OpenCode still loads nested instructions on read.
-function repositoryInstructions(cwd) {
+function repositoryDirectories(cwd) {
   if (!cwd) return [];
   const directories = [];
   let current = path.resolve(cwd);
@@ -727,6 +746,11 @@ function repositoryInstructions(cwd) {
     if (parent === current) break;
     current = parent;
   }
+  return directories;
+}
+
+function repositoryInstructions(cwd) {
+  const directories = repositoryDirectories(cwd);
   for (const name of ["AGENTS.md", "CONTEXT.md"]) {
     const matches = directories
       .map((dir) => path.join(dir, name))
@@ -734,6 +758,25 @@ function repositoryInstructions(cwd) {
     if (matches.length) return matches;
   }
   return [];
+}
+
+// OPENCODE_DISABLE_PROJECT_CONFIG also stops OpenCode 2 from discovering
+// repository skills, so the runner lists them, outermost first.
+function repositorySkillPaths(cwd) {
+  return repositoryDirectories(cwd)
+    .reverse()
+    .flatMap((dir) => [
+      path.join(dir, ".opencode", "skill"),
+      path.join(dir, ".opencode", "skills"),
+      path.join(dir, ".agents", "skills"),
+    ])
+    .filter((dir) => {
+      try {
+        return fs.statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
 }
 
 function repositoryNameFromURL(rawURL) {
@@ -859,6 +902,37 @@ function writeWorkspaceRepositoryInstructions(taskDir, references) {
   return instructionFile;
 }
 
+// OpenCode 2 tools a task runner has no use for: schedules that outlive the
+// task, session and worktree management, and image, video, and classifier
+// calls billed to models other than the selected one.
+const DENIED_OPENCODE_TOOLS = [
+  "automation_*",
+  "classify",
+  "generate_image",
+  "generate_video",
+  "opencode_session_*",
+  "opencode_worktree_*",
+];
+
+// The last matching rule wins. Code Mode (`execute`) is denied so every tool
+// call reaches the live log as its own tool_use event, as in OpenCode 1.
+// OpenCode 2 skips a malformed permissions value and falls back to its
+// defaults, so keep each rule a plain { action, resource, effect } object.
+function openCodePermissions(planning) {
+  const rules = [
+    { action: "*", resource: "*", effect: "allow" },
+    { action: "execute", resource: "*", effect: "deny" },
+    ...DENIED_OPENCODE_TOOLS.map((action) => ({ action, resource: "*", effect: "deny" })),
+  ];
+  if (planning) {
+    rules.push(
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "question", resource: "*", effect: "deny" },
+    );
+  }
+  return rules;
+}
+
 function buildOpenCodeConfig({
   taskDir,
   cwd,
@@ -869,9 +943,7 @@ function buildOpenCodeConfig({
 } = {}) {
   const config = {
     $schema: "https://opencode.ai/config.json",
-    permission: planning
-      ? { "*": "allow", edit: "deny", question: "deny" }
-      : { "*": "allow" },
+    permissions: openCodePermissions(planning),
   };
   const custom = customLLMFromEnv(env);
   const modelIds = uniqueCatalogModels(models);
@@ -880,17 +952,14 @@ function buildOpenCodeConfig({
     for (const id of modelIds) {
       modelEntries[id] = {
         name: id,
-        attachment: true,
-        modalities: {
-          input: ["text", "image"],
-        },
+        capabilities: { input: ["text", "image"] },
       };
     }
-    config.provider = {
+    config.providers = {
       custom: {
-        npm: custom.npm,
         name: "Custom",
-        options: {
+        package: custom.package,
+        settings: {
           apiKey: custom.apiKey,
           baseURL: custom.baseURL,
         },
@@ -898,43 +967,43 @@ function buildOpenCodeConfig({
       },
     };
   } else {
-    const options = {};
+    const settings = {};
     const apiKey = String((env && env.OPENROUTER_API_KEY) || "").trim();
     const baseURL = String((env && env.OPENROUTER_BASE_URL) || "").trim();
     if (apiKey) {
-      options.apiKey = apiKey;
+      settings.apiKey = apiKey;
     }
     if (baseURL) {
-      options.baseURL = baseURL;
+      settings.baseURL = baseURL;
     }
     const modelEntries = {};
     for (const id of modelIds) {
       modelEntries[id] = {
-        attachment: true,
-        modalities: {
-          input: ["text", "image"],
-        },
-        options: {
+        capabilities: { input: ["text", "image"] },
+        // The OpenRouter package sends settings.provider as the request's
+        // provider routing object.
+        settings: {
           provider: openRouterProviderRouting(providerOrder),
         },
       };
     }
-    if (Object.keys(options).length > 0 || Object.keys(modelEntries).length > 0) {
-      config.provider = { openrouter: {} };
-      if (Object.keys(options).length > 0) {
-        config.provider.openrouter.options = options;
+    if (Object.keys(settings).length > 0 || Object.keys(modelEntries).length > 0) {
+      config.providers = { openrouter: {} };
+      if (Object.keys(settings).length > 0) {
+        config.providers.openrouter.settings = settings;
       }
       if (Object.keys(modelEntries).length > 0) {
-        config.provider.openrouter.models = modelEntries;
+        config.providers.openrouter.models = modelEntries;
       }
     }
   }
   if ((envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE")) && taskDir) {
     config.mcp = {
-      [GLOBAL_MCP_SERVER]: {
-        type: "local",
-        command: ["node", path.join(taskDir, "superplane_mcp", "server.js")],
-        enabled: true,
+      servers: {
+        [GLOBAL_MCP_SERVER]: {
+          type: "local",
+          command: ["node", path.join(taskDir, "superplane_mcp", "server.js")],
+        },
       },
     };
   }
@@ -956,6 +1025,8 @@ function buildOpenCodeConfig({
     instructions.push(protocolPath);
   }
   if (instructions.length) config.instructions = instructions;
+  const skills = repositorySkillPaths(cwd);
+  if (skills.length) config.skills = skills;
   return config;
 }
 
@@ -974,29 +1045,30 @@ function writeOpenCodeConfig(taskDir, env, models, cwd, providerOrder) {
   );
 }
 
+// Inherited OPENCODE_* variables can replace the task config, database, or
+// permissions, so only the catalog mirror override passes through.
+const INHERITED_OPENCODE_ENV = new Set(["OPENCODE_MODELS_URL"]);
+
 function openCodeProcessEnv(taskDir, baseEnv = process.env) {
   const xdg = path.join(taskDir, "xdg");
-  const env = {
-    ...baseEnv,
+  const env = {};
+  for (const [key, value] of Object.entries(baseEnv || {})) {
+    if (key.startsWith("OPENCODE_") && !INHERITED_OPENCODE_ENV.has(key)) {
+      continue;
+    }
+    env[key] = value;
+  }
+  return Object.assign(env, {
     OPENCODE_CONFIG: path.join(taskDir, "opencode.json"),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
-    OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1",
-    OPENCODE_PURE: "1",
     XDG_DATA_HOME: path.join(xdg, "data"),
     XDG_CONFIG_HOME: path.join(xdg, "config"),
     XDG_CACHE_HOME: path.join(xdg, "cache"),
-  };
-  for (const key of [
-    "OPENCODE_CONFIG_CONTENT",
-    "OPENCODE_CONFIG_DIR",
-    "OPENCODE_PERMISSION",
-  ]) {
-    delete env[key];
-  }
-  return env;
+    XDG_STATE_HOME: path.join(xdg, "state"),
+  });
 }
 
 function openCodeModelCatalogPath(taskDir) {
@@ -1012,34 +1084,59 @@ function modelCatalogIncludes(catalogPath, model) {
   }
 }
 
-function bundledModelMetadataIncludes(stdout, model) {
-  const expected = openRouterModelId(model);
-  const lines = String(stdout || "").split(/\r?\n/);
-  const modelLine = lines.findIndex((line) => line.trim() === expected);
-  if (modelLine < 0) {
-    return false;
-  }
-
-  for (let end = modelLine + 2; end <= lines.length; end += 1) {
-    try {
-      const metadata = JSON.parse(lines.slice(modelLine + 1, end).join("\n"));
-      return Boolean(
-        metadata?.id === catalogModelId(model) &&
-          metadata?.capabilities &&
-          typeof metadata?.capabilities === "object"
-      );
-    } catch (_error) {
-      // Continue until the complete pretty-printed metadata object is present.
-    }
-  }
-  return false;
+function modelCatalogURL(env) {
+  const base = String((env && env.OPENCODE_MODELS_URL) || "")
+    .trim()
+    .replace(/\/+$/, "");
+  return `${base || DEFAULT_OPENCODE_MODELS_URL}${OPENCODE_MODELS_CATALOG_PATH}`;
 }
 
-function ensureOpenCodeModelCatalog(
+// OpenCode 2 has no synchronous catalog refresh: `opencode models` reads its
+// cache or bundled snapshot and refreshes in the background. Download the
+// catalog here so the prompt process reads it through OPENCODE_MODELS_PATH.
+async function downloadModelCatalog(catalogPath, env, fetchImpl) {
+  const request = fetchImpl || globalThis.fetch;
+  if (typeof request !== "function") {
+    return false;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_CATALOG_REFRESH_TIMEOUT_MS);
+  try {
+    const response = await request(modelCatalogURL(env), {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response || !response.ok) {
+      return false;
+    }
+    const catalog = await response.json();
+    if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
+      return false;
+    }
+    fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+    const partial = `${catalogPath}.partial`;
+    fs.writeFileSync(partial, JSON.stringify(catalog));
+    fs.renameSync(partial, catalogPath);
+    return true;
+  } catch (_err) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function bundledModelListIncludes(stdout, model) {
+  const expected = openRouterModelId(model);
+  return String(stdout || "")
+    .split(/\r?\n/)
+    .some((line) => line.trim() === expected);
+}
+
+async function ensureOpenCodeModelCatalog(
   taskDir,
   model,
   childEnv,
-  run = spawnSync,
+  { run = spawnSync, fetch: fetchImpl } = {},
 ) {
   if (customLLMFromEnv(childEnv)) {
     return "config";
@@ -1052,46 +1149,30 @@ function ensureOpenCodeModelCatalog(
     return "cache";
   }
 
-  const refreshEnv = { ...childEnv };
-  delete refreshEnv.OPENCODE_DISABLE_MODELS_FETCH;
-  delete refreshEnv.OPENCODE_CONFIG;
-  // Keep the generated task config from making a custom model look bundled.
-  const commandOptions = {
-    cwd: path.parse(path.resolve(taskDir)).root,
-    encoding: "utf8",
-    timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
-    maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
-  };
-  const refreshResult = run(
-    "opencode",
-    ["models", "openrouter", "--refresh", "--pure"],
-    {
-      ...commandOptions,
-      env: refreshEnv,
-    },
-  );
+  const downloaded = await downloadModelCatalog(catalogPath, childEnv, fetchImpl);
   if (modelCatalogIncludes(catalogPath, model)) {
     return "refreshed";
   }
 
-  const bundledEnv = { ...childEnv };
+  // Without OPENCODE_MODELS_PATH and with fetching disabled, OpenCode lists
+  // models from its bundled snapshot. The prompt process uses the same
+  // snapshot, so a listed model has full metadata. The generated task config
+  // is left out so it cannot make an unknown model look bundled.
+  const bundledEnv = { ...childEnv, OPENCODE_DISABLE_MODELS_FETCH: "1" };
   delete bundledEnv.OPENCODE_CONFIG;
-  // With fetching disabled and no cache, OpenCode reads its embedded Models.dev
-  // snapshot. The prompt process uses the same snapshot, so require the full
-  // model metadata instead of accepting a model name alone.
-  const bundledResult = run(
-    "opencode",
-    ["models", "openrouter", "--pure", "--verbose"],
-    {
-      ...commandOptions,
-      env: bundledEnv,
-    },
-  );
-  if (bundledModelMetadataIncludes(bundledResult.stdout, model)) {
+  delete bundledEnv.OPENCODE_MODELS_PATH;
+  const bundledResult = run("opencode", ["models", "--standalone"], {
+    cwd: path.parse(path.resolve(taskDir)).root,
+    encoding: "utf8",
+    timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
+    maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
+    env: bundledEnv,
+  });
+  if (bundledModelListIncludes(bundledResult && bundledResult.stdout, model)) {
     return "bundled";
   }
 
-  if (catalogRefreshFailed(refreshResult)) {
+  if (!downloaded) {
     return "unavailable";
   }
 
@@ -1100,18 +1181,12 @@ function ensureOpenCodeModelCatalog(
   );
 }
 
-function catalogRefreshFailed(result) {
-  if (!result) {
-    return true;
-  }
-  if (result.error) {
-    return true;
-  }
-  return result.status !== 0;
+function catalogSourceUsesDownload(source) {
+  return source === "cache" || source === "refreshed";
 }
 
 function ensureXdgDirs(taskDir) {
-  for (const name of ["data", "config", "cache"]) {
+  for (const name of ["data", "config", "cache", "state"]) {
     fs.mkdirSync(path.join(taskDir, "xdg", name), { recursive: true });
   }
 }
@@ -1189,7 +1264,12 @@ async function runPrompt(promptFile, model, helpers = {}) {
   const childEnv = openCodeProcessEnv(sp, env);
   const ensureModelCatalog =
     helpers.ensureOpenCodeModelCatalog || ensureOpenCodeModelCatalog;
-  const catalogSource = ensureModelCatalog(sp, currentModel, childEnv);
+  const catalogSource = await ensureModelCatalog(sp, currentModel, childEnv, {
+    fetch: helpers.fetch,
+  });
+  if (catalogSourceUsesDownload(catalogSource)) {
+    childEnv.OPENCODE_MODELS_PATH = openCodeModelCatalogPath(sp);
+  }
   if (catalogSource === "bundled") {
     printLiveLogLine(
       `Model catalog refresh unavailable. Using bundled metadata for ${currentModel}.`,
@@ -1242,6 +1322,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   let attempt = 1;
   let pendingSuccessfulRoundtrips = 0;
   const modelCallOutcomes = [];
+  const reportedConfigDiagnostics = new Set();
 
   while (true) {
     printLiveLogLine(callingOpenCodeLine(currentModel, attempt, env));
@@ -1250,16 +1331,13 @@ async function runPrompt(promptFile, model, helpers = {}) {
       model: currentModel,
       sessionID: sessionID || undefined,
       prompt,
-      cwd,
       thinking,
       env,
     });
-    const spawnResult = await spawnOpenCodeTurn(
-      args,
-      childEnv,
-      cwd,
-      formatter,
-      helpers,
+    const spawnResult = applyConfigDiagnostics(
+      await spawnOpenCodeTurn(args, childEnv, cwd, formatter, helpers),
+      sp,
+      reportedConfigDiagnostics,
     );
     if (spawnResult.sessionID) {
       sessionID = spawnResult.sessionID;
@@ -1429,6 +1507,92 @@ function defaultSpawnOpenCode(args, options) {
     env: options.env,
     cwd: options.cwd,
   });
+}
+
+function parseLogfmtLine(line) {
+  const fields = {};
+  const pattern = /([A-Za-z0-9_.]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
+  let match;
+  while ((match = pattern.exec(line))) {
+    let value = match[2];
+    if (value.startsWith('"')) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        value = value.slice(1, -1);
+      }
+    }
+    fields[match[1]] = value;
+  }
+  return fields;
+}
+
+// OpenCode 2 drops an invalid setting with only a log warning, then runs
+// with its default for that setting. A dropped permissions list falls back
+// to allowing every tool, so the runner reports these instead of trusting
+// the config it wrote.
+function readOpenCodeConfigDiagnostics(taskDir) {
+  const logPath = path.join(openCodeDataHome(taskDir), "log", "opencode.log");
+  const configPath = path.join(taskDir, "opencode.json");
+  let text = "";
+  try {
+    text = fs.readFileSync(logPath, "utf8");
+  } catch {
+    return [];
+  }
+  const seen = new Set();
+  const diagnostics = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes("configuration normalization diagnostic")) {
+      continue;
+    }
+    const fields = parseLogfmtLine(line);
+    if (fields.source !== configPath || !["invalid", "removed"].includes(fields.kind)) {
+      continue;
+    }
+    const diagnostic = {
+      path: fields.path || "$",
+      kind: fields.kind || "",
+      action: fields.action || "",
+    };
+    const key = `${diagnostic.path}\0${diagnostic.kind}\0${diagnostic.action}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    diagnostics.push(diagnostic);
+  }
+  return diagnostics;
+}
+
+function configDiagnosticLine(diagnostic) {
+  const label =
+    diagnostic.kind === "removed"
+      ? "Ignored removed OpenCode setting"
+      : "Ignored invalid OpenCode configuration";
+  return `${label} at ${diagnostic.path}: ${diagnostic.action || diagnostic.kind}`;
+}
+
+function applyConfigDiagnostics(spawnResult, taskDir, reported) {
+  const invalid = [];
+  for (const diagnostic of readOpenCodeConfigDiagnostics(taskDir)) {
+    const line = configDiagnosticLine(diagnostic);
+    if (diagnostic.kind === "invalid") {
+      // The failed turn prints these as its error.
+      invalid.push(line);
+    } else if (!reported.has(line)) {
+      reported.add(line);
+      printLiveLogLine(line);
+    }
+  }
+  if (invalid.length === 0) {
+    return spawnResult;
+  }
+  return {
+    ...spawnResult,
+    resultFailed: true,
+    errorText: combineErrorText(invalid.join("\n"), spawnResult.errorText || ""),
+  };
 }
 
 function spawnHasCompleteAssistantTurn(spawnResult, formatter) {
@@ -1767,7 +1931,7 @@ function openCodeDataHome(taskDir) {
   return path.join(taskDir, "xdg", "data", "opencode");
 }
 
-function parseStoredPart(raw) {
+function parseStoredMessage(raw) {
   let value = raw;
   if (typeof raw === "string") {
     try {
@@ -1779,75 +1943,21 @@ function parseStoredPart(raw) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
-  if (value.part && typeof value.part === "object") {
-    return value.part;
-  }
   return value;
 }
 
-function usageFromStoredPart(part) {
-  if (!part || typeof part !== "object") {
-    return emptyUsage();
-  }
-  const type = String(part.type || "");
-  if (type !== "step-finish" && type !== "step_finish") {
-    return emptyUsage();
-  }
-  return usageFromStepFinish(part);
-}
-
-function collectJsonFiles(dir, files = []) {
-  if (!dir || !fs.existsSync(dir)) {
-    return files;
-  }
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return files;
-  }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      collectJsonFiles(full, files);
-      continue;
-    }
-    if (entry.isFile() && entry.name.endsWith(".json")) {
-      files.push(full);
-    }
-  }
-  return files;
-}
-
+// Each OpenCode 2 assistant message is one model step and records its own
+// tokens and cost, in the same shape as a step_finish event part.
 function sessionStepUsage(key, raw) {
-  const usage = usageFromStoredPart(parseStoredPart(raw));
+  const message = parseStoredMessage(raw);
+  if (!message) {
+    return null;
+  }
+  const usage = usageFromStepFinish(message);
   if (tokenTotal(usage) <= 0 && !(Number(usage.total_cost_usd) > 0)) {
     return null;
   }
   return { key, usage };
-}
-
-function readSessionStepUsagesFromJsonParts(openCodeHome) {
-  const roots = [
-    path.join(openCodeHome, "storage", "part"),
-    path.join(openCodeHome, "storage", "session", "part"),
-  ];
-  const steps = [];
-  for (const root of roots) {
-    for (const file of collectJsonFiles(root).sort()) {
-      let parsed;
-      try {
-        parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      } catch {
-        continue;
-      }
-      const step = sessionStepUsage(file, parsed);
-      if (step) {
-        steps.push(step);
-      }
-    }
-  }
-  return steps;
 }
 
 function openCodeDatabasePaths(openCodeHome) {
@@ -1903,6 +2013,10 @@ function withSilencedExperimentalWarnings(fn) {
   }
 }
 
+const SESSION_STEP_USAGE_QUERY = `SELECT id, data FROM session_message
+  WHERE type = 'assistant'
+  ORDER BY time_created, session_id, seq`;
+
 function readSessionStepUsagesFromSqliteNative(dbPath) {
   return withSilencedExperimentalWarnings(() => {
     let DatabaseSync;
@@ -1913,13 +2027,7 @@ function readSessionStepUsagesFromSqliteNative(dbPath) {
     }
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const rows = db
-        .prepare(
-          `SELECT id, data FROM part
-           WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish')
-           ORDER BY time_created, id`,
-        )
-        .all();
+      const rows = db.prepare(SESSION_STEP_USAGE_QUERY).all();
       return stepUsagesFromRows(dbPath, rows);
     } finally {
       db.close();
@@ -1930,18 +2038,11 @@ function readSessionStepUsagesFromSqliteNative(dbPath) {
 function readSessionStepUsagesFromSqliteCli(dbPath) {
   const result = spawnSync(
     "sqlite3",
-    [
-      "-readonly",
-      "-json",
-      dbPath,
-      `SELECT id, data FROM part
-       WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish')
-       ORDER BY time_created, id`,
-    ],
+    ["-readonly", "-json", dbPath, SESSION_STEP_USAGE_QUERY],
     { encoding: "utf8" },
   );
   if (result.status !== 0 || !String(result.stdout || "").trim()) {
-    return emptyUsage();
+    return [];
   }
   let rows;
   try {
@@ -1981,15 +2082,11 @@ function readSessionStepUsages(taskDir) {
   if (!taskDir) {
     return [];
   }
-  const openCodeHome = openCodeDataHome(taskDir);
   let steps = [];
-  for (const dbPath of openCodeDatabasePaths(openCodeHome)) {
+  for (const dbPath of openCodeDatabasePaths(openCodeDataHome(taskDir))) {
     steps = preferSessionSteps(steps, readSessionStepUsagesFromSqlite(dbPath));
   }
-  return preferSessionSteps(
-    steps,
-    readSessionStepUsagesFromJsonParts(openCodeHome),
-  );
+  return steps;
 }
 
 function readSessionUsage(taskDir) {
@@ -2038,6 +2135,7 @@ function collectErrorText(value, parts, depth) {
     "statusCode",
     "type",
     "responseBody",
+    "body",
   ]) {
     if (value[key] != null && value[key] !== value) {
       collectErrorText(value[key], parts, depth + 1);
@@ -2052,22 +2150,12 @@ function collectErrorText(value, parts, depth) {
   if (value.cause && value.cause !== value) {
     collectErrorText(value.cause, parts, depth + 1);
   }
+  if (value.response && value.response !== value) {
+    collectErrorText(value.response, parts, depth + 1);
+  }
 }
 
 function errorTextFromEvent(event) {
-  const error = event && event.error;
-  if (error && ["ConfigInvalidError", "ConfigJsonError"].includes(error.name)) {
-    const details = error.data || {};
-    const source = details.path ? ` at ${details.path}` : "";
-    const issues = Array.isArray(details.issues) ? details.issues : [];
-    const reasons = issues.map((issue) => {
-      const field = Array.isArray(issue.path) ? issue.path.join(".") : "";
-      return `${issue.message || "Invalid setting"}${field ? ` (${field})` : ""}`;
-    });
-    return [`Configuration is invalid${source}`, details.message, ...reasons]
-      .filter(Boolean)
-      .join("\n");
-  }
   const parts = [];
   collectErrorText(event, parts, 0);
   return [...new Set(parts)].join(" ");
@@ -2253,7 +2341,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           beginRound(undefined, {});
           break;
         case "text": {
-          const text = typeof part.text === "string" ? part.text : "";
+          const text = openCodePartText(contentText, part);
           if (text.trim()) {
             lastText = text.replace(/\s+$/, "");
             if (!roundOpen) {
@@ -2276,7 +2364,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           break;
         }
         case "reasoning": {
-          const thinking = typeof part.text === "string" ? part.text : "";
+          const thinking = openCodePartText(contentText, part);
           if (thinking.trim()) {
             const contentID = emitOpenCodeContent(
               activity,
@@ -2331,6 +2419,26 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           }
           break;
         }
+        case "retry": {
+          const attempt = Number(event.attempt) || 0;
+          const reason = errorTextFromEvent({ error: event.error });
+          println(
+            truncateText(
+              `OpenCode is retrying the model request${attempt ? ` (attempt ${attempt})` : ""}${reason ? `: ${reason}` : ""}`,
+            ),
+          );
+          break;
+        }
+        case "background_wait": {
+          const jobs = Array.isArray(event.jobs) ? event.jobs : [];
+          const titles = jobs
+            .map((job) => String((job && (job.title || job.kind)) || "").trim())
+            .filter(Boolean);
+          println(
+            `OpenCode is waiting for ${jobs.length} background job${jobs.length === 1 ? "" : "s"}${titles.length ? `: ${titles.join(", ")}` : ""}`,
+          );
+          break;
+        }
         default:
           break;
       }
@@ -2363,12 +2471,25 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
   };
 }
 
+// OpenCode 2 prints a text part when it ends. When it prints the same part
+// again, the event carries only the text added since the last print.
+function openCodePartText(seenText, part) {
+  const text = typeof part.text === "string" ? part.text : "";
+  const id = String(part.id || part.partID || "");
+  const previous = id ? seenText.get(id) : undefined;
+  if (previous && !text.startsWith(previous)) {
+    return previous + text;
+  }
+  return text;
+}
+
 function emitOpenCodeContent(activity, seenText, kind, part, nextText) {
   const id = String(part.id || part.partID || `${kind}-${seenText.size + 1}`);
+  const previous = seenText.get(id) || "";
   if (!activity.enabled) {
+    seenText.set(id, nextText);
     return id;
   }
-  const previous = seenText.get(id) || "";
   const delta = nextText.startsWith(previous)
     ? nextText.slice(previous.length)
     : nextText;
@@ -2480,7 +2601,7 @@ function formatToolUse(
   seenOutput = new Map(),
 ) {
   const name = String(part.tool || part.name || "tool");
-  const kind = name.toLowerCase();
+  const kind = openCodeToolKind(name);
   const state = part.state && typeof part.state === "object" ? part.state : {};
   const id = part.callID || part.id || "";
   const started = tools.start(
@@ -2537,6 +2658,13 @@ function formatToolUse(
   seenOutput.delete(started);
 }
 
+// OpenCode 2 renamed the bash tool to shell. Live logs and the UI still key
+// shell commands on the bash kind, as they do for the Claude runner.
+function openCodeToolKind(name) {
+  const lowered = String(name || "tool").toLowerCase();
+  return lowered === "shell" ? "bash" : lowered;
+}
+
 function normalizeOpenCodeToolKind(kind) {
   const normalized = String(kind || "tool").toLowerCase();
   if (normalized.startsWith("superplane_")) return "mcp";
@@ -2567,7 +2695,7 @@ function toolInputDetail(name, rawInput) {
     }
     return truncateText(String(rawInput));
   }
-  const lowered = name.toLowerCase();
+  const lowered = openCodeToolKind(name);
   if (lowered === "bash") {
     const command = rawInput.command;
     if (typeof command === "string" && command.trim()) {
@@ -2676,7 +2804,7 @@ module.exports = {
   formatOpenCodeJsonLines,
   formatTurnResult,
   opencodeRunArgs,
-  thinkingArgs,
+  thinkingVariant,
   planningEnabled,
   classifyOpenRouterError,
   attemptOutcome,
@@ -2692,5 +2820,6 @@ module.exports = {
   openCodeModelCatalogPath,
   ensureOpenCodeModelCatalog,
   readSessionUsage,
+  readOpenCodeConfigDiagnostics,
   workspaceMCPServers,
 };

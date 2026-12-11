@@ -215,7 +215,8 @@ func TestRunScriptSpawnsOpenCodeNotChatCompletions(t *testing.T) {
 
 	assert.Contains(t, runScript, "--format")
 	assert.Contains(t, runScript, "--auto")
-	assert.Contains(t, runScript, "--pure")
+	assert.Contains(t, runScript, "--standalone")
+	assert.NotContains(t, runScript, `"--pure"`)
 	assert.Contains(t, runScript, "openrouter/")
 	assert.Contains(t, runScript, "OPENCODE_CONFIG")
 	assert.Contains(t, runScript, "OPENCODE_DISABLE_MODELS_FETCH")
