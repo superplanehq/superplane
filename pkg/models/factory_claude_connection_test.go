@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -50,6 +51,20 @@ func (f claudeFixture) connect(t *testing.T) *models.FactoryClaudeConnection {
 	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, connection.LoginGeneration, 1, "https://claude.ai/oauth/authorize?x", "", now))
 	require.NoError(t, connection.StoreToken(f.db, taskID, connection.LoginGeneration, []byte("token-ciphertext"), "", now))
 	return connection
+}
+
+// ownedRun creates a factory run whose task the owner is assigned to.
+func (f claudeFixture) ownedRun(t *testing.T, assignee uuid.UUID) uuid.UUID {
+	t.Helper()
+	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	require.NoError(t, f.db.Model(canvas).Update("factory_id", f.factory).Error)
+	run, err := models.CreateCanvasRunInTransaction(f.db, canvas.ID, "trigger", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	factory, err := models.FindFactory(f.db, f.organization, f.factory)
+	require.NoError(t, err)
+	_, err = factory.CreateWorkOrder(f.db, "Run Claude task", "", &f.owner, []uuid.UUID{assignee}, &run.ID)
+	require.NoError(t, err)
+	return run.ID
 }
 
 func reloadClaudeConnection(t *testing.T, db *gorm.DB, id uuid.UUID) *models.FactoryClaudeConnection {
@@ -203,6 +218,42 @@ func TestClaudeRejectedTokenRequiresReconnectOnlyForItsVersion(t *testing.T) {
 	assert.Equal(t, models.ClaudeConnectionStatusReconnectRequired, reloadClaudeConnection(t, f.db, connection.ID).Status)
 }
 
+func TestClaudeRunUsesTheTaskOwnersConnection(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	runID := f.ownedRun(t, f.owner)
+
+	resolved, err := models.ClaudeSubscriptionOwnerConnection(f.db, f.organization, f.factory, runID, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, connection.ID, resolved.ID)
+
+	_, err = models.ClaudeSubscriptionOwnerConnection(f.db, f.organization, f.factory, runID, time.Now().Add(366*24*time.Hour))
+	require.ErrorIs(t, err, models.ErrClaudeConnectionNotReady, "an expired token cannot fund a run")
+	assert.True(t, models.IsPermanentSubscriptionAdmissionError(err))
+
+	require.NoError(t, f.db.Model(connection).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	_, err = models.ClaudeSubscriptionOwnerConnection(f.db, f.organization, f.factory, runID, time.Now())
+	require.ErrorIs(t, err, models.ErrClaudeSubscriptionOwner)
+}
+
+func TestClaudeRunRejectsAnOwnerWithoutAClaudeConnection(t *testing.T) {
+	f := newClaudeFixture(t)
+	f.connect(t)
+	other := &models.User{ID: uuid.New(), OrganizationID: f.organization, Type: models.UserTypeHuman, Name: "Grace"}
+	require.NoError(t, f.db.Create(other).Error)
+	runID := f.ownedRun(t, other.ID)
+
+	_, err := models.ClaudeSubscriptionOwnerConnection(f.db, f.organization, f.factory, runID, time.Now())
+	require.ErrorIs(t, err, models.ErrClaudeSubscriptionOwner, "another member's connection never funds the run")
+
+	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	require.NoError(t, f.db.Model(canvas).Update("factory_id", f.factory).Error)
+	unrelated, err := models.CreateCanvasRunInTransaction(f.db, canvas.ID, "trigger", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = models.ClaudeSubscriptionOwnerConnection(f.db, f.organization, f.factory, unrelated.ID, time.Now())
+	require.ErrorIs(t, err, models.ErrSubscriptionTaskAssociation)
+}
+
 func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
 	f := newClaudeFixture(t)
 	f.connect(t)
@@ -212,6 +263,117 @@ func TestClaudeEligibilityDoesNotChangeCodexEligibility(t *testing.T) {
 	codex, err := models.SubscriptionOwnerEligibleFor(f.db, models.SubscriptionProviderCodex, f.organization, f.factory, f.owner)
 	require.NoError(t, err)
 	assert.False(t, codex)
+}
+
+func TestClaudeAdmissionOnlyRequiresLeaseForPromptSteps(t *testing.T) {
+	f := newClaudeFixture(t)
+	f.connect(t)
+	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: f.organization}
+	support.CreateSubscriptionOwnedRunInWorkspace(t, f.db, f.organization, f.owner, f.factory, task.ID)
+	execution, err := task.FindExecution(f.db)
+	require.NoError(t, err)
+	metadata := datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionFrozenComponentKey: "runnerClaudeCode"})
+	steps := []any{
+		map[string]any{"name": "Bash", "type": "bash", "command": "true"},
+		map[string]any{"name": "JavaScript", "type": "javascript", "command": "console.log('ready')"},
+	}
+	configuration := map[string]any{
+		"machineType": "e1-large-amd64",
+		"credentials": map[string]any{"source": "subscription"},
+		"steps":       steps,
+	}
+	require.NoError(t, f.db.Model(execution).Updates(map[string]any{
+		"configuration": datatypes.NewJSONType(configuration), "metadata": metadata,
+	}).Error)
+	require.NoError(t, task.RequireSubscriptionLeaseAdmission(f.db))
+
+	// An omitted step type defaults to a prompt.
+	configuration["steps"] = append(steps, map[string]any{"name": "Prompt", "prompt": "Summarize the result"})
+	require.NoError(t, f.db.Model(execution).Update("configuration", datatypes.NewJSONType(configuration)).Error)
+	require.ErrorIs(t, task.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeConnectionStale)
+}
+
+func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	now := time.Now()
+	runID := f.ownedRun(t, f.owner)
+	taskID := uuid.New()
+	_, err := connection.BeginLogin(f.db, taskID, now)
+	require.NoError(t, err)
+	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
+
+	_, err = models.FindOrCreateClaudeConnection(f.db, f.organization, f.owner, now)
+	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
+	_, err = models.ReserveClaudeRunLease(f.db, f.organization, f.factory, runID, uuid.New(), "", now)
+	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
+	queuedLogin := &models.RunnerTask{ID: taskID, OrganizationID: f.organization}
+	require.ErrorIs(t, queuedLogin.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeCodeBYOSDisabled)
+	eligible, err := models.HasReadyClaudeConnection(f.db, f.organization, f.owner, now)
+	require.NoError(t, err)
+	assert.False(t, eligible)
+
+	previous, err := connection.CancelLogin(f.db, now)
+	require.NoError(t, err)
+	require.Equal(t, &taskID, previous)
+	_, err = connection.Disconnect(f.db, now)
+	require.NoError(t, err)
+	assert.Empty(t, reloadClaudeConnection(t, f.db, connection.ID).TokenCiphertext)
+}
+
+func TestClaudeCanvasCanSwitchToAnAPIKeyAfterRollback(t *testing.T) {
+	f := newClaudeFixture(t)
+	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, nil, nil)
+	node := models.Node{ID: "agent", Ref: models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}}}
+	publish := func(source string) error {
+		node.Configuration = map[string]any{"credentials": map[string]any{"source": source}}
+		nodes := []models.Node{node}
+		return f.db.Transaction(func(tx *gorm.DB) error {
+			version, err := models.CreateCommitVersionWithSpecInTransaction(tx, canvas.ID, f.owner, "Change agent", nodes, nil)
+			if err != nil {
+				return err
+			}
+			return models.PromoteToLiveInTransaction(tx, version, nodes, nil)
+		})
+	}
+	require.NoError(t, publish("subscription"))
+	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
+	node.Name = "Review agent"
+	require.NoError(t, publish("subscription"))
+	require.NoError(t, publish("integration"))
+	require.ErrorIs(t, publish("subscription"), models.ErrClaudeCodeBYOSDisabled)
+	live, err := models.FindLiveCanvasVersionInTransaction(f.db, canvas.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"source": "integration"}, live.Nodes[0].Configuration["credentials"])
+}
+
+func TestMemberRemovalRevokesClaudeAndCancelsItsQueuedTask(t *testing.T) {
+	f := newClaudeFixture(t)
+	connection := f.connect(t)
+	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
+	require.NoError(t, fleet.Create(f.db))
+	now := time.Now()
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: f.organization, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+		PayloadCiphertext: []byte("encrypted"), QueuedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, f.db.Create(task).Error)
+	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, f.db, f.organization, f.owner, f.factory, task.ID)
+	_, err := models.ReserveClaudeRunLease(f.db, f.organization, f.factory, runID, task.ID, "sonnet", now)
+	require.NoError(t, err)
+	var user models.User
+	require.NoError(t, f.db.First(&user, "id = ?", f.owner).Error)
+	require.NoError(t, user.SoftDelete(f.db, time.Now(), ""))
+	revoked := reloadClaudeConnection(t, f.db, connection.ID)
+	require.Empty(t, revoked.TokenCiphertext)
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error { _, err := revoked.CleanupRevocation(tx, time.Now()); return err }))
+	stopped, err := models.FindRunnerTask(f.db, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateCanceled, stopped.State)
+	var count int64
+	require.NoError(t, f.db.Model(&models.FactoryClaudeConnection{}).Where("id = ?", connection.ID).Count(&count).Error)
+	assert.Zero(t, count)
 }
 
 func TestClaudeCredentialsParticipateInKeyMigration(t *testing.T) {
