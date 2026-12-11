@@ -195,7 +195,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 			return err
 		}
 		if component == "runnerClaudeCode" {
-			if claudeRunsOnlyScriptSteps(configuration) {
+			if ClaudeRunsOnlyScriptSteps(configuration) {
 				return nil
 			}
 			return ErrClaudeConnectionStale
