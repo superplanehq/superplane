@@ -673,11 +673,13 @@ openapi.spec.gen: dev.test.is.running
 
 # Recreate the output directory in the app container. A host rm and mkdir
 # leaves Docker Desktop with a stale directory, and the generator cannot write.
+# On SELinux hosts, the generator needs `label=disable` to use the repo mount.
 openapi.client.gen: dev.test.is.running
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "rm -rf pkg/openapi_client && mkdir -p pkg/openapi_client"
 	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE)
 	@log=$$(mktemp); trap 'rm -f "$$log"' EXIT; \
 	if ! docker run --rm --user $(shell id -u):$(shell id -g) \
+		--security-opt label=disable \
 		-v ${PWD}:/local $(OPENAPI_GENERATOR_IMAGE) generate \
 		-i /local/api/swagger/superplane.swagger.json \
 		-g go \
