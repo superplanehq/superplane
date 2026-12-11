@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import type { FactoriesCodexMemberUsage, FactoriesFactoryOnboarding } from "@/api-client";
+import type { SubscriptionMember } from "./WorkspaceSubscriptionMembers";
+import type { FactoriesFactoryOnboarding } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -15,13 +16,13 @@ type AssignmentProps = {
   organizationId: string;
   factoryId: string;
   onboarding?: FactoriesFactoryOnboarding;
-  members: FactoriesCodexMemberUsage[];
+  members: SubscriptionMember[];
   memberNames: Map<string, string>;
   canUpdate: boolean;
 };
 
-export function WorkspaceCodexAssignment(props: AssignmentProps) {
-  const assignment = useCodexAssignment(props);
+export function WorkspaceSubscriptionAssignment(props: AssignmentProps) {
+  const assignment = useSubscriptionAssignment(props);
   const nameFor = (id: string) => {
     const member = props.members.find((member) => member.userId === id);
     return member?.displayName || member?.email || props.memberNames.get(id) || "Unavailable member";
@@ -66,7 +67,7 @@ export function WorkspaceCodexAssignment(props: AssignmentProps) {
   );
 }
 
-function useCodexAssignment({ organizationId, factoryId, onboarding, canUpdate }: AssignmentProps) {
+function useSubscriptionAssignment({ organizationId, factoryId, onboarding, canUpdate }: AssignmentProps) {
   const [saved, setSaved] = useState<Assignment>({
     enabled: onboarding?.codexAssignmentMode === "round_robin",
     memberIds: onboarding?.codexAssignmentMemberIds ?? [],
