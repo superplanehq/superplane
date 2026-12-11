@@ -9,6 +9,7 @@ import {
   meDescribeCodexConnection,
   meStartCodexConnection,
   type FactoriesFactoryCodexConnection,
+  type OrganizationsDescribeOrganizationWorkspaceUsageResponse,
 } from "@/api-client";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -16,7 +17,7 @@ import { unmockedSrc } from "@/test/unmockedModule";
 import { providerBilling, providerUpgradeCases } from "./organizationLLMModels.upgrade.spec.cases";
 import { renderPage } from "./organizationLLMModels.spec.render";
 import { assignmentSettingsCases } from "./organizationLLMModels.assignment.spec.cases";
-import { subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
+import { hostedDefault, subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
 const saveAssignment = vi.fn();
@@ -26,6 +27,7 @@ let keysIncluded = true;
 let canConnect = true;
 let enabledFeatures = ["organization_byok", "claude_code_byos"];
 let featuresLoading = false;
+let workspaceUsage: OrganizationsDescribeOrganizationWorkspaceUsageResponse;
 let codexConnection: FactoriesFactoryCodexConnection | undefined;
 type Model = { id: string; name: string };
 type Policy = { parent: Model[]; selected: Model[]; inheritParent: boolean; configuredModels: Model[] };
@@ -46,12 +48,7 @@ vi.mock("@/hooks/useOrganizationBilling", () => ({
   useOrganizationBilling: () => ({ data: providerBilling(keysIncluded), isSuccess: true, isPending: false }),
 }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
-  useOrganizationWorkspaceUsage: () => ({
-    data: { defaultHostedProvider: "openrouter", defaultHostedModel: "openai/gpt-5" },
-    isSuccess: true,
-    isPending: false,
-    isError: false,
-  }),
+  useOrganizationWorkspaceUsage: () => ({ data: workspaceUsage, isSuccess: true, isPending: false, isError: false }),
 }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
@@ -119,6 +116,7 @@ describe("workspace LLM model settings", () => {
     keysIncluded = true;
     canConnect = true;
     featuresLoading = false;
+    workspaceUsage = hostedDefault;
     enabledFeatures = ["organization_byok", "claude_code_byos"];
     connectedProviders.clear();
     for (const key of Object.keys(policies)) delete policies[key];
@@ -511,6 +509,9 @@ describe("workspace LLM model settings", () => {
       codexConnection = connection;
     },
     switchSource,
+    setWorkspaceUsage: (usage) => {
+      workspaceUsage = usage;
+    },
     setClaudeAccess: (enabled, loading = false) => {
       featuresLoading = loading;
       enabledFeatures = enabled ? ["organization_byok", "claude_code_byos"] : ["organization_byok"];
