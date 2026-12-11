@@ -10,9 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -304,6 +306,98 @@ func TestSwitchFactoryModelSourcePreservesExplicitModelAndInheritance(t *testing
 			continue
 		}
 		assert.Equal(t, test.want, agent["model"])
+	}
+}
+
+func TestSwitchFactoryModelSourceResetsUnsupportedThinkingLevel(t *testing.T) {
+	for _, destination := range []struct{ source, component, harness string }{
+		{modelSourceHosted, models.SuperPlaneRunnerComponent, "superplane"},
+		{modelSourceOpenRouter, "runnerOpenRouter", "openrouter"},
+	} {
+		t.Run(destination.source, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			db := database.DB(t.Context())
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			stubProviderModels(r.Registry, "openrouter", []string{"openai/gpt-6.2-sol"})
+			cases := []struct {
+				effort, want string
+				explicit     bool
+				canvas       *models.Canvas
+			}{
+				{effort: "minimal", explicit: true},
+				{effort: "xhigh"},
+				{effort: "low", want: "low"},
+			}
+			for i := range cases {
+				tc := &cases[i]
+				tc.canvas = createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "")
+				require.NoError(t, tc.canvas.StampFactoryAppTemplate(db, "start", models.FactoryAppTemplateCustomAutomationID, 1))
+				live := resetTestLiveVersion(t, tc.canvas)
+				node := findIntakeNode(live.Nodes, "agent")
+				require.NotNil(t, node)
+				node.Configuration[runner.ThinkingLevelKey] = tc.effort
+				node.Configuration["skipSetupCommands"] = false
+				node.Configuration["machineType"] = "e1-large-amd64"
+				node.Configuration["steps"] = []any{map[string]any{"name": "Inspect", "type": "bash", "command": "git status --short"}}
+				require.NoError(t, db.Model(live).Update("nodes", live.Nodes).Error)
+				runtime, err := models.FindCanvasNode(db, tc.canvas.ID, "agent")
+				require.NoError(t, err)
+				require.NoError(t, db.Model(runtime).Update("configuration", datatypes.NewJSONType(node.Configuration)).Error)
+
+				source := "apiVersion: v2\nkind: Automation\nname: Inspect a task\ntriggers: [{uses: manual}]\nsteps: [{name: Inspect, bash: git status --short}]\n" +
+					"agent:\n  skip_setup_commands: false\n  thinking_level: " + tc.effort + "\n"
+				if tc.explicit {
+					source += "  harness: codex\n"
+				}
+				stored := &models.AutomationSource{
+					ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, Name: tc.canvas.Name,
+					ArtifactID: tc.canvas.ID.String(), ArtifactRevision: live.ID.String(), Revision: 1, Source: source,
+				}
+				require.NoError(t, stored.Save(db))
+			}
+
+			_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, r.Organization.ID.String(), factory.ID.String(), destination.source, "sk-test", "", "")
+			require.NoError(t, err)
+			action, err := r.Registry.GetAction(destination.component)
+			require.NoError(t, err)
+			for _, tc := range cases {
+				t.Run(tc.effort, func(t *testing.T) {
+					live := resetTestLiveVersion(t, tc.canvas)
+					require.NotEqual(t, *tc.canvas.LiveVersionID, live.ID)
+					node := findIntakeNode(live.Nodes, "agent")
+					require.NotNil(t, node)
+					require.Equal(t, destination.component, node.ComponentName())
+					runtime, err := models.FindCanvasNode(db, tc.canvas.ID, "agent")
+					require.NoError(t, err)
+					assert.Equal(t, destination.component, runtime.ComponentName())
+					for _, config := range []map[string]any{node.Configuration, runtime.Configuration.Data()} {
+						if tc.want == "" {
+							assert.NotContains(t, config, runner.ThinkingLevelKey)
+						} else {
+							assert.Equal(t, tc.want, config[runner.ThinkingLevelKey])
+						}
+					}
+					assert.NoError(t, action.Setup(core.SetupContext{Configuration: runtime.Configuration.Data()}))
+
+					stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, tc.canvas.ID.String())
+					require.NoError(t, err)
+					assert.Equal(t, live.ID.String(), stored.ArtifactRevision)
+					var document struct{ Agent map[string]any }
+					require.NoError(t, yaml.Unmarshal([]byte(stored.Source), &document))
+					wantAgent := map[string]any{"skip_setup_commands": false}
+					if tc.explicit {
+						wantAgent["harness"] = destination.harness
+					}
+					if tc.want != "" {
+						wantAgent["thinking_level"] = tc.want
+						assert.EqualValues(t, 1, stored.Revision)
+					} else {
+						assert.EqualValues(t, 2, stored.Revision)
+					}
+					assert.Equal(t, wantAgent, document.Agent)
+				})
+			}
+		})
 	}
 }
 
@@ -605,7 +699,10 @@ func Test__SwitchFactoryModelSource__CustomProviderRewritesAgents(t *testing.T) 
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	canvas := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "")
+	previous := resetTestLiveVersion(t, canvas)
+	findIntakeNode(previous.Nodes, "agent").Configuration[runner.ThinkingLevelKey] = "minimal"
+	require.NoError(t, db.Model(previous).Update("nodes", previous.Nodes).Error)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOKCustomProvider))
 	stubProviderModels(r.Registry, models.CustomLLMAppName, []string{"zeta-model", "alpha-model"})
@@ -631,6 +728,7 @@ func Test__SwitchFactoryModelSource__CustomProviderRewritesAgents(t *testing.T) 
 			continue
 		}
 		assert.Equal(t, models.UsageProviderCustom, live.Nodes[i].Configuration["llmProvider"])
+		assert.NotContains(t, live.Nodes[i].Configuration, runner.ThinkingLevelKey)
 	}
 
 	var saved models.Integration
@@ -705,7 +803,10 @@ func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedRe
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	app := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "")
+	previous := resetTestLiveVersion(t, app)
+	findIntakeNode(previous.Nodes, "agent").Configuration[runner.ThinkingLevelKey] = "xhigh"
+	require.NoError(t, db.Model(previous).Update("nodes", previous.Nodes).Error)
 	ctx := onboardingContext(r)
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", r.User.String())
 	require.Error(t, err)
@@ -727,6 +828,7 @@ func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedRe
 	require.NotNil(t, node)
 	assert.Equal(t, "runnerCodex", node.ComponentName())
 	assert.Equal(t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
+	assert.Equal(t, "xhigh", node.Configuration[runner.ThinkingLevelKey])
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "hosted", "", "", "")
 	require.NoError(t, err)
 	saved, err = models.FindFactory(db, r.Organization.ID, factory.ID)

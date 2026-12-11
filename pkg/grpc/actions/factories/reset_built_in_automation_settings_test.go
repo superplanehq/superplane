@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"maps"
 	"slices"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
@@ -112,6 +112,36 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			assert.Equal(t, tc.draft, resetTestDraftPullRequests(t, version.Nodes))
 			assert.NotContains(t, liveCanvasJSON(t, tc.canvas), "retired implementation prompt")
 		})
+	}
+}
+
+func TestResetBuiltInAutomationKeepsThinkingLevelAfterModelSourceSwitch(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	enableInstanceSuperPlaneDefault(t)
+	canvases := map[string]*models.Canvas{}
+	for _, effort := range []string{"xhigh", "low"} {
+		canvases[effort] = resetTestTemplate(t, r, factory, lineImplementationTemplateID, models.ProviderGitHub, func(doc *yaml.Canvas) {
+			agent := findYAMLNode(t, doc, implementationAgentNodeID)
+			agent.Component = "runnerCodex"
+			agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
+			agent.Configuration[runner.ThinkingLevelKey] = effort
+		})
+	}
+
+	_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceHosted, "", "", "")
+	require.NoError(t, err)
+	result, err := ResetOrganizationBuiltInAutomations(onboardingContext(r), r.Organization.ID, testIntakeDependencies(r))
+	require.NoError(t, err)
+	require.Equal(t, len(canvases), result.Reset)
+	for effort, canvas := range canvases {
+		agent := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID)
+		require.NotNil(t, agent)
+		assert.Equal(t, models.SuperPlaneRunnerComponent, agent.ComponentName())
+		if effort == "xhigh" {
+			assert.NotContains(t, agent.Configuration, runner.ThinkingLevelKey)
+		} else {
+			assert.Equal(t, effort, agent.Configuration[runner.ThinkingLevelKey])
+		}
 	}
 }
 

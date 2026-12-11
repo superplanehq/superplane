@@ -179,9 +179,18 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates a stored override after the factory switches providers.
-// A definition that inherits its agent keeps its exact authored source.
+// ReplaceExplicitAgent updates the stored agent selection and preserves authored execution options.
 func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
+	return replaceAgent(source, agent, nil)
+}
+
+// SwitchAgentSource updates the selection and drops unsupported thinking levels,
+// including when the automation inherits its agent from the workspace.
+func SwitchAgentSource(source string, agent *Agent, supportsThinkingLevel func(string) bool) (string, error) {
+	return replaceAgent(source, agent, supportsThinkingLevel)
+}
+
+func replaceAgent(source string, agent *Agent, supportsThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -198,29 +207,25 @@ func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
 	if err := field.value.Decode(&previous); err != nil {
 		return "", err
 	}
-	if previous.Harness == "" && previous.Model == "" && previous.Credentials == nil {
-		return source, nil
+	next := previous
+	if supportsThinkingLevel != nil && !supportsThinkingLevel(previous.ThinkingLevel) {
+		next.ThinkingLevel = ""
 	}
-	next := *agent
-	next.AdditionalInstructions = previous.AdditionalInstructions
-	next.ThinkingLevel = previous.ThinkingLevel
-	next.Timeout = previous.Timeout
-	next.SkipRepositoryCheckout = previous.SkipRepositoryCheckout
-	next.SkipSetupCommands = previous.SkipSetupCommands
-	agent = &next
-	if previous.Harness == "" && previous.Credentials == nil {
+	if previous.Harness != "" || previous.Credentials != nil {
+		next.Harness, next.Credentials, next.Model = agent.Harness, agent.Credentials, agent.Model
+	} else if previous.Model != "" {
 		// Keep a model-only selection independent of the workspace's source.
-		if agent.Model == "" && previous.SkipRepositoryCheckout == nil && previous.SkipSetupCommands == nil && previous.AdditionalInstructions == nil && previous.ThinkingLevel == "" && previous.Timeout == "" {
-			i := slices.Index(document.Content, field.key)
-			document.Content = slices.Delete(document.Content, i, i+2)
-			return encodeYAML(&root)
-		}
-		agent = &Agent{Model: agent.Model, AdditionalInstructions: previous.AdditionalInstructions, ThinkingLevel: previous.ThinkingLevel, Timeout: previous.Timeout, SkipRepositoryCheckout: previous.SkipRepositoryCheckout, SkipSetupCommands: previous.SkipSetupCommands}
+		next.Model = agent.Model
 	}
-	if reflect.DeepEqual(&previous, agent) {
+	if reflect.DeepEqual(previous, next) {
 		return source, nil
 	}
-	if err := field.value.Encode(agent); err != nil {
+	if previous.Harness == "" && previous.Credentials == nil && next == (Agent{}) {
+		i := slices.Index(document.Content, field.key)
+		document.Content = slices.Delete(document.Content, i, i+2)
+		return encodeYAML(&root)
+	}
+	if err := field.value.Encode(next); err != nil {
 		return "", err
 	}
 	return encodeYAML(&root)
