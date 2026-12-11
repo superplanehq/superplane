@@ -6,9 +6,13 @@ import { integrationKeys } from "@/hooks/useIntegrations";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
-test.each(["linear", "slack"] as const)(
+test.each([
+  ["linear", "Linear"],
+  ["sentry", "Sentry"],
+  ["slack", "Slack"],
+] as const)(
   "keeps an unavailable %s selection until a ready connection is selected",
-  async (provider) => {
+  async (provider, label) => {
     const organizationId = "selected-organization";
     const selection = `engineering-${provider}`;
     const pending = `pending-${provider}`;
@@ -31,7 +35,7 @@ test.each(["linear", "slack"] as const)(
       </QueryClientProvider>,
     );
     const connection = screen.getByRole("combobox", {
-      name: provider === "linear" ? "Linear connection" : "Slack connection",
+      name: `${label} connection`,
     });
     expect(connection).toHaveTextContent(unavailable);
     expect(changes).toEqual([]);

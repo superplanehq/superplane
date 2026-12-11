@@ -357,6 +357,68 @@ func buildAlertRequestFromRule(
 	return request, validateAlertRequest(request)
 }
 
+type alertUpdatePayload struct {
+	CreateOrUpdateMetricAlertRuleRequest
+	Environment any      `json:"environment"`
+	EventTypes  []string `json:"eventTypes"`
+}
+
+func alertCallUpdate(rule MetricAlertRule, config UpdateAlertConfiguration, input map[string]any) (alertUpdatePayload, error) {
+	request := alertUpdatePayload{
+		CreateOrUpdateMetricAlertRuleRequest: CreateOrUpdateMetricAlertRuleRequest{
+			Name: rule.Name, Aggregate: rule.Aggregate, Query: rule.Query, TimeWindow: int(rule.TimeWindow),
+			Projects: rule.Projects, ThresholdType: rule.ThresholdType, Dataset: rule.Dataset,
+			QueryType: intPointer(rule.QueryType),
+		},
+		Environment: rule.Environment,
+		EventTypes:  slices.Clone(rule.EventTypes),
+	}
+	if rule.Owner != nil {
+		request.Owner = *rule.Owner
+	}
+	if threshold, ok := floatFromAny(rule.ResolveThreshold); ok {
+		request.ResolveThreshold = &threshold
+	}
+	if comparison, ok := floatFromAny(rule.ComparisonDelta); ok {
+		request.ComparisonDelta = intPointer(int(comparison))
+	}
+	if _, exists := input["name"]; exists {
+		request.Name = config.Name
+	}
+	if _, exists := input["aggregate"]; exists {
+		request.Aggregate = config.Aggregate
+	}
+	if _, exists := input["query"]; exists {
+		request.Query = config.Query
+	}
+	if _, exists := input["environment"]; exists {
+		request.Environment = nil
+		if config.Environment != "" {
+			request.Environment = config.Environment
+		}
+	}
+	if config.TimeWindow != nil {
+		request.TimeWindow = int(*config.TimeWindow)
+	}
+	if config.ThresholdType != "" {
+		request.ThresholdType = parseAlertThresholdType(config.ThresholdType)
+	}
+	if _, exists := input["eventTypes"]; exists {
+		request.EventTypes = append([]string{}, config.EventTypes...)
+	}
+	for label, override := range map[string]AlertThresholdConfiguration{alertTriggerLabelCritical: config.Critical, alertTriggerLabelWarning: config.Warning} {
+		if override != (AlertThresholdConfiguration{}) && override.Threshold == nil && !slices.ContainsFunc(rule.Triggers, func(trigger MetricAlertTrigger) bool { return trigger.Label == label }) {
+			return alertUpdatePayload{}, fmt.Errorf("supply a threshold when adding a %s trigger", label)
+		}
+	}
+	triggers, err := mergeAlertTriggers(rule.Triggers, config.Critical, config.Warning)
+	if err != nil {
+		return alertUpdatePayload{}, err
+	}
+	request.Triggers = triggers
+	return request, validateAlertRequest(request.CreateOrUpdateMetricAlertRuleRequest)
+}
+
 func buildCreateAlertRequest(
 	project string,
 	name string,
