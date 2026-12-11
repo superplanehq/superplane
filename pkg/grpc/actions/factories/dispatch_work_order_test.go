@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -74,7 +76,7 @@ func TestDispatchThinkingLevelsRequireCompatibleLineRunners(t *testing.T) {
 	for _, components := range [][]string{
 		{runnerCodex}, {runnerClaudeCode}, {models.SuperPlaneRunnerComponent}, {runnerOpenRouter}, {runnerCodex, runnerClaudeCode},
 	} {
-		for _, level := range []string{"minimal", "xhigh", "high", "default"} {
+		for _, level := range []string{"minimal", "xhigh", "max", "high", "default"} {
 			t.Run(strings.Join(components, "+")+"/"+level, func(t *testing.T) {
 				r := support.Setup(t)
 				db := database.DB(t.Context())
@@ -93,7 +95,8 @@ func TestDispatchThinkingLevelsRequireCompatibleLineRunners(t *testing.T) {
 				response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
 					FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: line.Name, ThinkingLevel: level,
 				})
-				if level == "high" || level == "default" || len(components) == 1 && components[0] == runnerCodex {
+				codexOnly := len(components) == 1 && components[0] == runnerCodex
+				if level == "high" || level == "default" || codexOnly && (level == "minimal" || level == "xhigh") {
 					require.NoError(t, err)
 					require.Len(t, response.Order.LineDispatches, 1)
 					assert.Equal(t, level, response.Order.LineDispatches[0].ThinkingLevel)
@@ -107,6 +110,87 @@ func TestDispatchThinkingLevelsRequireCompatibleLineRunners(t *testing.T) {
 				assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 			})
 		}
+	}
+}
+
+func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	owner := support.CreateUser(t, r, r.Organization.ID)
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	connectClaudeForTest(t, db, r.Organization.ID, owner.ID)
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, owner.ID)
+	require.NoError(t, err)
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+		{ID: "opus", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
+		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
+	}, time.Now()))
+	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "opus")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	noEffortApp := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
+	laterStartLine, err := factory.CreateLine(db, "later-start", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: noEffortApp.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	t.Run("later start skips the model with no effort options", func(t *testing.T) {
+		order, err := factory.CreateWorkOrder(db, "Start at the second step", "", &r.User, []uuid.UUID{owner.ID}, nil)
+		require.NoError(t, err)
+		response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+			FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: laterStartLine.Name,
+			StartStepIndex: 1, ThinkingLevel: "high",
+		})
+		require.NoError(t, err)
+		require.Len(t, response.Order.LineDispatches, 1)
+		dispatch := response.Order.LineDispatches[0]
+		assert.Equal(t, "high", dispatch.ThinkingLevel)
+		require.Len(t, dispatch.StepExecutions, 1)
+		assert.Equal(t, int32(1), dispatch.StepExecutions[0].StepIndex)
+	})
+
+	for _, scenario := range []struct {
+		name  string
+		model string
+		level string
+		allow bool
+	}{
+		{name: "inherited model supports max", level: "max", allow: true},
+		{name: "selected model supports extra high", model: "opus", level: "xhigh", allow: true},
+		{name: "selected model has unknown effort", model: "sonnet", level: "xhigh"},
+		{name: "selected model has no effort options", model: "haiku", level: "low"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			order, err := factory.CreateWorkOrder(db, scenario.name, "", &r.User, []uuid.UUID{owner.ID}, nil)
+			require.NoError(t, err)
+			response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+				FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: line.Name,
+				Model: scenario.model, ThinkingLevel: scenario.level,
+			})
+			if scenario.allow {
+				require.NoError(t, err)
+				require.Len(t, response.Order.LineDispatches, 1)
+				assert.Equal(t, scenario.level, response.Order.LineDispatches[0].ThinkingLevel)
+				dispatch, err := order.FindActiveLineDispatch(db)
+				require.NoError(t, err)
+				assert.Equal(t, scenario.model, dispatch.Model)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			_, err = order.FindActiveLineDispatch(db)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		})
 	}
 }
 

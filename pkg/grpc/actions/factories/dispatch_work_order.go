@@ -259,6 +259,9 @@ func dispatchWorkOrderOnLineTx(
 	if err != nil {
 		return nil, err
 	}
+	if startIndex < 0 || startIndex >= len(executionPlan) {
+		return nil, models.ErrFactoryLineStepOutOfRange
+	}
 
 	model = strings.TrimSpace(model)
 	if model != "" {
@@ -274,7 +277,15 @@ func dispatchWorkOrderOnLineTx(
 	if err != nil {
 		return nil, invalidArgument(err.Error())
 	}
-	if err := validateLineThinkingLevel(tx, executionPlan, normalizedThinking); err != nil {
+	firstThinkingStep := startIndex
+	if !replaceActive {
+		// A new dispatch starts from the first step in the selected stage.
+		stageKey := executionPlan[startIndex].StageKey
+		for firstThinkingStep > 0 && executionPlan[firstThinkingStep-1].StageKey == stageKey {
+			firstThinkingStep--
+		}
+	}
+	if err := validateLineThinkingLevel(tx, factory, order, executionPlan[firstThinkingStep:], model, normalizedThinking); err != nil {
 		return nil, err
 	}
 	if err := requireSavedBranchForImplementation(tx, factory, order, executionPlan, startIndex); err != nil {
@@ -451,29 +462,6 @@ func resolvedWorkOrderDefaultBranch(order *models.FactoryWorkOrder, config model
 		return strings.TrimSpace(derefString(order.DefaultBranch))
 	}
 	return strings.TrimSpace(config.DefaultBranch)
-}
-
-func validateLineThinkingLevel(tx *gorm.DB, steps []models.FactoryLineStep, level string) error {
-	if level != runner.ThinkingLevelMinimal && level != runner.ThinkingLevelXHigh {
-		return nil
-	}
-	for _, step := range steps {
-		if step.AppID == uuid.Nil {
-			continue
-		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
-		if err != nil {
-			return err
-		}
-		for _, node := range version.Nodes {
-			component := node.ComponentName()
-			_, isRunner := runnerComponentProvider(component)
-			if component != runnerCodex && (isRunner || component == models.SuperPlaneRunnerComponent) {
-				return invalidArgument("minimal and xhigh thinking levels require a line with only Codex runners")
-			}
-		}
-	}
-	return nil
 }
 
 func publishDispatchedWorkOrder(
