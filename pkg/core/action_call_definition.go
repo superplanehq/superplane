@@ -13,10 +13,18 @@ import (
 // that differs from the canvas behavior.
 type ActionCallDefinition struct {
 	Description               string
+	InputFields               []configuration.Field // nil uses the canvas configuration fields.
 	OutputSchema              map[string]any
 	ReadOnly                  bool
 	PartialUpdate             bool
 	RequiresExecutionDeadline bool
+}
+
+func (d ActionCallDefinition) Fields(action Configurable) []configuration.Field {
+	if d.InputFields != nil {
+		return d.InputFields
+	}
+	return action.Configuration()
 }
 
 // Prepare applies defaults before validation, without changing the caller's map.
@@ -26,12 +34,13 @@ func (c ActionCallContext) Prepare(action Configurable, definition ActionCallDef
 	if !ok || values == nil {
 		return c, fmt.Errorf("pass an object with the action inputs")
 	}
-	normalized, err := prepareCallFields(action.Configuration(), values, definition.PartialUpdate)
+	fields := definition.Fields(action)
+	normalized, err := prepareCallFields(fields, values, definition.PartialUpdate)
 	if err != nil {
 		return c, err
 	}
 	c.Configuration = normalized
-	return c, c.Validate(action)
+	return c, validateCallFields(fields, normalized)
 }
 
 func prepareCallFields(fields []configuration.Field, values map[string]any, partial bool) (map[string]any, error) {
@@ -126,7 +135,7 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeGitRef:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeGitRef, configuration.FieldTypeDate, configuration.FieldTypeDateTime:
 		schema["type"] = "string"
 	case configuration.FieldTypeIntegrationResource:
 		schema["type"] = "string"
@@ -134,8 +143,6 @@ func callFieldSchema(field configuration.Field, partial bool) (map[string]any, e
 			schema["type"] = "array"
 			schema["items"] = map[string]any{"type": "string"}
 		}
-	case configuration.FieldTypeDate, configuration.FieldTypeDateTime:
-		schema["type"] = "string"
 	case configuration.FieldTypeBool:
 		schema["type"] = "boolean"
 	case configuration.FieldTypeNumber:

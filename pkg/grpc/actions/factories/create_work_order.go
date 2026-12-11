@@ -131,7 +131,7 @@ func workOrderCreationOwners(tx *gorm.DB, factory *models.Factory, creatorID uui
 		return nil, nil
 	}
 	if len(req.GetAssigneeIds()) == 0 {
-		if err := requireCallerCodexConnection(tx, factory, creatorID); err != nil {
+		if err := requireCallerSubscriptionConnection(tx, factory, creatorID); err != nil {
 			return nil, err
 		}
 		return []uuid.UUID{creatorID}, nil
@@ -145,7 +145,7 @@ func workOrderCreationOwners(tx *gorm.DB, factory *models.Factory, creatorID uui
 		owners = append(owners, id)
 	}
 	if slices.Contains(owners, creatorID) {
-		if err := requireCallerCodexConnection(tx, factory, creatorID); err != nil {
+		if err := requireCallerSubscriptionConnection(tx, factory, creatorID); err != nil {
 			return nil, err
 		}
 	}

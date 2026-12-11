@@ -29,9 +29,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
@@ -358,49 +360,273 @@ func TestRunnerGitLabSelectedConnection(t *testing.T) {
 	require.Equal(t, int32(7), calls.Load())
 }
 
+func createSentryTestConnection(t *testing.T, r *support.ResourceRegistry, baseURL, token string) *models.Integration {
+	t.Helper()
+	id := uuid.New()
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), []byte(token), []byte(id.String()))
+	require.NoError(t, err)
+	connection := models.NewIntegration(id, r.Organization.ID, "sentry", "engineering-sentry", map[string]any{
+		"baseUrl": baseURL, "userToken": base64.StdEncoding.EncodeToString(ciphertext),
+	})
+	connection.State = models.IntegrationStateReady
+	connection.Metadata = datatypes.NewJSONType(map[string]any{"organization": map[string]any{"slug": "engineering"}})
+	require.NoError(t, database.DB(t.Context()).Create(connection).Error)
+	return connection
+}
+
+func TestRunnerSentryActionAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	const secret = "sentry-provider-secret"
+	const providerBody = "private upstream response"
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+secret || req.URL.Path != "/api/0/organizations/engineering/projects/" {
+			t.Error("Unexpected Sentry request")
+		}
+		requests.Add(1)
+		switch req.URL.Query().Get("cursor") {
+		case "forbidden":
+			http.Error(w, providerBody, http.StatusForbidden)
+		case "limited":
+			http.Error(w, providerBody, http.StatusTooManyRequests)
+		default:
+			_, _ = io.WriteString(w, `[{"id":"9","slug":"api","name":"API"}]`)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	connection := createSentryTestConnection(t, r, provider.URL, secret)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	request := func(body string, status int) string {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/sentry/actions/listProjects", body)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), secret)
+		require.NotContains(t, response.Body.String(), providerBody)
+		return response.Body.String()
+	}
+	request(`{}`, http.StatusForbidden)
+	version, source := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	require.JSONEq(t, `{"items":[{"id":"9","slug":"api","name":"API"}],"nextCursor":""}`, request(`{}`, http.StatusOK))
+	validToken := token
+	claims, err := jwt.NewSigner("test").ValidateAndGetClaims(token)
+	require.NoError(t, err)
+	custom := map[string]string{}
+	for key, value := range claims {
+		if text, ok := value.(string); ok {
+			custom[key] = text
+		}
+	}
+	token, err = jwt.NewSigner("test").GenerateWithClaims(-time.Minute, custom)
+	require.NoError(t, err)
+	request(`{}`, http.StatusUnauthorized)
+	token = validToken
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	request(`{"cursor":"forbidden"}`, http.StatusForbidden)
+	request(`{"cursor":"limited"}`, http.StatusTooManyRequests)
+	for _, entry := range hook.AllEntries() {
+		text, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, text, secret)
+		require.NotContains(t, text, providerBody)
+	}
+	capability := models.CapabilityState{Name: "sentry.listProjects", State: core.IntegrationCapabilityStateDisabled}
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{capability})).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	originalSource := source.Source
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	request(`{}`, http.StatusForbidden)
+	source.Source = originalSource
+	require.NoError(t, source.Save(db))
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "sentry", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	setBinding := func(id uuid.UUID) {
+		t.Helper()
+		for i := range version.Nodes {
+			version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{
+				"sentry": {Uses: connection.InstallationName, ID: id},
+			}}
+		}
+		require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	}
+	setBinding(foreign.ID)
+	request(`{}`, http.StatusForbidden) // The active token still refers to the old connection.
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	request(`{}`, http.StatusForbidden) // The new binding is not in the runner's tenant.
+	setBinding(connection.ID)
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStatePending).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	request(`{}`, http.StatusForbidden)
+	require.EqualValues(t, 3, requests.Load())
+}
+
 type slackTestHTTP func(*http.Request) (*http.Response, error)
 
 func (f slackTestHTTP) Do(req *http.Request) (*http.Response, error) { return f(req) }
 
-type slackTestIntegration struct {
-	*slack.Slack
+type providerTestIntegration struct {
+	core.Integration
 	http core.HTTPContext
 }
 
-func (i slackTestIntegration) Actions() []core.Action {
-	actions := i.Slack.Actions()
+func (i providerTestIntegration) Actions() []core.Action {
+	actions := i.Integration.Actions()
 	for index, action := range actions {
-		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+		if callable, ok := action.(core.CallableIntegrationAction); ok {
+			actions[index] = providerTestCanvasAction{action, providerTestAction{callable, i.http}}
+		}
 	}
 	return actions
 }
 
-func (i slackTestIntegration) RunnerActions() []core.CallableIntegrationAction {
-	actions := i.Slack.RunnerActions()
+func (i providerTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.Integration.(core.RunnerActionProvider).RunnerActions()
 	for index, action := range actions {
-		actions[index] = slackTestAction{action, i.http}
+		actions[index] = providerTestAction{action, i.http}
 	}
 	return actions
 }
 
-type slackTestCanvasAction struct {
+type providerTestCanvasAction struct {
 	core.Action
-	call slackTestAction
+	call providerTestAction
 }
 
-func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
+func (a providerTestCanvasAction) CallDefinition() core.ActionCallDefinition {
 	return a.call.CallDefinition()
 }
-func (a slackTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) { return a.call.Call(ctx) }
+func (a providerTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) {
+	return a.call.Call(ctx)
+}
 
-type slackTestAction struct {
+type providerTestAction struct {
 	core.CallableIntegrationAction
 	http core.HTTPContext
 }
 
-func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
+func (a providerTestAction) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
 	return a.CallableIntegrationAction.Call(ctx)
+}
+
+func createLinearTestConnection(t *testing.T, r *support.ResourceRegistry, accessToken string) *models.Integration {
+	t.Helper()
+	db := database.DB(t.Context())
+	connection := models.NewIntegration(uuid.New(), r.Organization.ID, "linear", "engineering-linear", nil)
+	connection.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(connection).Error)
+	integration := contexts.NewIntegrationContext(db, nil, connection, r.Encryptor, r.Registry, nil)
+	require.NoError(t, integration.SetSecret(linear.OAuthAccessToken, []byte(accessToken)))
+	return connection
+}
+
+func TestRunnerLinearBindingAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	const providerToken = "private-linear-provider-token"
+	calls := 0
+	r.Registry.Integrations["linear"] = providerTestIntegration{Integration: &linear.Linear{}, http: slackTestHTTP(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if request.Header.Get("Authorization") != "Bearer "+providerToken {
+			t.Error("Linear did not receive the selected connection's token")
+		}
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(providerToken))}, nil
+	})}
+	connection := createLinearTestConnection(t, r, providerToken)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	issue := func(token string, status int) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/linear/actions/getIssue", `{"issue":"ENG-42"}`)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), providerToken)
+	}
+	discover := func(token string, name string, want bool) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Equal(t, want, strings.Contains(response.Body.String(), `"`+name+`"`))
+	}
+	newToken := func() string { return runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60)) }
+	unselected := newToken()
+	issue(unselected, http.StatusForbidden)
+	discover(unselected, "linear_get_issue", false)
+	version, source := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := newToken()
+	discover(token, "linear_get_issue", true)
+	discover(token, "linear_list_teams", true)
+	issue(unselected, http.StatusForbidden)
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	issue(token, http.StatusBadGateway)
+	for _, entry := range hook.AllEntries() {
+		text, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, text, providerToken)
+	}
+	require.Equal(t, 1, calls)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "linear.getIssue", State: core.IntegrationCapabilityStateDisabled},
+		{Name: "linear.listTeams", State: core.IntegrationCapabilityStateEnabled},
+	})).Error)
+	issue(token, http.StatusForbidden)
+	discover(token, "linear_get_issue", false)
+	discover(token, "linear_list_teams", true)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateError).Error)
+	issue(token, http.StatusForbidden)
+	discover(token, "linear_list_teams", false)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	originalSource := source.Source
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	issue(token, http.StatusForbidden)
+	source.Source = originalSource
+	require.NoError(t, source.Save(db))
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "linear", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	setBinding := func(id uuid.UUID) {
+		for i := range version.Nodes {
+			version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{
+				"linear": {Uses: connection.InstallationName, ID: id},
+			}}
+		}
+		require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	}
+	setBinding(foreign.ID)
+	issue(newToken(), http.StatusForbidden)
+	setBinding(connection.ID)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	issue(token, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	replacement := createLinearTestConnection(t, r, "replacement-linear-token")
+	issue(token, http.StatusForbidden)
+	setBinding(replacement.ID)
+	issue(token, http.StatusForbidden)
+	require.Equal(t, 1, calls)
 }
 
 func createSlackTestConnection(t *testing.T, r *support.ResourceRegistry, botToken, signingSecret string) *models.Integration {
@@ -436,7 +662,7 @@ func TestRunnerSlackInteractionLifecycle(t *testing.T) {
 	completionBody := `{"ok":true,"files":[{"id":"F42"}]}`
 	var stages []string
 	// Keep the real registry definition, runner dispatch, Slack client and store.
-	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	r.Registry.Integrations["slack"] = providerTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		respond := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}

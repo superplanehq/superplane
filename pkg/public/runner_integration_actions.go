@@ -17,6 +17,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -166,6 +168,10 @@ func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callE
 	}
 	// Provider errors can include URLs or response bodies. Log only a fixed reason and the status.
 	logger.WithFields(log.Fields{"reason": reason, "status": status}).Warn("runner integration action failed")
+	if errors.Is(callErr, linear.ErrPartialLabelMutation) {
+		http.Error(w, "Linear applied some label changes. Read the issue and labels before trying again.", status)
+		return
+	}
 	http.Error(w, "The integration action failed. Check the connection permissions and action inputs.", status)
 }
 
@@ -178,6 +184,8 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
 	switch {
+	case errors.Is(err, linear.ErrPartialLabelMutation):
+		return http.StatusBadGateway, "partial_label_mutation"
 	case errors.As(err, &inputError):
 		return http.StatusBadRequest, "action_input_invalid"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -201,6 +209,14 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		}
 		return slackError.StatusCode, "provider_response_error"
 	default:
+		if status, ok := sentry.StatusCode(err); ok {
+			if status == http.StatusTooManyRequests {
+				return status, "provider_rate_limited"
+			}
+			if status >= 400 && status < 600 {
+				return status, "provider_response_error"
+			}
+		}
 		return http.StatusBadGateway, "action_call_failed"
 	}
 }

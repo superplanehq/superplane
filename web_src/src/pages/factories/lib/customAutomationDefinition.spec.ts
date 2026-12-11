@@ -425,6 +425,7 @@ integrations:
   jira: {uses: engineering-jira}
   slack: {uses: engineering-slack}
   gitlab: {uses: engineering-gitlab}
+  sentry: {uses: engineering-sentry}
 triggers: [{uses: manual}]
 steps: [{name: Read, javascript: 'console.log("ready")'}]
 `;
@@ -435,6 +436,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
     jira: { uses: "engineering-jira" },
     slack: { uses: "engineering-slack" },
     gitlab: { uses: "engineering-gitlab" },
+    sentry: { uses: "engineering-sentry" },
   });
   expect(() =>
     parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),

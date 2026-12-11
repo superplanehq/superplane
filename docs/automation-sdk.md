@@ -479,13 +479,154 @@ compatible dispatch workers, runner images, and editor assets. No new server
 environment keys or secrets are required. See
 [Runner tool credentials](contributing/runner-tool-credentials.md) for token renewal.
 
+### Read and manage Sentry issues
+
+Select a ready Sentry connection in the automation settings or YAML:
+
+```yaml
+integrations:
+  sentry:
+    uses: engineering-sentry
+```
+
+```js
+import superplane from "@superplane/sdk";
+
+const { items } = await superplane.sentry.listIssues({ query: "is:unresolved", limit: 5 });
+if (items.length) {
+  const { description, warnings } = await superplane.sentry.enrichIssue({ issueId: items[0].id });
+  console.log(description, warnings);
+}
+```
+
+```bash
+superplane integrations describe sentry.listIssues
+superplane integrations call sentry.listIssues --json '{"query":"is:unresolved","limit":5}'
+```
+
+In MCP, use `tools/list` to discover `sentry_list_issues`. Call it with
+`{"query":"is:unresolved","limit":5}` and read the items in `result.items`.
+Call `sentry_get_issue_event` with an `issueId` and `eventId` to read stack frames.
+
+| Use | Sentry actions |
+| --- | --- |
+| Read alerts | `listAlerts`, `getAlert` |
+| Manage alerts | `createAlert`, `updateAlert`, `deleteAlert` |
+| Investigate issues | `listIssues`, `getIssue`, `enrichIssue`, `listIssueEvents`, `getIssueEvent` |
+| Triage issues | `updateIssue`, `linkGitHubIssue` |
+| Find projects and releases | `listProjects`, `listReleases` |
+| Record releases and deploys | `createRelease`, `createDeploy` |
+
+List actions return `items` and `nextCursor`. Pass a nonempty `nextCursor` as
+`cursor` with the same filters. `limit` accepts 1 to 100 and defaults to 25.
+For `listAlerts`, a project filter can return an empty page with a next cursor.
+
+Omit update fields to keep their values. Pass `assignedTo: ""` to unassign an
+issue, or use `user:<id>` or `team:<id>` from its project to assign it.
+Set `status` to `resolved`, `unresolved`, or `ignored` to change issue status.
+`updateAlert` accepts an empty query, environment, or event type list to clear it.
+The optional `project` on an alert update checks membership without changing its projects.
+`enrichIssue` returns the issue, available event, description, and warnings.
+
+All 16 calls are synchronous. `sentry.onIssue` remains a subscription. If a
+mutation fails without confirmation, check Sentry before calling it again.
+
+**Permissions:** Grant access to the required projects and issues in Sentry.
+Use `org:read`, `project:read`, and `event:read` for diagnostic reads.
+Grant `event:write` for issue updates and GitHub links. The selected Sentry
+GitHub integration must have access to the target repository. Use `team:read`
+and project access to validate assignees and notification targets. Grant
+organization write access (`org:write`) for metric alert changes.
+Use `project:releases` for release and deploy access. If scopes change, update
+the personal token or reauthorize the installed Sentry app with the required scopes.
+
+**Rollout:** Deploy public API support before enabling the updated catalog in
+automations. Update the canvas and dispatch workers with the same application
+version. Use a runner image with renewable-token support and deploy the updated editor assets.
+Keep `JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` in the existing server and worker configuration.
+For hosted Sentry connections, keep `SUPERPLANE_SENTRY_APP_SLUG`,
+`SUPERPLANE_SENTRY_APP_CLIENT_ID`, and `SUPERPLANE_SENTRY_APP_CLIENT_SECRET`
+on the API and workers. The optional `SUPERPLANE_SENTRY_APP_API_TOKEN` supports
+webhook verification. The runner does not need Sentry credentials.
+There are no new deployment keys. Production Launchpad already references the hosted
+Sentry app Secret. For staging, configure `sentryApp.secretName` before using hosted connections.
+
+### Linear issue triage
+
+Select a ready Linear connection in the automation's integration settings, or
+add `integrations: {linear: {uses: engineering-linear}}` to the automation YAML.
+Use the name of a connection in your organization. The published automation pins
+the selected connection. The connected Linear account controls resource access.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const filters = { team: "TEAM_ID", query: "release notes", includeCompleted: true };
+const page = await superplane.linear.searchIssues(filters);
+if (page.pageInfo.hasNextPage) {
+  await superplane.linear.searchIssues({ ...filters, after: page.pageInfo.endCursor });
+}
+await superplane.linear.updateIssue({ team: "TEAM_ID", issue: "ENG-42", assignee: "", priority: "0" });
+```
+
+```bash
+superplane integrations describe linear.addIssueComment
+superplane integrations call linear.addIssueComment --json '{"issue":"ENG-42","body":"Ready for review."}'
+```
+
+In an MCP prompt, call `linear_get_issue` with `{"issue":"ENG-42"}`.
+Read the issue from `result`. To add a comment, call `linear_add_issue_comment`
+with the same input as the Bash example.
+
+| Use | Linear actions |
+| --- | --- |
+| Read or find issues | `getIssue`, `listIssues`, `searchIssues` |
+| Create, update, or retire issues | `createIssue`, `updateIssue`, `archiveIssue`, `deleteIssue` |
+| Find resources | `listTeams`, `listProjects`, `listCycles`, `listWorkflowStates`, `listAssignees`, `listLabels` |
+| Manage issue labels | `addIssueLabel`, `removeIssueLabel` |
+| Read or write comments | `listIssueComments`, `addIssueComment`, `updateIssueComment` |
+| Read or manage attachments | `listIssueAttachments`, `createAttachment`, `deleteAttachment` |
+| Add a reaction | `addReaction` |
+
+List and search actions return `nodes` and `pageInfo`. Pass `endCursor` as `after`
+when `hasNextPage` is true. Keep the same filters between pages. An issue search
+or list requires a team or project ID. `includeCompleted` includes completed and
+canceled issues. Pages default to 25 items and accept up to 100.
+
+`updateIssue` leaves omitted fields unchanged. Pass `""` for `description`,
+`assignee`, or `project` to clear that field. Pass `"0"` to clear priority and `[]`
+to replace all labels with an empty list. Use `removeIssueLabel` to remove only
+specified labels. Calls reject explicit `null` inputs. Results omit unavailable
+issue fields and empty issue label lists. A page with no matches returns `nodes: []`.
+
+`archiveIssue` also archives sub-issues. `deleteIssue` moves the issue and its
+accessible, unarchived sub-issues to the trash under Linear's 30-day grace period.
+Both calls check Linear's confirmation and can return `entity: null` on success.
+If a mutation fails, read the resource before trying again. A label action can
+apply some changes before it returns an error. SuperPlane does not retry mutations.
+
+**Rollout:** Deploy the public API with the new catalog first. Then deploy dispatch
+and canvas workers and the UI from the same release. Use runner images with
+execution-token renewal and keep the Runner API available for renewal. Keep
+`JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` on the services that already use them.
+Keep `RUNNER_API_BASE_URL` if dispatch workers use it to set a runner-reachable
+address. The public API reads the stored Linear token. Existing OAuth callbacks
+and integration sync workers still
+use `SUPERPLANE_LINEAR_OAUTH_CLIENT_ID` and `SUPERPLANE_LINEAR_OAUTH_CLIENT_SECRET`
+for hosted connections. `SUPERPLANE_LINEAR_OAUTH_WEBHOOK_SECRET` is for event
+delivery. No new environment variables, secrets, or OAuth scopes are required.
+Calls use Linear's existing `read` and `write` scopes and the connected account's
+resource permissions. The `admin` scope for webhook management is not required
+for agent calls.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.
 Put provider logic in `Call` and retain the existing canvas output in `Execute`.
 For an action that only runners can use, declare it in the integration's
 `RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
-Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
+Configuration fields define the inputs. Use `CallDefinition.InputFields` if a
+standalone call needs different fields. Run `make runner.integrations.gen` after changes.
 
 The generator includes integrations with callable actions in the automation schema
 and editor. Development setup, CI setup, and release builds regenerate these files

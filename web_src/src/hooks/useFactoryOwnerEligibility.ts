@@ -12,19 +12,27 @@ export function useFactoryOwnerEligibility(
   factoryId: string,
   orderId?: string,
   prospectiveSubscription = false,
+  /** The subscription of a planned switch: codex or claude. Used only with prospectiveSubscription. */
+  subscriptionProvider = "",
 ) {
   const { currentUserId } = usePermissions();
+  const prospectiveSubscriptionProvider = prospectiveSubscription ? subscriptionProvider : "";
   return useQuery({
     queryKey: [
       ...factoryOwnerEligibilityKey(organizationId, factoryId, orderId, currentUserId),
       prospectiveSubscription,
+      prospectiveSubscriptionProvider,
     ],
     queryFn: async () => {
       const response = await factoriesListFactoryOwnerEligibility(
         withOrganizationHeader({
           organizationId,
           path: { factoryId },
-          query: { orderId, prospectiveSubscription },
+          query: {
+            orderId,
+            prospectiveSubscription,
+            ...(prospectiveSubscriptionProvider ? { prospectiveSubscriptionProvider } : {}),
+          },
         }),
       );
       if (!response.data) throw new Error("Could not load owner eligibility.");
