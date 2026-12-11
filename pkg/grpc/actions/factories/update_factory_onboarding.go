@@ -33,7 +33,7 @@ func UpdateFactoryOnboarding(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
-	wasComplete := factory.IsOnboardingComplete()
+	var wasComplete bool
 
 	patch, err := factoryOnboardingPatchFromRequest(req)
 	if err != nil {
@@ -47,15 +47,6 @@ func UpdateFactoryOnboarding(
 
 	if err := rejectVCSProviderChange(factory, patch); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-	}
-
-	if req.GetComplete() && !wasComplete && billing.Enabled() {
-		if err := billing.AssertOrganizationPlanAllowsRuns(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		if err := billing.AssertOrganizationPaymentMethod(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -72,6 +63,14 @@ func UpdateFactoryOnboarding(
 		}
 		if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
 			if err := requireOnboardingAgentBYOK(tx, orgID, config.AgentIntegrationID); err != nil {
+				return err
+			}
+		}
+		if req.GetComplete() && !wasComplete && billing.Enabled() {
+			if err := billing.AssertOrganizationPlanAllowsRuns(tx, orgID); err != nil {
+				return err
+			}
+			if err := billing.AssertOrganizationPaymentMethod(tx, orgID); err != nil {
 				return err
 			}
 		}
