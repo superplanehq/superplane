@@ -367,7 +367,10 @@ func TestMemberRemovalRevokesClaudeAndCancelsItsQueuedTask(t *testing.T) {
 	require.NoError(t, user.SoftDelete(f.db, time.Now(), ""))
 	revoked := reloadClaudeConnection(t, f.db, connection.ID)
 	require.Empty(t, revoked.TokenCiphertext)
-	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error { _, err := revoked.CleanupRevocation(tx, time.Now()); return err }))
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := revoked.CleanupRevocation(tx, time.Now())
+		return err
+	}))
 	stopped, err := models.FindRunnerTask(f.db, task.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerTaskStateCanceled, stopped.State)
