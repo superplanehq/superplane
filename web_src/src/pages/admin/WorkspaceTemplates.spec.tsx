@@ -32,7 +32,9 @@ it("registers the reviewed SHA and withdraws every handle from its repository", 
   client.setConfig({ baseUrl: "https://example.test", fetch });
   const user = userEvent.setup();
   render(<WorkspaceTemplates />);
-  await user.type(screen.getByLabelText("GitHub repository"), repository);
+  const repositoryField = screen.getByLabelText("GitHub repository");
+  await user.clear(repositoryField);
+  await user.type(repositoryField, repository);
   await user.type(screen.getByLabelText("Reviewed commit SHA"), sha);
   await user.click(screen.getByRole("button", { name: "Register repository" }));
   expect(await screen.findByText(templates[0].handle)).toBeInTheDocument();
@@ -41,4 +43,46 @@ it("registers the reviewed SHA and withdraws every handle from its repository", 
   await user.click(screen.getByRole("button", { name: "Withdraw repository" }));
   await waitFor(() => expect(screen.queryByText(templates[0].handle)).not.toBeInTheDocument());
   expect(screen.queryByText(templates[1].handle)).not.toBeInTheDocument();
+});
+
+it("replaces the standard library templates and commit SHA after a successful refresh", async () => {
+  const repository = "superplanehq/stdlib";
+  const sha = "a".repeat(40);
+  const latestSHA = "b".repeat(40);
+  const oldTemplate = { handle: "@superplanehq/audit", repository, sha };
+  const newTemplate = { handle: "@superplanehq/review", repository, sha: latestSHA };
+  const otherTemplate = { handle: "@example/check", repository: "example/catalog", sha: "c".repeat(40) };
+  let refreshAttempts = 0;
+
+  client.setConfig({
+    baseUrl: "https://example.test",
+    fetch: async (input: RequestInfo | URL) => {
+      const request = input as Request;
+      if (request.method === "GET") return Response.json({ templates: [oldTemplate, otherTemplate] });
+
+      expect(request.method).toBe("POST");
+      expect(new URL(request.url).pathname).toBe("/admin/api/installation/workspace-templates:refresh-stdlib");
+      expect(await request.json()).toEqual({ expectedSha: sha });
+      refreshAttempts++;
+      if (refreshAttempts === 1) {
+        return Response.json({ code: 14, message: "GitHub is unavailable." }, { status: 503 });
+      }
+      return Response.json({ templates: [newTemplate] });
+    },
+  });
+  const user = userEvent.setup();
+  render(<WorkspaceTemplates />);
+
+  expect(await screen.findByText(oldTemplate.handle)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Refresh templates" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("GitHub is unavailable.");
+  expect(screen.getByText(sha)).toBeInTheDocument();
+  expect(screen.getByText(oldTemplate.handle)).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Refresh templates" }));
+  expect(await screen.findByText(newTemplate.handle)).toBeInTheDocument();
+  expect(screen.getByText(latestSHA)).toBeInTheDocument();
+  expect(screen.getByText(otherTemplate.handle)).toBeInTheDocument();
+  expect(screen.queryByText(oldTemplate.handle)).not.toBeInTheDocument();
+  expect(screen.queryByText(sha)).not.toBeInTheDocument();
 });

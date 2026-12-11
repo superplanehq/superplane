@@ -1,5 +1,6 @@
 import {
   workspaceTemplatesListTemplateRepositories,
+  workspaceTemplatesRefreshStandardLibrary,
   workspaceTemplatesRegisterTemplateRepository,
   workspaceTemplatesWithdrawTemplateRepository,
 } from "@/api-client/sdk.gen";
@@ -10,9 +11,11 @@ import { Label } from "@/components/ui/label";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useEffect, useState, type FormEvent } from "react";
 
+const STANDARD_LIBRARY_REPOSITORY = "superplanehq/stdlib";
+
 export function WorkspaceTemplates() {
   const [templates, setTemplates] = useState<FactoriesWorkspaceTemplate[]>([]);
-  const [repository, setRepository] = useState("");
+  const [repository, setRepository] = useState(STANDARD_LIBRARY_REPOSITORY);
   const [sha, setSHA] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
@@ -41,8 +44,7 @@ export function WorkspaceTemplates() {
       const { data } = await workspaceTemplatesRegisterTemplateRepository({
         body: { repository: repository.trim(), sha: sha.trim() },
       });
-      const retained = templates.filter((entry) => entry.repository !== repository.trim().toLowerCase());
-      setTemplates([...retained, ...(data.templates ?? [])]);
+      replaceRepositoryTemplates(repository.trim().toLowerCase(), data.templates ?? []);
       setSHA("");
     } catch (cause) {
       setError(getApiErrorMessage(cause, "Could not register the template repository."));
@@ -51,13 +53,30 @@ export function WorkspaceTemplates() {
     }
   };
 
+  async function refreshStandardLibrary(expectedSha: string) {
+    setPending(true);
+    setError("");
+    try {
+      const { data } = await workspaceTemplatesRefreshStandardLibrary({ body: { expectedSha } });
+      replaceRepositoryTemplates(STANDARD_LIBRARY_REPOSITORY, data.templates ?? []);
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, "Could not refresh the standard library templates."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function replaceRepositoryTemplates(name: string, entries: FactoriesWorkspaceTemplate[]) {
+    setTemplates((current) => [...current.filter((entry) => entry.repository !== name), ...entries]);
+  }
+
   async function withdraw(fullName: string) {
     setPending(true);
     setError("");
     try {
       const [owner, name] = fullName.split("/");
       await workspaceTemplatesWithdrawTemplateRepository({ path: { owner, repository: name } });
-      setTemplates(templates.filter((entry) => entry.repository !== fullName));
+      replaceRepositoryTemplates(fullName, []);
     } catch (cause) {
       setError(getApiErrorMessage(cause, "Could not withdraw the template repository."));
     } finally {
@@ -75,7 +94,7 @@ export function WorkspaceTemplates() {
           Workspace templates
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Register a reviewed commit from a public GitHub repository. Users can create workspaces from its templates.
+          Register a reviewed commit from the SuperPlane standard library or a public GitHub repository.
         </p>
       </div>
       <form onSubmit={register} className="max-w-xl space-y-3">
@@ -123,10 +142,11 @@ export function WorkspaceTemplates() {
       )}
       {repositories.map((name) => {
         const entries = templates.filter((entry) => entry.repository === name);
+        const currentSha = entries[0].sha;
         return (
           <div key={name} className="space-y-2 border-t pt-4">
             <h3 className="font-semibold">{name}</h3>
-            <code className="break-all text-xs">{entries[0].sha}</code>
+            <code className="break-all text-xs">{currentSha}</code>
             <ul className="space-y-2">
               {entries.map((entry) => (
                 <li key={entry.handle} className="text-sm">
@@ -135,9 +155,22 @@ export function WorkspaceTemplates() {
                 </li>
               ))}
             </ul>
-            <Button variant="outline" size="sm" disabled={pending} onClick={() => void withdraw(name)}>
-              Withdraw repository
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {name === STANDARD_LIBRARY_REPOSITORY && currentSha && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => void refreshStandardLibrary(currentSha)}
+                >
+                  Refresh templates
+                </Button>
+              )}
+              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void withdraw(name)}>
+                Withdraw repository
+              </Button>
+            </div>
           </div>
         );
       })}

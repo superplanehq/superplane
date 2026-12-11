@@ -35,6 +35,9 @@ func ReviewWorkspaceTemplate(repository, sha string, entry workspaceconfig.Catal
 	if diagnostic != nil {
 		return nil, fmt.Errorf("%s %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message)
 	}
+	if template.Description == "" {
+		template.Description = strings.TrimSpace(manifest.Name)
+	}
 	stages, err := reviewedTemplateStages(manifest)
 	if err != nil {
 		return nil, err

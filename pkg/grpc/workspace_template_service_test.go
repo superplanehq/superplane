@@ -1,18 +1,23 @@
 package grpc
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	gh "github.com/google/go-github/v84/github"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
 	admin "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,7 +37,7 @@ func TestWorkspaceTemplateRegistrationValidatesTheRevisionBeforeReplacement(t *t
 		"index":    "templates:\n- name: audit\n  description: Check dependencies\n  manifest: main.yml\n",
 		"manifest": manifest, "automation": automation, "broken": "wrong: file\n",
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := workspaceTemplatesGitHubClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Empty(t, r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
 		encoder := json.NewEncoder(w)
@@ -62,11 +67,6 @@ func TestWorkspaceTemplateRegistrationValidatesTheRevisionBeforeReplacement(t *t
 			require.NoError(t, encoder.Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(file))}))
 		}
 	}))
-	t.Cleanup(server.Close)
-	baseURL, err := url.Parse(server.URL + "/")
-	require.NoError(t, err)
-	client := gh.NewClient(server.Client())
-	client.BaseURL = baseURL
 	registry := &AdminWorkspaceTemplatesService{client: client}
 	service := &FactoryService{}
 	registered, err := registry.RegisterTemplateRepository(ctx, &admin.RegisterTemplateRepositoryRequest{Repository: repository, Sha: sha})
@@ -87,4 +87,96 @@ func TestWorkspaceTemplateRegistrationValidatesTheRevisionBeforeReplacement(t *t
 	require.NoError(t, err)
 	_, err = service.ResolveWorkspaceTemplate(ctx, &pb.ResolveWorkspaceTemplateRequest{Handle: handle})
 	require.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestRefreshStandardLibraryReplacesTheExpectedRevision(t *testing.T) {
+	support.Setup(t)
+	ctx := t.Context()
+	repository := workspaceconfig.StdlibRepository
+	previousSHA := strings.Repeat("a", 40)
+	headSHA := strings.Repeat("b", 40)
+	const manifest = `apiVersion: v2
+kind: Factory
+name: Dependency audit
+stages:
+- id: backlog
+  name: Backlog
+  automations: []
+- id: done
+  name: Done
+  automations: []
+`
+	responses := map[string]any{
+		"":                        &gh.Repository{FullName: gh.Ptr(repository), Private: gh.Ptr(true), DefaultBranch: gh.Ptr("stable")},
+		"/git/ref/heads/stable":   &gh.Reference{Object: &gh.GitObject{SHA: gh.Ptr(headSHA), Type: gh.Ptr("commit")}},
+		"/git/commits/" + headSHA: &gh.Commit{SHA: gh.Ptr(headSHA), Tree: &gh.Tree{SHA: gh.Ptr("root")}},
+		"/git/trees/root": &gh.Tree{Entries: []*gh.TreeEntry{
+			{Path: gh.Ptr("dependency-audit"), Mode: gh.Ptr("040000"), Type: gh.Ptr("tree"), SHA: gh.Ptr("audit")},
+		}},
+		"/git/trees/audit": &gh.Tree{Entries: []*gh.TreeEntry{
+			{Path: gh.Ptr("main.yml"), Mode: gh.Ptr("100644"), Type: gh.Ptr("blob"), SHA: gh.Ptr("manifest"), Size: gh.Ptr(len(manifest))},
+		}},
+		"/git/blobs/manifest": &gh.Blob{Encoding: gh.Ptr("base64"), Content: gh.Ptr(base64.StdEncoding.EncodeToString([]byte(manifest)))},
+	}
+	client := workspaceTemplatesGitHubClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/repos/"+repository)
+		response, ok := responses[path]
+		if !ok {
+			t.Errorf("unexpected GitHub request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode GitHub response: %v", err)
+		}
+	}))
+	registry := &AdminWorkspaceTemplatesService{stdlibClient: func(context.Context) (*gh.Client, error) { return client, nil }}
+	listStandardLibrary := func() []*pb.WorkspaceTemplate {
+		listed, err := registry.ListTemplateRepositories(ctx, &emptypb.Empty{})
+		require.NoError(t, err)
+		return slices.DeleteFunc(listed.GetTemplates(), func(template *pb.WorkspaceTemplate) bool {
+			return template.GetRepository() != repository
+		})
+	}
+	t.Cleanup(func() {
+		require.NoError(t, models.ReplaceWorkspaceTemplateRepository(database.DB(context.Background()), repository, nil))
+	})
+	require.NoError(t, models.ReplaceWorkspaceTemplateRepository(database.DB(ctx), repository, []models.WorkspaceTemplate{
+		{
+			Handle:       "@superplanehq/old-template",
+			Repository:   repository,
+			SHA:          previousSHA,
+			ManifestPath: "old-template/main.yml",
+			Files:        map[string]string{"old-template/main.yml": manifest},
+		},
+	}))
+
+	request := &admin.RefreshStandardLibraryRequest{ExpectedSha: previousSHA}
+	refreshed, err := registry.RefreshStandardLibrary(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, refreshed.GetTemplates(), 1)
+	template := refreshed.GetTemplates()[0]
+	require.Equal(t, "@superplanehq/dependency-audit", template.GetHandle())
+	require.Equal(t, headSHA, template.GetSha())
+	require.Equal(t, refreshed.GetTemplates(), listStandardLibrary())
+
+	_, err = registry.RefreshStandardLibrary(ctx, request)
+	require.Equal(t, codes.Aborted, status.Code(err))
+	_, err = registry.WithdrawTemplateRepository(ctx, &admin.WithdrawTemplateRepositoryRequest{Owner: "superplanehq", Repository: "stdlib"})
+	require.NoError(t, err)
+	_, err = registry.RefreshStandardLibrary(ctx, &admin.RefreshStandardLibraryRequest{ExpectedSha: headSHA})
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Empty(t, listStandardLibrary())
+}
+
+func workspaceTemplatesGitHubClient(t *testing.T, handler http.HandlerFunc) *gh.Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	baseURL, err := url.Parse(server.URL + "/")
+	require.NoError(t, err)
+	client := gh.NewClient(server.Client())
+	client.BaseURL = baseURL
+	return client
 }
