@@ -81,11 +81,11 @@ export function draftStartThinkingOptions(
   catalog?: DraftStartThinkingCatalog,
 ) {
   const levels = draftStartThinkingLevels(model, catalog);
-  const inherit = supportsDraftStartThinking(savedThinking, levels);
+  const fallback = draftStartThinkingFallback(savedThinking, levels);
   return [
     {
-      value: inherit ? "" : DRAFT_START_THINKING_DEFAULT,
-      label: inherit ? draftStartDefaultLabel(draftStartThinkingLabel(savedThinking)) : "Default",
+      value: "",
+      label: fallback ? "Default" : draftStartDefaultLabel(draftStartThinkingLabel(savedThinking)),
     },
     ...(levels ?? LEGACY_DRAFT_THINKING_LEVELS).map((value) => ({
       value,
@@ -96,17 +96,33 @@ export function draftStartThinkingOptions(
 
 export function selectDraftStartModel(
   selection: DraftStartSelection,
-  savedThinking: string | undefined,
   catalog?: DraftStartThinkingCatalog,
 ): DraftStartSelection {
   const levels = draftStartThinkingLevels(selection.model, catalog);
-  if (selection.thinkingLevel !== undefined && supportsDraftStartThinking(selection.thinkingLevel, levels)) {
-    return selection;
-  }
   return {
     model: selection.model,
-    thinkingLevel: supportsDraftStartThinking(savedThinking, levels) ? undefined : DRAFT_START_THINKING_DEFAULT,
+    thinkingLevel: supportedDraftStartOverride(selection.thinkingLevel, levels),
   };
+}
+
+export function effectiveDraftStartThinking(
+  selection: DraftStartSelection,
+  savedThinking: string | undefined,
+  catalog?: DraftStartThinkingCatalog,
+): string | undefined {
+  const levels = draftStartThinkingLevels(selection.model, catalog);
+  return (
+    supportedDraftStartOverride(selection.thinkingLevel, levels) ?? draftStartThinkingFallback(savedThinking, levels)
+  );
+}
+
+function supportedDraftStartOverride(value: string | undefined, levels: string[] | undefined) {
+  return supportsDraftStartThinking(value, levels) ? value : undefined;
+}
+
+function draftStartThinkingFallback(savedThinking: string | undefined, levels: string[] | undefined) {
+  // Derive the fallback so a model change can restore the saved effort.
+  return supportsDraftStartThinking(savedThinking, levels) ? undefined : DRAFT_START_THINKING_DEFAULT;
 }
 
 function draftStartThinkingLevels(
@@ -133,21 +149,24 @@ export function resolveDraftStartSelection(
   defaults: DraftStartSelection,
   options: DraftStartModelOption[] = [],
   defaultsStatus?: string,
+  catalog?: DraftStartThinkingCatalog,
 ) {
   const model = selection.model ?? defaults.model ?? "auto";
-  const thinking = selection.thinkingLevel ?? defaults.thinkingLevel;
+  const thinkingLevel = effectiveDraftStartThinking(selection, defaults.thinkingLevel, catalog);
+  const thinkingOption = thinkingLevel === DRAFT_START_THINKING_DEFAULT ? "" : (thinkingLevel ?? "");
   const unresolvedModelStatus = selection.model === undefined ? defaultsStatus : undefined;
-  const unresolvedThinkingStatus = selection.thinkingLevel === undefined ? defaultsStatus : undefined;
+  const unresolvedThinkingStatus = thinkingLevel === undefined ? defaultsStatus : undefined;
   const name = draftStartModelLabels(model, options, unresolvedModelStatus);
-  const thinkingLabel = unresolvedThinkingStatus ?? draftStartThinkingLabel(thinking);
+  const thinkingLabel = unresolvedThinkingStatus ?? draftStartThinkingLabel(thinkingLevel ?? defaults.thinkingLevel);
   const modelSource = selection.model === undefined ? " (Default)" : "";
-  const thinkingSource = selection.thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
+  const thinkingSource = thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
   const hasOnlyUnresolvedDefaults = Boolean(unresolvedModelStatus && unresolvedThinkingStatus);
   return {
     hasOnlyUnresolvedDefaults,
     hasOverrides: hasDraftStartOverrides(selection),
     isThinkingUnresolved: Boolean(unresolvedThinkingStatus),
     modelLabel: name,
+    thinkingOption,
     thinkingLabel,
     label: hasOnlyUnresolvedDefaults ? defaultsStatus : `${name}${modelSource} · ${thinkingLabel}${thinkingSource}`,
     accessibleLabel: hasOnlyUnresolvedDefaults
