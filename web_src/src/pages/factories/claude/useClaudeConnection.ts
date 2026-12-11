@@ -76,31 +76,18 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
     if (connection) queryClient.setQueryData(queryKey, connection);
   };
   const refresh = () => queryClient.invalidateQueries({ queryKey });
-  const startConnection = async (refreshCatalog = false) => {
-    const response = await meStartClaudeConnection(
-      withOrganizationHeader({
-        organizationId,
-        body: refreshCatalog ? { refreshCatalog: true } : {},
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }),
-    );
-    return response.data?.connection;
-  };
 
   const start = useMutation({
-    mutationFn: () => startConnection(),
+    mutationFn: async () => {
+      const response = await meStartClaudeConnection(
+        withOrganizationHeader({ organizationId, body: {}, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+      );
+      return response.data?.connection;
+    },
     onSuccess: store,
     onSettled: refresh,
     onError: (error) =>
       showErrorToast(getApiErrorMessage(error, "SuperPlane could not start Claude sign-in. Try again.")),
-  });
-
-  const refreshCatalog = useMutation({
-    mutationFn: () => startConnection(true),
-    onSuccess: store,
-    onSettled: refresh,
-    onError: (error) =>
-      showErrorToast(getApiErrorMessage(error, "SuperPlane could not refresh Claude models. Try again.")),
   });
 
   const submitCode = useMutation({
@@ -136,7 +123,7 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
     onError: () => showErrorToast("SuperPlane could not disconnect Claude. Try again."),
   });
 
-  return { query, start, refreshCatalog, submitCode, cancel, disconnect };
+  return { query, start, submitCode, cancel, disconnect };
 }
 
 export type ClaudeConnection = ReturnType<typeof useClaudeConnection>;
