@@ -547,7 +547,12 @@ func TestIntegrationBindingsRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(document.Definition, again.Definition) {
 		t.Fatalf("bindings changed: %s (%v)", encoded, err)
 	}
-	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {github: {id: connection}}\n"} {
+	for _, invalid := range []string{
+		"integrations: {github: {uses: ''}}\n",
+		"integrations: {unknown: {uses: connection}}\n",
+		"integrations: {aws: {uses: connection}}\n",
+		"integrations: {github: {id: connection}}\n",
+	} {
 		if _, err := automationspec.Parse(definitionHeader + invalid + manualTrigger + bashStep); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}

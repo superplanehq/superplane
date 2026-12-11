@@ -11,10 +11,15 @@ function call(action, input = {}, client) {
 }
 
 function sdk(createClient) {
-  const providers = {};
+  const providers = Object.create(null);
   for (const action of catalog) {
-    providers[action.provider] ??= {};
-    providers[action.provider][action.method] = (input) => call(action, input, createClient());
+    const segments = action.method.split(".");
+    const method = segments.pop();
+    let namespace = (providers[action.provider] ??= Object.create(null));
+    for (const segment of segments) {
+      namespace = (namespace[segment] ??= Object.create(null));
+    }
+    namespace[method] = (input) => call(action, input, createClient());
   }
   return providers;
 }
