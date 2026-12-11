@@ -88,18 +88,28 @@ func updateRunnerMonitor(c *Client, input object) (any, error) {
 	path := monitorsPath + "/" + id
 	patch := maps.Clone(input)
 	delete(patch, "id")
-	if options, ok := patch["options"].(map[string]any); ok {
-		if len(options) == 0 {
-			return nil, invalidInput("Supply at least one monitor option to update.")
-		}
-		current, err := c.runnerMonitor(http.MethodGet, path, nil)
+	options, ok := patch["options"].(map[string]any)
+	if !ok {
+		return c.runnerMonitor(http.MethodPut, path, patch)
+	}
+	if len(options) == 0 {
+		return nil, invalidInput("Supply at least one monitor option to update.")
+	}
+	if c.withResourceLock == nil {
+		return nil, errors.New("Datadog monitor option updates require a resource lock")
+	}
+	// Different integration connections can refer to the same Datadog monitor.
+	return c.withResourceLock("datadog:monitor:"+c.Site+":"+id, func(httpContext core.HTTPContext) (any, error) {
+		lockedClient := *c
+		lockedClient.http = httpContext
+		current, err := lockedClient.runnerMonitor(http.MethodGet, path, nil)
 		if err != nil {
 			return nil, err
 		}
 		existing, _ := current["options"].(map[string]any)
 		patch["options"] = mergeObject(existing, options)
-	}
-	return c.runnerMonitor(http.MethodPut, path, patch)
+		return lockedClient.runnerMonitor(http.MethodPut, path, patch)
+	})
 }
 
 func mergeObject(existing, patch object) object {

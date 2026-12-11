@@ -21,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/gorm"
 )
 
 // Requests retain the registry's HTTP policies while following runner cancellation.
@@ -86,6 +87,9 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	integration := contexts.NewIntegrationContext(db.WithContext(storageContext), nil, installation, s.encryptor, s.registry, nil)
 	logger := log.WithFields(log.Fields{"provider": provider, "action": method, "run_id": scope.CanvasRunID})
 	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration, Logger: logger, Execution: execution}
+	call.WithResourceLock = func(key string, run func(core.HTTPContext) (any, error)) (any, error) {
+		return s.withRunnerResourceLock(ctx, key, run)
+	}
 	call, err = call.Prepare(callable, definition)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -99,6 +103,39 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	_ = writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) withRunnerResourceLock(ctx context.Context, key string, run func(core.HTTPContext) (any, error)) (any, error) {
+	db := database.DB(ctx)
+	// Release the database connection between attempts so waiters do not fill the pool.
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		var locked bool
+		var result any
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", "runner-resource:"+key).Scan(&locked).Error; err != nil || !locked {
+				return err
+			}
+			// The runner context bounds the call to at most 55 seconds. Keep
+			// PostgreSQL from releasing the lock while the provider is responding.
+			if err := tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '60s'").Error; err != nil {
+				return err
+			}
+			// Resolve outbound HTTP policy on this transaction as well.
+			var err error
+			result, err = run(integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContextInTransaction(tx)})
+			return err
+		})
+		if err != nil || locked {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-retry.C:
+		}
+	}
 }
 
 func (s *Server) runnerIntegrationDeadline(ctx context.Context, scope *runner.RunnerScope) (time.Time, error) {

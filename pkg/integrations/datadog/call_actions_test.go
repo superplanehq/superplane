@@ -190,6 +190,9 @@ func runDatadogAction(t *testing.T, method string, input map[string]any, status 
 		}
 		call := core.ActionCallContext{
 			Context: context.Background(), Configuration: input, HTTP: httpContext,
+			WithResourceLock: func(_ string, run func(core.HTTPContext) (any, error)) (any, error) {
+				return run(httpContext)
+			},
 			Integration: &contexts.IntegrationContext{Configuration: map[string]any{
 				"site": "datadoghq.com", "apiKey": "test-api-key", "appKey": "test-app-key",
 			}},

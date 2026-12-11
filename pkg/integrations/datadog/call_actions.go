@@ -79,6 +79,7 @@ func newRunnerClient(ctx core.ActionCallContext) (*Client, error) {
 		return nil, err
 	}
 	client.requestContext = ctx.Context
+	client.withResourceLock = ctx.WithResourceLock
 	return client, nil
 }
 

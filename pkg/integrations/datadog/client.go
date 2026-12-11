@@ -44,13 +44,14 @@ func (e *APIError) Error() string {
 }
 
 type Client struct {
-	APIKey          string
-	AppKey          string
-	Site            string
-	BaseURL         string
-	http            core.HTTPContext
-	requestDeadline time.Time
-	requestContext  context.Context
+	APIKey           string
+	AppKey           string
+	Site             string
+	BaseURL          string
+	http             core.HTTPContext
+	requestDeadline  time.Time
+	requestContext   context.Context
+	withResourceLock func(string, func(core.HTTPContext) (any, error)) (any, error)
 }
 
 // SetRequestDeadline stops later Datadog calls at deadline. The zero time

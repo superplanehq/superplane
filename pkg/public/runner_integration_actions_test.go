@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,6 +377,91 @@ func TestRunnerDatadogConnectionAuthorization(t *testing.T) {
 	require.Equal(t, 5, providerCalls)
 }
 
+func TestRunnerDatadogConcurrentMonitorUpdatesPreserveBothChanges(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	connection := createDatadogTestConnection(t, r, "api-key", "app-key")
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "datadog.updateMonitor", State: core.IntegrationCapabilityStateEnabled},
+	})).Error)
+	publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+
+	firstPut, releaseFirstPut := make(chan struct{}), make(chan struct{})
+	var putStarted atomic.Bool
+	var mu sync.Mutex
+	var reads int
+	options := json.RawMessage(`{"include_tags":true,"new_group_delay":60,"notify_audit":true,"thresholds":{"critical":3,"warning":1},"renotify_statuses":["alert"]}`)
+	r.Registry.Integrations["datadog"] = datadogTestIntegration{&datadog.Datadog{}, slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/v1/monitor/42" {
+			return nil, fmt.Errorf("unexpected monitor path: %s", req.URL.Path)
+		}
+		mu.Lock()
+		snapshot := options
+		if req.Method == http.MethodGet {
+			reads++
+		}
+		mu.Unlock()
+		if req.Method == http.MethodPut {
+			var patch struct{ Options json.RawMessage }
+			if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+				return nil, err
+			}
+			if putStarted.CompareAndSwap(false, true) {
+				close(firstPut)
+				select {
+				case <-releaseFirstPut:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			mu.Lock()
+			options = patch.Options
+			snapshot = options
+			mu.Unlock()
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":42,"options":` + string(snapshot) + `}`))}, nil
+	})}
+	firstAPI := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	secondAPI := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	const path = "/api/v1/runner/integrations/datadog/actions/updateMonitor"
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	first := make(chan *httptest.ResponseRecorder, 1)
+	release := sync.OnceFunc(func() { close(releaseFirstPut) })
+	defer release()
+	requests.Go(func() {
+		first <- runnerRequest(t, firstAPI, http.MethodPost, token, path, `{"id":"42","options":{"include_tags":false,"new_group_delay":0,"renotify_statuses":[],"thresholds":{"warning":2}}}`)
+	})
+	select {
+	case <-firstPut:
+	case response := <-first:
+		t.Fatalf("first update ended before PUT: %d %s", response.Code, response.Body.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("first update did not reach Datadog PUT")
+	}
+	const secondPatch = `{"id":"42","options":{"thresholds":{"critical":4}}}`
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(secondPatch))
+	req.Header.Set("Authorization", "Bearer "+token)
+	blocked := httptest.NewRecorder()
+	secondAPI.Router.ServeHTTP(blocked, req)
+	mu.Lock()
+	readsWhileBlocked := reads
+	mu.Unlock()
+	require.Equal(t, 1, readsWhileBlocked, "second update read the monitor before the first PUT completed")
+	require.Equal(t, http.StatusGatewayTimeout, blocked.Code, blocked.Body.String())
+	release()
+	response := <-first
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = runnerRequest(t, secondAPI, http.MethodPost, token, path, secondPatch)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.JSONEq(t, `{"include_tags":false,"new_group_delay":0,"notify_audit":true,"thresholds":{"critical":4,"warning":2},"renotify_statuses":[]}`, string(options))
+}
+
 type slackTestIntegration struct {
 	*slack.Slack
 	http core.HTTPContext
@@ -413,6 +500,11 @@ type slackTestAction struct {
 
 func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
+	if lock := ctx.WithResourceLock; lock != nil {
+		ctx.WithResourceLock = func(key string, run func(core.HTTPContext) (any, error)) (any, error) {
+			return lock(key, func(core.HTTPContext) (any, error) { return run(a.http) })
+		}
+	}
 	return a.CallableIntegrationAction.Call(ctx)
 }
 
