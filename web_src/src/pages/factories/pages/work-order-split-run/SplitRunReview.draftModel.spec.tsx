@@ -12,20 +12,18 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 let catalog = [{ id: "openai/gpt-6.1-sol", name: "GPT 6.1 Sol" }];
-vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
-  useFactoryLineRunnerModels: () => ({
-    data: { models: catalog },
-    isLoading: false,
-  }),
-}));
+type Thinking = { supportedEffortLevels?: string[] };
+let thinkingByModel: Record<string, Thinking> | undefined;
+let defaultThinking: Thinking | undefined;
 
 function Selector({ disabled = false }: { disabled?: boolean }) {
   const [selection, onChange] = useState<DraftStartSelection>({});
   return (
     <DraftStartModelSelect
       {...selection}
+      catalog={{ models: catalog }}
       defaults={{
-        values: { model: "openai/gpt-6.1-sol", thinkingLevel: "high" },
+        values: { model: "openai/gpt-6.1-sol", thinkingLevel: "xhigh" },
         isLoading: false,
         isError: false,
         retry: vi.fn(),
@@ -45,9 +43,12 @@ async function choose(user: ReturnType<typeof userEvent.setup>, field: string, n
 describe("SplitRunReview draft model select", () => {
   beforeEach(() => {
     catalog = [{ id: "openai/gpt-6.1-sol", name: "GPT 6.1 Sol" }];
+    thinkingByModel = undefined;
+    defaultThinking = undefined;
   });
   it("shows saved defaults next to Start and preserves independent choices", async () => {
     const user = userEvent.setup();
+    catalog.push({ id: "openai/gpt-6.2-sol", name: "GPT 6.2 Sol" });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TooltipProvider>
@@ -60,20 +61,22 @@ describe("SplitRunReview draft model select", () => {
       </QueryClientProvider>,
     );
     const trigger = screen.getByTestId("split-run-draft-model");
-    expect(trigger).toHaveAccessibleName("Model: GPT 6.1 Sol (Default) · Thinking: High (Default)");
+    expect(trigger).toHaveAccessibleName("Model: GPT 6.1 Sol (Default) · Thinking: Extra high (Default)");
     await user.click(trigger);
     expect(screen.getByTestId("split-run-draft-model-list")).toHaveTextContent("ModelGPT 6.1 Sol");
-    expect(screen.getByTestId("split-run-draft-thinking")).toHaveTextContent("ThinkingHigh");
+    expect(screen.getByTestId("split-run-draft-thinking")).toHaveTextContent("ThinkingExtra high");
     expect(screen.queryByRole("menuitem", { name: "Use defaults" })).not.toBeInTheDocument();
-    await choose(user, "split-run-draft-model-list", "GPT 6.1 Sol");
-    expect(trigger).toHaveAccessibleName(/GPT 6.1 Sol.*Thinking: High \(Default\)/);
+    await choose(user, "split-run-draft-model-list", "GPT 6.2 Sol");
+    expect(trigger).toHaveAccessibleName(/GPT 6.2 Sol.*Thinking: Extra high \(Default\)/);
     expect(screen.getByRole("menuitem", { name: "Use defaults" })).toBeInTheDocument();
+    await user.hover(screen.getByTestId("split-run-draft-thinking"));
+    expect(await screen.findByRole("menuitem", { name: "Default (Extra high)" })).toBeInTheDocument();
     await choose(user, "split-run-draft-thinking", "Low");
     expect(trigger).toHaveAccessibleName(/Thinking: Low$/);
     await choose(user, "split-run-draft-model-list", "Default (GPT 6.1 Sol)");
     expect(trigger).toHaveAccessibleName(/Default.*Thinking: Low$/);
     await user.click(screen.getByRole("menuitem", { name: "Use defaults" }));
-    expect(trigger).toHaveAccessibleName(/High \(Default\)/);
+    expect(trigger).toHaveAccessibleName(/Extra high \(Default\)/);
     await user.click(trigger);
     expect(screen.queryByRole("menuitem", { name: "Use defaults" })).not.toBeInTheDocument();
   });
@@ -93,7 +96,7 @@ describe("SplitRunReview draft model select", () => {
       const [selection, setSelection] = useState<DraftStartSelection>({});
       const props = {
         ...selection,
-        lineName: "ship",
+        catalog: { models: catalog },
         defaults: {
           values: { model: catalog[0].id, thinkingLevel: "high" },
           isLoading: false,
@@ -136,10 +139,60 @@ describe("SplitRunReview draft model select", () => {
     expect(screen.getByTestId("split-run-draft-model")).toBeDisabled();
   });
 
+  it.each(["desktop", "mobile"])("uses the task model's reported thinking levels on %s", async (surface) => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    catalog = [
+      { id: "opus", name: "Claude Opus 5.5" },
+      { id: "haiku", name: "Claude Haiku" },
+    ];
+    defaultThinking = { supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] };
+    thinkingByModel = { haiku: {} };
+    const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
+    function Choices() {
+      const [selection, setSelection] = useState<DraftStartSelection>({});
+      return (
+        <Component
+          {...selection}
+          catalog={{ models: catalog, thinkingByModel, defaultThinking }}
+          defaults={{ values: { model: "opus" }, isLoading: false, isError: false, retry: vi.fn() }}
+          onChange={(next) => {
+            setSelection(next);
+            onChange(next);
+          }}
+        />
+      );
+    }
+    render(<Choices />);
+
+    const trigger = screen.getByTestId("split-run-draft-model");
+    await user.click(trigger);
+    if (surface === "desktop") await user.hover(screen.getByTestId("split-run-draft-thinking"));
+    expect(await screen.findByRole("menuitem", { name: "Extra high" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Default" })).toBeInTheDocument();
+
+    const max = screen.getByRole("menuitem", { name: "Max" });
+    if (surface === "desktop") {
+      fireEvent.click(max);
+      await choose(user, "split-run-draft-model-list", "Claude Haiku");
+      await user.hover(screen.getByTestId("split-run-draft-thinking"));
+    } else {
+      await user.click(max);
+      await user.click(trigger);
+      await user.click(screen.getByRole("menuitem", { name: "Claude Haiku" }));
+      await user.click(trigger);
+    }
+    expect(onChange).toHaveBeenNthCalledWith(1, { model: undefined, thinkingLevel: "max" });
+    expect(onChange).toHaveBeenLastCalledWith({ model: "haiku", thinkingLevel: undefined });
+    expect(await screen.findByRole("menuitem", { name: "Default" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Low" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Max" })).not.toBeInTheDocument();
+  });
+
   it.each(["desktop", "mobile"])("refreshes catalog labels and saved defaults on %s", async (surface) => {
     const model = catalog[0].id;
     const props = {
-      lineName: "ship",
+      catalog: { models: catalog },
       defaults: {
         values: { model, thinkingLevel: "high" },
         isLoading: false,
@@ -151,7 +204,13 @@ describe("SplitRunReview draft model select", () => {
     const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
     const { rerender } = render(<Component {...props} />);
     catalog = [{ id: model, name: "Updated model" }];
-    rerender(<Component {...props} defaults={{ ...props.defaults, values: { model, thinkingLevel: "low" } }} />);
+    rerender(
+      <Component
+        {...props}
+        catalog={{ models: catalog }}
+        defaults={{ ...props.defaults, values: { model, thinkingLevel: "low" } }}
+      />,
+    );
     expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
       "Model: Updated model (Default) · Thinking: Low (Default)",
     );
@@ -170,6 +229,7 @@ describe("SplitRunReview draft model select", () => {
     ])("shows explicit choices with unavailable inherited fields: %j", (selection) => {
       const props = {
         ...selection,
+        catalog: { models: catalog },
         defaults: { values: undefined, isLoading: false, isError: true, retry: vi.fn() },
         onChange: vi.fn(),
       };
