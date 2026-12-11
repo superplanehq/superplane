@@ -10,14 +10,53 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	_ "github.com/superplanehq/superplane/pkg/components/runs"
 	_ "github.com/superplanehq/superplane/pkg/triggers/messages"
 )
+
+func TestCanvasPublisherRequiresClaudeSubscriptionAccess(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	agent := componentNode("agent", "Claude agent", "runnerClaudeCode", map[string]any{
+		"machineType": "e1-large-amd64",
+		"credentials": map[string]any{"source": "subscription"},
+		"steps":       []any{map[string]any{"name": "Summarize", "type": "prompt", "prompt": "Summarize this task."}},
+	})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Claude agent", []models.Node{agent}, nil)
+	require.NoError(t, err)
+
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	err = publisher.Publish(t.Context())
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	unchanged, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.Equal(t, live.ID, unchanged.ID)
+	_, err = models.FindCanvasNode(db, canvas.ID, agent.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	require.NoError(t, models.EnableExperimentalFeatureInTransaction(db, r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	publisher, err = NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	require.NoError(t, publisher.Publish(t.Context()))
+	published, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.Equal(t, draft.ID, published.ID)
+	stored, err := models.FindCanvasNode(db, canvas.ID, agent.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasNodeStateReady, stored.State)
+}
 
 func TestCanvasPublisherSubscriptionIntakePreservesDisconnectedDefaultAndValidatesReplacement(t *testing.T) {
 	r := support.Setup(t)
