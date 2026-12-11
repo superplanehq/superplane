@@ -2,8 +2,10 @@ package models
 
 import (
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,6 +17,18 @@ type FactoryClaudeRunLease struct {
 	ConnectionID      uuid.UUID
 	FactoryID         uuid.UUID
 	CredentialVersion int64
+}
+
+func FindClaudeRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryClaudeRunLease, error) {
+	var lease FactoryClaudeRunLease
+	err := tx.Where("task_id = ?", taskID).First(&lease).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &lease, nil
 }
 
 // RequireClaudeLoginTaskAdmission checks a queued sign-in without a canvas execution.
@@ -75,6 +89,94 @@ func RejectRunnerTaskWithInvalidSubscription(tx *gorm.DB, taskID uuid.UUID, runn
 		return err
 	})
 	return result, err
+}
+
+func ReserveClaudeRunLease(tx *gorm.DB, organizationID, factoryID, runID, taskID uuid.UUID, model string, now time.Time) (*FactoryClaudeRunLease, error) {
+	var lease FactoryClaudeRunLease
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		connection, err := ClaudeSubscriptionOwnerConnection(tx, organizationID, factoryID, runID, now)
+		if err != nil {
+			return err
+		}
+		if connection.LoginActive() {
+			return &CodexConnectionBusyError{TaskID: *connection.LoginTaskID, Provider: SubscriptionProviderClaude}
+		}
+		if err := requireClaudeSnapshotModel(tx, connection, factoryID, model); err != nil {
+			return err
+		}
+		lease = FactoryClaudeRunLease{
+			TaskID: taskID, ConnectionID: connection.ID,
+			FactoryID: factoryID, CredentialVersion: connection.CredentialVersion,
+		}
+		return tx.Create(&lease).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &lease, nil
+}
+
+func requireClaudeSnapshotModel(tx *gorm.DB, connection *FactoryClaudeConnection, factoryID uuid.UUID, model string) error {
+	resolved, err := ResolveFactorySubscriptionModel(tx, SubscriptionProviderClaude, connection.OrganizationID, factoryID, connection.OwnerUserID, model)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(model) == "" && resolved != "" {
+		return ErrSubscriptionModelUnavailable
+	}
+	return nil
+}
+
+// RequireConnection revalidates the persisted lease against the run's workspace and owner.
+// Continuations keep the model selected when the task was admitted.
+func (lease *FactoryClaudeRunLease) RequireConnection(tx *gorm.DB, task *RunnerTask, admission bool) (*FactoryClaudeConnection, error) {
+	if task.ID != lease.TaskID || task.CancelRequestedAt != nil || task.IsTerminal() {
+		return nil, ErrClaudeConnectionStale
+	}
+	execution, err := task.FindExecution(tx)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrSubscriptionTaskAssociation
+	}
+	if err != nil {
+		return nil, err
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != lease.FactoryID || task.OrganizationID != canvas.OrganizationID {
+		return nil, ErrSubscriptionTaskAssociation
+	}
+	snapshot, err := FindScopedClaudeConnection(tx.Select("owner_user_id"), task.OrganizationID, lease.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if admission {
+		if err := requireClaudeFactoriesAccess(tx, task.OrganizationID); err != nil {
+			return nil, err
+		}
+	}
+	ownerID, err := requireSubscriptionRunOwner(tx, SubscriptionProviderClaude, task.OrganizationID, lease.FactoryID, execution.RunID, snapshot.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if ownerID != snapshot.OwnerUserID {
+		return nil, ErrClaudeSubscriptionOwner
+	}
+	connection, err := LockScopedClaudeConnection(tx, task.OrganizationID, lease.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if !connection.HasUsableToken(time.Now()) || connection.LoginActive() || connection.CredentialVersion != lease.CredentialVersion {
+		return nil, ErrClaudeConnectionStale
+	}
+	if admission {
+		model, _ := execution.Configuration.Data()["model"].(string)
+		if err := requireClaudeSnapshotModel(tx, connection, lease.FactoryID, model); err != nil {
+			return nil, err
+		}
+	}
+	return connection, nil
 }
 
 // Completed tasks no longer hold the connection. The cleanup worker also visits
@@ -178,4 +280,34 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 		return outcomes, nil
 	}
 	return outcomes, tx.Delete(&current).Error
+}
+
+// Script-only tasks receive no grant. Any unknown step type defaults to a prompt.
+func claudeRunsOnlyScriptSteps(configuration map[string]any) bool {
+	var spec struct {
+		Steps []struct {
+			Type string `mapstructure:"type"`
+		} `mapstructure:"steps"`
+		Prompt              string `mapstructure:"prompt"`
+		EnableSetupCommands bool   `mapstructure:"enable_setup_commands"`
+		SetupCommands       string `mapstructure:"setup_commands"`
+		EnableAfterCommands bool   `mapstructure:"enable_after_commands"`
+		AfterCommands       string `mapstructure:"after_commands"`
+	}
+	if err := mapstructure.WeakDecode(configuration, &spec); err != nil {
+		return false
+	}
+	if len(spec.Steps) == 0 {
+		return strings.TrimSpace(spec.Prompt) == "" &&
+			((spec.EnableSetupCommands && strings.TrimSpace(spec.SetupCommands) != "") ||
+				(spec.EnableAfterCommands && strings.TrimSpace(spec.AfterCommands) != ""))
+	}
+	for _, step := range spec.Steps {
+		switch strings.TrimSpace(step.Type) {
+		case "bash", "javascript":
+		default:
+			return false
+		}
+	}
+	return true
 }
