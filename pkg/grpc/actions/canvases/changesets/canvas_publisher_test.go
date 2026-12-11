@@ -24,6 +24,7 @@ import (
 
 func TestCanvasPublisherRequiresClaudeSubscriptionAccess(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
