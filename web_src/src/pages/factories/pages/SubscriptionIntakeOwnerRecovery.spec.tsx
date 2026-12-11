@@ -91,7 +91,7 @@ beforeEach(() => {
   mocks.save.mockReset();
   mocks.save.mockResolvedValue(undefined);
   mocks.refresh.mockReset();
-  mocks.refresh.mockResolvedValue(undefined);
+  mocks.refresh.mockImplementation(async () => ({ isSuccess: true, data: { members: mocks.members } }));
 });
 function showRecovery() {
   return render(
