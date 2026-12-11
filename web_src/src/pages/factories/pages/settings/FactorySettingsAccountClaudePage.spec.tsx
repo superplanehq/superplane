@@ -4,7 +4,13 @@ import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Routes, Route } from "react-router";
 
-import { meStartClaudeConnection, meDescribeClaudeConnection, type MeClaudeConnection } from "@/api-client";
+import {
+  factoriesListFactoryLlmModels,
+  meStartClaudeConnection,
+  meDescribeClaudeConnection,
+  type MeClaudeConnection,
+} from "@/api-client";
+import { ModelSourceBody } from "./llmModelSourceBody";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
@@ -14,6 +20,7 @@ import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaude
 
 vi.mock("@/api-client", () => ({
   meDescribeClaudeConnection: vi.fn(),
+  factoriesListFactoryLlmModels: vi.fn(),
   meStartClaudeConnection: vi.fn(),
 }));
 
@@ -73,6 +80,29 @@ describe("Claude Code settings", () => {
     expect(screen.getByText("Weekly limit")).toBeInTheDocument();
     expect(screen.queryByText("Available models")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
+  });
+
+  it("shows the resolved version in the workspace model picker", async () => {
+    vi.mocked(factoriesListFactoryLlmModels).mockResolvedValue({
+      data: { inheritParent: true, parent: [{ id: "sonnet", name: "Claude Sonnet 5.5" }] },
+    } as never);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ModelSourceBody
+          source="claude-subscription"
+          providers={[]}
+          currentProvider={null}
+          organizationId="org-1"
+          factoryId="factory-1"
+          byokQueries={{}}
+          canUpdate
+          integrationsHref="/integrations"
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Claude Sonnet 5.5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
+    expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
   });
 
   it("starts a new sign-in for a connected member who selects Reconnect", async () => {
