@@ -36,10 +36,12 @@ const planningAgentNodeID = "planner-agent-no-issue"
 const (
 	modelSourceHosted       = "hosted"
 	modelSourceSubscription = "subscription"
-	modelSourceAnthropic    = "anthropic"
-	modelSourceOpenAI       = "openai"
-	modelSourceOpenRouter   = "openrouter"
-	modelSourceCustom       = "custom"
+	// modelSourceClaudeSubscription runs Claude Code on Claude subscriptions.
+	modelSourceClaudeSubscription = "claude-subscription"
+	modelSourceAnthropic          = "anthropic"
+	modelSourceOpenAI             = "openai"
+	modelSourceOpenRouter         = "openrouter"
+	modelSourceCustom             = "custom"
 )
 
 type workspaceAgentRewrite struct {
@@ -57,6 +59,8 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 	switch strings.TrimSpace(source) {
 	case modelSourceSubscription:
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription", Harness: models.FactoryOnboardingAgentHarnessCodex}, nil
+	case modelSourceClaudeSubscription:
+		return claudeSubscriptionAgentRewrite(), nil
 	case modelSourceHosted:
 		return workspaceAgentRewrite{
 			Component: models.SuperPlaneRunnerComponent,
@@ -112,6 +116,29 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 	}
 }
 
+// claudeSubscriptionAgentRewrite runs workspace agents with Claude Code on
+// the task owner's Claude subscription.
+func claudeSubscriptionAgentRewrite() workspaceAgentRewrite {
+	return workspaceAgentRewrite{
+		Component:         "runnerClaudeCode",
+		CredentialsSource: "subscription",
+		Harness:           models.FactoryOnboardingAgentHarnessClaudeCode,
+	}
+}
+
+// modelSourceSubscriptionProvider names the member subscription of a model
+// source, or is empty for sources that use an API key or hosted models.
+func modelSourceSubscriptionProvider(source string) models.SubscriptionProvider {
+	switch strings.TrimSpace(source) {
+	case modelSourceSubscription:
+		return models.SubscriptionProviderCodex
+	case modelSourceClaudeSubscription:
+		return models.SubscriptionProviderClaude
+	default:
+		return ""
+	}
+}
+
 func isWorkspaceAgentComponent(name string) bool {
 	switch name {
 	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
@@ -146,8 +173,12 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		delete(node.Configuration, "llmProvider")
 	}
 	if rewrite.CredentialsSource == "subscription" {
+		// A ChatGPT subscription leaves the model to the owner's catalog.
 		node.Configuration["credentials"] = map[string]any{"source": "subscription"}
-		node.Configuration["model"] = ""
+		node.Configuration["model"] = rewrite.Model
+		if node.ID == planningAgentNodeID && rewrite.PlanningModel != "" {
+			node.Configuration["model"] = rewrite.PlanningModel
+		}
 		return true
 	}
 	node.Configuration["credentials"] = map[string]any{
@@ -576,22 +607,26 @@ func switchFactoryModelSource(
 	defaultOwnerID string,
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
-	subscription := source == modelSourceSubscription
+	provider := modelSourceSubscriptionProvider(source)
+	if err := requireSubscriptionFeature(tx, factory.OrganizationID, provider); err != nil {
+		return nil, "", err
+	}
+	subscription := provider != ""
 	if subscription {
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, versionOwnerID(ctx)); err != nil {
 			return nil, "", err
 		}
 		ownerID, err := uuid.Parse(strings.TrimSpace(defaultOwnerID))
 		if err != nil || ownerID == uuid.Nil {
-			return nil, "", factoryErrorToStatus(invalidArgument("Select a default task owner with Codex connected"), "failed to switch model source")
+			return nil, "", factoryErrorToStatus(invalidArgument(subscriptionDefaultOwnerRequired(provider)), "failed to switch model source")
 		}
 		defaultOwnerID = ownerID.String()
-		eligible, err := models.SubscriptionOwnerEligible(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), factory.OrganizationID, factory.ID, ownerID)
+		eligible, err := models.SubscriptionOwnerEligibleFor(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), provider, factory.OrganizationID, factory.ID, ownerID)
 		if err != nil {
 			return nil, "", err
 		}
 		if !eligible {
-			return nil, "", factoryErrorToStatus(invalidArgument("The default task owner is unavailable. Select an active member with Codex connected."), "failed to switch model source")
+			return nil, "", factoryErrorToStatus(invalidArgument("The default task owner is unavailable. "+subscriptionDefaultOwnerRequired(provider)+"."), "failed to switch model source")
 		}
 	}
 	var integration *models.Integration
@@ -651,7 +686,16 @@ func switchFactoryModelSource(
 		return nil, "", err
 	}
 
-	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription}
+	memberProvider := string(provider)
+	if provider == models.SubscriptionProviderCodex {
+		memberProvider = ""
+	}
+	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription, MemberSubscriptionProvider: &memberProvider}
+	if current := factory.SubscriptionProvider(); current != "" && provider != current {
+		// The saved member pool was validated for the previous provider.
+		mode, members := "", []string{}
+		patch.CodexAssignmentMode, patch.CodexAssignmentMemberIDs = &mode, &members
+	}
 	if subscription {
 		patch.CodexDefaultOwnerID = &defaultOwnerID
 	}
