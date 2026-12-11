@@ -18,12 +18,13 @@ import (
 )
 
 // The fixtures are terminal output from `claude setup-token` (Claude Code
-// 2.1.332), recorded through the pty bridge. The sign-in handles are replaced.
-// setup_token_rejected_code.txt starts after an invalid code was entered and
+// 2.1.332), recorded through the pty bridge and encoded as JSON strings so
+// terminal escapes stay out of diffs. The sign-in handles are replaced.
+// setup_token_rejected_code.json starts after an invalid code was entered and
 // Enter was pressed to retry.
 const (
-	promptFixture   = "testdata/setup_token_prompt.txt"
-	rejectedFixture = "testdata/setup_token_rejected_code.txt"
+	promptFixture   = "testdata/setup_token_prompt.json"
+	rejectedFixture = "testdata/setup_token_rejected_code.json"
 	fixtureURL      = "https://claude.ai/oauth/authorize?TESThandleForParsingOnly00000000000000000000"
 	retryFixtureURL = "https://claude.ai/oauth/authorize?TESTretryHandleForParsing0000000000000000000"
 	fakeToken       = "sk-ant-oat01-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_bbbb-cccc"
@@ -50,7 +51,7 @@ func TestClaudeSetupTokenParsesTheRecordedSignInLink(t *testing.T) {
 	out := runSubscriptionHelper(t, `
 const m = require(process.argv[1]);
 const fs = require("fs");
-const raw = fs.readFileSync(process.argv[2], "utf8");
+const raw = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const withoutHyperlink = raw.replace(/\u001b\]8;[^\u0007]*\u0007/g, "");
 process.stdout.write(JSON.stringify({
   url: m.parseAuthorizeUrl(raw),
@@ -77,7 +78,7 @@ process.stdout.write(JSON.stringify({
 func TestClaudeSetupTokenRecognizesARejectedCodeAndTheRetryLink(t *testing.T) {
 	out := runSubscriptionHelper(t, `
 const m = require(process.argv[1]);
-const raw = require("fs").readFileSync(process.argv[2], "utf8");
+const raw = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
 process.stdout.write(JSON.stringify({ outcome: m.codeOutcome(raw), url: m.parseAuthorizeUrl(raw) }));`, fixturePath(t, rejectedFixture))
 	var result struct {
 		Outcome struct {
@@ -145,8 +146,8 @@ if (process.argv.includes("--input-format")) {
   return;
 }
 if (process.argv[2] !== "setup-token") process.exit(2);
-const prompt = fs.readFileSync(process.env.FAKE_PROMPT, "utf8");
-const rejectedRaw = fs.readFileSync(process.env.FAKE_REJECTED, "utf8");
+const prompt = JSON.parse(fs.readFileSync(process.env.FAKE_PROMPT, "utf8"));
+const rejectedRaw = JSON.parse(fs.readFileSync(process.env.FAKE_REJECTED, "utf8"));
 const rejected = rejectedRaw.slice(0, rejectedRaw.indexOf("retry") + "retry".length) + "\u001b[39m\r\n";
 if (!process.stdin.isTTY) { process.stderr.write("no tty\n"); process.exit(3); }
 fs.appendFileSync(process.env.FAKE_LOG, "columns=" + process.stdout.columns + "\n");
@@ -178,12 +179,20 @@ process.stdin.on("data", (data) => {
 });
 `
 
+type fakeClaudeProgress struct {
+	AuthorizeURL string `json:"authorizeUrl"`
+	Error        string `json:"error"`
+	Attempt      int    `json:"attempt"`
+}
+
 type fakeClaudeServer struct {
-	mu       sync.Mutex
-	codes    []string
-	progress []map[string]string
-	token    string
-	models   []map[string]string
+	mu                  sync.Mutex
+	codes               []string
+	progress            []fakeClaudeProgress
+	acknowledged        []int
+	droppedCodeResponse bool
+	token               string
+	models              []map[string]string
 }
 
 func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
@@ -194,7 +203,7 @@ func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		var body map[string]string
+		var body fakeClaudeProgress
 		raw, _ := io.ReadAll(r.Body)
 		require.NoError(t, json.Unmarshal(raw, &body))
 		f.mu.Lock()
@@ -205,14 +214,30 @@ func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
 	mux.HandleFunc("/api/v1/runner/claude-subscription/code", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.Method == http.MethodPost {
+			var receipt struct{ Attempt int }
+			if err := json.NewDecoder(r.Body).Decode(&receipt); err != nil || len(f.codes) == 0 || receipt.Attempt != len(f.progress) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			f.codes = f.codes[1:]
+			f.acknowledged = append(f.acknowledged, receipt.Attempt)
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+			return
+		}
 		// A code is available only after the CLI showed a link for it.
 		if len(f.codes) == 0 || len(f.progress) < 3-len(f.codes) {
 			_, _ = w.Write([]byte(`{"pending":true}`))
 			return
 		}
-		code := f.codes[0]
-		f.codes = f.codes[1:]
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+		if !f.droppedCodeResponse {
+			// Simulate an interrupted response after the runner received the headers.
+			f.droppedCodeResponse = true
+			w.Header().Set("Content-Length", "64")
+			_, _ = w.Write([]byte(`{"code":`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.codes[0]})
 	})
 	mux.HandleFunc("/api/v1/runner/claude-subscription/checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -277,10 +302,12 @@ func TestClaudeSetupTokenLoginRetriesARejectedCodeThroughThePty(t *testing.T) {
 	assert.Equal(t, fakeToken, fake.token)
 	assert.Equal(t, []map[string]string{{"id": "sonnet", "displayName": "Claude Sonnet 5.5"}}, fake.models)
 	require.Len(t, fake.progress, 2)
-	assert.Equal(t, fixtureURL, fake.progress[0]["authorizeUrl"])
-	assert.Empty(t, fake.progress[0]["error"])
-	assert.Equal(t, fixtureURL, fake.progress[1]["authorizeUrl"])
-	assert.Contains(t, fake.progress[1]["error"], "did not accept the code")
+	assert.Equal(t, fixtureURL, fake.progress[0].AuthorizeURL)
+	assert.Empty(t, fake.progress[0].Error)
+	assert.Equal(t, fixtureURL, fake.progress[1].AuthorizeURL)
+	assert.Contains(t, fake.progress[1].Error, "did not accept the code")
+	assert.Equal(t, []int{1, 2}, []int{fake.progress[0].Attempt, fake.progress[1].Attempt})
+	assert.Equal(t, []int{1, 2}, fake.acknowledged)
 
 	cli, err := os.ReadFile(log)
 	require.NoError(t, err)

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { render, screen } from "@testing-library/react";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Routes, Route } from "react-router";
 
@@ -10,6 +10,7 @@ import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import { organizationKeys } from "@/hooks/useOrganizationData";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
+import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaudeConnection";
 
 vi.mock("@/api-client", () => ({
   meDescribeClaudeConnection: vi.fn(),
@@ -80,6 +81,20 @@ describe("Claude Code settings", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Reconnect Claude" }));
     expect(meStartClaudeConnection).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole("dialog", { name: "Connect Claude Code" })).toBeInTheDocument();
+  });
+
+  it("continues polling an active sign-in after a failed status request", async () => {
+    vi.mocked(meDescribeClaudeConnection)
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(claudeConnectionKey("org-1"), { status: "pending", activeTaskId: "login-task" });
+    const { result } = renderHook(() => useClaudeConnection("org-1"), {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+
+    await waitFor(() => expect(result.current.query.isError).toBe(true));
+    await waitFor(() => expect(result.current.query.data?.status).toBe("ready"), { timeout: 3500 });
   });
 
   it("retries model discovery with the saved connection", async () => {
