@@ -1,12 +1,6 @@
 import type { resolveDraftStartSelection } from "./draftStartModel";
 
-export function DraftStartSelectionLabel({
-  resolved,
-  thinkingLevel,
-}: {
-  resolved: ReturnType<typeof resolveDraftStartSelection>;
-  thinkingLevel?: string;
-}) {
+export function DraftStartSelectionLabel({ resolved }: { resolved: ReturnType<typeof resolveDraftStartSelection> }) {
   if (resolved.hasOnlyUnresolvedDefaults) return <span className="min-w-0 truncate">{resolved.label}</span>;
   return (
     <>
@@ -15,7 +9,7 @@ export function DraftStartSelectionLabel({
       </span>
       <span
         className={resolved.isThinkingUnresolved ? "min-w-0 truncate" : "shrink-0"}
-        title={thinkingLevel === undefined ? "Default" : "Task override"}
+        title={resolved.thinkingOption ? "Task override" : "Default"}
       >
         · {resolved.thinkingLabel}
       </span>
