@@ -52,7 +52,7 @@ export function useCustomAutomationSetupPage(args: {
   const editorAutomation = baseline ?? automation;
   const hasNewerConfiguration = dirty && baseline && JSON.stringify(automation) !== JSON.stringify(baseline);
   const conflictMessage = "This automation changed. Your draft is kept. Reopen the automation before saving.";
-  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
+  const { agent, customProvider, ready, unavailable } = useCustomAutomationEditorAgent(
     args.organizationId,
     args.factory?.onboarding,
     args.automationId,
@@ -89,6 +89,7 @@ export function useCustomAutomationSetupPage(args: {
   const validationError = useMemo(() => validateDraft(name, draft), [draft, name]);
 
   const save = async () => {
+    if (unavailable) return false;
     if (hasNewerConfiguration) {
       setSaveError(conflictMessage);
       return false;
@@ -140,7 +141,7 @@ export function useCustomAutomationSetupPage(args: {
     setIcon: edit(setIcon),
     draft,
     setDraft: edit(setDraft),
-    saveError: saveError || (hasNewerConfiguration ? conflictMessage : ""),
+    saveError: unavailable || saveError || (hasNewerConfiguration ? conflictMessage : ""),
     saving: create.isPending || update.isPending,
     save,
   };

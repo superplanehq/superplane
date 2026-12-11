@@ -4,11 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import {
   factoriesListFactoryOwnerEligibility,
+  factoriesListFactoryClaudeUsage,
+  meDescribeClaudeConnection,
+  meStartClaudeConnection,
   meCancelCodexConnection,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factoryCodexConnectionKey } from "../onboarding/useFactoryCodexConnection";
+import { claudeConnectionKey } from "../../claude/useClaudeConnection";
 import { renderPage } from "./organizationLLMModels.spec.render";
 
 function expectSingleDialog(name: string) {
@@ -19,48 +23,90 @@ function expectSingleDialog(name: string) {
 export function subscriptionModelSourceSwitchCases({
   setConnection,
   switchSource,
+  disableClaude,
 }: {
+  disableClaude: () => void;
   setConnection: (connection: FactoriesFactoryCodexConnection) => void;
   switchSource: ReturnType<typeof vi.fn>;
 }) {
-  it("returns from sign-in to owner selection and requires explicit confirmation", async () => {
-    setConnection({ status: "disconnected", eligible: true });
-    let connected = false;
-    vi.mocked(factoriesListFactoryOwnerEligibility).mockImplementation(
-      async () =>
-        ({
-          data: {
-            subscription: true,
-            ownershipChangeAllowed: true,
-            members: [{ userId: "me", eligible: connected }],
-          },
-        }) as never,
-    );
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
+  it("lets an admin leave a disabled Claude subscription without loading its usage", async () => {
+    disableClaude();
+    vi.mocked(factoriesListFactoryClaudeUsage).mockClear();
+    renderPage("AGENT_HARNESS_CLAUDE_CODE", true, undefined, { subscriptionProvider: "claude" });
     const user = userEvent.setup();
+    expect(await screen.findByRole("status", { name: "Model source unavailable" })).toBeVisible();
+    expect(screen.getByTestId("factory-settings-llm-models")).not.toHaveTextContent(/Claude/i);
     await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    await user.click(screen.getByRole("button", { name: "Select ChatGPT subscriptions" }));
-    expectSingleDialog("Switch to Codex");
-    expect(screen.getByRole("button", { name: "Switch to Codex" })).toBeDisabled();
-    await waitFor(() => expect(screen.queryAllByRole("combobox").length).toBe(0));
-    await user.click(await screen.findByRole("button", { name: "Connect Codex" }));
-    expectSingleDialog("Connect Codex");
-    await user.click(await screen.findByRole("button", { name: "Connect ChatGPT" }));
-    const connection = { status: "ready", eligible: true, availableModels: ["gpt-5.4"] };
-    connected = true;
-    setConnection(connection);
-    await act(async () =>
-      client.setQueryData(factoryCodexConnectionKey("org-1", REFUND_FACTORY.id ?? "factory-1", "me"), connection),
-    );
-    await waitFor(() => expect(screen.getByRole("button", { name: "Switch to Codex" })).toBeEnabled());
-    expectSingleDialog("Switch to Codex");
-    expect(screen.getByRole("combobox", { name: "Default task owner (required)" })).toBeEnabled();
-    expect(switchSource).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Switch to Codex" }));
-    expect(switchSource).toHaveBeenCalledWith({ source: "subscription", defaultOwnerId: "me", apiKey: undefined });
-    expect(await screen.findByRole("status", { name: "ChatGPT subscriptions is active" })).toBeInTheDocument();
+    expect(screen.queryByText("Claude subscriptions", { selector: "h3" })).not.toBeInTheDocument();
+    expect(factoriesListFactoryClaudeUsage).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/Claude/i);
+    await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
+    expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
   });
+
+  it.each([
+    { name: "ChatGPT", agent: "Codex", start: "Connect ChatGPT", source: "subscription" },
+    { name: "Claude", agent: "Claude Code", start: "Start sign-in", source: "claude-subscription" },
+  ])(
+    "returns from $name sign-in to owner selection and requires explicit confirmation",
+    async ({ name, agent, start, source }) => {
+      setConnection({ status: "disconnected", eligible: true });
+      let connected = false;
+      vi.mocked(meDescribeClaudeConnection).mockImplementation(
+        async () =>
+          ({
+            data: { connection: { status: connected ? "ready" : "disconnected", eligible: true } },
+          }) as never,
+      );
+      vi.mocked(meStartClaudeConnection).mockResolvedValue({
+        data: { connection: { status: "pending", eligible: true } },
+      } as never);
+      vi.mocked(factoriesListFactoryClaudeUsage).mockResolvedValue({ data: { members: [] } } as never);
+      vi.mocked(factoriesListFactoryOwnerEligibility).mockImplementation(
+        async () =>
+          ({
+            data: {
+              subscription: true,
+              ownershipChangeAllowed: true,
+              members: [{ userId: "me", eligible: connected }],
+            },
+          }) as never,
+      );
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Change model source" }));
+      await user.click(screen.getByRole("button", { name: `Select ${name} subscriptions` }));
+      expectSingleDialog(`Switch to ${agent}`);
+      expect(screen.getByRole("button", { name: `Switch to ${agent}` })).toBeDisabled();
+      await waitFor(() => expect(screen.queryAllByRole("combobox").length).toBe(0));
+      await user.click(
+        await screen.findByRole("button", { name: `Connect ${name === "Claude" ? "Claude" : "Codex"}` }),
+      );
+      expectSingleDialog(`Connect ${agent}`);
+      await user.click(await screen.findByRole("button", { name: start }));
+      const connection = { status: "ready", eligible: true, availableModels: ["gpt-5.4"] };
+      connected = true;
+      setConnection(connection);
+      await act(async () =>
+        client.setQueryData(
+          name === "Claude"
+            ? claudeConnectionKey("org-1", "me")
+            : factoryCodexConnectionKey("org-1", REFUND_FACTORY.id ?? "factory-1", "me"),
+          connection,
+        ),
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: `Switch to ${agent}` })).toBeEnabled());
+      expectSingleDialog(`Switch to ${agent}`);
+      expect(screen.getByRole("combobox", { name: "Default task owner (required)" })).toBeEnabled();
+      expect(switchSource).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: `Switch to ${agent}` }));
+      expect(switchSource).toHaveBeenCalledWith({ source, defaultOwnerId: "me", apiKey: undefined });
+      expect(await screen.findByRole("status", { name: `${name} subscriptions is active` })).toBeInTheDocument();
+    },
+  );
 
   it("lets a disconnected admin select another connected member and retry a failed switch", async () => {
     setConnection({ status: "disconnected", eligible: true });
