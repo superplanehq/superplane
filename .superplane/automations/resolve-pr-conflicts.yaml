@@ -1,6 +1,8 @@
 apiVersion: v2
 kind: Automation
 name: Resolve PR conflicts
+agent:
+  model: gpt-6.2-sol
 triggers:
   - uses: manual
     run_context: [task]
