@@ -37,6 +37,7 @@ const (
 
 // CreateTaskParams describes an integrated runner task.
 type CreateTaskParams struct {
+	ClaudeSubscription bool
 	// TaskID identifies a subscription reservation created before the task.
 	TaskID                  string
 	MachineType             string
