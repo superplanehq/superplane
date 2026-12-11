@@ -35,17 +35,47 @@ function disconnectedConnection(current: StreamConnection, executionId: string, 
   };
 }
 
+function createRecordBatcher(onBatch: (records: AgentActivityRecord[]) => void) {
+  const pendingRecords: AgentActivityRecord[] = [];
+  let animationFrame: number | undefined;
+
+  const flushRecords = () => {
+    animationFrame = undefined;
+    if (pendingRecords.length === 0) {
+      return;
+    }
+    onBatch(pendingRecords.splice(0, pendingRecords.length));
+  };
+  const enqueue = (record: AgentActivityRecord) => {
+    pendingRecords.push(record);
+    if (animationFrame === undefined) {
+      animationFrame = window.requestAnimationFrame(flushRecords);
+    }
+  };
+  const cleanup = () => {
+    if (animationFrame !== undefined) {
+      window.cancelAnimationFrame(animationFrame);
+      animationFrame = undefined;
+    }
+    pendingRecords.length = 0;
+  };
+
+  return { enqueue, cleanup };
+}
+
+type AgentActivityStreamOptions = {
+  organizationId?: string;
+  canvasId?: string;
+  executionId?: string;
+  active: boolean;
+};
+
 export function useAgentActivityStream({
   organizationId,
   canvasId,
   executionId,
   active,
-}: {
-  organizationId?: string;
-  canvasId?: string;
-  executionId?: string;
-  active: boolean;
-}): AgentActivityStreamResult {
+}: AgentActivityStreamOptions): AgentActivityStreamResult {
   const [scopedState, setScopedState] = useState<{ executionId?: string; activity: AgentActivityState }>({
     executionId,
     activity: emptyAgentActivityState,
@@ -65,9 +95,7 @@ export function useAgentActivityStream({
     }
 
     const abortController = new AbortController();
-    const pendingRecords: AgentActivityRecord[] = [];
     let stream: LiveLogStream | undefined;
-    let animationFrame: number | undefined;
     let quietTimer: number | undefined;
     let stoppedForQuiet = false;
 
@@ -90,12 +118,7 @@ export function useAgentActivityStream({
       }, QUIET_ABORT_MS);
     };
 
-    const flushRecords = () => {
-      animationFrame = undefined;
-      if (pendingRecords.length === 0) {
-        return;
-      }
-      const records = pendingRecords.splice(0, pendingRecords.length);
+    const recordBatcher = createRecordBatcher((records) => {
       setScopedState((current) => ({
         executionId,
         activity: reduceAgentActivityRecords(
@@ -103,13 +126,7 @@ export function useAgentActivityStream({
           records,
         ),
       }));
-    };
-    const queueRecord = (record: AgentActivityRecord) => {
-      pendingRecords.push(record);
-      if (animationFrame === undefined) {
-        animationFrame = window.requestAnimationFrame(flushRecords);
-      }
-    };
+    });
     const waitToReconnect = () =>
       new Promise<void>((resolve) => {
         const timeout = window.setTimeout(resolve, RECONNECT_DELAY_MS);
@@ -135,7 +152,7 @@ export function useAgentActivityStream({
             },
             onRecord: (record) => {
               armQuietTimer();
-              queueRecord(record);
+              recordBatcher.enqueue(record);
             },
             onLogLine: () => undefined,
             onStreamError: (message) =>
@@ -169,10 +186,7 @@ export function useAgentActivityStream({
       abortController.abort();
       clearQuietTimer();
       stream?.stop();
-      if (animationFrame !== undefined) {
-        window.cancelAnimationFrame(animationFrame);
-      }
-      pendingRecords.length = 0;
+      recordBatcher.cleanup();
     };
   }, [active, canvasId, executionId, organizationId]);
 
