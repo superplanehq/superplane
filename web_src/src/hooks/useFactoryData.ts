@@ -1,4 +1,4 @@
-import { useCodexActionGuard } from "@/pages/factories/codex/codexActionContext";
+import { useSubscriptionActionGuard } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import {
   factoriesAddWorkOrderComment,
   factoriesCloseWorkOrder,
@@ -602,7 +602,7 @@ export function useDeleteFactory(organizationId: string) {
 
 export function useCreateWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: {
@@ -612,7 +612,7 @@ export function useCreateWorkOrder(organizationId: string, factoryId: string) {
       unassigned?: boolean;
       model?: string;
     }) => {
-      return guardCodexAction(async () => {
+      return guardSubscriptionAction(async () => {
         const response = await factoriesCreateWorkOrder(
           withOrganizationHeader({
             organizationId,
@@ -699,11 +699,11 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
 
 export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: { orderId: string; assigneeIds: string[] }) => {
-      return guardCodexAction(async () => {
+      return guardSubscriptionAction(async () => {
         const response = await factoriesUpdateWorkOrderAssignees(
           withOrganizationHeader({
             organizationId,
@@ -739,7 +739,7 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
 
 export function useDispatchWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: {
@@ -750,7 +750,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       model?: string;
       thinkingLevel?: string;
     }) => {
-      return guardCodexAction(async () => {
+      return guardSubscriptionAction(async () => {
         const current =
           queryClient.getQueryData<FactoriesWorkOrder>(workOrderDetailKey(organizationId, factoryId, input.orderId)) ??
           cachedWorkOrderFromLists(queryClient, organizationId, factoryId, input.orderId);

@@ -110,11 +110,11 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 
 func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, error) {
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	if node.ComponentName() == runnerCodex && credentials["source"] == "subscription" {
+	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
 		if len(ownerIDs) != 1 {
 			return nil, nil
 		}
-		return models.FactoryCodexSubscriptionModels(tx, orgID, factoryID, ownerIDs[0])
+		return models.FactorySubscriptionModels(tx, provider, orgID, factoryID, ownerIDs[0])
 	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		return hostedSelectableLineRunnerModels(tx, orgID, factoryID)

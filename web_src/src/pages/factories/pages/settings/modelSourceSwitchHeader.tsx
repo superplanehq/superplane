@@ -1,13 +1,11 @@
 import { DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import type { LLMModelsSwitchDialog, LLMModelsSwitchProvider } from "./FactorySettingsLLMModelsSwitchPreview";
+import type { LLMModelsSwitchDialog, LLMModelsSwitchSource } from "./FactorySettingsLLMModelsSwitchPreview";
 import { modelSourceSwitchLabel } from "./organizationLLMModelsCopy";
 
-export function renderModelSourceSwitchHeader(
-  source: "hosted" | "subscription" | LLMModelsSwitchProvider,
-  dialog: LLMModelsSwitchDialog,
-) {
+export function renderModelSourceSwitchHeader(source: LLMModelsSwitchSource, dialog: LLMModelsSwitchDialog) {
   if (!dialog) return null;
   const next = modelSourceSwitchLabel(dialog.target);
+  const current = source === "unavailable" ? "current" : modelSourceSwitchLabel(source);
   if (dialog.step === "key") {
     return (
       <DialogHeader>
@@ -24,8 +22,8 @@ export function renderModelSourceSwitchHeader(
     <DialogHeader>
       <DialogTitle>Switch automations to {next}?</DialogTitle>
       <DialogDescription>
-        This replaces the {modelSourceSwitchLabel(source)} agent in every automation in this workspace with the {next}{" "}
-        agent. {dialog.target === "hosted" ? "SuperPlane bills these runs." : `${next} bills these runs.`}
+        This replaces the {current} agent in every automation in this workspace with the {next} agent.{" "}
+        {dialog.target === "hosted" ? "SuperPlane bills these runs." : `${next} bills these runs.`}
       </DialogDescription>
     </DialogHeader>
   );

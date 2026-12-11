@@ -78,10 +78,9 @@ export function automationDefinitionYaml(definition: AutomationDefinition): stri
   return dump(definition, { schema: CORE_SCHEMA, lineWidth: -1, noRefs: true, quotingType: '"' });
 }
 
-export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
-  let value: unknown;
+function loadAutomationYaml(source: string): unknown {
   try {
-    value = load(source, {
+    return load(source, {
       schema: CORE_SCHEMA,
       listener(event, state) {
         // Aliases return a value without a scalar, sequence, or mapping of their own.
@@ -96,7 +95,10 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
       cause: error,
     });
   }
-  const document = mapping(value, "Automation", [
+}
+
+export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
+  const document = mapping(loadAutomationYaml(source), "Automation", [
     "apiVersion",
     "kind",
     "name",
@@ -312,7 +314,9 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
   if (harness === undefined) problem("agent.harness", "Select a harness for explicit credentials.");
   if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
-    if (harness !== "codex") problem("agent.credentials.source", "A ChatGPT subscription requires Codex.");
+    if (harness !== "codex" && harness !== "claude-code") {
+      problem("agent.credentials.source", "This harness does not support member subscriptions.");
+    }
     return { source: "subscription" };
   }
   if (credentials.source === "hosted") return { source: "hosted" };
