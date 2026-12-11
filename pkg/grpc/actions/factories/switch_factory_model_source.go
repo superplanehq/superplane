@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -152,6 +153,9 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
 		return false
 	}
+	if claudeSubscriptionEffortNeedsDefault(node, rewrite) {
+		node.Configuration[runner.ThinkingLevelKey] = ""
+	}
 	if node.Ref.Component == nil {
 		node.Ref.Component = &models.ComponentRef{}
 	}
@@ -192,6 +196,19 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		node.Configuration["model"] = rewrite.PlanningModel
 	}
 	return true
+}
+
+func claudeSubscriptionEffortNeedsDefault(node *models.Node, rewrite workspaceAgentRewrite) bool {
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	if node.ComponentName() != "runnerClaudeCode" || configString(credentials, "source") != runner.CredentialsSourceSubscription {
+		return false
+	}
+	level := strings.ToLower(strings.TrimSpace(configString(node.Configuration, runner.ThinkingLevelKey)))
+	if level != runner.ThinkingLevelXHigh && level != runner.ThinkingLevelMax {
+		return false
+	}
+	_, err := normalizeFactoryAgentThinking(rewrite.Component, rewrite.CredentialsSource, level)
+	return err != nil
 }
 
 func rewriteFactoryCanvases(
@@ -297,7 +314,7 @@ func rewriteCanvasAgents(
 	}
 
 	if models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID {
-		if err := refreshSwitchedAutomationSource(tx, canvas, live.ID, version); err != nil {
+		if err := refreshSwitchedAutomationSource(tx, canvas, live, version); err != nil {
 			return false, err
 		}
 	}
@@ -323,12 +340,12 @@ func rewriteCanvasAgents(
 	return true, nil
 }
 
-func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous uuid.UUID, version *models.CanvasVersion) error {
+func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous, version *models.CanvasVersion) error {
 	source, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil || source == nil {
 		return err
 	}
-	if source.ArtifactRevision != previous.String() {
+	if source.ArtifactRevision != previous.ID.String() {
 		// Preserve the revision check for edits made directly on the canvas.
 		return nil
 	}
@@ -336,7 +353,16 @@ func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previou
 	if err != nil {
 		return err
 	}
-	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent)
+	var thinking *string
+	before := selectCustomAutomationAgent(previous.Nodes)
+	after := selectCustomAutomationAgent(version.Nodes)
+	if before != nil && after != nil {
+		level := configString(after.Configuration, runner.ThinkingLevelKey)
+		if level != configString(before.Configuration, runner.ThinkingLevelKey) {
+			thinking = &level
+		}
+	}
+	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent, thinking)
 	if err != nil {
 		return err
 	}

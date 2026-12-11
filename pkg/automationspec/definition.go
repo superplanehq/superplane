@@ -181,7 +181,7 @@ func ReplaceName(source, name string) (string, error) {
 
 // ReplaceExplicitAgent updates a stored override after the factory switches providers.
 // A definition that inherits its agent keeps its exact authored source.
-func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
+func ReplaceExplicitAgent(source string, agent *Agent, thinkingLevel *string) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -198,29 +198,25 @@ func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
 	if err := field.value.Decode(&previous); err != nil {
 		return "", err
 	}
-	if previous.Harness == "" && previous.Model == "" && previous.Credentials == nil {
-		return source, nil
-	}
-	next := *agent
-	next.AdditionalInstructions = previous.AdditionalInstructions
-	next.ThinkingLevel = previous.ThinkingLevel
-	next.Timeout = previous.Timeout
-	next.SkipRepositoryCheckout = previous.SkipRepositoryCheckout
-	next.SkipSetupCommands = previous.SkipSetupCommands
-	agent = &next
-	if previous.Harness == "" && previous.Credentials == nil {
+	next := previous
+	if previous.Harness != "" || previous.Credentials != nil {
+		next.Harness, next.Model, next.Credentials = agent.Harness, agent.Model, agent.Credentials
+	} else if previous.Model != "" {
 		// Keep a model-only selection independent of the workspace's source.
-		if agent.Model == "" && previous.SkipRepositoryCheckout == nil && previous.SkipSetupCommands == nil && previous.AdditionalInstructions == nil && previous.ThinkingLevel == "" && previous.Timeout == "" {
-			i := slices.Index(document.Content, field.key)
-			document.Content = slices.Delete(document.Content, i, i+2)
-			return encodeYAML(&root)
-		}
-		agent = &Agent{Model: agent.Model, AdditionalInstructions: previous.AdditionalInstructions, ThinkingLevel: previous.ThinkingLevel, Timeout: previous.Timeout, SkipRepositoryCheckout: previous.SkipRepositoryCheckout, SkipSetupCommands: previous.SkipSetupCommands}
+		next.Model = agent.Model
 	}
-	if reflect.DeepEqual(&previous, agent) {
+	if thinkingLevel != nil {
+		next.ThinkingLevel = *thinkingLevel
+	}
+	if reflect.DeepEqual(previous, next) {
 		return source, nil
 	}
-	if err := field.value.Encode(agent); err != nil {
+	if next == (Agent{}) {
+		i := slices.Index(document.Content, field.key)
+		document.Content = slices.Delete(document.Content, i, i+2)
+		return encodeYAML(&root)
+	}
+	if err := field.value.Encode(&next); err != nil {
 		return "", err
 	}
 	return encodeYAML(&root)
