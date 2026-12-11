@@ -3,7 +3,16 @@ package grpc
 import (
 	"context"
 
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/components/runner/claude"
+	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -21,9 +30,17 @@ func NewActionService(registry *registry.Registry) *ActionService {
 }
 
 func (s *ActionService) ListActions(ctx context.Context, req *pb.ListActionsRequest) (*pb.ListActionsResponse, error) {
-	return &pb.ListActionsResponse{
-		Actions: actions.SerializeActions(s.registry.ListActions()),
-	}, nil
+	catalog := s.registry.ListActions()
+	result := make([]*pb.Action, 0, len(catalog))
+	for _, action := range catalog {
+		example, _ := structpb.NewStruct(action.ExampleOutput())
+		item, err := catalogAction(ctx, action, example)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return &pb.ListActionsResponse{Actions: result}, nil
 }
 
 func (s *ActionService) DescribeAction(ctx context.Context, req *pb.DescribeActionRequest) (*pb.DescribeActionResponse, error) {
@@ -32,6 +49,22 @@ func (s *ActionService) DescribeAction(ctx context.Context, req *pb.DescribeActi
 		return nil, status.Errorf(codes.NotFound, "action %s not found", req.Name)
 	}
 
+	var example *structpb.Struct
+	if output := action.ExampleOutput(); output != nil {
+		example, _ = structpb.NewStruct(output)
+	}
+	item, err := catalogAction(ctx, action, example)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.DescribeActionResponse{Action: item}, nil
+}
+
+func catalogAction(ctx context.Context, action core.Action, example *structpb.Struct) (*pb.Action, error) {
+	fields, err := catalogActionFields(ctx, action)
+	if err != nil {
+		return nil, err
+	}
 	outputChannels := action.OutputChannels(nil)
 	channels := make([]*pb.OutputChannel, len(outputChannels))
 	for i, channel := range outputChannels {
@@ -40,27 +73,38 @@ func (s *ActionService) DescribeAction(ctx context.Context, req *pb.DescribeActi
 		}
 	}
 
-	configFields := action.Configuration()
-	configuration := make([]*configpb.Field, len(configFields))
-	for i, field := range configFields {
+	configuration := make([]*configpb.Field, len(fields))
+	for i, field := range fields {
 		configuration[i] = actions.ConfigurationFieldToProto(field)
 	}
 
-	var exampleOutput *structpb.Struct
-	if output := action.ExampleOutput(); output != nil {
-		exampleOutput, _ = structpb.NewStruct(output)
-	}
-
-	return &pb.DescribeActionResponse{
-		Action: &pb.Action{
-			Name:           action.Name(),
-			Label:          action.Label(),
-			Description:    action.Description(),
-			Icon:           action.Icon(),
-			Color:          action.Color(),
-			OutputChannels: channels,
-			Configuration:  configuration,
-			ExampleOutput:  exampleOutput,
-		},
+	return &pb.Action{
+		Name:           action.Name(),
+		Label:          action.Label(),
+		Description:    action.Description(),
+		Icon:           action.Icon(),
+		Color:          action.Color(),
+		OutputChannels: channels,
+		Configuration:  configuration,
+		ExampleOutput:  example,
 	}, nil
+}
+
+func catalogActionFields(ctx context.Context, action core.Action) ([]configuration.Field, error) {
+	if action.Name() != claude.ComponentName {
+		return action.Configuration(), nil
+	}
+	org, ok := authentication.GetOrganizationIdFromMetadata(ctx)
+	if !ok {
+		return claude.ConfigurationWithSubscription(false), nil
+	}
+	id, err := uuid.Parse(org)
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
+	}
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), id, features.FeatureClaudeCodeBYOS)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "could not load organization features")
+	}
+	return claude.ConfigurationWithSubscription(enabled), nil
 }
