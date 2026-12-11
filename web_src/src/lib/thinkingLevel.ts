@@ -5,9 +5,9 @@ export const THINKING_LEVEL_MEDIUM = "medium";
 export const THINKING_LEVEL_HIGH = "high";
 export const THINKING_LEVEL_MINIMAL = "minimal";
 export const THINKING_LEVEL_XHIGH = "xhigh";
+export const THINKING_LEVEL_MAX = "max";
 const OMITTED_DRAFT_START_THINKING = "auto";
 const STORED_THINKING_DEFAULT = "default";
-const THINKING_LEVEL_MAX = "max";
 
 export const THINKING_LEVELS = [
   { value: "", label: "Default" },
