@@ -6,6 +6,7 @@ import { useContext, useState } from "react";
 import { MemoryRouter } from "react-router";
 
 import {
+  meDescribeClaudeConnection,
   meCancelCodexConnection,
   meDescribeCodexConnection,
   meStartCodexConnection,
@@ -17,12 +18,17 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { factoryCodexConnectionKey, useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
-import { CodexActionProvider } from "./CodexActionProvider";
-import { CodexConnectionSetupDialog } from "./CodexConnectionSetupDialog";
-import { CodexActionContext, isCodexActionCancelled, useCodexActionGuard } from "./codexActionContext";
+import { SubscriptionActionProvider } from "./SubscriptionActionProvider";
+import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
+import {
+  SubscriptionActionContext,
+  isSubscriptionActionCancelled,
+  useSubscriptionActionGuard,
+} from "./subscriptionActionContext";
 
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  meDescribeClaudeConnection: vi.fn(),
   meDescribeCodexConnection: vi.fn(),
   meCancelCodexConnection: vi.fn(),
   meStartCodexConnection: vi.fn(),
@@ -32,13 +38,24 @@ vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({ canAct: () => true, currentUserId: "me", isLoading: false }),
 }));
 
+let claudeEnabled = false;
+let organizationReady = true;
+const retryOrganization = vi.fn();
+vi.mock("@/hooks/useExperimentalFeature", () => ({
+  useExperimentalFeature: () => ({
+    organizationReady,
+    retryOrganization,
+    has: (id: string) => id === "claude_code_byos" && claudeEnabled,
+  }),
+}));
+
 const connectionRequired = { details: [{ domain: "superplane.com", reason: "CODEX_CONNECTION_REQUIRED" }] };
 let connection: FactoriesFactoryCodexConnection;
 
 function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
   const [title, setTitle] = useState("My task draft");
   const [status, setStatus] = useState("");
-  const guard = useCodexActionGuard("org", "factory");
+  const guard = useSubscriptionActionGuard("org", "factory");
   return (
     <>
       <Input aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -47,7 +64,7 @@ function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
           void guard(() => save(title))
             .then(() => setStatus("Saved"))
             .catch((error: unknown) => {
-              if (!isCodexActionCancelled(error)) setStatus(getApiErrorMessage(error));
+              if (!isSubscriptionActionCancelled(error)) setStatus(getApiErrorMessage(error));
             });
         }}
       >
@@ -59,8 +76,8 @@ function TaskDraft({ save }: { save: (title: string) => Promise<void> }) {
 }
 
 function ReconnectButton() {
-  const connect = useContext(CodexActionContext);
-  return <Button onClick={() => void connect?.("org", "factory", "setup")}>Reconnect ChatGPT</Button>;
+  const connect = useContext(SubscriptionActionContext);
+  return <Button onClick={() => void connect?.("org", "factory", "codex", "setup")}>Reconnect ChatGPT</Button>;
 }
 
 function DismissibleCodexSetup({ onConnected }: { onConnected: () => void }) {
@@ -78,18 +95,22 @@ function DismissibleCodexSetup({ onConnected }: { onConnected: () => void }) {
 
 function mount(save: (title: string) => Promise<void>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const workspace = () => (
     <QueryClientProvider client={client}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <TaskDraft save={save} />
-      </CodexActionProvider>
-    </QueryClientProvider>,
+      </SubscriptionActionProvider>
+    </QueryClientProvider>
   );
-  return client;
+  const view = render(workspace());
+  return { client, refresh: () => view.rerender(workspace()) };
 }
 
 describe("Codex assignment continuation", () => {
   beforeEach(() => {
+    claudeEnabled = false;
+    organizationReady = true;
+    retryOrganization.mockReset();
     connection = { status: "disconnected", eligible: true };
     vi.mocked(meStartCodexConnection).mockReset();
     vi.mocked(showErrorToast).mockClear();
@@ -101,13 +122,72 @@ describe("Codex assignment continuation", () => {
       .mockImplementation(async () => ({ data: { connection } }) as never);
   });
 
+  it("resumes a task after connecting the Claude subscription required by the workspace", async () => {
+    claudeEnabled = true;
+    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }] })
+      .mockResolvedValue(undefined);
+    mount(save);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await user.click(await screen.findByRole("button", { name: "Connect Claude" }));
+    await waitFor(() => expect(save.mock.calls).toEqual([["My task draft"], ["My task draft"]]));
+    expect(meDescribeCodexConnection).not.toHaveBeenCalled();
+  });
+
+  it.each(["before", "after"])(
+    "recovers a Claude connection request when the access check fails %s the prompt opens",
+    async (when) => {
+      claudeEnabled = true;
+      organizationReady = when === "after";
+      vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+      const save = vi
+        .fn()
+        .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }] })
+        .mockResolvedValue(undefined);
+      const { refresh } = mount(save);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Create task" }));
+      if (when === "after") {
+        await screen.findByRole("button", { name: "Connect Claude" });
+        organizationReady = false;
+        refresh();
+      }
+      expect(screen.queryByRole("button", { name: "Connect Claude" })).not.toBeInTheDocument();
+      retryOrganization.mockImplementation(() => {
+        organizationReady = true;
+        refresh();
+      });
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+      await user.click(await screen.findByRole("button", { name: "Connect Claude" }));
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it("shows the unavailable state when Claude access is revoked", async () => {
+    const message = "This task requires a Claude subscription.";
+    const save = vi.fn().mockRejectedValue({
+      message,
+      details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }],
+    });
+    mount(save);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Create task" }));
+    expect(
+      await screen.findByText("Select another model source in workspace settings to run tasks."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("opens connection setup directly for reconnection", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <CodexActionProvider>
+        <SubscriptionActionProvider>
           <ReconnectButton />
-        </CodexActionProvider>
+        </SubscriptionActionProvider>
       </QueryClientProvider>,
     );
 
@@ -174,7 +254,7 @@ describe("Codex assignment continuation", () => {
 
   it("preserves the action input and resumes once after connection", async () => {
     const save = vi.fn().mockRejectedValueOnce(connectionRequired).mockResolvedValue(undefined);
-    const client = mount(save);
+    const { client } = mount(save);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Create task" }));
     expect(await screen.findByRole("heading", { name: "Connect Codex to continue" })).toBeInTheDocument();
@@ -338,7 +418,7 @@ describe("Codex assignment continuation", () => {
       });
       vi.mocked(meCancelCodexConnection).mockImplementationOnce(() => cancellation as never);
       const save = vi.fn().mockRejectedValueOnce(connectionRequired).mockResolvedValue(undefined);
-      const client = mount(save);
+      const { client } = mount(save);
       const user = userEvent.setup();
       await user.click(screen.getByRole("button", { name: "Create task" }));
       await user.click(await screen.findByRole("button", { name: "Connect Codex" }));

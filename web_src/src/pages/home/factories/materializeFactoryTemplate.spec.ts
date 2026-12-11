@@ -332,6 +332,42 @@ spec:
     }
   });
 
+  it("materializes a Claude subscription as Claude Code with a Claude model", () => {
+    const rewrite = {
+      component: "runnerClaudeCode",
+      model: "claude-sonnet-4-6",
+      planningModel: "claude-sonnet-4-6",
+      credentials: { source: "subscription" as const },
+    };
+    const canvasYaml = materializeFactoryCanvas({
+      definition: getFactoryDefinition("software-factory"),
+      canvasName: "My Factory",
+      canvasId: "canvas-123",
+      installParams: { repository: "acme/web" },
+      integrations: {
+        github: { id: "int-1", name: "acme-github", ready: true },
+      },
+      agentRewrite: rewrite,
+    });
+
+    const doc = yaml.load(canvasYaml) as {
+      spec?: { nodes?: Array<{ component?: string; configuration?: Record<string, unknown> }> };
+    };
+    const agents = (doc.spec?.nodes ?? []).filter((node) => node.component === "runnerClaudeCode");
+    expect(agents.length).toBeGreaterThan(0);
+    expect(canvasYaml).not.toContain("runnerCodex");
+    for (const agent of agents) {
+      expect(agent.configuration?.credentials).toEqual({ source: "subscription" });
+      expect(agent.configuration?.model).toBe("claude-sonnet-4-6");
+    }
+    expect(factoryAppTemplateAgentFromRewrite(rewrite)).toEqual({
+      component: "runnerClaudeCode",
+      model: "claude-sonnet-4-6",
+      planningModel: "claude-sonnet-4-6",
+      credentialSource: "subscription",
+    });
+  });
+
   it("exposes separate app and backlog install params on the bundled definition", () => {
     const definition = getFactoryDefinition("software-factory");
     expect(definition.installParams.map((param) => param.name)).toEqual(["appRepository", "backlogRepository"]);
