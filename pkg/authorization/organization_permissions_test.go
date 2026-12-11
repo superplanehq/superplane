@@ -2,75 +2,42 @@ package authorization
 
 import (
 	"context"
+	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestCheckOrganizationPermission(t *testing.T) {
-	t.Run("cached allowed short-circuits without loading policies", func(t *testing.T) {
-		t.Cleanup(clearOrganizationPermissionCacheForTest)
+	policyError := errors.New("policy unavailable")
+	checker := &changingPermissionChecker{}
+	for _, result := range []struct {
+		name    string
+		allowed bool
+		err     error
+	}{
+		{name: "denied"},
+		{name: "granted", allowed: true},
+		{name: "policy error after allow", err: policyError},
+	} {
+		t.Run(result.name, func(t *testing.T) {
+			checker.allowed = result.allowed
+			checker.err = result.err
+			allowed, err := checkOrganizationPermission(t.Context(), checker, "user-123", "org-456", "canvases", "read")
+			require.ErrorIs(t, err, result.err)
+			assert.Equal(t, result.allowed, allowed)
+		})
+	}
+}
 
-		userID := "user-123"
-		orgID := "org-456"
-		setOrganizationPermissionCache(userID, orgID, "canvases", "read", true)
+type changingPermissionChecker struct {
+	allowed bool
+	err     error
+}
 
-		allowed, err := checkOrganizationPermission(context.Background(), denyingPermissionChecker{}, userID, orgID, "canvases", "read")
-		require.NoError(t, err)
-		assert.True(t, allowed)
-	})
-
-	t.Run("cached allowed expires after ttl", func(t *testing.T) {
-		t.Cleanup(clearOrganizationPermissionCacheForTest)
-		originalNow := organizationPermissionCacheNow
-		t.Cleanup(func() { organizationPermissionCacheNow = originalNow })
-
-		start := time.Now()
-		organizationPermissionCacheNow = func() time.Time { return start }
-
-		userID := "user-123"
-		orgID := "org-456"
-		setOrganizationPermissionCache(userID, orgID, "canvases", "read", true)
-
-		cached, ok := cachedOrganizationPermissionAllowed(userID, orgID, "canvases", "read")
-		require.True(t, ok)
-		assert.True(t, cached)
-
-		organizationPermissionCacheNow = func() time.Time { return start.Add(organizationPermissionCacheTTL + time.Minute) }
-
-		cached, ok = cachedOrganizationPermissionAllowed(userID, orgID, "canvases", "read")
-		assert.False(t, ok)
-		assert.False(t, cached)
-	})
-
-	t.Run("cached denied reloads from authorization service", func(t *testing.T) {
-		t.Cleanup(clearOrganizationPermissionCacheForTest)
-
-		userID := "user-123"
-		orgID := "org-456"
-		setOrganizationPermissionCache(userID, orgID, "canvases", "read", false)
-
-		allowed, err := checkOrganizationPermission(context.Background(), allowingPermissionChecker{}, userID, orgID, "canvases", "read")
-		require.NoError(t, err)
-		assert.True(t, allowed)
-	})
-
-	t.Run("authorization service result is cached after load", func(t *testing.T) {
-		t.Cleanup(clearOrganizationPermissionCacheForTest)
-
-		userID := "user-123"
-		orgID := "org-456"
-
-		allowed, err := checkOrganizationPermission(context.Background(), allowingPermissionChecker{}, userID, orgID, "canvases", "read")
-		require.NoError(t, err)
-		assert.True(t, allowed)
-
-		cached, ok := cachedOrganizationPermissionAllowed(userID, orgID, "canvases", "read")
-		require.True(t, ok)
-		assert.True(t, cached)
-	})
+func (c *changingPermissionChecker) CheckOrganizationPermission(_ context.Context, _, _, _, _ string) (bool, error) {
+	return c.allowed, c.err
 }
 
 type denyingPermissionChecker struct{}
