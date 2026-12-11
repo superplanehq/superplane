@@ -3,12 +3,15 @@ package public
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runnerintegrations"
@@ -70,7 +74,20 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	installation := models.NewIntegration(uuid.New(), r.Organization.ID, "github", "sdk-github", nil)
 	installation.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(installation).Error)
-	publishTestIntegrationBinding(t, execution, factory.ID, installation)
+	const botToken = "sdk-slack-bot-token"
+	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection)
+	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
+			t.Error("unexpected Slack request")
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		var body struct{ Channel, Text string }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Channel != "C42" || body.Text != "Ready" {
+			t.Error("unexpected Slack notification inputs")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`))}, nil
+	})}
 	original, err := r.Registry.GetIntegration("github")
 	require.NoError(t, err)
 	providerAction := &qualifiedSDKAction{selectedConnection: installation.ID}
@@ -123,6 +140,19 @@ assert.ok(replies[0].result.tools.some(tool => tool.name === "github_issue_track
 assert.ok(!replies[0].result.tools.some(tool => tool.name === "jira_get_issue"));
 await handle({id:2,method:"tools/call",params:{name:"github_issue_tracker_issues_get_issue",arguments:input}},transport);
 assert.deepEqual(replies[1].result.structuredContent.result, result);
+assert.ok(replies[0].result.tools.some(tool => tool.name === "slack_send_text_message"));
+const slackInput = { channel: "C42", text: "Ready" };
+const sent = await superplane.slack.sendTextMessage(slackInput);
+const slackCli = spawnSync(process.env.SUPERPLANE_TASK_DIR+"/bin/superplane", ["integrations", "call", "slack.sendTextMessage", "--json", JSON.stringify(slackInput)], {encoding:"utf8"});
+assert.equal(slackCli.status,0,slackCli.stderr || String(slackCli.error));
+assert.deepEqual(JSON.parse(slackCli.stdout),sent);
+await handle({id:3,method:"tools/call",params:{name:"slack_send_text_message",arguments:slackInput}},transport);
+assert.deepEqual(replies[2].result.structuredContent.result,sent);
+const handoff = await superplane.slack.waitForButtonClick({ channel: "C42", message: "Ready" });
+assert.equal(handoff.state,"pending");
+await handle({id:4,method:"tools/call",params:{name:"slack_get_interaction",arguments:{operationId:handoff.operationId}}},transport);
+assert.deepEqual(replies[3].result.structuredContent.result,handoff);
+assert.ok(!JSON.stringify(replies).includes("sdk-slack-bot-token"));
 await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);

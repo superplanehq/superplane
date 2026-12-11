@@ -1,4 +1,12 @@
-export type AutomationIntegrationBindings = Partial<Record<"github" | "jira", { uses: string }>>;
+import { integrationProviders } from "../../../../../pkg/components/runner/superplane_mcp/generated/providers";
+
+export { integrationProviders };
+type IntegrationProvider = (typeof integrationProviders)[number]["id"];
+export type AutomationIntegrationBindings = Partial<Record<IntegrationProvider, { uses: string }>>;
+
+function isIntegrationProvider(provider: string): provider is IntegrationProvider {
+  return integrationProviders.some(({ id }) => id === provider);
+}
 
 export function parseIntegrationBindings(value: unknown): AutomationIntegrationBindings | undefined {
   if (value === undefined) return undefined;
@@ -7,7 +15,7 @@ export function parseIntegrationBindings(value: unknown): AutomationIntegrationB
   }
   const result: AutomationIntegrationBindings = {};
   for (const [provider, reference] of Object.entries(value)) {
-    if (provider !== "github" && provider !== "jira") {
+    if (!isIntegrationProvider(provider)) {
       throw new Error(`integrations.${provider} · Select a supported integration provider.`);
     }
     if (!reference || typeof reference !== "object" || Array.isArray(reference)) {

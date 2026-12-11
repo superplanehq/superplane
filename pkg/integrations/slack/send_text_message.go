@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -12,8 +13,9 @@ import (
 type SendTextMessage struct{}
 
 type SendTextMessageConfiguration struct {
-	Channel string `json:"channel" mapstructure:"channel"`
-	Text    string `json:"text" mapstructure:"text"`
+	Channel  string `json:"channel" mapstructure:"channel"`
+	Text     string `json:"text" mapstructure:"text"`
+	ThreadTS string `json:"threadTs,omitempty" mapstructure:"threadTs"`
 }
 
 type SendTextMessageMetadata struct {
@@ -94,6 +96,7 @@ func (c *SendTextMessage) Configuration() []configuration.Field {
 			Type:     configuration.FieldTypeText,
 			Required: true,
 		},
+		textField("threadTs", "Thread timestamp", false),
 	}
 }
 
@@ -107,7 +110,7 @@ func (c *SendTextMessage) Setup(ctx core.SetupContext) error {
 		return errors.New("channel is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return fmt.Errorf("failed to create Slack client: %w", err)
 	}
@@ -141,16 +144,7 @@ func (c *SendTextMessage) Execute(ctx core.ExecutionContext) error {
 		return errors.New("channel is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
-	if err != nil {
-		return fmt.Errorf("failed to create Slack client: %w", err)
-	}
-
-	response, err := client.PostMessage(ChatPostMessageRequest{
-		Channel: config.Channel,
-		Text:    config.Text,
-	})
-
+	response, err := postTextMessage(core.ActionCallFromExecution(ctx), config)
 	if err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
 	}

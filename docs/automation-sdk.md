@@ -350,7 +350,8 @@ expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 Implement `core.CallableAction` on a registered integration action. Put provider
 logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
 schema and read-only or partial-update semantics in `CallDefinition`. Configuration
-fields define the inputs.
+fields define the inputs. Declare runner-only actions in the integration's
+`RunnerActions` method.
 
 Use a dotted action name for actions that belong to a service. Each segment
 starts with a lowercase letter and contains only ASCII letters and digits.
@@ -373,7 +374,8 @@ The catalog rejects duplicate MCP names.
 
 Run `make runner.integrations.gen` after changes.
 
-The generator produces ignored runner assets and editor declarations. Development
+The generator produces ignored runner assets, editor declarations, and binding
+provider metadata for the automation schema and editor. Development
 setup, CI setup, and release builds regenerate them. Deploy the updated API and
 dispatch workers together so they use the same catalog and ship matching runner
 assets. There are no new environment variables, credentials, or IAM permissions.
