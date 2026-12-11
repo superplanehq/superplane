@@ -430,6 +430,39 @@ func TestRunnerSlackInteractionLifecycle(t *testing.T) {
 	completionBody = `{"ok":false,"error":"file_not_found"}`
 	require.Equal(t, "failed", call("completeFileUpload", completeInput(file))["state"])
 	require.Equal(t, "failed", call("getFileUpload", file)["state"])
+
+	// Restore the durable claim left behind when the process cannot record Slack's result.
+	file = upload()
+	var uploadRef struct{ OperationID string }
+	require.NoError(t, json.Unmarshal([]byte(file), &uploadRef))
+	key := "slack-runner-operation:" + uploadRef.OperationID
+	claimAt := time.Now().UTC()
+	setClaim := func(startedAt time.Time) {
+		t.Helper()
+		require.NoError(t, models.UpdateOrderedPublication(db, connection.ID, key, func(record *core.OrderedPublication) error {
+			var payload map[string]any
+			if err := json.Unmarshal(record.Payload, &payload); err != nil {
+				return err
+			}
+			payload["InFlight"] = true
+			payload["completionStartedAt"] = startedAt
+			encoded, err := json.Marshal(payload)
+			record.Payload = encoded
+			return err
+		}))
+	}
+	setClaim(claimAt)
+	stagesBeforeRecovery := len(stages)
+	require.Equal(t, "pending", call("getFileUpload", file)["state"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	setClaim(claimAt.Add(-3 * time.Minute))
+	abandoned := call("getFileUpload", file)
+	require.Equal(t, "failed", abandoned["state"])
+	require.Equal(t, "upload_completion_unconfirmed", abandoned["failure"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	rawCall(token, "cancelFileUpload", file, http.StatusConflict)
+	require.Len(t, stages, stagesBeforeRecovery)
+
 	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
 		{Name: "slack.sendTextMessage", State: core.IntegrationCapabilityStateDisabled},
 	})).Error)

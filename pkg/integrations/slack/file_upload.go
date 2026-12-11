@@ -15,7 +15,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
-const maxFileBytes = 128 << 10
+const (
+	maxFileBytes                = 128 << 10
+	uploadCompletionUnconfirmed = "upload_completion_unconfirmed"
+	// Allow more time than the runner action's request and storage timeouts.
+	uploadCompletionClaimTimeout = 2 * time.Minute
+)
 
 func uploadFields() []configuration.Field {
 	return []configuration.Field{
@@ -99,6 +104,8 @@ func completeFileUpload(ctx core.ActionCallContext) (any, error) {
 			return false, &APIError{http.StatusConflict}
 		}
 		claimed, op.InFlight = true, true
+		startedAt := time.Now().UTC()
+		op.CompletionStartedAt = &startedAt
 		return true, nil
 	})
 	if err != nil || !claimed {
@@ -118,9 +125,9 @@ func completeFileUpload(ctx core.ActionCallContext) (any, error) {
 	var confirmed struct{ Files []struct{ ID string } }
 	completeErr := client.api(http.MethodPost, "files.completeUploadExternal", nil, body, &confirmed)
 	return operationForCall(ctx, uploadKind, func(op *operation) (bool, error) {
-		op.InFlight = false
+		op.InFlight, op.CompletionStartedAt = false, nil
 		if completeErr != nil || len(confirmed.Files) != 1 || confirmed.Files[0].ID != result.FileID {
-			op.State, op.Failure = failed, operationFailure("upload_completion_unconfirmed", completeErr)
+			op.State, op.Failure = failed, operationFailure(uploadCompletionUnconfirmed, completeErr)
 			return true, nil
 		}
 		op.State, op.Channel = completed, input.Channel

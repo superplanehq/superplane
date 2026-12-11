@@ -55,13 +55,39 @@ func operationFailure(fallback string, err error) string {
 
 type operation struct {
 	operationResult
-	Kind        string
-	ExecutionID uuid.UUID
-	RunID       uuid.UUID
-	RunnerTask  uuid.UUID
-	Values      []string     `json:",omitempty"`
-	EarlyClick  *buttonClick `json:",omitempty"`
-	InFlight    bool         `json:",omitempty"`
+	Kind                string
+	ExecutionID         uuid.UUID
+	RunID               uuid.UUID
+	RunnerTask          uuid.UUID
+	Values              []string     `json:",omitempty"`
+	EarlyClick          *buttonClick `json:",omitempty"`
+	InFlight            bool         `json:",omitempty"`
+	CompletionStartedAt *time.Time   `json:"completionStartedAt,omitempty"`
+}
+
+func (op *operation) expire(now time.Time) bool {
+	if op.State != pending {
+		return false
+	}
+	deadlineReached := !now.Before(op.Deadline)
+	if op.InFlight {
+		claimExpired := deadlineReached
+		if op.CompletionStartedAt != nil {
+			claimExpired = !now.Before(op.CompletionStartedAt.Add(uploadCompletionClaimTimeout))
+		}
+		if !claimExpired {
+			return false
+		}
+		// Slack may already have published the file. Do not allow another write.
+		op.State, op.Failure = failed, uploadCompletionUnconfirmed
+		op.InFlight, op.CompletionStartedAt = false, nil
+		return true
+	}
+	if deadlineReached {
+		op.State, op.EarlyClick, op.Values = timedOut, nil, nil
+		return true
+	}
+	return false
 }
 
 func operationSchema() map[string]any {
@@ -143,8 +169,7 @@ func changeOperation(store core.PublicationStore, id uuid.UUID, kind string, own
 		if op.Kind != kind || (owner != nil && (op.ExecutionID != owner.ID || op.RunID != owner.RunID || op.RunnerTask != owner.RunnerTaskID)) {
 			return &APIError{http.StatusNotFound}
 		}
-		if op.State == pending && !time.Now().Before(op.Deadline) {
-			op.State, op.EarlyClick, op.Values, op.InFlight = timedOut, nil, nil, false
+		if op.expire(time.Now()) {
 			result = op.operationResult
 			return saveOperation(record, op)
 		}

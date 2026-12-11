@@ -59,6 +59,9 @@ var (
 	postedSchema = core.ObjectCallSchema("SlackPostedMessage", map[string]any{
 		"channel": stringSchema, "ts": stringSchema, "message": messageSchema,
 	}, "channel", "ts", "message")
+	updatedSchema = core.ObjectCallSchema("SlackUpdatedMessage", map[string]any{
+		"channel": stringSchema, "ts": stringSchema, "text": stringSchema, "message": messageSchema,
+	}, "channel", "ts")
 )
 
 func textField(name, label string, required bool) configuration.Field {
@@ -86,7 +89,7 @@ func companionActions() []core.Action {
 	file := core.ObjectCallSchema("SlackFile", map[string]any{"id": stringSchema, "name": stringSchema, "title": stringSchema, "mimetype": stringSchema, "size": numberSchema, "permalink": stringSchema}, "id")
 	messageFields := []configuration.Field{channel, ts}
 	actions := []core.Action{
-		runnerAction{"updateMessage", "Update Message", "Update only the supplied message fields; pass an empty blocks list to clear blocks.", append([]configuration.Field{channel, ts, textField("text", "Message text", false), {Name: "linkNames", Label: "Link names", Type: configuration.FieldTypeBool}}, sectionBlocksField()), core.ActionCallDefinition{OutputSchema: postedSchema, PartialUpdate: true}, updateMessage},
+		runnerAction{"updateMessage", "Update Message", "Update only the supplied message fields; pass an empty blocks list to clear blocks.", append([]configuration.Field{channel, ts, textField("text", "Message text", false), {Name: "linkNames", Label: "Link names", Type: configuration.FieldTypeBool}}, sectionBlocksField()), core.ActionCallDefinition{OutputSchema: updatedSchema, PartialUpdate: true}, updateMessage},
 		runnerAction{"deleteMessage", "Delete Message", "Delete a message posted by the selected Slack app.", messageFields, core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("chat.delete", "ts")},
 		runnerAction{"sendThreadReply", "Send Thread Reply", "Send a reply to a Slack thread.", []configuration.Field{channel, textField("threadTs", "Thread timestamp", true), textField("text", "Reply text", true)}, core.ActionCallDefinition{OutputSchema: postedSchema}, (&SendTextMessage{}).Call},
 		readAction("listConversations", "List Conversations", "List visible conversations. Pass nextCursor to read the next page.", "conversations.list", append([]configuration.Field{{Name: "types", Label: "Conversation types", Type: configuration.FieldTypeList, TypeOptions: &configuration.TypeOptions{List: &configuration.ListTypeOptions{ItemDefinition: &configuration.ListItemDefinition{Type: configuration.FieldTypeString}}}}, {Name: "excludeArchived", Label: "Exclude archived", Type: configuration.FieldTypeBool}}, page...), "channels", pagedSchema("SlackConversationPage", "channels", conversation), true),
@@ -287,9 +290,17 @@ func updateMessage(ctx core.ActionCallContext) (any, error) {
 			body["blocks"] = state.Message.Blocks
 		}
 	}
-	var result ChatPostMessageResponse
+	var result struct {
+		Channel string         `json:"channel"`
+		TS      string         `json:"ts"`
+		Text    *string        `json:"text,omitempty"`
+		Message map[string]any `json:"message,omitempty"`
+	}
 	if err := client.api(http.MethodPost, "chat.update", nil, body, &result); err != nil {
 		return nil, err
 	}
-	return checkedMessage(&result)
+	if result.Channel == "" || result.TS == "" {
+		return nil, fmt.Errorf("Slack returned no message reference")
+	}
+	return result, nil
 }

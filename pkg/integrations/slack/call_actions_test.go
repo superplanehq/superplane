@@ -33,7 +33,7 @@ func TestSlackCatalogCallsValidateProviderResults(t *testing.T) {
 	}{
 		{"sendTextMessage", "chat.postMessage", "POST", `{"channel":"C42","text":"Ready"}`, posted, `{"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`, "", `{"channel":"C42","text":"Ready"}`},
 		{"sendThreadReply", "chat.postMessage", "POST", `{"channel":"C42","text":"Reply","threadTs":"1700.000000"}`, posted, `{"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`, "", `{"channel":"C42","text":"Reply","thread_ts":"1700.000000"}`},
-		{"updateMessage", "chat.update", "POST", `{"channel":"C42","ts":"1700.000001","blocks":[],"linkNames":false}`, posted, `{"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`, "", `{"channel":"C42","ts":"1700.000001","blocks":[],"link_names":false}`},
+		{"updateMessage", "chat.update", "POST", `{"channel":"C42","ts":"1700.000001","blocks":[],"linkNames":false}`, `{"ok":true,"channel":"C42","ts":"1700.000001","text":"Ready"}`, `{"channel":"C42","ts":"1700.000001","text":"Ready"}`, "", `{"channel":"C42","ts":"1700.000001","blocks":[],"link_names":false}`},
 		{"deleteMessage", "chat.delete", "POST", `{"channel":"C42","ts":"1700.000001"}`, `{"ok":true}`, `{"channel":"C42","ts":"1700.000001"}`, "", `{"channel":"C42","ts":"1700.000001"}`},
 		{"listConversations", "conversations.list", "GET", `{"limit":2,"cursor":"first=","excludeArchived":false}`, `{"ok":true,"channels":[{"id":"C42"}],"response_metadata":{"next_cursor":"second="}}`, `{"channels":[{"id":"C42"}],"nextCursor":"second=","hasMore":true}`, "cursor=first%3D&exclude_archived=false&limit=2", ""},
 		{"getConversation", "conversations.info", "GET", `{"channel":"C42"}`, `{"ok":true,"channel":{"id":"C42","name":"alerts"}}`, `{"id":"C42","name":"alerts"}`, "channel=C42", ""},
@@ -126,7 +126,7 @@ func TestSlackTextUpdateKeepsExistingBlocks(t *testing.T) {
 		body, err := io.ReadAll(req.Body)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"channel":"C42","ts":"1700.000001","text":"New fallback","blocks":`+blocks+`}`, string(body))
-		return jsonResponse(http.StatusOK, `{"ok":true,"channel":"C42","ts":"1700.000001","message":{"text":"New fallback"}}`), nil
+		return jsonResponse(http.StatusOK, `{"ok":true,"channel":"C42","ts":"1700.000001","text":"New fallback"}`), nil
 	}), "updateMessage", `{"channel":"C42","ts":"1700.000001","text":"New fallback"}`)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/api/reactions.get", "/api/chat.update"}, methods)
