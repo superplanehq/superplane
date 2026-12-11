@@ -2,7 +2,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
-import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,29 +26,22 @@ import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftSta
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
 export function MobileDraftStartModelSelect({
-  organizationId,
-  factoryId,
-  lineName,
-  orderId,
+  catalog,
   model,
   thinkingLevel,
   defaults,
   onChange,
   disabled = false,
 }: {
-  organizationId?: string;
-  factoryId?: string;
-  lineName?: string;
-  orderId?: string;
+  catalog?: FactoryLineRunnerModels;
   model?: string;
   thinkingLevel?: string;
   defaults: DraftStartDefaults;
   onChange: (next: DraftStartSelection) => void;
   disabled?: boolean;
 }) {
-  const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, Boolean(lineName), orderId);
-  const catalog = models.data?.models;
-  const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
+  const models = catalog?.models;
+  const modelOptions = useMemo(() => draftStartModelOptions(models), [models]);
   const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
   const savedThinking = defaults.values?.thinkingLevel;
   const resolved = resolveDraftStartSelection(
@@ -56,6 +49,7 @@ export function MobileDraftStartModelSelect({
     defaults.values ?? {},
     modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
+    catalog,
   );
 
   return (
@@ -70,7 +64,7 @@ export function MobileDraftStartModelSelect({
           disabled={disabled}
           className="h-7 max-w-36 min-w-0 shrink gap-1.5 overflow-hidden !rounded-none border-0 bg-background px-2 text-xs shadow-none"
         >
-          <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} />
+          <DraftStartSelectionLabel resolved={resolved} />
           <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
@@ -87,19 +81,13 @@ export function MobileDraftStartModelSelect({
           Model — {resolved.modelLabel}
         </DropdownMenuLabel>
         <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
-          {[{ value: "", label: defaultModelLabel }, ...(lineName ? modelOptions : [])].map((option) => (
+          {[{ value: "", label: defaultModelLabel }, ...modelOptions].map((option) => (
             <ChoiceItem
               key={option.value}
               label={option.label}
               selected={option.value === (model ?? "")}
               onSelect={() =>
-                onChange(
-                  selectDraftStartModel(
-                    { model: option.value || undefined, thinkingLevel },
-                    savedThinking,
-                    models.data,
-                  ),
-                )
+                onChange(selectDraftStartModel({ model: option.value || undefined, thinkingLevel }, catalog))
               }
             />
           ))}
@@ -108,11 +96,11 @@ export function MobileDraftStartModelSelect({
         <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
           Thinking — {resolved.thinkingLabel}
         </DropdownMenuLabel>
-        {draftStartThinkingOptions(model, savedThinking, models.data).map((option) => (
+        {draftStartThinkingOptions(model, savedThinking, catalog).map((option) => (
           <ChoiceItem
             key={option.value}
             label={option.label}
-            selected={option.value === (thinkingLevel ?? "")}
+            selected={option.value === resolved.thinkingOption}
             onSelect={() => onChange({ model, thinkingLevel: option.value || undefined })}
           />
         ))}
