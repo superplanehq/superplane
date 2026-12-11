@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -71,6 +72,11 @@ func MaterializeFactoryAppTemplate(
 	// the workspace agent, the same one the other line apps already run.
 	if input.agent == nil {
 		input.agent = factoryTemplateAgentFromIntake(resolveIntakeAgent(db, factory))
+	}
+	if input.agent != nil && input.agent.credentialSource == runner.CredentialsSourceSubscription && models.SubscriptionProviderForRunner(input.agent.component) == models.SubscriptionProviderClaude {
+		if err := models.CheckClaudeCodeBYOS(db, orgID); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to materialize factory app template")
+		}
 	}
 	provider := factory.OnboardingConfigValue().EffectiveVCSProvider()
 	result, err := materializeFactoryTemplate(req.GetTemplateId(), provider, input)

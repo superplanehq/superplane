@@ -1276,7 +1276,9 @@ message UpdateFactoryOnboardingRequest {
   optional string provisioned_line_id = 9;
   // When true, validate readiness and set onboarding_completed_at.
   optional bool complete = 10;
-  // When true, this workspace uses a ChatGPT subscription for Codex.
+  // When true, workspace agents run on member subscriptions. With
+  // agent_harness AGENT_HARNESS_CLAUDE_CODE they use Claude subscriptions for
+  // Claude Code. Otherwise they use ChatGPT subscriptions for Codex.
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
@@ -1291,7 +1293,8 @@ message UpdateFactoryOnboardingResponse {
 
 message SwitchFactoryModelSourceRequest {
   string id = 1;
-  // hosted, subscription, anthropic, openai, openrouter, or custom.
+  // hosted, subscription (ChatGPT for Codex), claude-subscription (Claude
+  // for Claude Code), anthropic, openai, openrouter, or custom.
   string source = 2;
   // Provider API key. Required when this organization has no ready integration for the source.
   string api_key = 3;

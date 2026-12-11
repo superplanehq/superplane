@@ -121,10 +121,11 @@ export type FactoryAgentRewrite = {
 export function factoryAppTemplateAgentFromRewrite(rewrite: FactoryAgentRewrite) {
   const credentials = rewrite.credentials;
   if (credentials?.source === "subscription") {
+    const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
     return {
-      component: "runnerCodex",
-      model: "",
-      planningModel: "",
+      component: claude ? CLAUDE_CODE_COMPONENT : "runnerCodex",
+      model: claude ? rewrite.model : "",
+      planningModel: claude ? (rewrite.planningModel ?? "") : "",
       credentialSource: "subscription" as const,
     };
   }
@@ -165,9 +166,16 @@ function applyRewrittenAgent(
     return;
   }
   if (rewrite.credentials?.source === "subscription") {
-    node.component = "runnerCodex";
+    // A Claude subscription runs Claude Code with a Claude model. A ChatGPT
+    // subscription runs Codex with the task owner's catalog.
+    const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
+    node.component = claude ? CLAUDE_CODE_COMPONENT : "runnerCodex";
     configuration.credentials = { source: "subscription" };
-    delete configuration.model;
+    if (claude && rewrite.model) {
+      configuration.model = planningAgentModel(node.id, rewrite);
+    } else {
+      delete configuration.model;
+    }
     delete configuration.maxTurns;
     delete configuration.llmProvider;
     return;

@@ -3,10 +3,11 @@ package organizations
 import (
 	"context"
 	"errors"
+
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
-
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -42,7 +43,14 @@ func ListSelectableLLMModels(
 		if err != nil {
 			return nil, grpcerrors.Internal(err, "failed to load workspace")
 		}
-		if f.OnboardingConfigValue().CodexSubscription {
+		if subscription := f.SubscriptionProvider(); subscription != "" {
+			providerID, providerName, sourceName := models.UsageProviderOpenAI, "OpenAI", "ChatGPT subscription"
+			if subscription == models.SubscriptionProviderClaude {
+				if !organization.HasExperimentalFeature(features.FeatureClaudeCodeBYOS) {
+					return nil, grpcerrors.PermissionDenied(models.ErrClaudeCodeBYOSDisabled, models.ErrClaudeCodeBYOSDisabled.Error())
+				}
+				providerID, providerName, sourceName = models.UsageProviderAnthropic, "Anthropic", "Claude subscription"
+			}
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
 			callerID, err := uuid.Parse(rawCaller)
 			if err != nil {
@@ -52,19 +60,19 @@ func ListSelectableLLMModels(
 			if err != nil {
 				return nil, grpcerrors.InvalidArgument(err, err.Error())
 			}
-			ids, err := models.FactoryCodexSubscriptionModels(tx, organization.ID, f.ID, ownerID)
+			ids, err := models.FactorySubscriptionModels(tx, subscription, organization.ID, f.ID, ownerID)
 			if err != nil {
 				return nil, grpcerrors.Internal(err, "failed to load subscription models")
 			}
 			out := &pb.ListSelectableLLMModelsResponse{}
 			for _, id := range ids {
-				portableID, err := models.PortableAutomationModelID(id, models.UsageProviderOpenAI)
+				portableID, err := models.PortableAutomationModelID(id, providerID)
 				if err != nil {
 					return nil, grpcerrors.Internal(err, "failed to identify subscription model")
 				}
 				out.Models = append(out.Models, &pb.SelectableLLMModel{
-					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "ChatGPT subscription"},
-					Provider: &pb.SelectableLLMNamedID{Id: "openai", Name: "OpenAI"},
+					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: sourceName},
+					Provider: &pb.SelectableLLMNamedID{Id: providerID, Name: providerName},
 					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
 					PortableId: portableID,
 				})

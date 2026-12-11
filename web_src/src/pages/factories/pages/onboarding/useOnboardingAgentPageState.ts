@@ -3,9 +3,14 @@ import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } fr
 import type { OrganizationsIntegration } from "@/api-client";
 import type { IntegrationSelections } from "@/pages/home/homeIntegrationStatus";
 
+import { claudeConnectionReady, useClaudeConnection } from "../../claude/useClaudeConnection";
 import { codexSubscriptionReady, useFactoryCodexConnection } from "./useFactoryCodexConnection";
 import { useOnboardingAgentModel } from "./onboardingAgentModel";
-import { AGENT_PROVIDER_IDS, type OnboardingAgentCredentialChoice } from "./onboardingAgentReadiness";
+import {
+  AGENT_PROVIDER_IDS,
+  subscriptionProviderForChoice,
+  type OnboardingAgentCredentialChoice,
+} from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 import { restoreSavedAgentSelection } from "./onboardingStatus";
 import { useOnboardingAgentContext } from "./useOnboardingAgentPlan";
@@ -20,17 +25,21 @@ export function useOnboardingAgentPageState(args: {
   customProvider: boolean;
   agentCredentialChoice: OnboardingAgentCredentialChoice | null;
   subscriptionOffered: boolean;
+  claudeOffered: boolean;
   setSelections: SetSelections;
   connectedIntegrations: OrganizationsIntegration[];
   agentIntegrationId: string | undefined;
 }) {
-  const subscriptionSelected = args.subscriptionOffered && args.agentCredentialChoice === "subscription";
+  const provider = args.subscriptionOffered ? subscriptionProviderForChoice(args.agentCredentialChoice) : undefined;
   const codex = useFactoryCodexConnection(args.organizationId, args.factoryId, args.subscriptionOffered);
+  const claude = useClaudeConnection(args.organizationId, args.claudeOffered);
   const subscriptionReady = onboardingSubscriptionReady(codex.query);
-  const subscription = subscriptionSelected
+  const claudeSubscriptionReady = !claude.query.isError && claudeConnectionReady(claude.query.data);
+  const subscription = provider
     ? {
-        ready: subscriptionReady,
-        loading: codex.query.isPending,
+        provider,
+        ready: provider === "claude" ? claudeSubscriptionReady : subscriptionReady,
+        loading: provider === "claude" ? claude.query.isPending : codex.query.isPending,
       }
     : undefined;
   const preferOwnKey = args.agentCredentialChoice === "own-key";
@@ -45,7 +54,7 @@ export function useOnboardingAgentPageState(args: {
     args.connectedIntegrations,
     args.agentIntegrationId,
   );
-  return { agent, subscriptionReady, selectModel, onSelectionsChange };
+  return { agent, subscriptionReady, claudeSubscriptionReady, selectModel, onSelectionsChange };
 }
 
 function useSavedAgentSelectionChange(

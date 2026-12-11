@@ -1,3 +1,4 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Input } from "@/components/ui/input";
@@ -320,7 +321,8 @@ type BacklogCreatePopoverProps = {
 
 export function BacklogCreatePopover(props: BacklogCreatePopoverProps) {
   const layout = useOptionalFactoriesLayout();
-  if (layout?.factory?.onboarding?.codexSubscription) {
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
+  if (layout && subscription) {
     return (
       <SubscriptionBacklogCreatePopover
         {...props}

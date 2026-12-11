@@ -350,7 +350,7 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 			return configurationSettingError("agent.model", err.Error())
 		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
-		inheritsSubscription := requested == "" && node.ComponentName() == "runnerCodex" && credentials["source"] == "subscription"
+		inheritsSubscription := requested == "" && models.SubscriptionProviderForRunner(node.ComponentName()) != "" && credentials["source"] == "subscription"
 		var route models.AutomationModelRoute
 		if !inheritsSubscription {
 			route, err = resolveFactoryAutomationModel(tx, factory, node.ComponentName(), node.Configuration, requested, ownerID)
