@@ -173,6 +173,62 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 
 }
 
+func TestBuildClaudeSubscriptionWithoutConnectedOwner(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, rootEvent, run := setupRunnerAppExecution(t, r, factory.ID, "runnerClaudeCode")
+	order, err := factory.CreateWorkOrder(db, "Run steps", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	linkRunToWorkOrder(t, r, factory, order.ID, run.ID)
+	execution, err := models.FindWorkOrderExecutionByRunID(db, run.ID)
+	require.NoError(t, err)
+	dispatch, err := models.FindWorkOrderLineDispatch(db, execution.LineDispatchID)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name          string
+		prompt        bool
+		portable      bool
+		dispatchModel string
+	}{
+		{name: "script steps"},
+		{name: "script steps with an automation model", portable: true},
+		{name: "script steps with a dispatch model", dispatchModel: "opus"},
+		{name: "script and prompt steps", prompt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Model(dispatch).Update("model", tc.dispatchModel).Error)
+			steps := []any{
+				map[string]any{"name": "Check", "type": "bash", "command": "true"},
+				map[string]any{"name": "Report", "type": "javascript", "command": "console.log('ready')"},
+			}
+			if tc.prompt {
+				steps = append(steps, map[string]any{"name": "Summarize", "type": "prompt", "prompt": "Summarize the result"})
+			}
+			configuration := map[string]any{
+				"credentials": map[string]any{"source": "subscription"},
+				"machineType": "e1-large-amd64",
+				"model":       "sonnet",
+				"steps":       steps,
+			}
+			if tc.portable {
+				configuration[models.AutomationRequestedModelKey] = "sonnet"
+			}
+			resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).
+				WithNodeID("agent").WithRootEvent(&rootEvent.ID).Build(configuration)
+			if tc.prompt {
+				require.ErrorIs(t, err, models.ErrClaudeSubscriptionOwner)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, steps, resolved["steps"])
+		})
+	}
+}
+
 func TestBuildEnforcesFinalWorkspaceBYOKModel(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
