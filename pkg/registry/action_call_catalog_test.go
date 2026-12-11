@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -48,6 +49,11 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"sentry.createAlert", `{"project":"api","name":"Errors","critical":{"threshold":0,"notification":{"targetType":"team","targetIdentifier":"7"}}}`, true},
+		{"sentry.enrichIssue", `{"issueId":"42","project":"api"}`, true},
+		{"sentry.enrichIssue", `{"issue":{"id":"42"}}`, false},
+		{"sentry.updateIssue", `{"issueId":"42","assignedTo":"","isSubscribed":false}`, true},
+		{"sentry.listIssues", `{"limit":101}`, false},
 		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","priority":"0","labels":[],"assignee":""}`, true},
 		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","labels":"l1"}`, false},
 		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","assignee":null}`, false},
@@ -60,4 +66,29 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		_, err = (core.ActionCallContext{Configuration: input}).Prepare(callable, callable.CallDefinition())
 		require.Equal(t, tc.valid, err == nil, tc.name, tc.input, err)
 	}
+}
+
+func TestSentryCatalogIncludesCanvasActionsAndDiagnosticReads(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	provider, err := r.GetIntegration("sentry")
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	discovered := map[string]registry.ActionCall{}
+	for _, call := range catalog {
+		if call.Provider == "sentry" {
+			discovered[call.Name] = call
+			require.True(t, strings.HasPrefix(call.ToolName, "sentry_"))
+			_, err := r.GetCallableAction(call.Name)
+			require.NoError(t, err)
+		}
+	}
+	for _, canvasAction := range provider.Actions() {
+		require.Contains(t, discovered, canvasAction.Name())
+	}
+	for _, name := range []string{"listIssues", "listIssueEvents", "getIssueEvent", "listProjects", "listReleases"} {
+		require.True(t, discovered["sentry."+name].ReadOnly, name)
+	}
+	require.NotContains(t, discovered, "sentry.onIssue")
 }
