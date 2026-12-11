@@ -260,8 +260,7 @@ func dispatchWorkOrderOnLineTx(
 	if err != nil {
 		return nil, invalidArgument(err.Error())
 	}
-	validatePlan := func(steps []models.FactoryLineStep, firstStep int, saved bool) error {
-		// Saved retries keep their original model and thinking level.
+	validatePlan := func(steps []models.FactoryLineStep, firstStep int, model, thinkingLevel string, saved bool) error {
 		if !saved {
 			if model != "" {
 				allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
@@ -277,9 +276,9 @@ func dispatchWorkOrderOnLineTx(
 			for firstStep > 0 && steps[firstStep-1].StageKey == stageKey {
 				firstStep--
 			}
-			if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, normalizedThinking); err != nil {
-				return err
-			}
+		}
+		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
+			return err
 		}
 		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
 	}
@@ -292,7 +291,7 @@ func dispatchWorkOrderOnLineTx(
 		if startIndex < 0 || startIndex >= len(steps) {
 			return nil, models.ErrFactoryLineStepOutOfRange
 		}
-		if err := validatePlan(steps, startIndex, false); err != nil {
+		if err := validatePlan(steps, startIndex, model, normalizedThinking, false); err != nil {
 			return nil, err
 		}
 	}
