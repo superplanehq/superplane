@@ -333,7 +333,7 @@ export const MCP_CATALOG: MCPCatalogEntry[] = [
     id: "bronto",
     name: "bronto",
     label: "Bronto",
-    icon: "activity",
+    icon: "bronto",
     category: "observability",
     url: BRONTO_MCP_REGIONS[0].url,
     regions: BRONTO_MCP_REGIONS,

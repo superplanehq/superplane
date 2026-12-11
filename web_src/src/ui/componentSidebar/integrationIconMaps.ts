@@ -2,6 +2,7 @@ import awsIcon from "@/assets/icons/integrations/aws.svg";
 import awsLambdaIcon from "@/assets/icons/integrations/aws.lambda.svg";
 import awsSqsIcon from "@/assets/icons/integrations/aws.sqs.svg";
 import bitbucketIcon from "@/assets/icons/integrations/bitbucket.svg";
+import brontoIcon from "@/assets/icons/integrations/bronto.svg";
 import awsEcsIcon from "@/assets/icons/integrations/aws.ecs.svg";
 import circleciIcon from "@/assets/icons/integrations/circleci.svg";
 import awsCloudwatchIcon from "@/assets/icons/integrations/aws.cloudwatch.svg";
@@ -83,6 +84,7 @@ import graphqlIcon from "@/assets/icons/graphql.svg";
 export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   aws: awsIcon,
   bitbucket: bitbucketIcon,
+  bronto: brontoIcon,
   circleci: circleciIcon,
   azure: azureIcon,
   cloudflare: cloudflareIcon,
