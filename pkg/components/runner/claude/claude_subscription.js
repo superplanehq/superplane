@@ -110,7 +110,8 @@ function parseAuthorizeUrl(raw) {
     if (isAuthorizeUrl(match[1])) return match[1];
   }
   const visible = stripTerminalSequences(text);
-  for (const match of visible.matchAll(/https:\/\/[^\s"'<>\u0000-\u001f]+/g)) {
+  // The current output chunk can end in the middle of a URL.
+  for (const match of visible.matchAll(/https:\/\/[^\s"'<>\u0000-\u001f]+(?=[\s"'<>])/g)) {
     const candidate = match[0].replace(/[).,;]+$/, "");
     if (isAuthorizeUrl(candidate)) return candidate;
   }
