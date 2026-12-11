@@ -148,6 +148,7 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
+    claudeAccess: access,
     sourceStatus: usesClaude ? access.message : undefined,
     switchFrom: switchFromSource(selection, access.enabled === true),
     subscription,
