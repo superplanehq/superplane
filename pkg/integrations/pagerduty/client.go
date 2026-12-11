@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/superplanehq/superplane/pkg/core"
 )
@@ -17,7 +18,15 @@ type Client struct {
 	http     core.HTTPContext
 }
 
+type APIError struct{ StatusCode int }
+
+func (e *APIError) Error() string { return fmt.Sprintf("PagerDuty returned HTTP %d", e.StatusCode) }
+
 func NewClient(http core.HTTPContext, ctx core.IntegrationContext) (*Client, error) {
+	baseURL := "https://api.pagerduty.com"
+	if region, _ := ctx.GetConfig("region"); string(region) == "eu" {
+		baseURL = "https://api.eu.pagerduty.com"
+	}
 	authType, err := ctx.GetConfig("authType")
 	if err != nil {
 		return nil, fmt.Errorf("error finding auth type: %v", err)
@@ -33,7 +42,7 @@ func NewClient(http core.HTTPContext, ctx core.IntegrationContext) (*Client, err
 		return &Client{
 			Token:    string(apiToken),
 			AuthType: AuthTypeAPIToken,
-			BaseURL:  "https://api.pagerduty.com",
+			BaseURL:  baseURL,
 			http:     http,
 		}, nil
 
@@ -58,7 +67,7 @@ func NewClient(http core.HTTPContext, ctx core.IntegrationContext) (*Client, err
 		return &Client{
 			Token:    accessToken,
 			AuthType: AuthTypeAppOAuth,
-			BaseURL:  "https://api.pagerduty.com",
+			BaseURL:  baseURL,
 			http:     http,
 		}, nil
 	}
@@ -67,6 +76,10 @@ func NewClient(http core.HTTPContext, ctx core.IntegrationContext) (*Client, err
 }
 
 func (c *Client) execRequest(method, url string, body io.Reader) ([]byte, error) {
+	return c.execRequestAs(method, url, "", body)
+}
+
+func (c *Client) execRequestAs(method, url, actor string, body io.Reader) ([]byte, error) {
 	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return nil, fmt.Errorf("error building request: %v", err)
@@ -74,6 +87,9 @@ func (c *Client) execRequest(method, url string, body io.Reader) ([]byte, error)
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
+	if actor != "" {
+		req.Header.Set("From", actor)
+	}
 
 	if c.AuthType == AuthTypeAppOAuth {
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
@@ -83,21 +99,38 @@ func (c *Client) execRequest(method, url string, body io.Reader) ([]byte, error)
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
+		return nil, fmt.Errorf("error executing PagerDuty request: %w", err)
 	}
 	defer res.Body.Close()
 
-	responseBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error reading body: %v", err)
-	}
-
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
+		return nil, &APIError{StatusCode: res.StatusCode}
 	}
 
-	return responseBody, nil
+	return io.ReadAll(res.Body)
 }
+
+func (c *Client) requestJSON(method, path, actor string, payload, result any) error {
+	var body io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		// Leave GetBody unset so HTTP redirects cannot replay a mutation body.
+		body = struct{ io.Reader }{bytes.NewReader(encoded)}
+	}
+	response, err := c.execRequestAs(method, c.BaseURL+path, actor, body)
+	if err != nil || result == nil {
+		return err
+	}
+	if err := json.Unmarshal(response, result); err != nil {
+		return fmt.Errorf("PagerDuty returned invalid JSON")
+	}
+	return nil
+}
+
+func incidentPath(id string) string { return "/incidents/" + url.PathEscape(id) }
 
 type CreateIncidentRequest struct {
 	Incident IncidentPayload `json:"incident"`
@@ -121,7 +154,7 @@ type IncidentBody struct {
 	Details string `json:"details"`
 }
 
-func (c *Client) CreateIncident(title, service, urgency, description, fromEmail string) (any, error) {
+func (c *Client) CreateIncident(title, service, urgency, description, fromEmail string) (map[string]any, error) {
 	request := CreateIncidentRequest{
 		Incident: IncidentPayload{
 			Type:    "incident",
@@ -141,53 +174,9 @@ func (c *Client) CreateIncident(title, service, urgency, description, fromEmail 
 		}
 	}
 
-	body, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("error marshaling request: %v", err)
-	}
-
-	url := fmt.Sprintf("%s/incidents", c.BaseURL)
-
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("error building request: %v", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
-
-	if fromEmail != "" {
-		req.Header.Set("From", fromEmail)
-	}
-
-	if c.AuthType == AuthTypeAppOAuth {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
-	} else {
-		req.Header.Set("Authorization", fmt.Sprintf("Token token=%s", c.Token))
-	}
-
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
-	}
-	defer res.Body.Close()
-
-	responseBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error reading body: %v", err)
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
-	}
-
 	var response map[string]any
-	err = json.Unmarshal(responseBody, &response)
-	if err != nil {
-		return nil, fmt.Errorf("error parsing response: %v", err)
-	}
-
-	return response, nil
+	err := c.requestJSON(http.MethodPost, "/incidents", fromEmail, request, &response)
+	return response, err
 }
 
 type UpdateIncidentRequest struct {
@@ -197,11 +186,13 @@ type UpdateIncidentRequest struct {
 type UpdateIncidentPayload struct {
 	Type             string               `json:"type"` // "incident_reference"
 	Status           string               `json:"status,omitempty"`
+	Resolution       *string              `json:"resolution,omitempty"`
 	Title            string               `json:"title,omitempty"`
+	Urgency          string               `json:"urgency,omitempty"`
 	Priority         *PriorityReference   `json:"priority,omitempty"`
 	EscalationPolicy *EscalationPolicyRef `json:"escalation_policy,omitempty"`
-	EscalationLevel  int                  `json:"escalation_level,omitempty"`
-	Assignments      []AssignmentPayload  `json:"assignments,omitempty"`
+	EscalationLevel  *int                 `json:"escalation_level,omitempty"`
+	Assignments      *[]AssignmentPayload `json:"assignments,omitempty"`
 	Body             *IncidentBody        `json:"body,omitempty"`
 }
 
@@ -272,69 +263,29 @@ func (c *Client) UpdateIncident(
 	}
 
 	if escalationLevel > 0 {
-		request.Incident.EscalationLevel = escalationLevel
+		request.Incident.EscalationLevel = &escalationLevel
 	}
 
 	if len(assignees) > 0 {
-		assignments := make([]AssignmentPayload, 0, len(assignees))
-		for _, userID := range assignees {
-			assignments = append(assignments, AssignmentPayload{
-				Assignee: UserReference{
-					ID:   userID,
-					Type: "user_reference",
-				},
-			})
-		}
-		request.Incident.Assignments = assignments
+		request.Incident.Assignments = incidentAssignments(assignees)
 	}
 
-	body, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("error marshaling request: %v", err)
-	}
+	return c.updateIncident(incidentID, fromEmail, request.Incident)
+}
 
-	url := fmt.Sprintf("%s/incidents/%s", c.BaseURL, incidentID)
-
-	req, err := http.NewRequest(http.MethodPut, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("error building request: %v", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
-
-	if fromEmail != "" {
-		req.Header.Set("From", fromEmail)
-	}
-
-	if c.AuthType == AuthTypeAppOAuth {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
-	} else {
-		req.Header.Set("Authorization", fmt.Sprintf("Token token=%s", c.Token))
-	}
-
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
-	}
-	defer res.Body.Close()
-
-	responseBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error reading body: %v", err)
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
-	}
-
+func (c *Client) updateIncident(id, actor string, payload UpdateIncidentPayload) (map[string]any, error) {
+	payload.Type = "incident_reference"
 	var response map[string]any
-	err = json.Unmarshal(responseBody, &response)
-	if err != nil {
-		return nil, fmt.Errorf("error parsing response: %v", err)
-	}
+	err := c.requestJSON(http.MethodPut, incidentPath(id), actor, UpdateIncidentRequest{Incident: payload}, &response)
+	return response, err
+}
 
-	return response, nil
+func incidentAssignments(ids []string) *[]AssignmentPayload {
+	assignments := make([]AssignmentPayload, 0, len(ids))
+	for _, id := range ids {
+		assignments = append(assignments, AssignmentPayload{Assignee: UserReference{ID: id, Type: "user_reference"}})
+	}
+	return &assignments
 }
 
 type AddNoteRequest struct {
@@ -352,63 +303,13 @@ func (c *Client) AddIncidentNote(incidentID string, fromEmail string, content st
 		},
 	}
 
-	body, err := json.Marshal(request)
-	if err != nil {
-		return fmt.Errorf("error marshaling request: %v", err)
-	}
-
-	url := fmt.Sprintf("%s/incidents/%s/notes", c.BaseURL, incidentID)
-
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("error building request: %v", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
-
-	if fromEmail != "" {
-		req.Header.Set("From", fromEmail)
-	}
-
-	if c.AuthType == AuthTypeAppOAuth {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
-	} else {
-		req.Header.Set("Authorization", fmt.Sprintf("Token token=%s", c.Token))
-	}
-
-	res, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("error executing request: %v", err)
-	}
-	defer res.Body.Close()
-
-	responseBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error reading body: %v", err)
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
-	}
-
-	return nil
+	return c.requestJSON(http.MethodPost, incidentPath(incidentID)+"/notes", fromEmail, request, nil)
 }
 
-func (c *Client) GetIncident(incidentID string) (any, error) {
-	url := fmt.Sprintf("%s/incidents/%s", c.BaseURL, incidentID)
-	responseBody, err := c.execRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-
+func (c *Client) GetIncident(incidentID string) (map[string]any, error) {
 	var response map[string]any
-	err = json.Unmarshal(responseBody, &response)
-	if err != nil {
-		return nil, fmt.Errorf("error parsing response: %v", err)
-	}
-
-	return response, nil
+	err := c.requestJSON(http.MethodGet, incidentPath(incidentID), "", nil, &response)
+	return response, err
 }
 
 type WebhookSubscription struct {
@@ -661,58 +562,10 @@ type SnoozeIncidentRequest struct {
 	Duration int `json:"duration"` // duration in seconds
 }
 
-func (c *Client) SnoozeIncident(incidentID string, fromEmail string, duration int) (any, error) {
-	request := SnoozeIncidentRequest{
-		Duration: duration,
-	}
-
-	body, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("error marshaling request: %v", err)
-	}
-
-	url := fmt.Sprintf("%s/incidents/%s/snooze", c.BaseURL, incidentID)
-
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("error building request: %v", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
-
-	if fromEmail != "" {
-		req.Header.Set("From", fromEmail)
-	}
-
-	if c.AuthType == AuthTypeAppOAuth {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
-	} else {
-		req.Header.Set("Authorization", fmt.Sprintf("Token token=%s", c.Token))
-	}
-
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
-	}
-	defer res.Body.Close()
-
-	responseBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error reading body: %v", err)
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
-	}
-
+func (c *Client) SnoozeIncident(incidentID string, fromEmail string, duration int) (map[string]any, error) {
 	var response map[string]any
-	err = json.Unmarshal(responseBody, &response)
-	if err != nil {
-		return nil, fmt.Errorf("error parsing response: %v", err)
-	}
-
-	return response, nil
+	err := c.requestJSON(http.MethodPost, incidentPath(incidentID)+"/snooze", fromEmail, SnoozeIncidentRequest{Duration: duration}, &response)
+	return response, err
 }
 
 // Note represents a note on a PagerDuty incident
@@ -731,21 +584,23 @@ type NoteChannel struct {
 
 // ListIncidentNotes retrieves all notes for a given incident
 func (c *Client) ListIncidentNotes(incidentID string) ([]Note, error) {
-	apiURL := fmt.Sprintf("%s/incidents/%s/notes", c.BaseURL, incidentID)
-	responseBody, err := c.execRequest(http.MethodGet, apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
 	var response struct {
 		Notes []Note `json:"notes"`
 	}
+	err := c.requestJSON(http.MethodGet, incidentPath(incidentID)+"/notes", "", nil, &response)
+	return response.Notes, err
+}
 
-	err = json.Unmarshal(responseBody, &response)
-	if err != nil {
-		return nil, fmt.Errorf("error parsing response: %v", err)
+func (c *Client) listIncidentNotes(incidentID string) ([]map[string]any, error) {
+	var response struct {
+		Notes []map[string]any `json:"notes"`
 	}
-
+	if err := c.requestJSON(http.MethodGet, incidentPath(incidentID)+"/notes", "", nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Notes == nil {
+		return nil, fmt.Errorf("PagerDuty returned no notes list")
+	}
 	return response.Notes, nil
 }
 

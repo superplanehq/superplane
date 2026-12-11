@@ -48,6 +48,16 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"pagerduty.listIncidents", `{"services":["P123"],"offset":0,"total":false}`, true},
+		{"pagerduty.updateIncident", `{"incidentId":"P123","assignees":[],"description":""}`, true},
+		{"pagerduty.updateIncident", `{"incidentId":"P123","description":null}`, false},
+		{"pagerduty.requestResponders", `{"incidentId":"P123","requesterId":"PU1","message":"Help","targets":[{"id":"PU2","type":"user_reference"}]}`, true},
+		{"pagerduty.requestResponders", `{"incidentId":"P123","requesterId":"PU1","message":"Help","targets":[{"id":"PU2"}]}`, false},
+		{"pagerduty.getResponderRequest", `{"incidentId":"P123","responderRequestId":"PREQ"}`, true},
+		{"pagerduty.getResponderRequest", `{"incidentId":"P123","requestedAt":"2026-12-11T18:17:00Z"}`, true},
+		{"pagerduty.getResponderRequest", `{"incidentId":"P123"}`, false},
+		{"pagerduty.getResponderRequest", `{"incidentId":"P123","responderRequestId":"PREQ","requestedAt":"2026-12-11T18:17:00Z"}`, false},
+		{"pagerduty.getResponderRequest", `{"incidentId":"P123","requestedAt":""}`, false},
 	} {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))

@@ -51,7 +51,7 @@ func generate() error {
 			return fmt.Errorf("%s output: %w", call.Name, err)
 		}
 		optional := ""
-		if required, _ := call.InputSchema["required"].([]any); len(required) == 0 {
+		if required, _ := call.InputSchema["required"].([]any); len(required) == 0 && call.InputSchema["oneOf"] == nil {
 			optional = "?"
 		}
 		comment := strings.ReplaceAll(call.Description, "*/", "* /")
@@ -117,7 +117,7 @@ type typeWriter struct{ definitions map[string]string }
 // fail generation instead of quietly weakening an editor type to any.
 func (w *typeWriter) schema(schema map[string]any) (string, error) {
 	for key := range schema {
-		if !slices.Contains([]string{"title", "type", "properties", "required", "additionalProperties", "items", "enum", "anyOf", "allOf", "description", "default", "minLength", "maxLength", "minimum", "maximum", "maxItems"}, key) {
+		if !slices.Contains([]string{"title", "type", "properties", "required", "additionalProperties", "items", "enum", "anyOf", "allOf", "oneOf", "description", "default", "minLength", "maxLength", "minimum", "maximum", "maxItems"}, key) {
 			return "", fmt.Errorf("unsupported schema keyword %s", key)
 		}
 	}
@@ -160,6 +160,8 @@ func (w *typeWriter) value(schema map[string]any) (string, error) {
 		return strings.Join(parts, " | "), nil
 	}
 	switch schema["type"] {
+	case "integer":
+		return "number", nil
 	case "string", "number", "boolean", "null":
 		return schema["type"].(string), nil
 	case "array":
@@ -200,10 +202,47 @@ func (w *typeWriter) value(schema map[string]any) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return result + strings.Join(constraints, ""), nil
+		exclusive, err := w.exclusiveRequirement(schema, fields)
+		return result + strings.Join(constraints, "") + exclusive, err
 	default:
 		return "", fmt.Errorf("unsupported schema type %v", schema["type"])
 	}
+}
+
+// Encode a oneOf over required fields as a union that also excludes the other choices.
+func (w *typeWriter) exclusiveRequirement(schema, fields map[string]any) (string, error) {
+	alternatives, _ := schema["oneOf"].([]any)
+	if len(alternatives) == 0 {
+		return "", nil
+	}
+	names := []string{}
+	for _, raw := range alternatives {
+		alternative, _ := raw.(map[string]any)
+		required, _ := alternative["required"].([]any)
+		if len(alternative) != 1 || len(required) != 1 {
+			return "", fmt.Errorf("expected a single required field in each oneOf branch")
+		}
+		name, _ := required[0].(string)
+		if fields[name] == nil || slices.Contains(names, name) {
+			return "", fmt.Errorf("unknown or duplicate oneOf field %q", name)
+		}
+		names = append(names, name)
+	}
+	branches := []string{}
+	for _, name := range names {
+		value, err := w.schema(fields[name].(map[string]any))
+		if err != nil {
+			return "", err
+		}
+		parts := []string{strconv.Quote(name) + ": " + value + ";"}
+		for _, other := range names {
+			if other != name {
+				parts = append(parts, strconv.Quote(other)+"?: never;")
+			}
+		}
+		branches = append(branches, "{ "+strings.Join(parts, " ")+" }")
+	}
+	return " & (" + strings.Join(branches, " | ") + ")", nil
 }
 
 type inputCondition struct {
