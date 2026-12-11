@@ -1038,12 +1038,28 @@ steps:
 	require.Equal(t, automationspec.ClaudeCode, doc.Agent.Harness)
 	require.Equal(t, &automationspec.Credentials{Source: automationspec.Subscription}, doc.Agent.Credentials)
 
-	edited := strings.Replace(reopened.YAML, "Inspect the task.", "Review the task.", 1)
+	doc.Agent.ThinkingLevel = "max"
+	doc.Steps[0].Prompt = "Review the task."
+	edited, err := automationspec.Encode(doc.Definition)
+	require.NoError(t, err)
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, edited, nil)
 	require.NoError(t, err)
 	saved, err := service.Read(ctx, r.Organization.ID, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, edited, saved.YAML)
+
+	stubProviderModels(r.Registry, "claude", []string{"claude-opus-5-5"})
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "", "", "")
+	require.NoError(t, err)
+	saved, err = service.Read(ctx, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	doc, err = automationspec.Parse(saved.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Empty(t, doc.Agent.ThinkingLevel)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	require.Empty(t, selectCustomAutomationAgent(live.Nodes).Configuration["thinkingLevel"])
 }
 
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {

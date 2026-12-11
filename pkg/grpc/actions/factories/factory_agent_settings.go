@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/integrations/prbody"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
@@ -33,6 +34,18 @@ type factoryAgentSettings struct {
 	component     string
 	configuration map[string]any
 	concurrency   *models.ConcurrencySpec
+}
+
+func normalizeFactoryAgentThinking(component, credentialSource, value string) (string, error) {
+	switch component {
+	case "runnerCodex":
+		return runner.NormalizeCodexThinkingLevel(value)
+	case "runnerClaudeCode":
+		if credentialSource == runner.CredentialsSourceSubscription {
+			return runner.NormalizeClaudeThinkingLevel(value)
+		}
+	}
+	return runner.NormalizeThinkingLevel(value)
 }
 
 func factoryAgentSettingsFromNode(node *models.Node) *factoryAgentSettings {

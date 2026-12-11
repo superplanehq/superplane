@@ -1,3 +1,4 @@
+import type { OrganizationsSelectableLlmModel, OrganizationsSelectableLlmThinking } from "@/api-client";
 import { compareModelLabels, hostedLLMTechnicalName, parseHostedLLMModelKey, specificModelId } from "./hostedLLMModels";
 
 export const SELECTABLE_LLM_SOURCE_HOSTED = "hosted";
@@ -21,6 +22,7 @@ export type SelectableLLMModel = {
   key: string;
   label: string;
   portableId?: string;
+  thinkingLevels?: string[];
 };
 
 export function selectableLLMModelKey(source: string, provider: string, model: string): string {
@@ -104,14 +106,7 @@ export function byokRunnerModelOptions(models: SelectableLLMModel[]): Array<{ va
 }
 
 export function selectableLLMModelsFromResponse(
-  items: Array<{
-    source?: { id?: string; name?: string };
-    provider?: { id?: string; name?: string };
-    model?: { id?: string; name?: string };
-    key?: string;
-    label?: string;
-    portableId?: string;
-  }>,
+  items: OrganizationsSelectableLlmModel[],
   sources?: SelectableLLMSourceID[],
 ): SelectableLLMModel[] {
   const listed = items.flatMap((item) => {
@@ -136,14 +131,11 @@ function selectableNamedID(value: { id?: string; name?: string } | undefined): S
   return { id, name: value?.name?.trim() || id };
 }
 
-function selectableLLMModelFromResponse(item: {
-  source?: { id?: string; name?: string };
-  provider?: { id?: string; name?: string };
-  model?: { id?: string; name?: string };
-  key?: string;
-  label?: string;
-  portableId?: string;
-}): SelectableLLMModel | undefined {
+export function selectableThinkingLevels(thinking?: OrganizationsSelectableLlmThinking): string[] | undefined {
+  return thinking && (thinking.supportedEffortLevels ?? []);
+}
+
+function selectableLLMModelFromResponse(item: OrganizationsSelectableLlmModel): SelectableLLMModel | undefined {
   const key = item.key?.trim() ?? "";
   const source = selectableNamedID(item.source);
   const provider = selectableNamedID(item.provider);
@@ -158,6 +150,7 @@ function selectableLLMModelFromResponse(item: {
     key,
     label: item.label?.trim() || model.id,
     ...(item.portableId ? { portableId: item.portableId.trim() } : {}),
+    ...(item.thinking ? { thinkingLevels: selectableThinkingLevels(item.thinking) } : {}),
   };
 }
 

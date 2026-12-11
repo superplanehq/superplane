@@ -17,6 +17,7 @@ const CODE_WAIT_MS = 10 * 60 * 1000;
 const TOKEN_WAIT_MS = 90 * 1000;
 const CODE_POLL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
+const CLAUDE_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const PTY_COLUMNS = 4000;
 const MAX_CODE_ATTEMPTS = 3;
 const RETRY_HINT_WAIT_MS = 1500;
@@ -230,9 +231,14 @@ async function requestJSON(env, method, pathname, body) {
 }
 
 // Keep the CLI selection value and name the concrete version it resolves to.
-function catalogModel({ value, displayName, resolvedModel }) {
+function catalogModel({ value, displayName, resolvedModel, supportsEffort, supportedEffortLevels }) {
   const native = resolvedModel || value;
   const model = { id: value, ...(resolvedModel?.startsWith("claude-") ? { resolvedModel } : {}) };
+  if (supportsEffort === false) {
+    model.supportedEffortLevels = [];
+  } else if (Array.isArray(supportedEffortLevels)) {
+    model.supportedEffortLevels = [...new Set(supportedEffortLevels.filter((level) => CLAUDE_EFFORT_LEVELS.has(level)))];
+  }
   const match = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-(\d{8}))?(\[1m\])?$/.exec(native);
   if (!match) return { ...model, displayName: native.startsWith("claude-") ? native : `${displayName} (version unavailable)` };
   const [, family, major, minor, date, context] = match;
@@ -258,7 +264,7 @@ async function discoverModels(env, token) {
   const lines = readline.createInterface({ input: child.stdout });
   try {
     return await new Promise((resolve, reject) => {
-      const fail = () => reject(new Error("Claude Code could not load models. Refresh models to try again."));
+      const fail = () => reject(new Error("Claude Code could not load models. Reconnect Claude to try again."));
       child.once("error", fail);
       child.once("close", fail);
       child.stdin.once("error", fail);
@@ -268,10 +274,7 @@ async function discoverModels(env, token) {
           const { type, response } = JSON.parse(line);
           if (type !== "control_response" || response?.request_id !== "catalog") return;
           if (response.subtype !== "success" || !Array.isArray(response.response?.models)) return fail();
-          const choices = response.response.models;
-          // The CLI also lists the seat default. Show its version once when a named choice selects it.
-          const namedModels = new Set(choices.filter((choice) => choice.value !== "default").map((choice) => choice.resolvedModel || choice.value));
-          resolve(choices.filter((choice) => choice.value !== "default" || !namedModels.has(choice.resolvedModel)).map(catalogModel));
+          resolve(response.response.models.map(catalogModel));
         } catch {
           // CLI output can contain account information. Only report the recovery action.
           fail();
