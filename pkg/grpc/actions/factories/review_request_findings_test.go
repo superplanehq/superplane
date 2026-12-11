@@ -157,69 +157,61 @@ func TestReviewRequestFindingsPublishToSelectedDestinations(t *testing.T) {
 	}
 }
 
-// Findings and Publish PR check share the decision branches, so each decision
-// is checked with the PR check off and on.
+// Findings and PR checks use sibling edges. Check each decision with both
+// enabled; TestReviewRequestFindingsPublishToSelectedDestinations covers checks off.
 func TestReviewRequestFindingsExplainEachDecision(t *testing.T) {
-	for _, publishCheck := range []bool{false, true} {
-		for _, scenario := range []string{"concerning", "fallback", "favorable", "no candidate", "no suitable candidate", "malformed output", "agent failure", "reported lookup error", "stale report", "head moved", "escaped explanation"} {
-			t.Run(fmt.Sprintf("publish_check=%t/%s", publishCheck, scenario), func(t *testing.T) {
-				host := &reviewRequestHTTP{}
-				score := 2.0
-				if scenario == "favorable" {
-					score = 5
-				}
-				f, message := reviewRequestCompletedProducer(t, host, score)
-				fallback := ""
-				if scenario == "fallback" || scenario == "malformed output" || scenario == "agent failure" {
-					fallback = "fallback-user"
-				}
-				consumer := reviewFindingsConsumer(t, f, reviewFindingsSettings{publish: true, body: true, comment: true}, fallback)
-				if publishCheck {
-					setReviewRequestCheck(t, f, consumer, true, 2)
-				}
-				root := deliverReviewRequestReport(t, f, consumer, message)
-				host.empty = scenario == "no candidate"
-				host.movedHead = scenario == "stale report"
-				_, _, err := runReviewRequestGraph(t, f, consumer, root, host, scenario)
-				require.NoError(t, err)
-				section := reviewSection(host.description)
-				switch scenario {
-				case "malformed output", "agent failure", "reported lookup error", "stale report", "head moved":
-					// Errors and stale reports must never read as a valid no-review decision.
-					require.Empty(t, section)
-					require.Empty(t, host.comments)
-					return
-				}
-				_, comment := onlyComment(t, host)
-				require.Contains(t, comment, section)
-				require.Contains(t, section, "Assessed commit: abc")
-				switch scenario {
-				case "concerning":
-					require.Contains(t, section, "**Review required:**")
-					require.Contains(t, section, "Security findings require human review.")
-					require.NotContains(t, section, "fallback")
-				case "fallback":
-					require.Contains(t, section, "**Review required:**")
-					require.Contains(t, section, "- **fallback-user:** Used the configured fallback because no suitable candidate was found.")
-					require.Equal(t, 1, strings.Count(section, "fallback because"), "fallback handling is explained once")
-				case "favorable":
-					require.Contains(t, section, "**No review needed:**")
-					require.Contains(t, section, "All checks are positive and policy permits no review.")
-					require.NotContains(t, section, "No reviewer was requested.")
-				case "no candidate", "no suitable candidate":
-					require.Contains(t, section, "**No eligible reviewer:**")
-					require.Contains(t, section, "Review remains required; no eligible candidate or fallback reviewer is available.")
-				case "escaped explanation":
-					require.Contains(t, section, "Review &#91;credentials&#93; &#124; &#64;team.")
-					require.Contains(t, section, "Owns &#60;access&#62; &#38; &#64;security.")
-				}
-				if publishCheck {
-					require.Equal(t, models.CanvasNodeExecutionResultPassed, reviewFindingsExecution(t, f, root, "pr-check-pending").Result)
-				} else {
-					require.Empty(t, host.statuses)
-				}
-			})
-		}
+	for _, scenario := range []string{"concerning", "fallback", "favorable", "no candidate", "no suitable candidate", "malformed output", "agent failure", "reported lookup error", "stale report", "head moved", "escaped explanation"} {
+		t.Run(scenario, func(t *testing.T) {
+			host := &reviewRequestHTTP{}
+			score := 2.0
+			if scenario == "favorable" {
+				score = 5
+			}
+			f, message := reviewRequestCompletedProducer(t, host, score)
+			fallback := ""
+			if scenario == "fallback" || scenario == "malformed output" || scenario == "agent failure" {
+				fallback = "fallback-user"
+			}
+			consumer := reviewFindingsConsumer(t, f, reviewFindingsSettings{publish: true, body: true, comment: true}, fallback)
+			setReviewRequestCheck(t, f, consumer, true, 2)
+			root := deliverReviewRequestReport(t, f, consumer, message)
+			host.empty = scenario == "no candidate"
+			host.movedHead = scenario == "stale report"
+			_, _, err := runReviewRequestGraph(t, f, consumer, root, host, scenario)
+			require.NoError(t, err)
+			section := reviewSection(host.description)
+			switch scenario {
+			case "malformed output", "agent failure", "reported lookup error", "stale report", "head moved":
+				// Errors and stale reports must never read as a valid no-review decision.
+				require.Empty(t, section)
+				require.Empty(t, host.comments)
+				return
+			}
+			_, comment := onlyComment(t, host)
+			require.Contains(t, comment, section)
+			require.Contains(t, section, "Assessed commit: abc")
+			switch scenario {
+			case "concerning":
+				require.Contains(t, section, "**Review required:**")
+				require.Contains(t, section, "Security findings require human review.")
+				require.NotContains(t, section, "fallback")
+			case "fallback":
+				require.Contains(t, section, "**Review required:**")
+				require.Contains(t, section, "- **fallback-user:** Used the configured fallback because no suitable candidate was found.")
+				require.Equal(t, 1, strings.Count(section, "fallback because"), "fallback handling is explained once")
+			case "favorable":
+				require.Contains(t, section, "**No review needed:**")
+				require.Contains(t, section, "All checks are positive and policy permits no review.")
+				require.NotContains(t, section, "No reviewer was requested.")
+			case "no candidate", "no suitable candidate":
+				require.Contains(t, section, "**No eligible reviewer:**")
+				require.Contains(t, section, "Review remains required; no eligible candidate or fallback reviewer is available.")
+			case "escaped explanation":
+				require.Contains(t, section, "Review &#91;credentials&#93; &#124; &#64;team.")
+				require.Contains(t, section, "Owns &#60;access&#62; &#38; &#64;security.")
+			}
+			require.Equal(t, models.CanvasNodeExecutionResultPassed, reviewFindingsExecution(t, f, root, "pr-check-pending").Result)
+		})
 	}
 }
 
