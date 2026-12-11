@@ -483,12 +483,15 @@ func (s *Server) reconcileRunnerConnection(
 	if err != nil {
 		return err
 	}
-	managedCredentials := len(spec.Authorization) > 0
+	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription
 	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
 	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {

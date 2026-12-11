@@ -1,12 +1,12 @@
-package public
+package runnerapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -23,12 +23,14 @@ type claudeUsageObservation struct {
 }
 
 func (s *Server) handleRunnerClaudeSubscriptionUsage(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionRunPurpose)
+	scope, ok := s.authenticateClaudeProxy(w, r)
 	if !ok {
 		return
 	}
 	var observation claudeUsageObservation
-	if !readClaudeSubscriptionJSON(w, r, &observation) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	if err := json.NewDecoder(r.Body).Decode(&observation); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 	windows, ok := observation.usageWindows()
@@ -62,7 +64,7 @@ func (s *Server) handleRunnerClaudeSubscriptionUsage(w http.ResponseWriter, r *h
 		return connection.RecordUsage(tx, windows, catalog, time.Now())
 	})
 	if err != nil {
-		writeClaudeSubscriptionError(w, r, err)
+		writeClaudeRunError(w, err)
 		return
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)

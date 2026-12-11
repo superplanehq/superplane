@@ -44,7 +44,8 @@ func (a *Agent) requestTaskAccessToken(ctx context.Context, taskID string) (*api
 		return nil, retry, errCredentialRenewal
 	}
 	var credential api.RunnerAccessToken
-	if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&credential) != nil || strings.TrimSpace(credential.Token) == "" {
+	if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&credential) != nil ||
+		(credential.Token == "" && credential.ClaudeSubscriptionToken == "") {
 		return nil, false, errCredentialRenewal
 	}
 	if !credential.ExpiresAt.After(time.Now()) {
@@ -102,37 +103,72 @@ func writeAccessToken(directory, token string) error {
 // Renewal runs in the trusted runner. Child processes receive only the current access token.
 func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (context.Context, func(), <-chan error, error) {
 	failures := make(chan error, 1)
-	if len(task.Authorization) == 0 {
+	if len(task.Authorization) == 0 && !task.ClaudeSubscription {
 		return ctx, func() {}, failures, nil
 	}
 	credential, err := a.issueInitialTaskAccessToken(ctx, task.ID)
 	if err != nil {
 		return ctx, func() {}, failures, err
 	}
-	directory, err := os.MkdirTemp("", "superplane-credentials-"+task.ID+"-*")
-	if err != nil {
-		return ctx, func() {}, failures, errors.New("SuperPlane runner credentials could not be stored")
+	var proxy *claudeSubscriptionProxy
+	if task.ClaudeSubscription {
+		if task.ExecutionMode != "host" || credential.ClaudeSubscriptionToken == "" {
+			return ctx, func() {}, failures, errCredentialRenewal
+		}
+		proxy, err = a.startClaudeSubscriptionProxy(credential)
+		if err != nil {
+			return ctx, func() {}, failures, err
+		}
+		task.Environment = append(task.Environment, api.EnvironmentVariable{Name: api.ClaudeSubscriptionProxyEnvironment, Value: proxy.url})
 	}
-	if err := writeAccessToken(directory, credential.Token); err != nil {
-		_ = os.RemoveAll(directory)
-		return ctx, func() {}, failures, errors.New("SuperPlane runner credentials could not be stored")
+	var directory string
+	if len(task.Authorization) > 0 {
+		directory, err = prepareToolCredentials(task, credential.Token)
+		if err != nil {
+			proxy.close()
+			return ctx, func() {}, failures, err
+		}
 	}
-	task.CredentialDirectory = directory
-	task.Environment = append(task.Environment, api.EnvironmentVariable{Name: tokenFileEnvironment, Value: filepath.Join(directory, "token")})
 	accessContext, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := a.renewTaskCredentials(accessContext, task.ID, directory, credential); err != nil {
+		if err := a.renewTaskCredentials(accessContext, task.ID, directory, proxy, credential); err != nil {
 			failures <- err
 			cancel()
 		}
 	}()
-	cleanup := func() { cancel(); <-done; _ = os.RemoveAll(directory) }
+	cleanup := func() {
+		cancel()
+		proxy.close()
+		<-done
+		if directory != "" {
+			_ = os.RemoveAll(directory)
+		}
+	}
 	return accessContext, cleanup, failures, nil
 }
 
-func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, credential *api.RunnerAccessToken) error {
+func prepareToolCredentials(task *api.TaskPayload, token string) (string, error) {
+	if token == "" {
+		return "", errCredentialRenewal
+	}
+	directory, err := os.MkdirTemp("", "superplane-credentials-"+task.ID+"-*")
+	if err == nil {
+		err = writeAccessToken(directory, token)
+	}
+	if err != nil {
+		if directory != "" {
+			_ = os.RemoveAll(directory)
+		}
+		return "", errors.New("SuperPlane runner credentials could not be stored")
+	}
+	task.CredentialDirectory = directory
+	task.Environment = append(task.Environment, api.EnvironmentVariable{Name: tokenFileEnvironment, Value: filepath.Join(directory, "token")})
+	return directory, nil
+}
+
+func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, proxy *claudeSubscriptionProxy, credential *api.RunnerAccessToken) error {
 	delay := time.Until(credential.ExpiresAt) * 3 / 5
 	for {
 		timer := time.NewTimer(delay)
@@ -158,8 +194,19 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 			delay = min(5*time.Second, time.Until(credential.ExpiresAt))
 			continue
 		}
-		if err := writeAccessToken(directory, renewed.Token); err != nil {
-			return errors.New("SuperPlane runner credentials could not be stored")
+		if directory != "" {
+			if renewed.Token == "" {
+				return errCredentialRenewal
+			}
+			if err := writeAccessToken(directory, renewed.Token); err != nil {
+				return errors.New("SuperPlane runner credentials could not be stored")
+			}
+		}
+		if proxy != nil {
+			if renewed.ClaudeSubscriptionToken == "" {
+				return errCredentialRenewal
+			}
+			proxy.grant.Store(renewed)
 		}
 		previousExpiry := credential.ExpiresAt
 		credential = renewed
