@@ -1,4 +1,4 @@
-import { isCodexActionCancelled } from "../codex/codexActionContext";
+import { isSubscriptionActionCancelled } from "../subscriptions/subscriptionActionContext";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 import { IntakeSetupDefaultOwner } from "./IntakeDefaultOwnerField";
 import { Button } from "@/components/ui/button";
@@ -87,7 +87,7 @@ export function DependabotIntakeSetupDialog(props: DependabotIntakeSetupDialogPr
       });
       props.onCreated();
     } catch (cause) {
-      if (isCodexActionCancelled(cause)) return;
+      if (isSubscriptionActionCancelled(cause)) return;
       setError(getApiErrorMessage(cause, DEPENDABOT_INTAKE_SETUP_COPY.createError));
     } finally {
       setImportProgress(undefined);

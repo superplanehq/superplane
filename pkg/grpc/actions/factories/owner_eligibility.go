@@ -158,6 +158,13 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	return response, nil
 }
 
+func requireSubscriptionFeature(tx *gorm.DB, orgID uuid.UUID, provider models.SubscriptionProvider) error {
+	if provider == models.SubscriptionProviderClaude {
+		return models.RequireClaudeCodeBYOS(tx, orgID)
+	}
+	return nil
+}
+
 // prospectiveSubscriptionProvider reads the provider of a planned switch.
 // An empty value keeps the ChatGPT behavior of older clients.
 func prospectiveSubscriptionProvider(value string) models.SubscriptionProvider {

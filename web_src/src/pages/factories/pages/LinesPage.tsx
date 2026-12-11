@@ -1,4 +1,5 @@
-import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
+import { subscriptionName, usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
@@ -373,6 +374,7 @@ function prFeedbackSetupHref(
 export function LinesPage() {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
+  const subscription = useWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
   const { search, state: locationState } = useLocation();
@@ -682,13 +684,15 @@ export function LinesPage() {
       showErrorToast("This intake template is not available yet.");
       return;
     }
-    if (factory?.onboarding?.codexSubscription && !usesSubscriptionRoundRobin(factory.onboarding)) {
+    if (subscription && !usesSubscriptionRoundRobin(factory?.onboarding)) {
       setOwnerIntakeTemplate(template);
       return;
     }
     void createDefaultIntake(
       template.id,
-      usesSubscriptionRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
+      subscription && usesSubscriptionRoundRobin(factory?.onboarding)
+        ? factory?.onboarding?.codexDefaultOwnerId
+        : undefined,
     ).catch((error) => {
       showErrorToast(getApiErrorMessage(error, "Failed to create intake automation"));
     });
@@ -1045,6 +1049,7 @@ function LineDetailHeader({
   );
   const visibleFilterCount =
     countWorkOrderFilters(visibleWorkOrderFilters(state.filters, showPullRequestMerge)) - state.filters.lineIds.length;
+  const subscription = useWorkspaceSubscription(factory?.onboarding);
 
   return (
     <>
@@ -1053,23 +1058,20 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.configurationSource?.enabled ||
-          factory?.onboarding?.codexSubscription ||
-          nextStepsRestore ||
-          hostedCreditHeaderKicker ? (
+          factory?.configurationSource?.enabled || subscription || nextStepsRestore || hostedCreditHeaderKicker ? (
             <>
               <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
-              {factory?.onboarding?.codexSubscription ? (
+              {subscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Badge asChild variant="outline" className="font-normal">
                       <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
-                        ChatGPT Subscription
+                        {subscriptionName[subscription]} Subscription
                       </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
-                    This workspace uses ChatGPT subscriptions as a model source.
+                    This workspace uses {subscriptionName[subscription]} subscriptions as a model source.
                   </TooltipContent>
                 </Tooltip>
               ) : null}

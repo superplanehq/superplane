@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
@@ -49,6 +50,8 @@ func UpdateFactoryOnboarding(
 			}
 			subscription := false
 			patch.CodexSubscription = &subscription
+			noProvider := ""
+			patch.MemberSubscriptionProvider = &noProvider
 			if factory.OnboardingConfigValue().CodexSubscription && patch.AgentHarness == nil {
 				unset := ""
 				patch.AgentHarness = &unset
@@ -60,13 +63,22 @@ func UpdateFactoryOnboarding(
 				subscription = *patch.CodexSubscription
 			}
 			if subscription {
-				harness, integrationID := models.FactoryOnboardingAgentHarnessCodex, ""
+				harness, integrationID := onboardingSubscriptionHarness(factory, patch), ""
 				patch.AgentHarness = &harness
 				patch.AgentIntegrationID = &integrationID
+				provider := ""
+				if harness == models.FactoryOnboardingAgentHarnessClaudeCode {
+					provider = string(models.SubscriptionProviderClaude)
+				}
+				patch.MemberSubscriptionProvider = &provider
+			} else if patch.CodexSubscription != nil {
+				noProvider := ""
+				patch.MemberSubscriptionProvider = &noProvider
 			}
 		}
 	} else {
 		patch.CodexSubscription = nil
+		patch.MemberSubscriptionProvider = nil
 	}
 	setOnboardingVCSProvider(db, orgID, &patch)
 	patch, err = verifiedOnboardingDefaultBranch(ctx, deps, db, orgID, organizationID, factory, patch)
@@ -113,13 +125,18 @@ func UpdateFactoryOnboarding(
 		if err != nil {
 			return err
 		}
+		if !wasComplete || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
+			if err := requireSubscriptionFeature(tx, orgID, config.SubscriptionProvider()); err != nil {
+				return err
+			}
+		}
 		if patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
 			if err := validateCodexAssignmentSettings(tx, factory, config); err != nil {
 				return err
 			}
 		}
 		if !wasComplete && config.CodexSubscription {
-			ownerID, err := onboardingSubscriptionOwner(ctx, tx, factory)
+			ownerID, err := onboardingSubscriptionOwner(ctx, tx, factory, config.SubscriptionProvider())
 			if err != nil {
 				return err
 			}
@@ -187,15 +204,38 @@ func UpdateFactoryOnboarding(
 	}, nil
 }
 
+// onboardingSubscriptionHarness keeps a Claude Code choice for a Claude
+// subscription. Every other choice uses Codex on a ChatGPT subscription.
+func onboardingSubscriptionHarness(factory *models.Factory, patch models.FactoryOnboardingPatch) string {
+	harness := factory.OnboardingConfigValue().AgentHarness
+	if patch.AgentHarness != nil {
+		harness = strings.TrimSpace(*patch.AgentHarness)
+	}
+	if harness == models.FactoryOnboardingAgentHarnessClaudeCode {
+		return harness
+	}
+	return models.FactoryOnboardingAgentHarnessCodex
+}
+
 // Use the signed-in member as the initial intake owner. Settings can change
 // the owner after setup; onboarding does not need another owner selection.
-func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *models.Factory) (string, error) {
+func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) (string, error) {
 	callerID, err := codexCallerID(ctx)
 	if err != nil {
 		return "", err
 	}
 	if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 		return "", err
+	}
+	if provider == models.SubscriptionProviderClaude {
+		connected, err := models.ClaudeSubscriptionOwnerEligible(tx, factory.OrganizationID, callerID, time.Now())
+		if err != nil {
+			return "", err
+		}
+		if !connected {
+			return "", errClaudeConnectionRequired
+		}
+		return callerID.String(), nil
 	}
 	connection, err := models.FindCodexConnection(tx, factory.OrganizationID, callerID)
 	if errors.Is(err, models.ErrCodexConnectionNotFound) {
