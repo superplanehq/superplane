@@ -19,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -42,8 +43,10 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	require.NoError(t, db.Create(installation).Error)
 	const botToken = "sdk-slack-bot-token"
 	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
-	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection)
-	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	const linearToken = "sdk-linear-provider-token"
+	linearConnection := createLinearTestConnection(t, r, linearToken)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, linearConnection)
+	r.Registry.Integrations["slack"] = providerTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
 			t.Error("unexpected Slack request")
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(""))}, nil
@@ -53,6 +56,29 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 			t.Error("unexpected Slack notification inputs")
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`))}, nil
+	})}
+	r.Registry.Integrations["linear"] = providerTestIntegration{Integration: &linear.Linear{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			Query     string
+			Variables map[string]any
+		}
+		if req.URL.String() != linear.APIURL || req.Header.Get("Authorization") != "Bearer "+linearToken || json.NewDecoder(req.Body).Decode(&body) != nil {
+			t.Error("unexpected Linear request")
+			return nil, io.ErrUnexpectedEOF
+		}
+		result := `{"data":{"issue":{"id":"i1","identifier":"ENG-42","title":"Ready","team":{"id":"t1"}}}}`
+		switch {
+		case strings.Contains(body.Query, "mutation UpdateIssue") && body.Variables["id"] == "i1":
+			input, ok := body.Variables["input"].(map[string]any)
+			if !ok || len(input) != 2 || input["priority"] != float64(0) || input["description"] != "" {
+				t.Error("unexpected Linear patch")
+			}
+			result = `{"data":{"issueUpdate":{"success":true,"issue":{"id":"i1","identifier":"ENG-42","title":"Ready","priority":0}}}}`
+		case strings.Contains(body.Query, "query Issue") && body.Variables["id"] == "ENG-42":
+		default:
+			t.Error("unexpected Linear operation")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(result))}, nil
 	})}
 	original, err := r.Registry.GetIntegration("github")
 	require.NoError(t, err)
@@ -105,6 +131,27 @@ assert.equal(handoff.state,"pending");
 await handle({id:4,method:"tools/call",params:{name:"slack_get_interaction",arguments:{operationId:handoff.operationId}}},transport);
 assert.deepEqual(replies[3].result.structuredContent.result,handoff);
 assert.ok(!JSON.stringify(replies).includes("sdk-slack-bot-token"));
+const linearTools = replies[0].result.tools.filter(tool => tool.name.startsWith("linear_"));
+assert.equal(linearTools.length, 22);
+for (const [method, name, input] of [
+  ["getIssue", "linear_get_issue", {issue:"ENG-42"}],
+  ["updateIssue", "linear_update_issue", {team:"t1",issue:"ENG-42",priority:"0",description:""}],
+]) {
+  const expected = await superplane.linear[method](input);
+  assert.equal(expected.identifier,"ENG-42");
+  const tool = linearTools.find(tool => tool.name === name);
+  assert.equal(tool.annotations.readOnlyHint,method === "getIssue");
+  const bash = (...args) => spawnSync(process.env.SUPERPLANE_TASK_DIR+"/bin/superplane", ["integrations", ...args], {encoding:"utf8"});
+  const description = bash("describe","linear."+method);
+  assert.equal(description.status,0,description.stderr);
+  assert.deepEqual(JSON.parse(description.stdout).inputSchema,tool.inputSchema);
+  const result = bash("call","linear."+method,"--json",JSON.stringify(input));
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout),expected);
+  await handle({id:5,method:"tools/call",params:{name,arguments:input}},transport);
+  assert.deepEqual(replies.at(-1).result.structuredContent,{result:expected});
+}
+assert.ok(!JSON.stringify(replies).includes("sdk-linear-provider-token"));
 await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);

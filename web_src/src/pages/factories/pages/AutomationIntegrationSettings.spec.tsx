@@ -6,31 +6,39 @@ import { integrationKeys } from "@/hooks/useIntegrations";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
-test("keeps an unavailable Slack selection until the user selects a ready Slack connection", async () => {
-  const organizationId = "selected-organization";
-  const query = new QueryClient();
-  query.setQueryData(integrationKeys.connected(organizationId), [
-    { metadata: { id: "selected", name: "engineering-slack", integrationName: "slack" }, status: { state: "ready" } },
-    { metadata: { id: "pending", name: "pending-slack", integrationName: "slack" }, status: { state: "pending" } },
-    { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
-  ]);
-  const changes: Array<AutomationIntegrationBindings | undefined> = [];
-  const user = userEvent.setup();
-  render(
-    <QueryClientProvider client={query}>
-      <AutomationIntegrationSettings
-        organizationId={organizationId}
-        value={{ slack: { uses: "unavailable-slack" }, github: { uses: "engineering-github" } }}
-        onChange={(next) => changes.push(next)}
-      />
-    </QueryClientProvider>,
-  );
-  const slack = screen.getByRole("combobox", { name: "Slack connection" });
-  expect(slack).toHaveTextContent("unavailable-slack");
-  expect(changes).toEqual([]);
-  await user.click(slack);
-  expect(screen.queryByRole("option", { name: "pending-slack" })).toBeNull();
-  expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
-  await user.click(screen.getByRole("option", { name: "engineering-slack" }));
-  expect(changes).toEqual([{ slack: { uses: "engineering-slack" }, github: { uses: "engineering-github" } }]);
-});
+test.each(["linear", "slack"] as const)(
+  "keeps an unavailable %s selection until a ready connection is selected",
+  async (provider) => {
+    const organizationId = "selected-organization";
+    const selection = `engineering-${provider}`;
+    const pending = `pending-${provider}`;
+    const unavailable = `unavailable-${provider}`;
+    const query = new QueryClient();
+    query.setQueryData(integrationKeys.connected(organizationId), [
+      { metadata: { id: "selected", name: selection, integrationName: provider }, status: { state: "ready" } },
+      { metadata: { id: "pending", name: pending, integrationName: provider }, status: { state: "pending" } },
+      { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
+    ]);
+    const changes: Array<AutomationIntegrationBindings | undefined> = [];
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={query}>
+        <AutomationIntegrationSettings
+          organizationId={organizationId}
+          value={{ [provider]: { uses: unavailable }, github: { uses: "engineering-github" } }}
+          onChange={(next) => changes.push(next)}
+        />
+      </QueryClientProvider>,
+    );
+    const connection = screen.getByRole("combobox", {
+      name: provider === "linear" ? "Linear connection" : "Slack connection",
+    });
+    expect(connection).toHaveTextContent(unavailable);
+    expect(changes).toEqual([]);
+    await user.click(connection);
+    expect(screen.queryByRole("option", { name: pending })).toBeNull();
+    expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
+    await user.click(screen.getByRole("option", { name: selection }));
+    expect(changes).toEqual([{ [provider]: { uses: selection }, github: { uses: "engineering-github" } }]);
+  },
+);
