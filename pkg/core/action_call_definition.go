@@ -9,11 +9,14 @@ import (
 )
 
 // ActionCallDefinition describes the standalone result and input semantics.
-// Names, descriptions, and input fields remain owned by Action.
+// Names and input fields remain owned by Action. A call can describe a result
+// that differs from the canvas behavior.
 type ActionCallDefinition struct {
-	OutputSchema  map[string]any
-	ReadOnly      bool
-	PartialUpdate bool
+	Description               string
+	OutputSchema              map[string]any
+	ReadOnly                  bool
+	PartialUpdate             bool
+	RequiresExecutionDeadline bool
 }
 
 // Prepare applies defaults before validation, without changing the caller's map.

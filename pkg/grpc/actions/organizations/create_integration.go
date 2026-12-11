@@ -462,6 +462,9 @@ func serializeLegacyCapabilities(integration core.Integration) []*pb.Integration
 	protos := []*pb.Integration_CapabilityState{}
 
 	for _, action := range integration.Actions() {
+		if registry.IsRunnerOnlyAction(action) {
+			continue
+		}
 		protos = append(protos, &pb.Integration_CapabilityState{
 			Name:  action.Name(),
 			State: pb.Integration_CapabilityState_STATE_ENABLED,

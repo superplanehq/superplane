@@ -21,6 +21,15 @@ func NewPanicableAction(a core.Action) *PanicableAction {
 	return &PanicableAction{underlying: a}
 }
 
+// IsRunnerOnlyAction reports whether an action has no canvas execution path.
+func IsRunnerOnlyAction(action core.Action) bool {
+	if guarded, ok := action.(*PanicableAction); ok {
+		action = guarded.underlying
+	}
+	_, runnerOnly := action.(interface{ RunnerOnly() })
+	return runnerOnly
+}
+
 /*
  * Non-panicking methods.
  * These are mostly definition methods, so they won't panic.
