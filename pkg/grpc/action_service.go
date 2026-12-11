@@ -9,7 +9,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -102,7 +101,7 @@ func catalogActionFields(ctx context.Context, action core.Action) ([]configurati
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
 	}
-	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), id, features.FeatureClaudeCodeBYOS)
+	enabled, err := models.ClaudeSubscriptionAvailable(database.DB(ctx), id)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "could not load organization features")
 	}
