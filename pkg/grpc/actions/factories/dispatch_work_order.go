@@ -255,41 +255,46 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	executionPlan, err := currentLine.ExecutionPlan(tx)
-	if err != nil {
-		return nil, err
-	}
-	if startIndex < 0 || startIndex >= len(executionPlan) {
-		return nil, models.ErrFactoryLineStepOutOfRange
-	}
-
 	model = strings.TrimSpace(model)
-	if model != "" {
-		allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(allowed, model) {
-			return nil, invalidArgument("model is not available on this line")
-		}
-	}
 	normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(thinkingLevel)
 	if err != nil {
 		return nil, invalidArgument(err.Error())
 	}
-	firstThinkingStep := startIndex
-	if !replaceActive {
-		// A new dispatch starts from the first step in the selected stage.
-		stageKey := executionPlan[startIndex].StageKey
-		for firstThinkingStep > 0 && executionPlan[firstThinkingStep-1].StageKey == stageKey {
-			firstThinkingStep--
+	validatePlan := func(steps []models.FactoryLineStep, firstStep int, saved bool) error {
+		// Saved retries keep their original model and thinking level.
+		if !saved {
+			if model != "" {
+				allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(allowed, model) {
+					return invalidArgument("model is not available on this line")
+				}
+			}
+			// A new dispatch starts from the first step in the selected stage.
+			stageKey := steps[firstStep].StageKey
+			for firstStep > 0 && steps[firstStep-1].StageKey == stageKey {
+				firstStep--
+			}
+			if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, normalizedThinking); err != nil {
+				return err
+			}
 		}
+		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
 	}
-	if err := validateLineThinkingLevel(tx, factory, order, executionPlan[firstThinkingStep:], model, normalizedThinking); err != nil {
-		return nil, err
-	}
-	if err := requireSavedBranchForImplementation(tx, factory, order, executionPlan, startIndex); err != nil {
-		return nil, err
+	retryStep := replaceActive && startIndex > 0
+	if !retryStep {
+		steps, err := currentLine.ExecutionPlan(tx)
+		if err != nil {
+			return nil, err
+		}
+		if startIndex < 0 || startIndex >= len(steps) {
+			return nil, models.ErrFactoryLineStepOutOfRange
+		}
+		if err := validatePlan(steps, startIndex, false); err != nil {
+			return nil, err
+		}
 	}
 	if resolvedWorkOrderDefaultBranch(order, factory.OnboardingConfigValue()) != "" {
 		if err := order.ClearStatusNote(tx, missingImplementBranchNoteKey); err != nil {
@@ -312,17 +317,17 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	var startedSteps []*models.FactoryLineStepResult
-	if replaceActive && startIndex > 0 {
-		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{Model: model, ThinkingLevel: normalizedThinking})
+	if retryStep {
+		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{
+			Model: model, ThinkingLevel: normalizedThinking, ValidatePlan: validatePlan,
+		})
 		if err != nil {
 			return nil, err
 		}
-		startedSteps = started
 		return &workOrderLineDispatchResult{
 			factory:      factory,
 			order:        order,
-			startedSteps: startedSteps,
+			startedSteps: started,
 			planningStop: planningStop,
 			fromState:    fromState,
 			leftColumn:   leftColumn,
