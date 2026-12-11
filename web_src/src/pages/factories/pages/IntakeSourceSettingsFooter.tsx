@@ -1,4 +1,3 @@
-import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { cn } from "@/lib/utils";
@@ -17,6 +16,7 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
+  intakeSourceSupportsDefaultOwner,
   linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
@@ -166,8 +166,11 @@ function IntakeSaveButtons({
 > & { scopeMissing: boolean }) {
   const layout = useOptionalFactoriesLayout();
   const onboarding = layout?.factory?.onboarding;
-  const subscription = useWorkspaceSubscription(onboarding);
-  const ownerMissing = !!subscription && !usesSubscriptionRoundRobin(onboarding) && !draft.defaultOwnerId;
+  const ownerMissing =
+    onboarding?.codexSubscription &&
+    !usesSubscriptionRoundRobin(onboarding) &&
+    intakeSourceSupportsDefaultOwner(sourceId) &&
+    !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,
