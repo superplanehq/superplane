@@ -189,7 +189,7 @@ func (c *FactoryClaudeConnection) RecordUsage(tx *gorm.DB, windows []ClaudeUsage
 // ListReadyClaudeConnections returns the usable connections of active human
 // members of the organization.
 func ListReadyClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, now time.Time) ([]FactoryClaudeConnection, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
+	enabled, err := ClaudeSubscriptionAvailable(tx, organizationID)
 	if err != nil || !enabled {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func FindScopedClaudeConnection(tx *gorm.DB, organizationID, connectionID uuid.U
 
 // FindOrCreateClaudeConnection locks the member's connection and creates it when missing.
 func FindOrCreateClaudeConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.Time) (*FactoryClaudeConnection, error) {
-	if err := RequireClaudeConnectionAccess(tx, organizationID); err != nil {
+	if err := RequireClaudeSubscriptionAccess(tx, organizationID); err != nil {
 		return nil, err
 	}
 	connection, err := LockClaudeConnection(tx, organizationID, ownerID)
@@ -277,7 +277,7 @@ func ActiveClaudeConnectionOwner(tx *gorm.DB, organizationID, userID uuid.UUID) 
 // BeginLogin holds the connection for a new `claude setup-token` task.
 // The caller cancels a previous task returned in the result.
 func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now time.Time) (*uuid.UUID, error) {
-	if err := RequireClaudeConnectionAccess(tx, c.OrganizationID); err != nil {
+	if err := RequireClaudeSubscriptionAccess(tx, c.OrganizationID); err != nil {
 		return nil, err
 	}
 	if err := c.requireIdle(tx); err != nil {
@@ -337,7 +337,7 @@ func (c *FactoryClaudeConnection) RequireLogin(tx *gorm.DB, taskID uuid.UUID, ge
 	if c.RevocationPendingAt != nil || !c.LoginActive() || *c.LoginTaskID != taskID || c.LoginGeneration != generation {
 		return ErrClaudeConnectionStale
 	}
-	return RequireClaudeConnectionAccess(tx, c.OrganizationID)
+	return RequireClaudeSubscriptionAccess(tx, c.OrganizationID)
 }
 
 // RecordAuthorizeURL shows a sign-in link to the member. After a rejected
@@ -377,7 +377,7 @@ func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UU
 // SubmitCode stores the encrypted authorization code for the sign-in task.
 // Each attempt accepts one code so delivery retries return the same code.
 func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now time.Time) error {
-	if err := RequireClaudeConnectionAccess(tx, c.OrganizationID); err != nil {
+	if err := RequireClaudeSubscriptionAccess(tx, c.OrganizationID); err != nil {
 		return err
 	}
 	if !c.LoginActive() || c.AuthorizeURL == "" {
@@ -564,7 +564,7 @@ func ClaudeSubscriptionOwnerEligible(tx *gorm.DB, organizationID, userID uuid.UU
 
 // HasReadyClaudeConnection checks the token without locking the member.
 func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now time.Time) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
+	enabled, err := ClaudeSubscriptionAvailable(tx, organizationID)
 	if err != nil || !enabled {
 		return false, err
 	}
@@ -578,40 +578,33 @@ func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now
 	return connection.HasUsableToken(now), nil
 }
 
-// ClaudeConnectionAllowed permits sign-in without organization opt-in when
-// onboarding has no SuperPlane-hosted default. Workspace switches use a separate gate.
-func ClaudeConnectionAllowed(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+// RequireClaudeCodeBYOS enforces the organization opt-in for Cloud model-source switches.
+func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID, features.FeatureClaudeCodeBYOS)
+	return requireClaudeSubscriptionAvailability(enabled, err)
+}
+
+// RequireClaudeSubscriptionAccess locks the access policy for admission and credential use.
+func RequireClaudeSubscriptionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
+	return CheckClaudeSubscriptionAccess(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
+}
+
+// CheckClaudeSubscriptionAccess checks access without adding locks.
+func CheckClaudeSubscriptionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
+	return requireClaudeSubscriptionAvailability(ClaudeSubscriptionAvailable(tx, organizationID))
+}
+
+// ClaudeSubscriptionAvailable applies the installation default without changing the organization flag.
+func ClaudeSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
 	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, features.FeatureClaudeCodeBYOS)
 	if err != nil || enabled {
 		return enabled, err
 	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx)
-	if err != nil {
-		return false, err
-	}
-	return !defaultModel.IsSet(), nil
+	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
+	return err == nil && !defaultModel.IsSet(), err
 }
 
-// RequireClaudeConnectionAccess serializes sign-in and catalog access with policy changes.
-func RequireClaudeConnectionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
-	allowed, err := ClaudeConnectionAllowed(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return ErrClaudeCodeBYOSDisabled
-	}
-	return nil
-}
-
-// RequireClaudeCodeBYOS serializes flag-gated workspace operations with flag changes.
-func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
-	return CheckClaudeCodeBYOS(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
-}
-
-// CheckClaudeCodeBYOS checks subscription visibility in a read-only snapshot.
-func CheckClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureClaudeCodeBYOS)
+func requireClaudeSubscriptionAvailability(enabled bool, err error) error {
 	if err != nil {
 		return err
 	}

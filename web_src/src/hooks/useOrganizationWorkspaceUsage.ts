@@ -13,6 +13,7 @@ export function useOrganizationWorkspaceUsage(organizationId: string, periodDays
           organizationId,
           path: { id: organizationId },
           query: { periodDays },
+          throwOnError: true,
         }),
       );
       return response.data ?? {};
