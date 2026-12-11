@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -12,8 +13,6 @@ import (
 )
 
 var (
-	// ErrClaudeSubscriptionOwner also matches ErrSubscriptionOwnerInvalid.
-	ErrClaudeSubscriptionOwner      = newSubscriptionAdmissionErrorKind("Select an active member with a connected Claude subscription in this workspace", ErrSubscriptionOwnerInvalid)
 	ErrSubscriptionModelUnavailable = newSubscriptionAdmissionError("the selected model is unavailable for this task owner; select another model or clear the override")
 	ErrSubscriptionOwnerRequired    = newSubscriptionAdmissionError("Assign one eligible owner before you start this task")
 	ErrSubscriptionOwnerInvalid     = newSubscriptionAdmissionError("Select an active member with a connected ChatGPT subscription in this workspace")
@@ -92,7 +91,7 @@ func SubscriptionOwnerInvalidFor(provider SubscriptionProvider) error {
 // SubscriptionOwnerEligibleFor checks the owner's connection for one provider.
 func SubscriptionOwnerEligibleFor(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, userID uuid.UUID) (bool, error) {
 	if provider == SubscriptionProviderClaude {
-		return false, nil
+		return ClaudeSubscriptionOwnerEligible(tx, organizationID, userID, time.Now())
 	}
 	return CodexSubscriptionOwnerEligible(tx, organizationID, factoryID, userID)
 }
@@ -123,7 +122,7 @@ func CodexSubscriptionOwnerEligible(tx *gorm.DB, organizationID, factoryID, user
 // provider without locking the member. Read-only plans use it.
 func HasReadySubscriptionConnection(tx *gorm.DB, provider SubscriptionProvider, organizationID, userID uuid.UUID) (bool, error) {
 	if provider == SubscriptionProviderClaude {
-		return false, nil
+		return HasReadyClaudeConnection(tx, organizationID, userID, time.Now())
 	}
 	return HasReadyCodexConnection(tx, organizationID, userID)
 }
@@ -154,6 +153,11 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwner(tx *gorm.DB, nonblocking boo
 // RequireSubscriptionOwnerFor requires one assignee with a usable connection
 // for the provider.
 func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider SubscriptionProvider, nonblocking bool) (uuid.UUID, error) {
+	if provider == SubscriptionProviderClaude {
+		if err := RequireClaudeCodeBYOS(tx, o.OrganizationID); err != nil {
+			return uuid.Nil, err
+		}
+	}
 	locking := clause.Locking{Strength: "UPDATE"}
 	if nonblocking {
 		locking.Options = "SKIP LOCKED"
@@ -178,6 +182,13 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider Sub
 		return uuid.Nil, err
 	}
 	if !eligible && provider == SubscriptionProviderClaude {
+		c, err := FindClaudeConnection(tx, o.OrganizationID, owners[0].UserID)
+		if err != nil && !errors.Is(err, ErrClaudeConnectionNotFound) {
+			return uuid.Nil, err
+		}
+		if c != nil && c.LoginActive() {
+			return uuid.Nil, &CodexConnectionBusyError{Provider: provider, TaskID: *c.LoginTaskID}
+		}
 		return uuid.Nil, ErrClaudeSubscriptionOwner
 	}
 	if !eligible {
@@ -356,7 +367,7 @@ func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasI
 				return err
 			}
 		}
-		_, err := ResolveFactoryCodexSubscriptionModel(tx, o.OrganizationID, o.FactoryID, ownerID, model)
+		_, err := ResolveFactorySubscriptionModel(tx, nodeProvider, o.OrganizationID, o.FactoryID, ownerID, model)
 		if err != nil {
 			return err
 		}
@@ -407,6 +418,11 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 }
 
 func requireSubscriptionRunOwner(tx *gorm.DB, provider SubscriptionProvider, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
+	if provider == SubscriptionProviderClaude {
+		if err := RequireClaudeCodeBYOS(tx, orgID); err != nil {
+			return uuid.Nil, err
+		}
+	}
 	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return uuid.Nil, err

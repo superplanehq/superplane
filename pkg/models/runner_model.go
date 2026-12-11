@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -152,4 +153,16 @@ func runnerLLMProvider(component string, configuration map[string]any) (string, 
 	default:
 		return "", false
 	}
+}
+
+var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|fable|opusplan|claude-[a-z0-9][a-z0-9.-]*)(\[1m\])?$`)
+
+// IsClaudeSubscriptionModel accepts Claude Code model aliases and Claude model IDs.
+func IsClaudeSubscriptionModel(model string) bool {
+	return claudeSubscriptionModelPattern.MatchString(strings.ToLower(strings.TrimSpace(model)))
+}
+
+// ClaudeSubscriptionModels lists the standard Claude Code CLI family aliases.
+func ClaudeSubscriptionModels() []string {
+	return []string{"sonnet", "opus", "haiku"}
 }
