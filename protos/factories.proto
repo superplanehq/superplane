@@ -28,6 +28,13 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc ListWorkspaceTemplates(ListWorkspaceTemplatesRequest) returns (ListWorkspaceTemplatesResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-templates" };
+  }
+  rpc ResolveWorkspaceTemplate(ResolveWorkspaceTemplateRequest) returns (ResolveWorkspaceTemplateResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-templates/resolve" };
+  }
+
   rpc ListFactoryStageRuns(ListFactoryStageRunsRequest) returns (ListFactoryStageRunsResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs" };
   }
@@ -103,6 +110,18 @@ service Factories {
       description: "Returns a list of factories";
       tags: "Factory";
     };
+  }
+
+  rpc ListWorkspaceSetupRepositories(ListWorkspaceSetupRepositoriesRequest) returns (ListWorkspaceSetupRepositoriesResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
+  }
+
+  rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
+    option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
+  }
+
+  rpc CreateWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
+    option (google.api.http) = { post: "/api/v1/workspace-setups" body: "*" };
   }
 
   rpc CreateFactory(CreateFactoryRequest) returns (CreateFactoryResponse) {
@@ -4150,3 +4169,65 @@ message ListFactoryConfigurationSourceBranchesRequest {
 }
 
 message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }
+
+message WorkspaceTemplate {
+  string handle = 1;
+  string description = 2;
+  string repository = 3;
+  string sha = 4;
+  string manifest_path = 5;
+}
+
+message ListWorkspaceTemplatesRequest {}
+message ListWorkspaceTemplatesResponse {
+  repeated WorkspaceTemplate templates = 1;
+}
+
+message ResolveWorkspaceTemplateRequest {
+  string handle = 1;
+}
+message ResolveWorkspaceTemplateResponse {
+  WorkspaceTemplate template = 1;
+  FactoryConfigurationBundle bundle = 2;
+}
+
+message ListWorkspaceSetupRepositoriesRequest {}
+message ListWorkspaceSetupRepositoriesResponse {
+  repeated string repositories = 1;
+}
+
+message WorkspaceSetupRequest {
+  string idempotency_key = 1;
+  string template = 2;
+  string repository = 3;
+  optional bool pr = 4;
+  optional bool sync = 5;
+  string source_sha = 6;
+  string base_sha = 7;
+}
+
+message WorkspaceSetupFile {
+  string path = 1;
+  string before = 2;
+  string after = 3;
+  bool exists = 4;
+}
+
+message WorkspaceSetupResult {
+  string id = 1;
+  string template = 2;
+  string source_sha = 3;
+  string repository = 4;
+  string branch = 5;
+  string base_sha = 6;
+  string manifest_path = 7;
+  repeated WorkspaceSetupFile files = 8;
+  string factory_id = 9;
+  string workspace_key = 10;
+  string pull_request_url = 11;
+  string sync_state = 12;
+  string sync_error = 13;
+  bool pr = 14;
+  bool sync = 15;
+  string workspace_name = 16;
+}

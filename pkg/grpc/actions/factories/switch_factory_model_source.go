@@ -205,7 +205,7 @@ func rewriteCanvasAgents(
 	rewritten := make([]models.Node, 0)
 	for i := range nodes {
 		node := &nodes[i]
-		if !isWorkspaceAgentComponent(node.ComponentName()) {
+		if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 			continue
 		}
 		_, marked := node.Configuration[models.AutomationRequestedModelKey]

@@ -300,11 +300,21 @@ func (f *Factory) SetBacklogAutomationRemoved(tx *gorm.DB, removed bool) error {
 // onboarding_completed_at. When already complete, the existing timestamp is
 // preserved (idempotent).
 func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	return f.completeOnboarding(tx, patch, true)
+}
+
+// Template workspaces may contain only script automations. A phase runner is
+// required by the interactive agent onboarding flow.
+func (f *Factory) CompleteTemplateOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	return f.completeOnboarding(tx, patch, false)
+}
+
+func (f *Factory) completeOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch, requirePhaseRunner bool) error {
 	merged, err := f.OnboardingConfigAfter(patch)
 	if err != nil {
 		return err
 	}
-	if err := validateFactoryOnboardingReady(merged); err != nil {
+	if err := validateFactoryOnboarding(merged, requirePhaseRunner); err != nil {
 		return err
 	}
 
@@ -462,6 +472,10 @@ func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch Factory
 }
 
 func validateFactoryOnboardingReady(config FactoryOnboardingConfig) error {
+	return validateFactoryOnboarding(config, true)
+}
+
+func validateFactoryOnboarding(config FactoryOnboardingConfig, requirePhaseRunner bool) error {
 	if strings.TrimSpace(config.AppRepository) == "" {
 		return ErrFactoryOnboardingAppRepositoryRequired
 	}
@@ -483,7 +497,7 @@ func validateFactoryOnboardingReady(config FactoryOnboardingConfig) error {
 	if err := ValidateFactoryOnboardingAgentHarness(config.AgentHarness); err != nil {
 		return err
 	}
-	if strings.TrimSpace(config.ProvisionedAppID) == "" {
+	if requirePhaseRunner && strings.TrimSpace(config.ProvisionedAppID) == "" {
 		return ErrFactoryOnboardingAppIDRequired
 	}
 	if err := validateOptionalUUID(config.ProvisionedAppID, ErrFactoryOnboardingInvalidAppID); err != nil {
