@@ -179,9 +179,9 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates a stored override after the factory switches providers.
-// A definition that inherits its agent keeps its exact authored source.
-func ReplaceExplicitAgent(source string, agent *Agent, thinkingLevel *string) (string, error) {
+// ReplaceExplicitAgent updates a stored agent selection without making inherited
+// choices explicit. If provided, keepThinkingLevel also applies to inherited agents.
+func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -200,13 +200,15 @@ func ReplaceExplicitAgent(source string, agent *Agent, thinkingLevel *string) (s
 	}
 	next := previous
 	if previous.Harness != "" || previous.Credentials != nil {
-		next.Harness, next.Model, next.Credentials = agent.Harness, agent.Model, agent.Credentials
+		next.Harness = agent.Harness
+		next.Credentials = agent.Credentials
+		next.Model = agent.Model
 	} else if previous.Model != "" {
 		// Keep a model-only selection independent of the workspace's source.
 		next.Model = agent.Model
 	}
-	if thinkingLevel != nil {
-		next.ThinkingLevel = *thinkingLevel
+	if keepThinkingLevel != nil && !keepThinkingLevel(previous.ThinkingLevel) {
+		next.ThinkingLevel = ""
 	}
 	if reflect.DeepEqual(previous, next) {
 		return source, nil
