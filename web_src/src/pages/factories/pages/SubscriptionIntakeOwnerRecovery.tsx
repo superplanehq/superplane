@@ -21,7 +21,8 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  if (!layout?.factory?.onboarding?.codexSubscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
+  if (!layout?.factory?.onboarding?.codexSubscription || usesSubscriptionRoundRobin(layout.factory.onboarding))
+    return null;
   return <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} />;
 }
 
