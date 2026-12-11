@@ -3304,6 +3304,13 @@ message ListFactoryLineRunnerModelsRequest {
 message ListFactoryLineRunnerModelsResponse {
   repeated FactoryLLMModel models = 1;
   bool uses_hosted_funding = 2;
+  map<string, FactoryLineRunnerThinking> thinking_by_model = 3;
+  FactoryLineRunnerThinking default_thinking = 4;
+}
+
+// Present when the runner catalog reports the effort levels for a choice.
+message FactoryLineRunnerThinking {
+  repeated string supported_effort_levels = 1;
 }
 
 message ListFactoryLLMModelsRequest {
