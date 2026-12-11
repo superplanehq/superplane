@@ -26,6 +26,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/gcp"
+	gcpcommon "github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -170,6 +172,7 @@ func TestRunnerIntegrationBindingAuthorization(t *testing.T) {
 		{context.DeadlineExceeded, http.StatusGatewayTimeout, "action_context_ended", false},
 		{&github.RateLimitError{}, http.StatusTooManyRequests, "provider_rate_limited", false},
 		{&github.AbuseRateLimitError{}, http.StatusTooManyRequests, "provider_rate_limited", false},
+		{&gcpcommon.GCPAPIError{StatusCode: http.StatusForbidden, Message: providerBody}, http.StatusForbidden, "provider_response_error", false},
 		{nil, http.StatusBadGateway, "metadata_save_failed", true},
 	} {
 		hook.Reset()
@@ -200,6 +203,119 @@ func TestRunnerIntegrationBindingAuthorization(t *testing.T) {
 		require.Equal(t, "github", failureLogs[0].Data["provider"])
 		require.Equal(t, failure.reason, failureLogs[0].Data["reason"])
 	}
+}
+
+func TestRunnerGCPConnectionAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	connection := createSDKGCPConnection(t, r)
+	providerCalls := 0
+	r.Registry.Integrations["gcp"] = sdkGCPIntegration{GCP: &gcp.GCP{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		providerCalls++
+		require.Equal(t, "Bearer sandbox-gcp-token", req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"sandbox-gcp-token"}}`))}, nil
+	})}
+	call := func(token string, code int) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/gcp/actions/cloudbuild.getBuild", `{"buildId":"sandbox"}`)
+		require.Equal(t, code, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), "sandbox-gcp-token")
+	}
+	mint := func() string { return runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60)) }
+	unselected := mint()
+	call(unselected, http.StatusForbidden)
+	version, source := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	call(unselected, http.StatusForbidden)
+	selected := mint()
+	call(selected, http.StatusForbidden)
+	require.Equal(t, 1, providerCalls)
+
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{Name: "gcp.cloudbuild.getBuild", State: core.IntegrationCapabilityStateDisabled}})).Error)
+	call(selected, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{Name: "gcp.cloudbuild.getBuild", State: core.IntegrationCapabilityStateEnabled}})).Error)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	call(selected, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "gcp", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	for i := range version.Nodes {
+		version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{"gcp": {Uses: connection.InstallationName, ID: foreign.ID}}}
+	}
+	require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	call(mint(), http.StatusForbidden)
+	for i := range version.Nodes {
+		version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{"gcp": {Uses: connection.InstallationName, ID: connection.ID}}}
+	}
+	require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	call(selected, http.StatusForbidden)
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	call(selected, http.StatusForbidden)
+	require.Equal(t, 1, providerCalls)
+}
+
+func TestRunnerGCPResizeWaitsForEachProviderOperation(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	connection := createSDKGCPConnection(t, r)
+	publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	var mutations []string
+	stopStatus := "RUNNING"
+	r.Registry.Integrations["gcp"] = sdkGCPIntegration{GCP: &gcp.GCP{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		var result string
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/instances/test-vm"):
+			result = `{"status":"RUNNING"}`
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/operations/stop-1"):
+			result = `{"name":"stop-1","status":"` + stopStatus + `"}`
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/operations/resize-1"):
+			result = `{"name":"resize-1","status":"DONE"}`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/stop"):
+			mutations = append(mutations, "stop")
+			result = `{"name":"stop-1","status":"PENDING"}`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/setMachineType"):
+			mutations = append(mutations, "resize")
+			var payload map[string]any
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
+			require.Equal(t, "zones/us-central1-a/machineTypes/e2-medium", payload["machineType"])
+			result = `{"name":"resize-1","status":"PENDING"}`
+		default:
+			return nil, fmt.Errorf("unexpected provider request: %s %s", req.Method, req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(result))}, nil
+	})}
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	call := func(action, input string) map[string]any {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/gcp/actions/"+action, input)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result
+	}
+	started := call("updateVMInstanceType", `{"instance":"zones/us-central1-a/instances/test-vm","machineType":"e2-medium","restartAfterUpdate":false}`)
+	require.Equal(t, "pending", started["state"])
+	ref := fmt.Sprintf(`{"workflowId":%q}`, started["workflowId"])
+	require.Equal(t, "pending", call("compute.advanceWorkflow", ref)["state"])
+	require.Equal(t, []string{"stop"}, mutations)
+	stopStatus = "DONE"
+	require.Equal(t, "ready", call("compute.getWorkflow", ref)["state"])
+	require.Equal(t, []string{"stop"}, mutations)
+	require.Equal(t, "pending", call("compute.advanceWorkflow", ref)["state"])
+	require.Equal(t, "completed", call("compute.getWorkflow", ref)["state"])
+	require.Equal(t, "completed", call("compute.advanceWorkflow", ref)["state"])
+	require.Equal(t, []string{"stop", "resize"}, mutations)
 }
 
 func publishTestIntegrationBinding(t *testing.T, execution core.ExecutionContext, factoryID uuid.UUID, installation *models.Integration, additional ...*models.Integration) (*models.CanvasVersion, *models.AutomationSource) {

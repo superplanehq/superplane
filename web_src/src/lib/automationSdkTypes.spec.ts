@@ -36,6 +36,12 @@ const selection: string | undefined = status.value;
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
 // @ts-expect-error AWS is not part of the runner catalog.
 superplane.aws;
+const vm = await superplane.gcp.getVMInstance({ instance: "zones/us-central1-a/instances/sandbox" });
+const vmStatus: string | undefined = vm.status;
+const build = await superplane.gcp.cloudbuild.getBuild({ buildId: "sandbox-build" });
+const buildStatus: string | undefined = build.status;
+// @ts-expect-error Build IDs must be strings.
+await superplane.gcp.cloudbuild.getBuild({ buildId: 17 });
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,

@@ -1,7 +1,6 @@
 package artifactregistry
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 )
 
 const (
@@ -237,37 +237,56 @@ func (c *GetArtifactAnalysis) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetArtifactAnalysis) Execute(ctx core.ExecutionContext) error {
-	config, err := decodeGetArtifactAnalysisConfiguration(ctx.Configuration)
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
 	if err != nil {
 		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	return ctx.ExecutionState.Emit(getArtifactAnalysisOutputChannel, getArtifactAnalysisPayloadType, []any{result})
+}
+
+func (*GetArtifactAnalysis) CallDefinition() core.ActionCallDefinition {
+	properties := map[string]any{"resourceUri": map[string]any{"type": "string"}, "scanStatus": map[string]any{"type": "string"}}
+	for _, count := range []string{"vulnerabilities", "critical", "high", "medium", "low", "fixAvailable"} {
+		properties[count] = map[string]any{"type": "number"}
+	}
+	return core.ActionCallDefinition{ReadOnly: true, OutputSchema: core.ObjectCallSchema("GCPArtifactAnalysis", properties, "resourceUri", "vulnerabilities", "critical", "high", "medium", "low", "fixAvailable")}
+}
+
+func (c *GetArtifactAnalysis) Call(ctx core.ActionCallContext) (any, error) {
+	config, err := decodeGetArtifactAnalysisConfiguration(ctx.Configuration)
+	if err != nil {
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	useURLMode := config.InputMode == "url" || config.InputMode == ""
 	if useURLMode {
 		if config.ResourceURL == "" {
-			return ctx.ExecutionState.Fail("error", "resourceUrl is required in url mode")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("resourceUrl is required in url mode")}
 		}
 	} else {
 		if config.Location == "" {
-			return ctx.ExecutionState.Fail("error", "location is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("location is required")}
 		}
 		if config.Repository == "" {
-			return ctx.ExecutionState.Fail("error", "repository is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("repository is required")}
 		}
 		if config.Package == "" {
-			return ctx.ExecutionState.Fail("error", "package is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("package is required")}
 		}
 		if config.Version == "" {
-			return ctx.ExecutionState.Fail("error", "version is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("version is required")}
 		}
 	}
 
 	client, err := getClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+		return nil, err
 	}
 
 	projectID := client.ProjectID()
+	if err := common.ValidateResourceSegments(projectID); err != nil {
+		return nil, err
+	}
 	var resourceURI string
 	if useURLMode {
 		resourceURI = config.ResourceURL
@@ -280,9 +299,9 @@ func (c *GetArtifactAnalysis) Execute(ctx core.ExecutionContext) error {
 	summary := &analysisSummary{ResourceURI: resourceURI}
 
 	for {
-		responseBody, err := client.GetURL(context.Background(), reqURL)
+		responseBody, err := client.GetURL(ctx.Context, reqURL)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to list occurrences: %v", err))
+			return nil, fmt.Errorf("failed to list occurrences: %w", err)
 		}
 
 		var resp struct {
@@ -290,7 +309,7 @@ func (c *GetArtifactAnalysis) Execute(ctx core.ExecutionContext) error {
 			NextPageToken string           `json:"nextPageToken"`
 		}
 		if err := json.Unmarshal(responseBody, &resp); err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse occurrences: %v", err))
+			return nil, fmt.Errorf("failed to parse occurrences: %w", err)
 		}
 
 		for _, occ := range resp.Occurrences {
@@ -304,7 +323,7 @@ func (c *GetArtifactAnalysis) Execute(ctx core.ExecutionContext) error {
 		reqURL = addPageTokenToURL(reqURL, resp.NextPageToken)
 	}
 
-	return ctx.ExecutionState.Emit(getArtifactAnalysisOutputChannel, getArtifactAnalysisPayloadType, []any{summary})
+	return summary, nil
 }
 
 func buildOccurrenceFilter(resourceURI string) string {

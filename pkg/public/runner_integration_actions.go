@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	gcpcommon "github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -77,7 +78,7 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	defer stopStorage()
 	integration := contexts.NewIntegrationContext(db.WithContext(storageContext), nil, installation, s.encryptor, s.registry, nil)
 	logger := log.WithFields(log.Fields{"provider": provider, "action": method, "run_id": scope.CanvasRunID})
-	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration, Logger: logger, Execution: execution}
+	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration, Logger: logger, Execution: execution, IsActionEnabled: installation.HasCapabilityEnabled}
 	call, err = call.Prepare(callable, definition)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -168,6 +169,7 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
 	var jiraError *jira.APIError
 	var slackError *slack.APIError
+	var gcpError *gcpcommon.GCPAPIError
 	var rateLimit *github.RateLimitError
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
@@ -192,6 +194,15 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 			return http.StatusTooManyRequests, "provider_rate_limited"
 		}
 		return slackError.StatusCode, "provider_response_error"
+	case errors.As(err, &gcpError):
+		switch gcpError.StatusCode {
+		case http.StatusTooManyRequests:
+			return http.StatusTooManyRequests, "provider_rate_limited"
+		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed:
+			return gcpError.StatusCode, "provider_response_error"
+		default:
+			return http.StatusBadGateway, "provider_response_error"
+		}
 	default:
 		return http.StatusBadGateway, "action_call_failed"
 	}

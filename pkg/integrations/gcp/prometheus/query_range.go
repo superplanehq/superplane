@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -145,7 +146,7 @@ func (q *QueryRange) Execute(ctx core.ExecutionContext) error {
 	}
 
 	url := rangeQueryURL(client.ProjectID(), strings.TrimSpace(spec.Query), start, end, step)
-	payload, err := runQuery(client, url)
+	payload, err := runQuery(context.Background(), client, url)
 	if err != nil {
 		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to query managed prometheus", err))
 	}

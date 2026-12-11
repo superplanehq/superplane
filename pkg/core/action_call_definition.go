@@ -102,18 +102,36 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 		if len(field.RequiredConditions) > 0 && !hasDefault {
 			alternatives := []any{}
 			for _, condition := range field.RequiredConditions {
-				alternatives = append(alternatives, map[string]any{"properties": map[string]any{condition.Field: map[string]any{"enum": condition.Values}}, "required": []string{condition.Field}})
 				defaultValue := ""
+				var dependencyType string
 				for _, dependency := range fields {
-					if dependency.Name == condition.Field && dependency.Default != nil && (!partial || dependency.Required) {
-						defaultValue = fmt.Sprint(dependency.Default)
+					if dependency.Name == condition.Field {
+						dependencyType = dependency.Type
+						if dependency.Default != nil && (!partial || dependency.Required) {
+							defaultValue = fmt.Sprint(dependency.Default)
+						}
 					}
+				}
+				values := []any{}
+				for _, value := range condition.Values {
+					if dependencyType == configuration.FieldTypeBool {
+						if value == "true" || value == "false" {
+							values = append(values, value == "true")
+						}
+					} else {
+						values = append(values, value)
+					}
+				}
+				if len(values) > 0 {
+					alternatives = append(alternatives, map[string]any{"properties": map[string]any{condition.Field: map[string]any{"enum": values}}, "required": []string{condition.Field}})
 				}
 				if slices.Contains(condition.Values, defaultValue) {
 					alternatives = append(alternatives, map[string]any{"not": map[string]any{"required": []string{condition.Field}}})
 				}
 			}
-			conditions = append(conditions, map[string]any{"if": map[string]any{"anyOf": alternatives}, "then": map[string]any{"required": []string{field.Name}}})
+			if len(alternatives) > 0 {
+				conditions = append(conditions, map[string]any{"if": map[string]any{"anyOf": alternatives}, "then": map[string]any{"required": []string{field.Name}}})
+			}
 		}
 	}
 	schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
@@ -126,8 +144,12 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeIntegrationResource:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeIntegrationResource, configuration.FieldTypeGitRef:
 		schema["type"] = "string"
+		if field.Type == configuration.FieldTypeIntegrationResource && field.TypeOptions != nil && field.TypeOptions.Resource != nil && field.TypeOptions.Resource.Multi {
+			schema["type"] = "array"
+			schema["items"] = map[string]any{"type": "string"}
+		}
 	case configuration.FieldTypeBool:
 		schema["type"] = "boolean"
 	case configuration.FieldTypeNumber:
@@ -162,7 +184,10 @@ func callFieldSchema(field configuration.Field, partial bool) (map[string]any, e
 		}
 	case configuration.FieldTypeObject:
 		if field.TypeOptions == nil || field.TypeOptions.Object == nil {
-			return nil, fmt.Errorf("object schema is required")
+			// An unstructured object field already accepts arbitrary JSON keys in canvas.
+			schema["type"] = "object"
+			schema["additionalProperties"] = true
+			break
 		}
 		object, err := CallInputSchema(field.TypeOptions.Object.Schema, partial)
 		if err != nil {

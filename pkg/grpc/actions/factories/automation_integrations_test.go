@@ -21,6 +21,8 @@ func TestAutomationIntegrationPublication(t *testing.T) {
 	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	gcpID := createReadyOnboardingIntegration(t, r.Organization.ID, "gcp")
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", gcpID).Update("installation_name", "sandbox-cloud").Error)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
 	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", vcsID).Update("installation_name", "engineering-github").Error)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
@@ -33,6 +35,8 @@ name: Integration SDK
 integrations:
   github:
     uses: engineering-github
+  gcp:
+    uses: sandbox-cloud
 triggers: [{uses: manual}]
 steps: [{name: Read, javascript: 'console.log("ready")'}]
 `
@@ -51,6 +55,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 		return nil
 	}
 	require.Equal(t, uuid.MustParse(vcsID), readBindings()["github"].ID)
+	require.Equal(t, uuid.MustParse(gcpID), readBindings()["gcp"].ID)
 	otherOrg := support.CreateOrganization(t, r, r.User)
 	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "github", "other-org-connection", nil)
 	foreign.State = models.IntegrationStateReady
@@ -74,20 +79,28 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.NoError(t, err)
 	require.Equal(t, replacement.ID, readBindings()["github"].ID)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(source, "integrations:\n  github:\n    uses: engineering-github\n", "", 1), nil)
+	require.Equal(t, uuid.MustParse(gcpID), readBindings()["gcp"].ID)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(source, "integrations:\n  github:\n    uses: engineering-github\n  gcp:\n    uses: sandbox-cloud\n", "", 1), nil)
 	require.NoError(t, err)
 	require.Empty(t, readBindings())
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
+	for _, provider := range []string{"slack", "gcp"} {
+		t.Run(provider, func(t *testing.T) { testFactoryConfigurationIntegrationBindingReplacement(t, provider) })
+	}
+}
+
+func testFactoryConfigurationIntegrationBindingReplacement(t *testing.T, provider string) {
 	f := newConfigurationLifecycleFixture(t)
 	db := database.DB(t.Context())
-	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	name := "engineering-" + provider
+	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	connection.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(connection).Error)
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "sdk", "SDK integrations")
-	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}}\n"
+	bundle.Files[1].Content += "integrations: {" + provider + ": {uses: " + name + "}}\n"
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
@@ -100,7 +113,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		for _, node := range version.Nodes {
 			if isFactoryAgentHarness(node.ComponentName()) {
-				return runner.NodeIntegrationBindings(node.Metadata)["slack"].ID
+				return runner.NodeIntegrationBindings(node.Metadata)[provider].ID
 			}
 		}
 		t.Fatal("runner missing")
@@ -118,7 +131,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		if document.Name == "SDK integrations" {
 			found = true
-			require.Equal(t, "engineering-slack", document.Integrations["slack"].Uses)
+			require.Equal(t, name, document.Integrations[provider].Uses)
 			require.NotContains(t, file.Content, connection.ID.String())
 		}
 	}
@@ -131,7 +144,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
 	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
-	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	replacement.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(replacement).Error)
 	require.Equal(t, connection.ID, pinnedID())

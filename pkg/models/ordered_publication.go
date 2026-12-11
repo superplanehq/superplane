@@ -95,13 +95,13 @@ func lockOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string) er
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "publication:"+integrationID.String()+":"+key).Error
 }
 
-func DeleteExpiredSlackRunnerOperations(tx *gorm.DB, before time.Time, limit int) (int64, error) {
+func DeleteExpiredRunnerOperations(tx *gorm.DB, before time.Time, limit int) (int64, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
-	// Only the Slack operation namespace uses this payload deadline for retention.
+	// Only runner operation namespaces use the payload deadline for retention.
 	expired := tx.Model(&OrderedPublication{}).Select("integration_id, key").
-		Where(`CASE WHEN starts_with(key, 'slack-runner-operation:') THEN (record->'payload'->>'deadline')::timestamptz END < ?`, before).
+		Where(`CASE WHEN starts_with(key, 'slack-runner-operation:') OR starts_with(key, 'gcp-runner-workflow:') THEN (record->'payload'->>'deadline')::timestamptz END < ?`, before).
 		Order("integration_id, key").Limit(limit).
 		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 	return deleteRows(tx, &OrderedPublication{}, "(integration_id, key) IN (?)", expired)

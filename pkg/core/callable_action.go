@@ -31,6 +31,11 @@ type RunnerActionProvider interface {
 	RunnerActions() []CallableIntegrationAction
 }
 
+// RunnerActionConfiguration overrides canvas input fields for a standalone call.
+type RunnerActionConfiguration interface {
+	RunnerConfiguration() []configuration.Field
+}
+
 type ActionCallContext struct {
 	Context       context.Context
 	Configuration any
@@ -38,6 +43,8 @@ type ActionCallContext struct {
 	Integration   IntegrationContext
 	Logger        *log.Entry
 	Execution     *ActionCallExecution
+	// IsActionEnabled checks an originating capability when resuming its work.
+	IsActionEnabled func(string) bool
 }
 
 // ActionCallExecution is set by the server after authenticating a runner.

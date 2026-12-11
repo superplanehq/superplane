@@ -1,15 +1,16 @@
 package artifactregistry
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 )
 
 const (
@@ -221,57 +222,80 @@ func (c *GetArtifact) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetArtifact) Execute(ctx core.ExecutionContext) error {
-	config, err := decodeGetArtifactConfiguration(ctx.Configuration)
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
 	if err != nil {
 		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	return ctx.ExecutionState.Emit(getArtifactOutputChannel, getArtifactPayloadType, []any{result})
+}
+
+func (*GetArtifact) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{ReadOnly: true, OutputSchema: common.StringFieldsSchema("GCPArtifactVersion", "name", "description", "createTime", "updateTime")}
+}
+
+func (c *GetArtifact) Call(ctx core.ActionCallContext) (any, error) {
+	config, err := decodeGetArtifactConfiguration(ctx.Configuration)
+	if err != nil {
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	useURLMode := config.InputMode == "url" || config.InputMode == ""
 	location, repository, pkg, version := config.Location, config.Repository, config.Package, config.Version
 	if useURLMode {
 		if config.ResourceURL == "" {
-			return ctx.ExecutionState.Fail("error", "resourceUrl is required in url mode")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("resourceUrl is required in url mode")}
 		}
 
 		location, repository, pkg, version, err = parseArtifactResourceURL(config.ResourceURL)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("invalid resourceUrl: %v", err))
+			return nil, &core.ActionInputError{Err: err}
 		}
 	} else {
 		if location == "" {
-			return ctx.ExecutionState.Fail("error", "location is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("location is required")}
 		}
 		if repository == "" {
-			return ctx.ExecutionState.Fail("error", "repository is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("repository is required")}
 		}
 		if pkg == "" {
-			return ctx.ExecutionState.Fail("error", "package is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("package is required")}
 		}
 		if version == "" {
-			return ctx.ExecutionState.Fail("error", "version is required")
+			return nil, &core.ActionInputError{Err: fmt.Errorf("version is required")}
 		}
 	}
 
 	client, err := getClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+		return nil, err
 	}
 
 	projectID := client.ProjectID()
+	if err := common.ValidateResourceSegments(projectID, location, repository); err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(pkg+version, "?#%\\") || version == "." || version == ".." || strings.Contains(version, "/") {
+		return nil, &core.ActionInputError{Err: fmt.Errorf("enter a valid artifact package and version")}
+	}
+	for _, segment := range strings.Split(pkg, "/") {
+		if err := common.ValidateResourceSegments(segment); err != nil {
+			return nil, err
+		}
+	}
 	packageName := fmt.Sprintf("projects/%s/locations/%s/repositories/%s/packages/%s", projectID, location, repository, pkg)
-	reqURL := getVersionURL(packageName, version)
+	reqURL := getVersionURL(packageName, url.PathEscape(version))
 
-	responseBody, err := client.GetURL(context.Background(), reqURL)
+	responseBody, err := client.GetURL(ctx.Context, reqURL)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to get artifact version: %v", err))
+		return nil, fmt.Errorf("failed to get artifact version: %w", err)
 	}
 
 	var result map[string]any
 	if err := json.Unmarshal(responseBody, &result); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse response: %v", err))
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(getArtifactOutputChannel, getArtifactPayloadType, []any{result})
+	return result, nil
 }
 
 func (c *GetArtifact) HandleWebhook(_ core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

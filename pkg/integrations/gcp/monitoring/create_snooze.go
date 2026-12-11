@@ -1,7 +1,6 @@
 package monitoring
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,22 +129,34 @@ func (c *CreateSnooze) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateSnooze) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create snooze", roleHintWrite, err))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.monitoring.snooze.created", []any{result})
+}
+
+func (*CreateSnooze) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: snoozeSchema}
+}
+
+func (*CreateSnooze) Call(ctx core.ActionCallContext) (any, error) {
 	spec := CreateSnoozeSpec{}
 	if err := mapstructure.WeakDecode(ctx.Configuration, &spec); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode configuration: %v", err))
+		return nil, &core.ActionInputError{Err: err}
 	}
 	if err := validateCreateSnoozeSpec(spec); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	dur, err := time.ParseDuration(spec.Duration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("invalid duration: %v", err))
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := getClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+		return nil, err
 	}
 
 	now := time.Now().UTC()
@@ -158,22 +169,21 @@ func (c *CreateSnooze) Execute(ctx core.ExecutionContext) error {
 		},
 	}
 
+	if err := validateMonitoringProject(client); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/projects/%s/snoozes", monitoringBaseURL, client.ProjectID())
-	respBody, err := client.PostURL(context.Background(), endpoint, body)
+	respBody, err := client.PostURL(ctx.Context, endpoint, body)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create snooze", roleHintWrite, err))
+		return nil, err
 	}
 
 	var created snooze
 	if err := json.Unmarshal(respBody, &created); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("parse snooze response: %v", err))
+		return nil, fmt.Errorf("parse snooze response: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.monitoring.snooze.created",
-		[]any{snoozePayload(&created)},
-	)
+	return snoozePayload(&created), nil
 }
 
 func (c *CreateSnooze) Cancel(ctx core.ExecutionContext) error {

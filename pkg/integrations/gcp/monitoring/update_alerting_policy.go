@@ -1,12 +1,13 @@
 package monitoring
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
@@ -271,26 +272,45 @@ func buildDocumentationUpdate(spec UpdateAlertingPolicySpec, cfg any) (map[strin
 }
 
 func (u *UpdateAlertingPolicy) Execute(ctx core.ExecutionContext) error {
+	result, err := u.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to update alerting policy", roleHintWrite, err))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.monitoring.alertingPolicy.updated", []any{result})
+}
+
+func (*UpdateAlertingPolicy) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: policySchema, PartialUpdate: true}
+}
+
+func (*UpdateAlertingPolicy) Call(ctx core.ActionCallContext) (any, error) {
+	if input, ok := ctx.Configuration.(map[string]any); ok {
+		if enabled, ok := input["enabled"].(bool); ok {
+			input = maps.Clone(input)
+			input["enabled"] = strconv.FormatBool(enabled)
+			ctx.Configuration = input
+		}
+	}
 	spec := UpdateAlertingPolicySpec{}
 	if err := mapstructure.WeakDecode(ctx.Configuration, &spec); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode configuration: %v", err))
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	if !hasUpdates(spec, ctx.Configuration) {
-		return ctx.ExecutionState.Fail("error", "at least one field to update is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("at least one field to update is required")}
 	}
 	if err := validateUpdateFields(spec, ctx.Configuration); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := getClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+		return nil, err
 	}
 
-	name, err := resolvePolicyName(spec.AlertPolicy, client.ProjectID())
+	name, err := callMonitoringName(resolvePolicyName, spec.AlertPolicy, client.ProjectID())
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, err
 	}
 
 	policy := map[string]any{}
@@ -304,14 +324,14 @@ func (u *UpdateAlertingPolicy) Execute(ctx core.ExecutionContext) error {
 	case isPromQLConditionUpdate(spec):
 		conditions, err := buildPromQLConditions(spec.PromQL)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, &core.ActionInputError{Err: err}
 		}
 		policy["conditions"] = conditions
 		mask = append(mask, "conditions")
 	case configHasKey(ctx.Configuration, "conditions"):
 		conditions, err := buildConditions(spec.Conditions)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, &core.ActionInputError{Err: err}
 		}
 		policy["conditions"] = conditions
 		mask = append(mask, "conditions")
@@ -357,21 +377,17 @@ func (u *UpdateAlertingPolicy) Execute(ctx core.ExecutionContext) error {
 	q.Set("updateMask", strings.Join(mask, ","))
 	endpoint := fmt.Sprintf("%s/%s?%s", monitoringBaseURL, name, q.Encode())
 
-	body, err := client.PatchURL(context.Background(), endpoint, policy)
+	body, err := client.PatchURL(ctx.Context, endpoint, policy)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to update alerting policy", roleHintWrite, err))
+		return nil, err
 	}
 
 	var updated alertPolicy
 	if err := json.Unmarshal(body, &updated); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("parse alerting policy response: %v", err))
+		return nil, fmt.Errorf("parse alerting policy response: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.monitoring.alertingPolicy.updated",
-		[]any{policyPayload(&updated)},
-	)
+	return policyPayload(&updated), nil
 }
 
 func (u *UpdateAlertingPolicy) Cancel(ctx core.ExecutionContext) error {
