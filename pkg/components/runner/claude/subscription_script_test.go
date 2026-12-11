@@ -53,23 +53,30 @@ const m = require(process.argv[1]);
 const fs = require("fs");
 const raw = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const withoutHyperlink = raw.replace(/\u001b\]8;[^\u0007]*\u0007/g, "");
+const url = process.argv[3];
+const urlStart = withoutHyperlink.indexOf(url);
+const partialChunks = [url.indexOf("?"), url.length - 1, url.length]
+  .map((length) => m.parseAuthorizeUrl(withoutHyperlink.slice(0, urlStart + length)));
 process.stdout.write(JSON.stringify({
   url: m.parseAuthorizeUrl(raw),
   visibleUrl: m.parseAuthorizeUrl(withoutHyperlink),
+  partialChunks,
   token: m.parseOAuthToken(raw),
   failure: m.parseLoginFailure(raw),
   prompt: m.stripTerminalSequences(raw).includes("Paste code here if prompted"),
-}));`, fixturePath(t, promptFixture))
+}));`, fixturePath(t, promptFixture), fixtureURL)
 	var result struct {
-		URL        string `json:"url"`
-		VisibleURL string `json:"visibleUrl"`
-		Token      string `json:"token"`
-		Failure    string `json:"failure"`
-		Prompt     bool   `json:"prompt"`
+		URL           string   `json:"url"`
+		VisibleURL    string   `json:"visibleUrl"`
+		PartialChunks []string `json:"partialChunks"`
+		Token         string   `json:"token"`
+		Failure       string   `json:"failure"`
+		Prompt        bool     `json:"prompt"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &result))
 	assert.Equal(t, fixtureURL, result.URL)
 	assert.Equal(t, fixtureURL, result.VisibleURL, "the visible URL must not merge with the next word")
+	assert.Equal(t, []string{"", "", ""}, result.PartialChunks, "the visible URL must wait for a delimiter")
 	assert.Empty(t, result.Token)
 	assert.Empty(t, result.Failure)
 	assert.True(t, result.Prompt)
