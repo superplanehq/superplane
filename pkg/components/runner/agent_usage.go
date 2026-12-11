@@ -39,6 +39,9 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 	if model == "" {
 		model = modelid.CatalogModelID(configurationString(configuration, "model"))
 	}
+	if model == "" && provider == models.UsageProviderAnthropic {
+		model = modelFromClaudeUsage(result, parsed)
+	}
 	if model == "" {
 		model = "unknown"
 	}
@@ -108,6 +111,38 @@ func parseRunnerResultUsage(raw json.RawMessage) parsedRunnerUsage {
 		ReasoningTokens:  firstInt(payload, "reasoning_tokens"),
 		CostMicros:       costMicrosFromPayload(payload),
 	}
+}
+
+func modelFromClaudeUsage(raw json.RawMessage, usage parsedRunnerUsage) string {
+	type tokenCounts struct {
+		InputTokens      int64 `json:"inputTokens"`
+		OutputTokens     int64 `json:"outputTokens"`
+		CacheReadTokens  int64 `json:"cacheReadInputTokens"`
+		CacheWriteTokens int64 `json:"cacheCreationInputTokens"`
+	}
+	var result struct {
+		ModelUsage map[string]tokenCounts `json:"modelUsage"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || len(result.ModelUsage) != 1 {
+		return ""
+	}
+
+	// Claude's modelUsage may cover only the last prompt, while usage covers the whole run.
+	runTokens := tokenCounts{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+	}
+	if runTokens == (tokenCounts{}) {
+		return ""
+	}
+	for model, tokens := range result.ModelUsage {
+		if tokens == runTokens && models.IsClaudeNativeModelID(model) {
+			return model
+		}
+	}
+	return ""
 }
 
 func costMicrosFromPayload(payload map[string]any) *int64 {

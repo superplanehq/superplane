@@ -275,6 +275,9 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 		view.Status = models.ClaudeConnectionStatusReconnectRequired
 	}
 	view.Error = connection.LoginError
+	if view.Error == "Claude Code could not load the available models. Refresh models to try again." {
+		view.Error = models.ClaudeCatalogLoadErrorMessage
+	}
 	view.AccountLabel = connection.AccountLabel
 	view.CodeSubmitted = connection.CodeSubmitted()
 	if connection.LoginTaskID != nil {
@@ -295,8 +298,9 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	if connection.CatalogLoadedAt != nil {
 		view.ModelsLoadedAt = timestamppb.New(*connection.CatalogLoadedAt)
 	}
-	view.ModelNames = make(map[string]string, len(connection.AvailableModels))
-	for _, model := range connection.AvailableModels {
+	choices := connection.CatalogModelChoices()
+	view.ModelNames = make(map[string]string, len(choices))
+	for _, model := range choices {
 		view.ModelNames[model.ID] = model.DisplayName
 	}
 	view.AuthorizeUrl = connection.AuthorizeURL
@@ -306,7 +310,7 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	for _, window := range connection.UsageWindows {
 		view.Usage = append(view.Usage, actions.SerializeClaudeUsageWindow(window))
 	}
-	view.AvailableModels = actions.ClaudeModelIDs(connection.AvailableModels)
+	view.AvailableModels = actions.ClaudeModelIDs(choices)
 	return view
 }
 

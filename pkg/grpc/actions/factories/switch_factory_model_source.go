@@ -149,9 +149,17 @@ func isWorkspaceAgentComponent(name string) bool {
 	}
 }
 
-func supportsWorkspaceThinkingLevel(component, level string) bool {
-	switch component {
+func keepWorkspaceThinkingLevel(previousComponent, previousSource string, rewrite workspaceAgentRewrite, level string) bool {
+	if previousComponent == "runnerClaudeCode" && previousSource == runner.CredentialsSourceSubscription {
+		switch strings.ToLower(strings.TrimSpace(level)) {
+		case runner.ThinkingLevelXHigh, runner.ThinkingLevelMax:
+			_, err := normalizeFactoryAgentThinking(rewrite.Component, rewrite.CredentialsSource, level)
+			return err == nil
+		}
+	}
+	switch rewrite.Component {
 	case "runnerClaudeCode":
+		// A Codex effort does not carry over to a Claude subscription model.
 		_, err := runner.NormalizeThinkingLevel(level)
 		return err == nil
 	case "runnerCodex":
@@ -166,15 +174,16 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
 		return false
 	}
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	if !keepWorkspaceThinkingLevel(node.ComponentName(), configString(credentials, "source"), rewrite, configString(node.Configuration, runner.ThinkingLevelKey)) {
+		delete(node.Configuration, runner.ThinkingLevelKey)
+	}
 	if node.Ref.Component == nil {
 		node.Ref.Component = &models.ComponentRef{}
 	}
 	node.Ref.Component.Name = rewrite.Component
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
-	}
-	if !supportsWorkspaceThinkingLevel(rewrite.Component, configString(node.Configuration, runner.ThinkingLevelKey)) {
-		delete(node.Configuration, runner.ThinkingLevelKey)
 	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent {
 		delete(node.Configuration, "credentials")
@@ -314,7 +323,7 @@ func rewriteCanvasAgents(
 	}
 
 	if models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID {
-		if err := refreshSwitchedAutomationSource(tx, canvas, live.ID, version); err != nil {
+		if err := refreshSwitchedAutomationSource(tx, canvas, live, version, rewrite); err != nil {
 			return false, err
 		}
 	}
@@ -340,22 +349,27 @@ func rewriteCanvasAgents(
 	return true, nil
 }
 
-func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous uuid.UUID, version *models.CanvasVersion) error {
+func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous, version *models.CanvasVersion, rewrite workspaceAgentRewrite) error {
 	source, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil || source == nil {
 		return err
 	}
-	if source.ArtifactRevision != previous.String() {
+	if source.ArtifactRevision != previous.ID.String() {
 		// Preserve the revision check for edits made directly on the canvas.
 		return nil
 	}
-	current := intakeAgentFromCanvasNodes(version.Nodes)
-	agent, err := exportAutomationAgent(tx, source.OrganizationID, source.FactoryID, current)
+	agent, err := exportAutomationAgent(tx, source.OrganizationID, source.FactoryID, intakeAgentFromCanvasNodes(version.Nodes))
 	if err != nil {
 		return err
 	}
-	updated, err := automationspec.RewriteAgentSelection(source.Source, agent, func(level string) bool {
-		return supportsWorkspaceThinkingLevel(current.Component, level)
+	var previousComponent, previousSource string
+	if previousAgent := selectCustomAutomationAgent(previous.Nodes); previousAgent != nil {
+		previousComponent = previousAgent.ComponentName()
+		credentials, _ := previousAgent.Configuration["credentials"].(map[string]any)
+		previousSource = configString(credentials, "source")
+	}
+	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent, func(level string) bool {
+		return keepWorkspaceThinkingLevel(previousComponent, previousSource, rewrite, level)
 	})
 	if err != nil {
 		return err
