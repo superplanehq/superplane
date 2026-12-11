@@ -1,5 +1,9 @@
 import type { FactoriesFactoryOnboarding } from "@/api-client";
-import { workspaceSubscriptionProvider, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import {
+  configuredWorkspaceSubscription,
+  MODEL_SOURCE_UNAVAILABLE,
+  type SubscriptionProvider,
+} from "@/lib/subscriptionAssignment";
 import { createContext, useContext } from "react";
 import { getApiErrorReason } from "@/lib/errors";
 import type { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
@@ -10,9 +14,15 @@ export const ClaudeSubscriptionAccessContext = createContext<ReturnType<typeof u
 
 export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding): SubscriptionProvider | undefined {
   const { enabled: claudeEnabled } = useContext(ClaudeSubscriptionAccessContext);
-  if (!onboarding?.codexSubscription) return undefined;
-  const provider = workspaceSubscriptionProvider(onboarding);
+  const provider = configuredWorkspaceSubscription(onboarding);
   return provider === "claude" && !claudeEnabled ? undefined : provider;
+}
+
+export function useClaudeSubscriptionBlock(provider?: SubscriptionProvider) {
+  const access = useContext(ClaudeSubscriptionAccessContext);
+  if (provider !== "claude" || access.enabled === true) return undefined;
+  if (access.enabled === false) return { message: MODEL_SOURCE_UNAVAILABLE };
+  return { message: access.message, retry: access.retry };
 }
 
 export class SubscriptionActionCancelled extends Error {
