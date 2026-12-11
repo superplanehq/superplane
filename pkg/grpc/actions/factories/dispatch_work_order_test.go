@@ -446,7 +446,7 @@ func Test__DispatchWorkOrder__StartsAtRequestedStep(t *testing.T) {
 	assert.Equal(t, secondApp.Name, resp.Order.LineDispatches[0].StepExecutions[0].Step)
 }
 
-func Test__DispatchWorkOrder__RerunStepKeepsEarlierExecutions(t *testing.T) {
+func Test__DispatchWorkOrder__RerunSavedStepAfterLineShortens(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
@@ -486,6 +486,7 @@ func Test__DispatchWorkOrder__RerunStepKeepsEarlierExecutions(t *testing.T) {
 		}
 		return firstDispatch.Finish(tx, models.CanvasRunResultFailed)
 	}))
+	require.NoError(t, line.Update(db, nil, line.Steps[:1], nil))
 
 	resp, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
 		FactoryId:      factoryModel.ID.String(),
@@ -498,21 +499,16 @@ func Test__DispatchWorkOrder__RerunStepKeepsEarlierExecutions(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var planCount int
-	for _, dispatch := range resp.Order.LineDispatches {
-		if dispatch.Id == firstID {
-			for _, execution := range dispatch.StepExecutions {
-				if execution.StepIndex == 0 {
-					planCount++
-				}
-			}
-		}
-	}
-	assert.Equal(t, 1, planCount, "rerun of Implementation must keep the Planning execution")
 	require.Len(t, resp.Order.LineDispatches, 1)
-	assert.Equal(t, "claude-sonnet-4-6", resp.Order.LineDispatches[0].Model)
-	assert.Equal(t, "low", resp.Order.LineDispatches[0].ThinkingLevel)
-	require.GreaterOrEqual(t, len(resp.Order.LineDispatches[0].StepExecutions), 2)
+	dispatch := resp.Order.LineDispatches[0]
+	assert.Equal(t, firstID, dispatch.Id)
+	assert.Equal(t, "claude-sonnet-4-6", dispatch.Model)
+	assert.Equal(t, "low", dispatch.ThinkingLevel)
+	var stepIndices []int32
+	for _, execution := range dispatch.StepExecutions {
+		stepIndices = append(stepIndices, execution.StepIndex)
+	}
+	assert.ElementsMatch(t, []int32{0, 1, 1}, stepIndices)
 }
 
 func Test__DispatchWorkOrder__KeepsSavedOwnersOfOpenTaskOutsideSubscriptionWorkspaces(t *testing.T) {
