@@ -15,18 +15,13 @@ let catalog = [{ id: "openai/gpt-6.1-sol", name: "GPT 6.1 Sol" }];
 type Thinking = { supportedEffortLevels?: string[] };
 let thinkingByModel: Record<string, Thinking> | undefined;
 let defaultThinking: Thinking | undefined;
-vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
-  useFactoryLineRunnerModels: () => ({
-    data: { models: catalog, thinkingByModel, defaultThinking },
-    isLoading: false,
-  }),
-}));
 
 function Selector({ disabled = false }: { disabled?: boolean }) {
   const [selection, onChange] = useState<DraftStartSelection>({});
   return (
     <DraftStartModelSelect
       {...selection}
+      catalog={{ models: catalog }}
       defaults={{
         values: { model: "openai/gpt-6.1-sol", thinkingLevel: "xhigh" },
         isLoading: false,
@@ -101,7 +96,7 @@ describe("SplitRunReview draft model select", () => {
       const [selection, setSelection] = useState<DraftStartSelection>({});
       const props = {
         ...selection,
-        lineName: "ship",
+        catalog: { models: catalog },
         defaults: {
           values: { model: catalog[0].id, thinkingLevel: "high" },
           isLoading: false,
@@ -159,7 +154,7 @@ describe("SplitRunReview draft model select", () => {
       return (
         <Component
           {...selection}
-          lineName="ship"
+          catalog={{ models: catalog, thinkingByModel, defaultThinking }}
           defaults={{ values: { model: "opus" }, isLoading: false, isError: false, retry: vi.fn() }}
           onChange={(next) => {
             setSelection(next);
@@ -197,7 +192,7 @@ describe("SplitRunReview draft model select", () => {
   it.each(["desktop", "mobile"])("refreshes catalog labels and saved defaults on %s", async (surface) => {
     const model = catalog[0].id;
     const props = {
-      lineName: "ship",
+      catalog: { models: catalog },
       defaults: {
         values: { model, thinkingLevel: "high" },
         isLoading: false,
@@ -209,7 +204,13 @@ describe("SplitRunReview draft model select", () => {
     const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
     const { rerender } = render(<Component {...props} />);
     catalog = [{ id: model, name: "Updated model" }];
-    rerender(<Component {...props} defaults={{ ...props.defaults, values: { model, thinkingLevel: "low" } }} />);
+    rerender(
+      <Component
+        {...props}
+        catalog={{ models: catalog }}
+        defaults={{ ...props.defaults, values: { model, thinkingLevel: "low" } }}
+      />,
+    );
     expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
       "Model: Updated model (Default) · Thinking: Low (Default)",
     );
@@ -228,6 +229,7 @@ describe("SplitRunReview draft model select", () => {
     ])("shows explicit choices with unavailable inherited fields: %j", (selection) => {
       const props = {
         ...selection,
+        catalog: { models: catalog },
         defaults: { values: undefined, isLoading: false, isError: true, retry: vi.fn() },
         onChange: vi.fn(),
       };
