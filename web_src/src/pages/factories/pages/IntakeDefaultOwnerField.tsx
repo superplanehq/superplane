@@ -1,7 +1,9 @@
-import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
+import { useClaudeSubscriptionBlock } from "../subscriptions/subscriptionActionContext";
+import { ClaudeSubscriptionAccessNotice } from "../subscriptions/ClaudeSubscriptionAccessNotice";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import {
   usesSubscriptionRoundRobin,
+  confirmedEligibleOwner,
   subscriptionAgent,
   workspaceSubscriptionProvider,
   type SubscriptionProvider,
@@ -46,6 +48,7 @@ export function IntakeDefaultOwnerField({
 }) {
   const layout = useOptionalFactoriesLayout();
   const provider = subscriptionProvider ?? workspaceSubscriptionProvider(layout?.factory?.onboarding);
+  const accessBlock = useClaudeSubscriptionBlock(required ? provider : undefined);
   const labelId = useId();
   const helpId = useId();
   return (
@@ -57,7 +60,15 @@ export function IntakeDefaultOwnerField({
       <p className="text-sm text-muted-foreground" id={helpId}>
         {description}
       </p>
-      {required && factoryId ? (
+      {accessBlock ? (
+        <BlockedOwnerSelect
+          organizationId={organizationId}
+          value={value}
+          labelId={labelId}
+          helpId={helpId}
+          accessBlock={accessBlock}
+        />
+      ) : required && factoryId ? (
         <ConnectedOwnerSelect
           organizationId={organizationId}
           factoryId={factoryId}
@@ -84,6 +95,31 @@ export function IntakeDefaultOwnerField({
   );
 }
 
+function BlockedOwnerSelect({
+  organizationId,
+  value,
+  labelId,
+  helpId,
+  accessBlock,
+}: {
+  organizationId: string;
+  value: string;
+  labelId: string;
+  helpId: string;
+  accessBlock: NonNullable<ReturnType<typeof useClaudeSubscriptionBlock>>;
+}) {
+  const { data: users = [] } = useOrganizationUsers(organizationId);
+  const owner = buildOrgUserDisplayMap(users).get(value);
+  return (
+    <>
+      <Button type="button" variant="outline" aria-labelledby={labelId} aria-describedby={helpId} disabled>
+        {value ? (owner?.name ?? "Unavailable member") : "Select a connected member"}
+      </Button>
+      <ClaudeSubscriptionAccessNotice {...accessBlock} />
+    </>
+  );
+}
+
 export function IntakeSourceDefaultOwner({
   sourceId,
   organizationId,
@@ -98,8 +134,11 @@ export function IntakeSourceDefaultOwner({
   onDraftChange: Dispatch<SetStateAction<IntakeSourceSettings>>;
 }) {
   const layout = useOptionalFactoriesLayout();
-  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
-  if (!layout?.factory || !subscription || !intakeSourceSupportsDefaultOwner(sourceId) || !organizationId) {
+  if (
+    !layout?.factory?.onboarding?.codexSubscription ||
+    !intakeSourceSupportsDefaultOwner(sourceId) ||
+    !organizationId
+  ) {
     return null;
   }
 
@@ -200,8 +239,8 @@ function ConnectedOwnerSelect({
           disabled={disabled}
           onConnectSubscription={onConnectSubscription}
           onConnected={async () => {
-            await eligibility.refetch();
-            if (currentUserId) onChange(currentUserId);
+            const owner = confirmedEligibleOwner(await eligibility.refetch(), currentUserId);
+            if (owner) onChange(owner);
           }}
         />
       ) : null}

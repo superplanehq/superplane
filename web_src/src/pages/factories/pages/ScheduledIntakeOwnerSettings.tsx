@@ -1,4 +1,3 @@
-import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
 import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import type { SuperplaneComponentsNode } from "@/api-client";
@@ -28,12 +27,11 @@ export function ScheduledIntakeOwnerSettings({
 }) {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
   const onboarding = useOptionalFactoriesLayout()?.factory?.onboarding;
-  const subscription = useWorkspaceSubscription(onboarding);
   const { canAct } = usePermissions();
   const [value, setValue] = useState(initialOwnerId ?? String(node.configuration?.defaultOwnerId ?? ""));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  if (!subscription) return null;
+  if (!onboarding?.codexSubscription) return null;
   if (usesSubscriptionRoundRobin(onboarding)) {
     return (
       <div className="p-6">

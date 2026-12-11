@@ -3,6 +3,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import type { AgentNoticeItem } from "./agentActivity";
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
+import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { MODEL_SOURCE_UNAVAILABLE, subscriptionName } from "@/lib/subscriptionAssignment";
 import {
   ClaudeSubscriptionAccessContext,
@@ -16,7 +17,8 @@ export function SubscriptionErrorNotice({ notice }: { notice: AgentNoticeItem })
   const connect = useContext(SubscriptionActionContext);
   const provider = notice.code === "claude_reconnect_required" ? "claude" : "codex";
   const access = useContext(ClaudeSubscriptionAccessContext);
-  if (provider === "claude" && access.message) return <p role="status">{access.message}</p>;
+  if (provider === "claude" && access.message)
+    return <ClaudeSubscriptionAccessNotice message={access.message} retry={access.retry} />;
   if (provider === "claude" && !access.enabled) {
     return (
       <Alert variant="destructive" className="my-2">

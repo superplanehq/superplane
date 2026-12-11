@@ -152,7 +152,7 @@ export function DependabotIntakeSetupDialog(props: DependabotIntakeSetupDialogPr
         <Button
           type="button"
           className="w-full"
-          disabled={!props.setupReady || (owner.required && !owner.value)}
+          disabled={!props.setupReady || owner.ownerMissing}
           onClick={() => setStep(1)}
           data-testid="dependabot-setup-finish"
         >
