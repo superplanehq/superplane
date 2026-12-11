@@ -52,11 +52,9 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))
 		require.Equal(t, tc.valid, inputs[tc.name].Validate(input) == nil, tc.name, tc.input)
-		action, err := r.GetAction(tc.name)
-		require.NoError(t, err)
 		callable, err := r.GetCallableAction(tc.name)
 		require.NoError(t, err)
-		_, err = (core.ActionCallContext{Configuration: input}).Prepare(action, callable.CallDefinition())
+		_, err = (core.ActionCallContext{Configuration: input}).Prepare(callable, callable.CallDefinition())
 		require.Equal(t, tc.valid, err == nil, tc.name, tc.input, err)
 	}
 }
