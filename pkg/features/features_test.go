@@ -268,6 +268,16 @@ func Test__IsReleased(t *testing.T) {
 	})
 }
 
+func TestConfigureForInstallationKeepsClaudeSubscriptionsOptInOnHosted(t *testing.T) {
+	t.Setenv("SUPERPLANE_SELF_HOSTED", "")
+	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "kubernetes")
+	t.Cleanup(WithRegistryForTest(All()))
+
+	ConfigureForInstallation()
+
+	assert.False(t, IsReleased(FeatureClaudeCodeBYOS))
+}
+
 func Test__IsHidden(t *testing.T) {
 	assert.True(t, IsHidden(FeatureGitHubEnterpriseServer))
 	assert.False(t, IsHidden(FeatureFactories))
