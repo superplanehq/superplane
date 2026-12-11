@@ -1,4 +1,4 @@
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useMemo } from "react";
@@ -47,7 +47,7 @@ export function MobileSettingsBottomBar({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <MobileBottomBar />
         {canCreateWorkOrder ? (
           <CreateWorkOrderDialog
@@ -56,7 +56,7 @@ export function MobileSettingsBottomBar({
             onCreated={completeCreateWorkOrder}
           />
         ) : null}
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }
