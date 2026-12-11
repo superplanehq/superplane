@@ -108,6 +108,17 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	require.NoError(t, err)
 	assert.False(t, enabled)
 
+	// Installing a hosted default must not strand a completed Claude workspace.
+	hostedProvider, hostedModel := models.UsageProviderAnthropic, "claude-sonnet-4-6"
+	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider: hostedProvider, Enabled: true, APIKey: []byte("test-hosted-key"),
+		AllowedModels: datatypes.JSONSlice[string]{hostedModel},
+	})
+	require.NoError(t, err)
+	hostedSettings := models.InstallationLLMSettings{DefaultHostedProvider: &hostedProvider, DefaultHostedModel: &hostedModel}
+	_, err = models.UpdateInstallationLLMSettings(db, hostedSettings)
+	require.ErrorIs(t, err, models.ErrHostedDefaultWouldDisableClaude)
+
 	// Check runner admission, including the association with the task owner.
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
 	require.NoError(t, fleet.Create(db))
@@ -119,6 +130,12 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	require.NoError(t, db.Create(task).Error)
 	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, db, r.Organization.ID, r.User, factory.ID, task.ID)
 	_, err = models.ReserveClaudeRunLease(db, r.Organization.ID, factory.ID, runID, task.ID, "", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, task.RequireSubscriptionLeaseAdmission(db))
+
+	// An explicit opt-in lets the admin enable the default without losing access.
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	_, err = models.UpdateInstallationLLMSettings(db, hostedSettings)
 	require.NoError(t, err)
 	require.NoError(t, task.RequireSubscriptionLeaseAdmission(db))
 }
