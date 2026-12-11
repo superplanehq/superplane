@@ -142,24 +142,33 @@ func (w *RunnerCleanupWorker) Process() error {
 	); err != nil {
 		return err
 	}
-	claudeConnections, err := models.ListPendingClaudeRevocations(database.DB(context.Background()))
+	db := database.DB(context.Background())
+	claudeConnections, err := models.ListPendingClaudeRevocations(db)
 	if err != nil {
 		return err
 	}
 	for i := range claudeConnections {
+		connection := &claudeConnections[i]
 		var results []*models.RunCancellationResult
-		if err := database.DB(context.Background()).Transaction(func(tx *gorm.DB) error {
+		var removed bool
+		if err := db.Transaction(func(tx *gorm.DB) error {
 			var err error
-			results, err = claudeConnections[i].CleanupRevocation(tx, now)
+			results, removed, err = connection.CleanupRevocation(tx, now)
 			return err
 		}); err != nil {
-			return err
+			w.logger.WithError(err).WithField("connection_id", connection.ID).Error("Failed to clean up Claude revocation")
+			continue
 		}
 		notifier := &RunCancellationNotifier{}
 		notifier.RecordRuns(results)
 		notifier.Publish()
+		if removed {
+			if err := messages.PublishOrganizationClaudeConnectionUpdated(db, connection.OrganizationID); err != nil {
+				w.logger.WithError(err).WithField("organization_id", connection.OrganizationID).Warn("Failed to publish Claude connection update")
+			}
+		}
 	}
-	if err := models.ReleaseFinishedClaudeRunLeases(database.DB(context.Background())); err != nil {
+	if err := models.ReleaseFinishedClaudeRunLeases(db); err != nil {
 		return err
 	}
 	connections, err := models.ListPendingCodexRevocations(database.DB(context.Background()))

@@ -196,7 +196,9 @@ func ListReadyClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, now time.
 	err = tx.Model(&FactoryClaudeConnection{}).Select("factory_claude_connections.*").
 		Joins("JOIN users ON users.id = factory_claude_connections.owner_user_id AND users.organization_id = factory_claude_connections.organization_id").
 		Where("factory_claude_connections.organization_id = ? AND users.deleted_at IS NULL AND users.type = ?", organizationID, UserTypeHuman).
-		Where("factory_claude_connections.status = ? AND credential_version > 0 AND octet_length(token_ciphertext) > 0", ClaudeConnectionStatusReady).
+		Where("(factory_claude_connections.status = ? OR (factory_claude_connections.status = ? AND resume_status = ?))",
+			ClaudeConnectionStatusReady, ClaudeConnectionStatusPending, ClaudeConnectionStatusReady).
+		Where("revocation_pending_at IS NULL AND credential_version > 0 AND octet_length(token_ciphertext) > 0").
 		Where("expires_at IS NULL OR expires_at > ?", now).
 		Order("factory_claude_connections.id").Find(&connections).Error
 	return connections, err
