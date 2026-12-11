@@ -11,15 +11,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
@@ -27,6 +30,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
+	"github.com/superplanehq/superplane/pkg/integrations/pagerduty"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -233,38 +237,59 @@ type slackTestIntegration struct {
 	http core.HTTPContext
 }
 
+type pagerDutyTestIntegration struct {
+	*pagerduty.PagerDuty
+	http core.HTTPContext
+}
+
+func (i pagerDutyTestIntegration) Actions() []core.Action {
+	return actionsWithHTTP(i.PagerDuty.Actions(), i.http)
+}
+
+func (i pagerDutyTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	return runnerActionsWithHTTP(i.PagerDuty.RunnerActions(), i.http)
+}
+
 func (i slackTestIntegration) Actions() []core.Action {
-	actions := i.Slack.Actions()
+	return actionsWithHTTP(i.Slack.Actions(), i.http)
+}
+
+func actionsWithHTTP(actions []core.Action, httpContext core.HTTPContext) []core.Action {
 	for index, action := range actions {
-		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+		actions[index] = httpBackedCanvasAction{action, httpBackedAction{action.(core.CallableIntegrationAction), httpContext}}
 	}
 	return actions
 }
 
 func (i slackTestIntegration) RunnerActions() []core.CallableIntegrationAction {
-	actions := i.Slack.RunnerActions()
+	return runnerActionsWithHTTP(i.Slack.RunnerActions(), i.http)
+}
+
+func runnerActionsWithHTTP(actions []core.CallableIntegrationAction, httpContext core.HTTPContext) []core.CallableIntegrationAction {
 	for index, action := range actions {
-		actions[index] = slackTestAction{action, i.http}
+		actions[index] = httpBackedAction{action, httpContext}
 	}
 	return actions
 }
 
-type slackTestCanvasAction struct {
+type httpBackedCanvasAction struct {
 	core.Action
-	call slackTestAction
+	call httpBackedAction
 }
 
-func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
+func (a httpBackedCanvasAction) CallDefinition() core.ActionCallDefinition {
 	return a.call.CallDefinition()
 }
-func (a slackTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) { return a.call.Call(ctx) }
+func (a httpBackedCanvasAction) Call(ctx core.ActionCallContext) (any, error) {
+	return a.call.Call(ctx)
+}
 
-type slackTestAction struct {
+type httpBackedAction struct {
 	core.CallableIntegrationAction
 	http core.HTTPContext
 }
 
-func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
+func (a httpBackedAction) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
 	return a.CallableIntegrationAction.Call(ctx)
 }
@@ -543,4 +568,257 @@ const {createHandler} = require("./superplane_mcp/server");
 	var result map[string]any
 	require.NoError(t, json.Unmarshal(output, &result))
 	require.Equal(t, expected, result)
+}
+
+type pagerDutyRuntimeCase struct {
+	Method, Input, Verb, Path, Response string
+}
+
+func TestRunnerPagerDutyDispatch(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	const apiToken = "test-pagerduty-token"
+	newConnection := func(org uuid.UUID) *models.Integration {
+		id := uuid.New()
+		secret, err := r.Encryptor.Encrypt(t.Context(), []byte(apiToken), []byte(id.String()))
+		require.NoError(t, err)
+		connection := models.NewIntegration(id, org, "pagerduty", "on-call", map[string]any{
+			"region": "us", "authType": "apiToken", "apiToken": base64.StdEncoding.EncodeToString(secret),
+		})
+		connection.State = models.IntegrationStateReady
+		require.NoError(t, db.Create(connection).Error)
+		return connection
+	}
+	connection := newConnection(r.Organization.ID)
+	withoutBinding := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	version, _ := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	const incident = `{"incident":{"id":"PINC","title":"Database alert","responder_requests":[{"id":"PREQ"}]}}`
+	const window = `{"maintenance_window":{"id":"PMW"}}`
+	const target = `{"id":"PUSER","type":"user_reference"}`
+	const actor = `"fromEmail":"oncall@example.com"`
+	page := func(key, item string) string {
+		return fmt.Sprintf(`{%q:[%s],"limit":2,"offset":0,"more":true,"total":null}`, key, item)
+	}
+	start := time.Now().Add(time.Hour).UTC()
+	end := start.Add(time.Hour)
+	cases := []pagerDutyRuntimeCase{
+		{"createIncident", `{"service":"PSVC","title":"Database alert",` + actor + `}`, "POST", "/incidents", incident},
+		{"updateIncident", `{"incidentId":"PINC","title":"Database alert",` + actor + `}`, "PUT", "/incidents/PINC", incident},
+		{"acknowledgeIncident", `{"incidentId":"PINC",` + actor + `}`, "PUT", "/incidents/PINC", incident},
+		{"resolveIncident", `{"incidentId":"PINC",` + actor + `}`, "PUT", "/incidents/PINC", incident},
+		{"escalateIncident", `{"incidentId":"PINC",` + actor + `}`, "PUT", "/incidents/PINC", incident},
+		{"annotateIncident", `{"incidentId":"PINC","content":"Investigating",` + actor + `}`, "POST", "/incidents/PINC/notes", `{"note":{"id":"PNOTE"}}`},
+		{"listIncidents", `{"limit":2,"offset":0,"total":false}`, "GET", "/incidents", page("incidents", `{"id":"PINC"}`)},
+		{"listNotes", `{"incidentId":"PINC"}`, "GET", "/incidents/PINC/notes", `{"notes":[{"id":"PNOTE","content":"Investigating"}]}`},
+		{"listLogEntries", `{"incidentId":"PINC"}`, "GET", "/incidents/PINC/log_entries", page("log_entries", `{"id":"PLOG"}`)},
+		{"snoozeIncident", `{"incidentId":"PINC",` + actor + `}`, "POST", "/incidents/PINC/snooze", incident},
+		{"getIncident", `{"incidentId":"PINC"}`, "GET", "/incidents/PINC", incident},
+		{"assignIncident", `{"incidentId":"PINC","assignees":["PUSER"],` + actor + `}`, "PUT", "/incidents/PINC", incident},
+		{"listUsers", `{"query":"On Call"}`, "GET", "/users", page("users", `{"id":"PUSER"}`)},
+		{"listServices", `{}`, "GET", "/services", page("services", `{"id":"PSVC"}`)},
+		{"listTeams", `{}`, "GET", "/teams", page("teams", `{"id":"PTEAM"}`)},
+		{"listSchedules", `{}`, "GET", "/schedules", page("schedules", `{"id":"PSCHED"}`)},
+		{"getSchedule", `{"scheduleId":"PSCHED"}`, "GET", "/schedules/PSCHED", `{"schedule":{"id":"PSCHED"}}`},
+		{"listEscalationPolicies", `{}`, "GET", "/escalation_policies", page("escalation_policies", `{"id":"PPOLICY"}`)},
+		{"getEscalationPolicy", `{"escalationPolicyId":"PPOLICY"}`, "GET", "/escalation_policies/PPOLICY", `{"escalation_policy":{"id":"PPOLICY"}}`},
+		{"listOnCalls", `{"earliest":false}`, "GET", "/oncalls", page("oncalls", `{"user":{"id":"PUSER"},"schedule":null}`)},
+		{"listMaintenanceWindows", `{"filter":"open"}`, "GET", "/maintenance_windows", page("maintenance_windows", `{"id":"PMW"}`)},
+		{"getMaintenanceWindow", `{"maintenanceWindowId":"PMW"}`, "GET", "/maintenance_windows/PMW", window},
+		{"createMaintenanceWindow", fmt.Sprintf(`{"startTime":%q,"endTime":%q,"services":["PSVC"],%s}`, start.Format(time.RFC3339), end.Format(time.RFC3339), actor), "POST", "/maintenance_windows", window},
+		{"updateMaintenanceWindow", `{"maintenanceWindowId":"PMW","description":""}`, "PUT", "/maintenance_windows/PMW", window},
+		{"deleteMaintenanceWindow", `{"maintenanceWindowId":"PMW"}`, "DELETE", "/maintenance_windows/PMW", ""},
+		{"requestResponders", `{"incidentId":"PINC","requesterId":"PREPORTER","message":"Please assist","targets":[` + target + `]}`, "POST", "/incidents/PINC/responder_requests", `{"responder_request":{"id":"PREQ"}}`},
+		{"getResponderRequest", `{"incidentId":"PINC","responderRequestId":"PREQ"}`, "GET", "/incidents/PINC", incident},
+		{"cancelResponderRequest", `{"incidentId":"PINC","requesterId":"PREPORTER","targets":[` + target + `]}`, "PUT", "/incidents/PINC/responder_requests/cancel", `{"responder_request_targets":[{"id":"PUSER","type":"user_reference","result":"joined"}]}`},
+	}
+	var providerCalls atomic.Int32
+	var failProvider atomic.Bool
+	const privateBody = "provider-private-error-body"
+	responses := map[string]string{}
+	for _, tc := range cases {
+		responses[tc.Verb+" "+tc.Path] = tc.Response
+	}
+	r.Registry.Integrations["pagerduty"] = pagerDutyTestIntegration{PagerDuty: &pagerduty.PagerDuty{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		providerCalls.Add(1)
+		if req.Header.Get("Authorization") != "Token token="+apiToken {
+			return nil, fmt.Errorf("wrong provider authorization")
+		}
+		status, body := http.StatusOK, ""
+		if failProvider.Load() {
+			status, body = http.StatusTooManyRequests, privateBody
+		} else {
+			var ok bool
+			body, ok = responses[req.Method+" "+req.URL.Path]
+			if !ok {
+				return nil, fmt.Errorf("unexpected PagerDuty request")
+			}
+			if req.Method == http.MethodDelete {
+				status = http.StatusNoContent
+			}
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	request := func(credential string, status int) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, credential, "/api/v1/runner/integrations/pagerduty/actions/getIncident", `{"incidentId":"PINC"}`)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), privateBody)
+		require.NotContains(t, response.Body.String(), apiToken)
+	}
+	request(withoutBinding, http.StatusForbidden)
+	require.Zero(t, providerCalls.Load())
+	assertPagerDutyRuntimeParity(t, server, token, cases)
+	// Annotation makes one additional read on each of the three surfaces.
+	require.EqualValues(t, 3*(len(cases)+1), providerCalls.Load())
+	beforeDenials := providerCalls.Load()
+	discover := func() string {
+		res := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		return res.Body.String()
+	}
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "pagerduty.getIncident", State: core.IntegrationCapabilityStateDisabled},
+		{Name: "pagerduty.listIncidents", State: core.IntegrationCapabilityStateEnabled},
+	})).Error)
+	request(token, http.StatusForbidden)
+	require.NotContains(t, discover(), `"pagerduty_get_incident"`)
+	require.Contains(t, discover(), `"pagerduty_list_incidents"`)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStatePending).Error)
+	request(token, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	validNodes := append(datatypes.JSONSlice[models.Node](nil), version.Nodes...)
+	bind := func(newID uuid.UUID) {
+		t.Helper()
+		for i := range version.Nodes {
+			version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{"pagerduty": {Uses: "on-call", ID: newID}}}
+		}
+		require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	}
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	for _, id := range []uuid.UUID{newConnection(otherOrg.ID).ID, uuid.New()} {
+		bind(id)
+		// Keep the signed and live IDs identical to exercise the installation lookup.
+		signer := jwt.NewSigner("test")
+		scope, err := runner.ParseRunnerToken(signer, token)
+		require.NoError(t, err)
+		scope.IntegrationBindings["pagerduty"] = runner.PublishedIntegrationBinding{Uses: "on-call", ID: id}
+		credential, err := runner.MintRunnerToken(signer, *scope, time.Minute)
+		require.NoError(t, err)
+		request(credential, http.StatusForbidden)
+	}
+	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
+	bind(newConnection(r.Organization.ID).ID)
+	request(token, http.StatusForbidden)
+	require.NoError(t, db.Model(version).Update("nodes", validNodes).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	request(token, http.StatusForbidden)
+	require.NoError(t, db.Unscoped().Model(connection).Update("deleted_at", nil).Error)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	request(token, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	var activeRun models.CanvasRun
+	require.NoError(t, db.First(&activeRun, "id = ?", execution.RunID).Error)
+	runState := activeRun.State
+	require.NoError(t, db.Model(&activeRun).Update("state", models.CanvasRunStateCancelling).Error)
+	request(token, http.StatusForbidden)
+	require.NoError(t, db.Model(&activeRun).Update("state", runState).Error)
+	require.Equal(t, beforeDenials, providerCalls.Load())
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	failProvider.Store(true)
+	request(token, http.StatusTooManyRequests)
+	require.Equal(t, beforeDenials+1, providerCalls.Load())
+	var reason any
+	for _, entry := range hook.AllEntries() {
+		logged, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, logged, privateBody)
+		require.NotContains(t, logged, apiToken)
+		if entry.Data["provider"] == "pagerduty" && entry.Data["action"] == "getIncident" {
+			reason = entry.Data["reason"]
+		}
+	}
+	require.Equal(t, "provider_rate_limited", reason)
+}
+
+func assertPagerDutyRuntimeParity(t *testing.T, server *Server, token string, cases []pagerDutyRuntimeCase) {
+	t.Helper()
+	httpServer := httptest.NewServer(server.Router)
+	t.Cleanup(httpServer.Close)
+	tokenFile := filepath.Join(t.TempDir(), "runner-token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0600))
+	encoded, err := json.Marshal(cases)
+	require.NoError(t, err)
+	const script = `
+const assert = require("node:assert/strict");
+const upstreamFetch = globalThis.fetch;
+const dispatched = [];
+globalThis.fetch = (url, options) => {
+  if (options.method === "POST") dispatched.push([new URL(url).pathname, JSON.parse(options.body)]);
+  return upstreamFetch(url, options);
+};
+const {superplane} = require("./superplane_mcp/sdk");
+const {main} = require("./task_cli");
+const {createHandler} = require("./superplane_mcp/server");
+const handle = createHandler();
+const mcp = async (method, params) => {
+  let result;
+  await handle({id:1,method,params},{sendResult:(_id,value)=>result=value,sendError:(_id,_code,message)=>assert.fail(message)});
+  assert.ok(result);
+  return result;
+};
+const bash = async (...argv) => {
+  let output = "";
+  const status = await main(["integrations",...argv],process.env,fetch,{write:value=>output+=value},{write:value=>assert.fail(value)});
+  assert.equal(status,0);
+  return JSON.parse(output);
+};
+(async () => {
+  const {tools} = await mcp("tools/list");
+  const definitions = tools.filter(tool=>tool.name.startsWith("pagerduty_"));
+  const cases = JSON.parse(process.env.PAGERDUTY_CALLS);
+  assert.equal(definitions.length,cases.length);
+  const observed = {};
+  for (const {Method,Input} of cases) {
+    const name = "pagerduty." + Method;
+    const input = JSON.parse(Input);
+    const toolName = "pagerduty_" + Method.replace(/[A-Z]/g,char=>"_"+char.toLowerCase());
+    const definition = definitions.find(tool=>tool.name===toolName);
+    assert.ok(definition,toolName);
+    const described = await bash("describe",name);
+    assert.deepEqual(described.inputSchema,definition.inputSchema);
+    assert.deepEqual(described.outputSchema,definition.outputSchema.properties.result);
+    const start = dispatched.length;
+    const sdk = await superplane.pagerduty[Method](input);
+    assert.deepEqual(await bash("call",name,"--json",Input),sdk,name);
+    const mcpResult = await mcp("tools/call",{name:toolName,arguments:input});
+    assert.deepEqual(mcpResult.structuredContent,{result:sdk},name+JSON.stringify(mcpResult));
+    const request = ["/api/v1/runner/integrations/pagerduty/actions/"+Method,input];
+    assert.deepEqual(dispatched.slice(start),[request,request,request],name);
+    observed[name] = {schema:described.outputSchema,result:sdk};
+  }
+  process.stdout.write(JSON.stringify(observed));
+})().catch(error=>{console.error(error.message);process.exitCode=1;});`
+	cmd := exec.CommandContext(t.Context(), "node", "-e", script) // #nosec G204 -- executable and script are fixed test fixtures.
+	cmd.Dir = filepath.Join("..", "components", "runner")
+	cmd.Env = append(cmd.Environ(), "SUPERPLANE_BASE_URL="+httpServer.URL, "SUPERPLANE_RUNNER_TOKEN=", "SUPERPLANE_RUNNER_TOKEN_FILE="+tokenFile, "PAGERDUTY_CALLS="+string(encoded))
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	var observed map[string]struct{ Schema, Result any }
+	require.NoError(t, json.Unmarshal(output, &observed))
+	require.Len(t, observed, len(cases))
+	for name, call := range observed {
+		compiler := jsonschema.NewCompiler()
+		require.NoError(t, compiler.AddResource("urn:pagerduty", call.Schema))
+		schema, err := compiler.Compile("urn:pagerduty")
+		require.NoError(t, err)
+		require.NoError(t, schema.Validate(call.Result), name)
+	}
 }

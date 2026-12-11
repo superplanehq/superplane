@@ -85,28 +85,32 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
 	connection.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(connection).Error)
+	pagerDuty := models.NewIntegration(uuid.New(), f.r.Organization.ID, "pagerduty", "on-call", nil)
+	pagerDuty.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(pagerDuty).Error)
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "sdk", "SDK integrations")
-	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}}\n"
+	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}, pagerduty: {uses: on-call}}\n"
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
 	require.NoError(t, err)
 	canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, "SDK integrations")
 	require.NoError(t, err)
-	pinnedID := func() uuid.UUID {
+	pinnedID := func(provider string) uuid.UUID {
 		t.Helper()
 		version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 		require.NoError(t, err)
 		for _, node := range version.Nodes {
 			if isFactoryAgentHarness(node.ComponentName()) {
-				return runner.NodeIntegrationBindings(node.Metadata)["slack"].ID
+				return runner.NodeIntegrationBindings(node.Metadata)[provider].ID
 			}
 		}
 		t.Fatal("runner missing")
 		return uuid.Nil
 	}
-	require.Equal(t, connection.ID, pinnedID())
+	require.Equal(t, connection.ID, pinnedID("slack"))
+	require.Equal(t, pagerDuty.ID, pinnedID("pagerduty"))
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
 	require.NoError(t, err)
 	found := false
@@ -119,22 +123,24 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		if document.Name == "SDK integrations" {
 			found = true
 			require.Equal(t, "engineering-slack", document.Integrations["slack"].Uses)
+			require.Equal(t, "on-call", document.Integrations["pagerduty"].Uses)
 			require.NotContains(t, file.Content, connection.ID.String())
+			require.NotContains(t, file.Content, pagerDuty.ID.String())
 		}
 	}
 	require.True(t, found)
 	_, err = ResetOrganizationBuiltInAutomations(f.ctx, f.r.Organization.ID, testIntakeDependencies(f.r))
 	require.NoError(t, err)
-	require.Equal(t, connection.ID, pinnedID())
+	require.Equal(t, pagerDuty.ID, pinnedID("pagerduty"))
 	bundle = exported.Bundle
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
-	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
-	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	require.NoError(t, db.Model(pagerDuty).Update("installation_name", "retired").Error)
+	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "pagerduty", "on-call", nil)
 	replacement.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(replacement).Error)
-	require.Equal(t, connection.ID, pinnedID())
+	require.Equal(t, pagerDuty.ID, pinnedID("pagerduty"))
 	_, err = f.apply(bundle, plan.BaseStateToken)
 	require.ErrorIs(t, err, ErrFactoryConfigurationStalePlan)
 	fresh := f.plan(t, bundle)
@@ -143,5 +149,6 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	result, err := f.apply(bundle, fresh.BaseStateToken)
 	require.NoError(t, err)
 	require.True(t, result.Changed)
-	require.Equal(t, replacement.ID, pinnedID())
+	require.Equal(t, replacement.ID, pinnedID("pagerduty"))
+	require.Equal(t, connection.ID, pinnedID("slack"))
 }

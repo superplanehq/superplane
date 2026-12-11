@@ -28,12 +28,13 @@ const (
 )
 
 type Configuration struct {
-	AuthType     string  `json:"authType"`
-	Region       string  `json:"region"`
-	SubDomain    string  `json:"subdomain"`
-	APIToken     *string `json:"apiToken"`
-	ClientID     *string `json:"clientId"`
-	ClientSecret *string `json:"clientSecret"`
+	AuthType               string  `json:"authType"`
+	Region                 string  `json:"region"`
+	SubDomain              string  `json:"subdomain"`
+	APIToken               *string `json:"apiToken"`
+	ClientID               *string `json:"clientId"`
+	ClientSecret           *string `json:"clientSecret"`
+	MaintenanceWindowWrite bool    `json:"maintenanceWindowWrite"`
 }
 
 type Metadata struct {
@@ -128,6 +129,11 @@ func (p *PagerDuty) Configuration() []configuration.Field {
 			VisibilityConditions: []configuration.VisibilityCondition{
 				{Field: "authType", Values: []string{AuthTypeAppOAuth}},
 			},
+		},
+		{
+			Name: "maintenanceWindowWrite", Label: "Allow maintenance window changes", Type: configuration.FieldTypeBool,
+			Description:          "Grant services.write to your PagerDuty app before you enable this option.",
+			VisibilityConditions: []configuration.VisibilityCondition{{Field: "authType", Values: []string{AuthTypeAppOAuth}}},
 		},
 	}
 }
@@ -239,6 +245,9 @@ func (p *PagerDuty) appOAuthSync(ctx core.SyncContext, configuration Configurati
 		"users.read",
 		"webhook_subscriptions.read",
 		"webhook_subscriptions.write",
+	}
+	if configuration.MaintenanceWindowWrite {
+		scopes = append(scopes, "services.write")
 	}
 
 	data := url.Values{}

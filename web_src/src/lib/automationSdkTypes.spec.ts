@@ -34,6 +34,11 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const page = await superplane.pagerduty.listIncidents({ offset: 0, total: false, services: ["PSVC"] });
+const next: number | undefined = page.nextOffset;
+await superplane.pagerduty.acknowledgeIncident({ incidentId: page.incidents[0].id });
+// @ts-expect-error Incident IDs are strings.
+await superplane.pagerduty.acknowledgeIncident({ incidentId: 42 });
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,

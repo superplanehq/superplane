@@ -160,6 +160,8 @@ func (w *typeWriter) value(schema map[string]any) (string, error) {
 		return strings.Join(parts, " | "), nil
 	}
 	switch schema["type"] {
+	case "integer":
+		return "number", nil
 	case "string", "number", "boolean", "null":
 		return schema["type"].(string), nil
 	case "array":
