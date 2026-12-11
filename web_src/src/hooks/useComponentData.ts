@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { actionsListActions, actionsDescribeAction } from "../api-client/sdk.gen";
 import { withOrganizationHeader } from "../lib/withOrganizationHeader";
+import { FEATURE_CLAUDE_CODE_BYOS } from "../lib/experimentalFeatures";
 import { useExperimentalFeature } from "./useExperimentalFeature";
 import { useExperimentalFeaturesRegistry } from "./useExperimentalFeatures";
 
@@ -13,15 +14,15 @@ export const componentKeys = {
 };
 
 export const useComponents = (organizationId: string) => {
-  const { enabledExperimentalFeatures } = useExperimentalFeature(organizationId);
+  const { enabledExperimentalFeatures, has, isLoading } = useExperimentalFeature(organizationId);
   const { data: expRegistry } = useExperimentalFeaturesRegistry();
   const experimentalFeatures =
     expRegistry?.features.filter((feature) => !feature.released).map((feature) => feature.id) || [];
 
   return useQuery({
-    queryKey: componentKeys.list(organizationId),
+    queryKey: [...componentKeys.list(organizationId), has(FEATURE_CLAUDE_CODE_BYOS)],
     queryFn: async () => {
-      const response = await actionsListActions(withOrganizationHeader({}));
+      const response = await actionsListActions(withOrganizationHeader({ organizationId }));
       return response.data?.actions || [];
     },
     select: (data) => {
@@ -33,21 +34,24 @@ export const useComponents = (organizationId: string) => {
         return !isExperimental || isEnabled;
       });
     },
-    enabled: !!organizationId,
+    enabled: !!organizationId && !isLoading,
   });
 };
 
 export const useComponent = (organizationId: string, componentName: string) => {
+  const isClaude = componentName === "runnerClaudeCode";
+  const { has, isLoading } = useExperimentalFeature(isClaude ? organizationId : null);
   return useQuery({
-    queryKey: componentKeys.detail(organizationId, componentName),
+    queryKey: [...componentKeys.detail(organizationId, componentName), isClaude && has(FEATURE_CLAUDE_CODE_BYOS)],
     queryFn: async () => {
       const response = await actionsDescribeAction(
         withOrganizationHeader({
+          organizationId,
           path: { name: componentName },
         }),
       );
       return response.data?.action;
     },
-    enabled: !!organizationId && !!componentName,
+    enabled: !!organizationId && !!componentName && (!isClaude || !isLoading),
   });
 };
