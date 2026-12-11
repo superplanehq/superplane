@@ -36,8 +36,13 @@ func memberContext(organizationID, userID uuid.UUID) context.Context {
 	))
 }
 
-func TestStartClaudeConnectionCreatesASignInTask(t *testing.T) {
+func TestSelfHostedMemberCanStartClaudeSignInWithoutOrganizationOptIn(t *testing.T) {
 	r := claudeTestSetup(t)
+	t.Setenv("SUPERPLANE_SELF_HOSTED", "")
+	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "single-host")
+	t.Cleanup(features.WithRegistryForTest(features.All()))
+	features.ConfigureForInstallation()
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 
 	response, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
@@ -265,6 +270,10 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 
 func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
 	r := claudeTestSetup(t)
+	t.Setenv("SUPERPLANE_SELF_HOSTED", "")
+	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "kubernetes")
+	t.Cleanup(features.WithRegistryForTest(features.All()))
+	features.ConfigureForInstallation()
 	ctx := meContext(r)
 	_, err := StartClaudeConnection(ctx, r.Encryptor, false)
 	require.NoError(t, err)
