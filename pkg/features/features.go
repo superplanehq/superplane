@@ -82,6 +82,11 @@ const FeatureOrganizationRunners = "organization_runners"
 // notifications, and inline task runs. The ID preserves stored settings.
 const FeatureFactoryStageRuns = "factory_stage_runs"
 
+// FeatureTaskChat opens the task chat after Backlog and lets the assistant
+// start, stop, and move work. Without it, the chat works only in Backlog,
+// where it replaces the refinement session.
+const FeatureTaskChat = "task_chat"
+
 func released() *bool {
 	v := true
 	return &v
@@ -104,6 +109,7 @@ var registry = []Feature{
 	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
+	{ID: FeatureTaskChat, Label: "Task chat", Description: "Chat with the assistant on a task after Backlog, and let it start, stop, and move work"},
 	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show stage runs, run history, run notifications, and inline task runs", Released: released()},
 }
 

@@ -43,8 +43,17 @@ function nextAction(result) {
   }
   if (status === "message") {
     const text = String((result && result.text) || "").trim();
-    if (text) {
-      return { type: "prompt", text, files: Array.isArray(result.files) ? result.files : [] };
+    const continuation = String((result && result.continuation) || "").trim();
+    if (text || continuation) {
+      const action = {
+        type: "prompt",
+        text,
+        files: Array.isArray(result.files) ? result.files : [],
+      };
+      if (continuation) {
+        action.continuation = continuation;
+      }
+      return action;
     }
     return { type: "wait" };
   }
@@ -79,9 +88,17 @@ async function safeWaitRequest(doFetch) {
   return interpretWaitResponse(response.status, parsed, text);
 }
 
+function conversationToken() {
+  const dedicated = String(process.env.SUPERPLANE_CONVERSATION_TOKEN || "").trim();
+  if (dedicated) {
+    return dedicated;
+  }
+  return readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+}
+
 async function requestJSON(method, urlPath) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
-  const token = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+  const token = conversationToken();
   const send = (token) =>
     fetch(`${baseURL}${urlPath}`, {
       method,
@@ -95,7 +112,7 @@ async function requestJSON(method, urlPath) {
   return safeWaitRequest(async () => {
     const response = await send(token);
     if (response.status === 401 && process.env.SUPERPLANE_RUNNER_TOKEN_FILE) {
-      const currentToken = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+      const currentToken = conversationToken();
       if (currentToken !== token) {
         await response.body?.cancel();
         return send(currentToken);
@@ -113,7 +130,8 @@ function isPlanningSessionGone(status, parsed, text) {
   if (status !== 404) {
     return false;
   }
-  return /planning session not found/i.test(waitResponseMessage(parsed, text));
+  const message = waitResponseMessage(parsed, text);
+  return /planning session not found/i.test(message) || /task chat not found/i.test(message);
 }
 
 function isTransientWaitFailure(status, parsed) {
@@ -140,7 +158,8 @@ function interpretWaitResponse(status, parsed, text) {
 }
 
 async function waitOnce() {
-  return requestJSON("GET", `/api/v1/runner/planning-sessions/wait?hold_seconds=${HOLD_SECONDS}`);
+  const waitPath = String(process.env.SUPERPLANE_CONVERSATION_WAIT_PATH || "").trim() || "/api/v1/runner/task-chats/wait";
+  return requestJSON("GET", `${waitPath}?hold_seconds=${HOLD_SECONDS}`);
 }
 
 function parseUUID(value) {
@@ -607,8 +626,17 @@ function emitFollowUpCommandEnd(index, code, startedAt, now, writeRecord) {
   });
 }
 
+function followUpPromptText(action) {
+  const text = String((action && action.text) || "").trim();
+  const continuation = String((action && action.continuation) || "").trim();
+  if (continuation && text) {
+    return `${continuation}\n\n${text}`;
+  }
+  return continuation || text;
+}
+
 async function runFollowUpPrompt(action, helpers, followUpIndex) {
-  const text = action.text;
+  const text = followUpPromptText(action);
   const writeRecord = helpers.writeLiveLogRecord || writeLiveLogRecord;
   const now = helpers.now || Date.now;
   const index = FOLLOW_UP_CMD_INDEX_BASE + followUpIndex;
@@ -769,6 +797,24 @@ function idleTimeoutReached(idleSince, now, idleTimeoutMs) {
   return now() - idleSince >= idleTimeoutMs;
 }
 
+async function postFollowUpFailureNotice(helpers, log) {
+  const text = "The assistant did not finish this reply.";
+  try {
+    if (helpers && typeof helpers.postNotice === "function") {
+      await helpers.postNotice(text);
+      return;
+    }
+    const chatID = String(process.env.SUPERPLANE_TASK_CHAT_ID || "").trim();
+    if (!chatID) {
+      return;
+    }
+    const { createClient } = require("./superplane_mcp/client");
+    await createClient(process.env).request("POST", "/api/v1/runner/task-chat/messages", { text });
+  } catch (err) {
+    log(`task chat notice was not saved: ${err && err.message ? err.message : err}\n`);
+  }
+}
+
 async function runLoop(helpers) {
   const wait = helpers.waitOnce;
   const sleep = helpers.sleep || defaultSleep;
@@ -809,6 +855,7 @@ async function runLoop(helpers) {
     followUpIndex += 1;
     idleSince = now();
     if (code !== 0) {
+      await postFollowUpFailureNotice(helpers, log);
       log(`follow-up prompt failed with exit ${code}; waiting for the next message\n`);
     }
   }
@@ -836,6 +883,7 @@ module.exports = {
   isAllowedSignedDownloadURL,
   materializeFollowUpAttachments,
   nextAction,
+  followUpPromptText,
   prepareIncomingAttachments,
   persistAnalysisContinuation,
   runLoop,

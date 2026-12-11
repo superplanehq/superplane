@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -11,9 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
-	"github.com/superplanehq/superplane/pkg/models"
 )
 
 const (
@@ -87,98 +84,16 @@ func ParsePlanningSessionToken(signer *jwt.Signer, token string) (*PlanningSessi
 	return &scope, nil
 }
 
-func HasPlanningSessionToken(environment []TaskEnvironmentVariable) bool {
-	for _, item := range environment {
-		if item.Name == EnvSuperplanePlanningID && strings.TrimSpace(item.Value) != "" {
-			return true
-		}
-	}
+func HasPlanningSessionToken(_ []TaskEnvironmentVariable) bool {
+	// Task chat replaced the planning session. A leftover session id does
+	// not select the planning runtime.
 	return false
 }
 
-func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int) []TaskEnvironmentVariable {
-	if ctx.RunID == uuid.Nil {
-		return environment
-	}
-	session, err := models.FindPlanningSessionByRun(database.DB(context.Background()), ctx.RunID)
-	if err != nil {
-		if ctx.Logger != nil {
-			ctx.Logger.WithError(err).Warn("skip planning session token: session not found for run")
-		}
-		return environment
-	}
-	if !session.IsAnalysisSession() {
-		return environment
-	}
-	markAnalysisSession(ctx.ExecutionState)
-
-	baseURL := RunnerSuperplaneBaseURL(ctx.BaseURL)
-	if baseURL == "" {
-		if ctx.Logger != nil {
-			ctx.Logger.Warn("skip planning session token: public SuperPlane URL is missing")
-		}
-		return environment
-	}
-	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if secret == "" {
-		if ctx.Logger != nil {
-			ctx.Logger.Warn("skip planning session token: JWT_SECRET is missing")
-		}
-		return environment
-	}
-	if session.CanvasRunID == nil {
-		if ctx.Logger != nil {
-			ctx.Logger.Warn("skip planning session token: canvas run is missing")
-		}
-		return environment
-	}
-
-	// Fail closed. The server rejects score tools the factory has off, so a
-	// lookup failure must not advertise tools the agent cannot use.
-	planning := models.FactoryPlanning{}
-	factoryModel, err := models.FindFactory(database.DB(context.Background()), session.OrganizationID, session.FactoryID)
-	if err == nil {
-		planning = factoryModel.Planning()
-	} else if ctx.Logger != nil {
-		ctx.Logger.WithError(err).Warn("planning session env: factory lookup failed, score tools disabled")
-	}
-	environment = append(append(environment, planningSessionEnvVars(baseURL, "")...), TaskEnvironmentVariable{
-		Name:  EnvSuperplanePlanningID,
-		Value: session.ID.String(),
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplanePlanningSessionKind,
-		Value: session.Kind,
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplanePlanningClarity,
-		Value: planningScoreEnvValue(planning.Clarity),
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplanePlanningConfidence,
-		Value: planningScoreEnvValue(planning.Confidence),
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplanePlanningReview,
-		Value: "true",
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplaneAnalysisSpecFile,
-		Value: "/tmp/intent.md",
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplaneAnalysisScoreFile,
-		Value: "/tmp/intake-analysis.json",
-	})
+func AttachPlanningSessionEnv(_ core.ExecutionContext, environment []TaskEnvironmentVariable, _ int) []TaskEnvironmentVariable {
+	// Task chat replaced the planning session. A run does not receive a
+	// planning session token.
 	return environment
-}
-
-func planningScoreEnvValue(enabled bool) string {
-	if enabled {
-		return "true"
-	}
-	return "false"
-}
-
-func planningSessionEnvVars(baseURL, token string) []TaskEnvironmentVariable {
-	return []TaskEnvironmentVariable{
-		{Name: EnvSuperplaneBaseURL, Value: strings.TrimRight(strings.TrimSpace(baseURL), "/")},
-		{Name: EnvSuperplaneRunToken, Value: token},
-	}
 }
 
 func PublicSuperplaneBaseURL(fallback string) string {

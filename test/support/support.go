@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/secrets"
@@ -778,4 +779,9 @@ func init() {
 	if _, err := billing.Current(); err != nil {
 		billing.Bind(eebilling.New(nil))
 	}
+}
+
+// EnableTaskChat turns on the task chat feature for the test organization.
+func EnableTaskChat(t require.TestingT, r *ResourceRegistry) {
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureTaskChat))
 }
