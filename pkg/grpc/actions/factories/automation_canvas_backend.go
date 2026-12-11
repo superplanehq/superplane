@@ -466,11 +466,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		thinking = source.Agent.ThinkingLevel
 	}
 	if thinking != "" {
-		normalize := runner.NormalizeThinkingLevel
-		if agent.Component == "runnerCodex" {
-			normalize = runner.NormalizeCodexThinkingLevel
-		}
-		thinking, err = normalize(thinking)
+		thinking, err = normalizeFactoryAgentThinking(agent.Component, configString(agent.Credentials, "source"), thinking)
 		if err != nil {
 			return nil, source.Diagnostic("agent.thinking_level", err.Error())
 		}
