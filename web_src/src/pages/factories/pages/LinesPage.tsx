@@ -1,5 +1,9 @@
 import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
-import { subscriptionName, usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
+import {
+  configuredWorkspaceSubscription,
+  subscriptionName,
+  usesSubscriptionRoundRobin,
+} from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
@@ -374,7 +378,7 @@ function prFeedbackSetupHref(
 export function LinesPage() {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
-  const subscription = useWorkspaceSubscription(factory?.onboarding);
+  const subscription = configuredWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
   const { search, state: locationState } = useLocation();
