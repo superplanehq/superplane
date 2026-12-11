@@ -1832,6 +1832,38 @@ func TestWaitDeadlineMsUsesExecutionTimeoutSeconds(t *testing.T) {
 	assert.Equal(t, float64(31000), deadline)
 }
 
+func TestOpenCodeVersionErrorRequiresOpenCode2(t *testing.T) {
+	cases := map[string]struct {
+		stdout   string
+		spawnErr string
+		want     string
+	}{
+		"opencode 2":      {stdout: "opencode v2.5.1\n"},
+		"later opencode":  {stdout: "opencode v3.0.0\n"},
+		"opencode 1":      {stdout: "1.18.31\n", want: "needs OpenCode 2, but this runner has 1.18.31"},
+		"unknown version": {stdout: "", want: "needs OpenCode 2, but this runner has an unknown OpenCode version"},
+		"missing binary":  {spawnErr: "spawnSync opencode ENOENT", want: "OpenCode is not installed on this runner: spawnSync opencode ENOENT"},
+	}
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := exec.Command("node", "-e", `
+const { openCodeVersionError } = require(process.argv[1]);
+const [stdout, spawnErr] = [process.argv[2], process.argv[3]];
+const run = () => (spawnErr ? { error: new Error(spawnErr) } : { status: 0, stdout });
+process.stdout.write(openCodeVersionError({ run }));
+`, script, tc.stdout, tc.spawnErr).CombinedOutput()
+			require.NoError(t, err, string(out))
+			if tc.want == "" {
+				assert.Empty(t, string(out))
+			} else {
+				assert.Contains(t, string(out), tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenCodeProcessEnvIsolatesHomes(t *testing.T) {
 	env := jsOpenCodeProcessEnv(t, "/task")
 	assert.Equal(t, "1", env["OPENCODE_DISABLE_AUTOUPDATE"])
@@ -2027,6 +2059,9 @@ function mockChild(spec) {
 const helpers = {
   ensureOpenCodeModelCatalog() {
     return catalogSource;
+  },
+  openCodeVersionError() {
+    return "";
   },
   spawnOpenCode(args, options) {
     childOptions.push({ cwd: options.cwd, env: Object.fromEntries(Object.entries(options.env).filter(([key]) => key.startsWith("OPENCODE_"))) });

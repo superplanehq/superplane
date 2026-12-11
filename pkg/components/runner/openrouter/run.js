@@ -1181,6 +1181,25 @@ async function ensureOpenCodeModelCatalog(
   );
 }
 
+// run.js ships with the server and OpenCode ships in the runner image, so a
+// fleet can run an image built before the OpenCode 2 upgrade.
+function openCodeVersionError({ run = spawnSync, env } = {}) {
+  const result = run("opencode", ["--version"], {
+    encoding: "utf8",
+    timeout: 15000,
+    env,
+  });
+  if (result && result.error) {
+    return `OpenCode is not installed on this runner: ${result.error.message}`;
+  }
+  const output = String((result && result.stdout) || "").trim();
+  const match = output.match(/(\d+)\.\d+\.\d+/);
+  if (!match || Number(match[1]) < 2) {
+    return `Run OpenRouter Agent needs OpenCode 2, but this runner has ${output || "an unknown OpenCode version"}. Use a runner image built with OPENCODE_VERSION=2.5.1 or later.`;
+  }
+  return "";
+}
+
 function catalogSourceUsesDownload(source) {
   return source === "cache" || source === "refreshed";
 }
@@ -1262,6 +1281,12 @@ async function runPrompt(promptFile, model, helpers = {}) {
 
   const currentModel = catalogModelId(model);
   const childEnv = openCodeProcessEnv(sp, env);
+  const versionError = (helpers.openCodeVersionError || openCodeVersionError)({
+    env: childEnv,
+  });
+  if (versionError) {
+    throw new Error(versionError);
+  }
   const ensureModelCatalog =
     helpers.ensureOpenCodeModelCatalog || ensureOpenCodeModelCatalog;
   const catalogSource = await ensureModelCatalog(sp, currentModel, childEnv, {
@@ -2819,6 +2844,7 @@ module.exports = {
   openCodeProcessEnv,
   openCodeModelCatalogPath,
   ensureOpenCodeModelCatalog,
+  openCodeVersionError,
   readSessionUsage,
   readOpenCodeConfigDiagnostics,
   workspaceMCPServers,
