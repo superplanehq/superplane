@@ -350,9 +350,31 @@ expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 Implement `core.CallableAction` on a registered integration action. Put provider
 logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
 schema and read-only or partial-update semantics in `CallDefinition`. Configuration
-fields define the inputs. Run `make runner.integrations.gen` after changes.
+fields define the inputs.
+
+Use a dotted action name for actions that belong to a service. Each segment
+starts with a lowercase letter and contains only ASCII letters and digits.
+The catalog rejects reserved JavaScript properties and conflicting paths.
+
+The following examples show the naming contract. AWS calls are not available in
+the runner catalog.
+
+| Interface | Example |
+| --- | --- |
+| JavaScript and editor completion | `superplane.aws.ec2.getInstance(input)` |
+| Bash discovery | `superplane integrations describe aws.ec2.getInstance` |
+| HTTP dispatch | `POST /api/v1/runner/integrations/aws/actions/ec2.getInstance` |
+| MCP tool | `aws_ec2_get_instance` |
+
+Keep the case of each segment in JavaScript, Bash, and HTTP. For MCP, convert
+each segment to snake case and join them with underscores. For example,
+`aws.codeArtifact.getPackageVersion` becomes `aws_code_artifact_get_package_version`.
+The catalog rejects duplicate MCP names.
+
+Run `make runner.integrations.gen` after changes.
 
 The generator produces ignored runner assets and editor declarations. Development
-setup, CI setup, and release builds regenerate them. API and dispatch workers need
-the updated application binary. There are no new environment variables or service
-credentials. Existing GitHub and Jira permissions still apply.
+setup, CI setup, and release builds regenerate them. Deploy the updated API and
+dispatch workers together so they use the same catalog and ship matching runner
+assets. There are no new environment variables, credentials, or IAM permissions.
+Existing GitHub and Jira permissions still apply.
