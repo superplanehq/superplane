@@ -14,7 +14,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, setup *models.WorkspaceSetup, plan *pb.WorkspaceSetupResult) ([]func(), error) {
@@ -34,13 +33,13 @@ func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependen
 			return nil, err
 		}
 	}
-	integration, source, err := bindWorkspaceSetupRepository(ctx, tx, deps, setup, plan.Repository)
-	if err != nil {
+	// The model derives short workspace keys from the factory name. Serialize
+	// competing template installations before taking repository binding locks.
+	if err := models.LockWorkspaceSetupAllocation(tx, setup.OrganizationID.String()+"/factory-key"); err != nil {
 		return nil, err
 	}
-	// The model derives short workspace keys from the factory name. Serialize
-	// competing template installations until the key is committed.
-	if err := models.LockWorkspaceSetupAllocation(tx, setup.OrganizationID.String()+"/factory-key"); err != nil {
+	integration, source, err := bindWorkspaceSetupRepository(ctx, tx, deps, setup, plan.Repository)
+	if err != nil {
 		return nil, err
 	}
 	factory, err := models.CreateFactory(tx, setup.OrganizationID, manifest.Name, "", "")
@@ -120,10 +119,15 @@ func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependen
 }
 
 func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, setup *models.WorkspaceSetup, name string) (*models.Integration, *models.FactoryConfigurationSource, error) {
-	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
-	repository, err := findWorkspaceSetupRepository(ctx, locked, setup.OrganizationID, setup.RepositoryID, name)
+	repository, err := findWorkspaceSetupRepository(ctx, tx, setup.OrganizationID, setup.RepositoryID, name)
 	if err != nil {
 		return nil, nil, configurationSourceRepositoryError(err)
+	}
+	if repository.IntegrationID != uuid.Nil {
+		repository, err = models.LockOrganizationTaskRepository(tx, setup.OrganizationID, repository)
+		if err != nil {
+			return nil, nil, configurationSourceRepositoryError(err)
+		}
 	}
 	if repository.InstallationID != setup.InstallationID || repository.FullName != name {
 		return nil, nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Preview a new setup.")
@@ -143,6 +147,9 @@ func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeD
 	selection, err := selectConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{RepositoryId: setup.RepositoryID})
 	if err != nil {
 		return nil, nil, configurationSourceRepositoryError(err)
+	}
+	if selection.source.InstallationID != setup.InstallationID || selection.source.Repository != name {
+		return nil, nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Preview a new setup.")
 	}
 	return bindConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID, selection)
 }

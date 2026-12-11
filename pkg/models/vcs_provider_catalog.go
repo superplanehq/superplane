@@ -943,6 +943,27 @@ func FindOrganizationTaskRepository(
 	return &repository, nil
 }
 
+// LockOrganizationTaskRepository revalidates the exact grant in the caller's transaction.
+func LockOrganizationTaskRepository(tx *gorm.DB, organizationID uuid.UUID, grant *GrantedVCSProviderRepository) (*GrantedVCSProviderRepository, error) {
+	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+	// Installation removal locks the installation before its integrations.
+	if _, err := FindVCSProviderInstallation(locked, grant.Provider, grant.InstallationID); err != nil {
+		return nil, err
+	}
+	// Reconciliation takes this lock before replacing repository grant rows.
+	if err := lockConfigurationSyncBinding(tx, grant.IntegrationID); err != nil {
+		return nil, err
+	}
+	var current GrantedVCSProviderRepository
+	err := organizationTaskRepositories(locked, organizationID, grant.Provider).
+		Where("repository.repository_id = ? AND binding.integration_id = ?", grant.RepositoryID, grant.IntegrationID).
+		Take(&current).Error
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
+}
+
 func organizationTaskRepositories(tx *gorm.DB, organizationID uuid.UUID, provider string) *gorm.DB {
 	return tx.Table("vcs_provider_repositories AS repository").
 		Select("repository.*, installation.account_login, installation.account_type, binding.integration_id").
