@@ -13,12 +13,16 @@ import {
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
 
+import { providerBilling, providerUpgradeCases } from "./organizationLLMModels.upgrade.spec.cases";
 import { renderPage } from "./organizationLLMModels.spec.render";
+import { assignmentSettingsCases } from "./organizationLLMModels.assignment.spec.cases";
 import { subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
+const saveAssignment = vi.fn();
 const switchSource = vi.fn();
 let canUpdate = true;
+let keysIncluded = true;
 let canConnect = true;
 let enabledFeatures = ["organization_byok"];
 let codexConnection: FactoriesFactoryCodexConnection | undefined;
@@ -40,7 +44,11 @@ function policy(provider: string, source: string, ids: string[], selected = ids,
 }
 
 vi.mock("@/hooks/useOrganizationBilling", () => ({
-  useOrganizationBilling: () => ({ data: { productFeatures: { byo_key: true } }, isSuccess: true, isPending: false }),
+  useOrganizationBilling: () => ({
+    data: providerBilling(keysIncluded),
+    isSuccess: true,
+    isPending: false,
+  }),
 }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
   useOrganizationWorkspaceUsage: () => ({
@@ -87,7 +95,8 @@ vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({
     canAct: (resource: string, action: string) =>
       (resource === "factories" && (action === "read" ? canConnect : canUpdate)) ||
-      (resource === "integrations" && canUpdate),
+      (resource === "integrations" && canUpdate) ||
+      resource === "org",
     isLoading: false,
     currentUserId: "me",
   }),
@@ -101,11 +110,15 @@ vi.mock("@/hooks/useOrganizationData", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("../onboarding/useFactoryOnboarding", () => ({
+  useFactoryOnboarding: () => ({ mutateAsync: saveAssignment, isPending: false, error: null }),
+}));
 vi.mock("@/lib/toast", () => ({ showSuccessToast: vi.fn(), showErrorToast: vi.fn() }));
 
 describe("workspace LLM model settings", () => {
   beforeEach(() => {
     canUpdate = true;
+    keysIncluded = true;
     canConnect = true;
     enabledFeatures = ["organization_byok"];
     connectedProviders.clear();
@@ -161,9 +174,15 @@ describe("workspace LLM model settings", () => {
           ],
         },
       } as never);
+    saveAssignment.mockReset().mockResolvedValue({});
     saveModels.mockReset().mockResolvedValue({});
     switchSource.mockReset().mockResolvedValue({});
     vi.mocked(showErrorToast).mockClear();
+  });
+
+  providerUpgradeCases((rollout) => {
+    keysIncluded = false;
+    enabledFeatures = rollout ? ["organization_byok"] : [];
   });
 
   it("shows only the saved source and keeps it selected while a switch is canceled", async () => {
@@ -486,6 +505,13 @@ describe("workspace LLM model settings", () => {
     renderPage("AGENT_HARNESS_CODEX", true);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Other member")).toBeInTheDocument();
+  });
+
+  assignmentSettingsCases({
+    saveAssignment,
+    setCanUpdate: (value) => {
+      canUpdate = value;
+    },
   });
 
   subscriptionModelSourceSwitchCases({

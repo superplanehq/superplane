@@ -21,7 +21,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- $config := dict
   "id" .Values.manager.id
   "superplaneUrl" (.Values.superplane.url | trimSuffix "/")
-  "installationAdminToken" (required "installationAdminToken is required" .Values.installationAdminToken)
+  "installationAdminToken" (required "apiToken or installationAdminToken is required" (.Values.apiToken | default .Values.installationAdminToken))
+  "organization" .Values.organization
   "runnerReleaseBaseUrl" .Values.runner.releaseBaseUrl
   "reconciliation" .Values.reconciliation
   "http" .Values.http

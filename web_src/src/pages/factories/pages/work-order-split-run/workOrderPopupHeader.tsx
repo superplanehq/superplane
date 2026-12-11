@@ -1,7 +1,7 @@
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { PopupHeader, PopupShell } from "../work-order-popup-redesign/popupShared";
+import { PopupHeader } from "../work-order-popup-redesign/popupShared";
 import { LiveOwnerTimeCostRow } from "./LiveOwnerTimeCostRow";
 import { PlanningHeaderSpendCollector } from "./PlanningHeaderSpendCollector";
 import { PopupHeaderActions } from "./PopupHeaderActions";
@@ -13,22 +13,37 @@ import { popupWorkOrderUrl } from "./workOrderPopupActions";
 export function LoadingWorkOrderPopup({
   title,
   titlePrefix,
-  fixed,
   onClose,
+  fullPage,
+  toggleFullPage,
+  chatSolo,
 }: {
   title: string;
   titlePrefix?: string;
-  fixed: boolean;
   onClose?: () => void;
+  fullPage: boolean;
+  toggleFullPage: () => void;
+  chatSolo: boolean;
 }) {
   return (
-    <PopupShell testId="work-order-split-run-loading" fixed={fixed} onDismiss={onClose}>
-      <PopupHeader title={title} titlePrefix={titlePrefix} onClose={onClose} />
-      <div className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
+    <>
+      <PopupHeader
+        title={title}
+        titlePrefix={titlePrefix}
+        onClose={onClose}
+        expanded={fullPage}
+        onToggleExpanded={toggleFullPage}
+      />
+      <div
+        data-testid="work-order-split-run-loading"
+        data-refine-chat-solo={chatSolo ? "" : undefined}
+        className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"
+        role="status"
+      >
         <Loader2 className="size-4 animate-spin" aria-hidden />
         Loading task…
       </div>
-    </PopupShell>
+    </>
   );
 }
 

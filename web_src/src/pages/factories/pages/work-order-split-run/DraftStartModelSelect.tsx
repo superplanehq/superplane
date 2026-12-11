@@ -1,7 +1,8 @@
-import { Bot, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -96,9 +97,12 @@ export function DraftStartModelSelect({
           aria-label={resolved.accessibleLabel}
           data-testid="split-run-draft-model"
           disabled={disabled}
-          className={`${TRIGGER_CLASS[appearance]} min-w-0 max-w-full`}
+          className={cn(
+            TRIGGER_CLASS[appearance],
+            appearance === "ghost" && "gap-1 text-[13px] font-normal",
+            "min-w-0 max-w-full",
+          )}
         >
-          {appearance === "ghost" ? <Bot className="size-4" aria-hidden /> : null}
           {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
           <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
         </Button>

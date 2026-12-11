@@ -98,7 +98,7 @@ export function toRunActivities(
     .filter((execution) => execution.id)
     .map((execution) => executionActivity(execution, nodes));
   if (run.rootEvent?.id) {
-    activities.push({
+    const sourceEvent: RunActivity = {
       id: `event:${run.rootEvent.id}`,
       name: "Source event",
       status: "Passed",
@@ -106,7 +106,8 @@ export function toRunActivities(
       defaultTab: "outputs",
       outputsLabel: "Event data",
       recordedAt: run.createdAt,
-    });
+    };
+    activities.unshift(sourceEvent);
   }
   for (const item of run.queueItems ?? []) {
     if (!item.id) continue;

@@ -48,26 +48,33 @@ func TestSessionDeliversTaskCancelAndAcknowledgesCompletion(t *testing.T) {
 
 		if connection == 1 {
 			if err := socket.WriteJSON(taskMessage{
-				Type: messageTypeTask,
-				Task: json.RawMessage(`{"id":"task-1","execution_mode":"host"}`),
+				Type:           messageTypeTask,
+				Task:           json.RawMessage(`{"id":"task-1","execution_mode":"host"}`),
+				ConfirmReceipt: true,
 			}); err != nil {
 				t.Errorf("write task: %v", err)
 				return
 			}
-			if err := socket.WriteJSON(taskControlMessage{
-				Type:   messageTypeCancel,
-				TaskID: "task-1",
-			}); err != nil {
-				t.Errorf("write cancel: %v", err)
+			_ = socket.SetReadDeadline(time.Now().Add(time.Second))
+			var receipt taskControlMessage
+			if err := socket.ReadJSON(&receipt); err != nil || receipt.Type != messageTypeTaskReceived || receipt.TaskID != "task-1" {
+				t.Errorf("read task receipt: %#v, %v", receipt, err)
 				return
 			}
-			_ = socket.Close()
+			// Lose the start confirmation; the runner must keep the payload and
+			// report its task ID on reconnect.
 			return
 		}
 
 		if hello.CurrentTaskID != "task-1" {
 			t.Errorf("reconnect current task = %q", hello.CurrentTaskID)
 			return
+		}
+		for _, kind := range []string{messageTypeCancel, messageTypeTaskStarted} {
+			if err := socket.WriteJSON(taskControlMessage{Type: kind, TaskID: "task-1"}); err != nil {
+				t.Errorf("write %s: %v", kind, err)
+				return
+			}
 		}
 		for {
 			var raw json.RawMessage

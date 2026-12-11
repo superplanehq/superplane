@@ -10,7 +10,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -164,18 +163,9 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 				return nil
 			}
 		}
-		var assignees []uuid.UUID
-		config := factoryModel.OnboardingConfigValue()
-		if config.CodexSubscription {
-			owner := strings.TrimSpace(config.CodexDefaultOwnerID)
-			if owner == "" {
-				return models.ErrSubscriptionOwnerRequired
-			}
-			ownerID, err := uuid.Parse(owner)
-			if err != nil || ownerID == uuid.Nil {
-				return models.ErrSubscriptionOwnerInvalid
-			}
-			assignees = []uuid.UUID{ownerID}
+		assignees, err := factoryModel.TasklessCreationAssignees(tx, sourceRunID)
+		if err != nil {
+			return err
 		}
 		var created *models.FactoryWorkOrder
 		var createErr error

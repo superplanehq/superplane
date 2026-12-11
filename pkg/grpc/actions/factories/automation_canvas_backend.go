@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	yamlv3 "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -57,13 +59,20 @@ func (b CanvasAutomationBackend) ArtifactStages(tx *gorm.DB, placement automatio
 }
 
 func (b CanvasAutomationBackend) Check(ctx context.Context, tx *gorm.DB, placement automations.Placement, source *automationspec.Document) error {
-	_, _, err := b.compile(tx, placement, source, nil, versionOwnerID(ctx))
+	_, _, err := b.compile(tx, placement, source, nil, versionOwnerID(ctx), nil)
 	return err
 }
 
 func (b CanvasAutomationBackend) Apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document,
+) (automations.Artifact, func(), error) {
+	return b.apply(ctx, tx, placement, actor, id, previous, source, nil)
+}
+
+func (b CanvasAutomationBackend) apply(
+	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
+	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
 ) (automations.Artifact, func(), error) {
 	var canvas *models.Canvas
 	var live *models.CanvasVersion
@@ -75,7 +84,7 @@ func (b CanvasAutomationBackend) Apply(
 		}
 	}
 
-	nodes, edges, err := b.compile(tx, placement, source, live, actor)
+	nodes, edges, err := b.compile(tx, placement, source, live, actor, resolvedInputs)
 	if err != nil {
 		return automations.Artifact{}, nil, err
 	}
@@ -137,10 +146,21 @@ func (b CanvasAutomationBackend) Remove(_ context.Context, tx *gorm.DB, placemen
 }
 
 func (b CanvasAutomationBackend) compile(
-	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID,
+	tx *gorm.DB, placement automations.Placement, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID, resolvedInputs map[string]string,
 ) ([]models.Node, []models.Edge, error) {
+	bindings, bindingErr := resolveAutomationIntegrations(tx, placement.OrganizationID, source)
+	if bindingErr != nil {
+		return nil, nil, bindingErr
+	}
 	if err := validateAutomationCanvasPlacement(source, placement.Stage); err != nil {
 		return nil, nil, err
+	}
+	if resolvedInputs == nil {
+		var err error
+		resolvedInputs, err = resolveInstalledAutomationInputs(tx, live, source)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	var factory *models.Factory
 	var err error
@@ -152,8 +172,31 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, err
 		}
 	}
+	if err := validateCustomAutomationFleet(tx, placement.OrganizationID, source.Fleet); err != nil {
+		if grpcerrors.Code(err) == codes.InvalidArgument {
+			return nil, nil, source.Diagnostic("fleet", grpcerrors.StatusMessage(err))
+		}
+		return nil, nil, err
+	}
 	if err := checkAutomationRepository(tx, factory, source); err != nil {
 		return nil, nil, err
+	}
+	for i, trigger := range source.Triggers {
+		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
+			if err := validatePROpenedRepositoryAccessWorkspace(tx, factory); err != nil {
+				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
+			}
+		}
+		if trigger.Uses != automationspec.GitHubPullRequest {
+			continue
+		}
+		eligible, err := factory.IsWorkspaceRepository(tx, trigger.Config.Repository)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !eligible || factory.OnboardingConfigValue().EffectiveVCSProvider() != models.ProviderGitHub {
+			return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.repository", i), "Select a GitHub repository from this workspace.")
+		}
 	}
 	if err := validateCustomStageAutomation(tx, factory, placement.Stage); err != nil {
 		return nil, nil, err
@@ -162,9 +205,15 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
-	settings, err := automationCanvasSettings(placement.Stage, source, agent)
+	settings, err := automationCanvasSettings(placement.Stage, source, agent, resolvedInputs)
 	if err != nil {
 		return nil, nil, err
+	}
+	if live != nil && source.MaxSimultaneousRuns == 0 {
+		settings.keepExistingRunLimits, err = customRunLimitWasOmitted(tx, factory, live.WorkflowID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := validateCustomAutomationWebhooks(tx, factory, settings.Triggers); err != nil {
 		return nil, nil, source.Diagnostic("triggers", grpcerrors.StatusMessage(err))
@@ -175,8 +224,10 @@ func (b CanvasAutomationBackend) compile(
 		}
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
-	if legacy && !settings.hasWebhookTrigger() && len(customStageCore(live).Nodes) > 0 {
+	_, boardManual := settings.boardManualTrigger()
+	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
+		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
 	}
 	graph, err := buildCustomAutomationCanvas(tx, factory, strings.TrimSpace(source.Name), settings)
@@ -187,6 +238,7 @@ func (b CanvasAutomationBackend) compile(
 		if err := preserveCustomAutomationIdentities(live, graph); err != nil {
 			return nil, nil, err
 		}
+		preserveCustomRunnerQueues(live, graph, settings.keepExistingRunLimits)
 	}
 	var nodes []models.Node
 	var edges []models.Edge
@@ -219,7 +271,33 @@ func (b CanvasAutomationBackend) compile(
 	if legacy {
 		nodes, edges = editCustomStageGraph(live, settings, nodes, edges)
 	}
+	setAutomationIntegrationBindings(nodes, bindings)
 	return nodes, edges, nil
+}
+
+// Manifests written before the field existed inherit their installed limits.
+// Removing an explicit limit from authored YAML restores the runner default.
+func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID) (bool, error) {
+	var stored *models.AutomationSource
+	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.configurationMetadata != nil {
+		stored = reads.configurationMetadata[canvasID].source
+	} else {
+		var err error
+		stored, err = models.FindAutomationSourceByArtifact(tx, factory.OrganizationID, canvasID.String())
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+	if stored == nil || stored.FactoryID != factory.ID {
+		return true, nil
+	}
+	var previous struct {
+		MaxSimultaneousRuns int `yaml:"max_simultaneous_runs"`
+	}
+	if err := yamlv3.Unmarshal([]byte(stored.Source), &previous); err != nil {
+		return false, err
+	}
+	return previous.MaxSimultaneousRuns == 0, nil
 }
 
 func validateAutomationCanvasPlacement(source *automationspec.Document, stage string) error {
@@ -302,15 +380,25 @@ func automationCanvasWriteError(source *automationspec.Document, err error) erro
 	return err
 }
 
-func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent) (*customAutomationSettings, error) {
+func automationCanvasSettings(stage string, source *automationspec.Document, agent *intakeAgent, inputs map[string]string) (*customAutomationSettings, error) {
 	input := &pb.FactoryCustomAutomation_Settings{}
-	for _, trigger := range source.Triggers {
-		start := &pb.FactoryCustomAutomation_StartTrigger{}
+	var activity *customAutomationTrigger
+	var indexes []int
+	for index, trigger := range source.Triggers {
+		start := &pb.FactoryCustomAutomation_StartTrigger{RunContext: trigger.ResolvedRunContext()}
 		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
-		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
+		case automationspec.TaskEntersStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestUpdated:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_UPDATED
+		case automationspec.PullRequestOpened:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
+			if trigger.Config != nil {
+				start.IncludeDrafts = trigger.Config.IncludeDrafts
+				start.OnlyOrgMembers = trigger.Config.OnlyOrgMembers
+			}
 		case automationspec.TaskLeavesStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_ON_LEAVE
 		case automationspec.Scheduled:
@@ -322,30 +410,44 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		case automationspec.Webhook:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_WEBHOOK
 			start.WebhookId = trigger.Config.WebhookID
+		case automationspec.GitHubPullRequest:
+			activity = &customAutomationTrigger{Index: index, Mode: pb.FactoryCustomAutomation_START_MODE_WEBHOOK, RunContext: start.RunContext, GitHubPullRequest: trigger.Config}
+			continue
 		}
+		indexes = append(indexes, index)
 		input.Triggers = append(input.Triggers, start)
 	}
-	triggers, startMode, schedule, err := parseCustomAutomationTriggers(input)
-	if err != nil {
-		return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
+	var triggers []customAutomationTrigger
+	var schedule *pb.FactoryCustomAutomation_Schedule
+	var err error
+	startMode := pb.FactoryCustomAutomation_START_MODE_WEBHOOK
+	if len(indexes) > 0 {
+		triggers, startMode, schedule, err = parseCustomAutomationTriggers(input)
+		if err != nil {
+			return nil, source.Diagnostic("triggers", "Check the trigger types and schedule settings.")
+		}
+		for i := range triggers {
+			triggers[i].Index = indexes[i]
+		}
 	}
-	runsOnTask := source.RunsOnTask
-	if err := validateCustomAutomationRunContext(runsOnTask, triggers); err != nil {
-		return nil, source.Diagnostic("run_context", grpcerrors.StatusMessage(err))
+	if activity != nil {
+		triggers = append(triggers, *activity)
 	}
 	steps := make([]runner.AgentStep, 0, len(source.Steps))
-	for index, step := range source.Steps {
-		directory := strings.TrimSpace(step.WorkingDirectory)
-		if err := runner.ValidateStepWorkingDirectory(directory); err != nil {
-			return nil, source.Diagnostic(fmt.Sprintf("steps[%d].working_directory", index), "The working directory "+err.Error()+".")
-		}
-		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets, WorkingDirectory: directory}
+	for _, step := range source.Steps {
+		translated := runner.AgentStep{Name: strings.TrimSpace(step.Name), Secrets: step.Secrets}
 		if step.Bash != "" {
 			translated.Type = runner.AgentStepBash
-			translated.Command = &step.Bash
+			command := automationspec.BindInputText(step.Bash, inputs, automationInputLiteral)
+			translated.Command = &command
+		} else if step.JavaScript != "" {
+			translated.Type = runner.AgentStepJavaScript
+			command := automationspec.BindInputText(step.JavaScript, inputs, automationJavaScriptInputLiteral)
+			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
-			translated.Prompt = &step.Prompt
+			prompt := automationspec.BindInputText(step.Prompt, inputs, automationInputLiteral)
+			translated.Prompt = &prompt
 		}
 		steps = append(steps, translated)
 	}
@@ -356,6 +458,11 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		skipSetup = source.Agent.SkipSetupCommands
 		skipCheckout = source.Agent.SkipRepositoryCheckout
 		instructions = source.Agent.AdditionalInstructions
+		if instructions != nil {
+			// Additional instructions do not run through the expression resolver.
+			text := automationspec.BindInputText(*instructions, inputs, func(value string) string { return value })
+			instructions = &text
+		}
 		thinking = source.Agent.ThinkingLevel
 	}
 	if thinking != "" {
@@ -369,10 +476,60 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		}
 	}
 	return &customAutomationSettings{
+		FleetID:                source.Fleet,
+		MaxSimultaneousRuns:    source.MaxSimultaneousRuns,
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		RunsOnTask:        runsOnTask,
 		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
+}
+
+func resolveInstalledAutomationInputs(tx *gorm.DB, live *models.CanvasVersion, source *automationspec.Document) (map[string]string, error) {
+	var supplied map[string]any
+	if live != nil {
+		owner, err := models.FindFactoryConfigurationAutomationByCanvas(tx, live.WorkflowID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			supplied = storedAutomationInputs(*owner)
+		}
+	}
+	resolved, err := source.ResolveInputs(supplied)
+	if err != nil {
+		return nil, source.Diagnostic("inputs."+err.Name, err.Message)
+	}
+	return resolved, nil
+}
+
+func storedAutomationInputs(owner models.FactoryConfigurationAutomation) map[string]any {
+	inputs := make(map[string]any, len(owner.SuppliedInputs))
+	for name, value := range owner.SuppliedInputs {
+		if number, ok := value.(json.Number); ok {
+			// YAML must emit a number, not a quoted json.Number.
+			if integer, err := number.Int64(); err == nil {
+				value = integer
+			} else if unsigned, err := strconv.ParseUint(number.String(), 10, 64); err == nil {
+				value = unsigned
+			} else if decimal, err := number.Float64(); err == nil {
+				value = decimal
+			}
+		}
+		inputs[name] = value
+	}
+	return inputs
+}
+
+func automationInputLiteral(value string) string {
+	// Hide closing braces from the template scanner. The expression evaluates
+	// to a string, which the resolver does not scan a second time.
+	return "{{ " + strings.ReplaceAll(strconv.Quote(value), "}", `\x7d`) + " }}"
+}
+
+func automationJavaScriptInputLiteral(value string) string {
+	quoted, _ := json.Marshal(value)
+	// Preserve input text inside single, double, and template string delimiters.
+	escaped := strings.NewReplacer("'", `\u0027`, "`", `\u0060`, "$", `\u0024`).Replace(string(quoted[1 : len(quoted)-1]))
+	return automationInputLiteral(escaped)
 }

@@ -1,0 +1,54 @@
+import { expect, test } from "bun:test";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+test("SDK types enforce conditional action inputs and keep default strategies optional", () => {
+  const directory = fileURLToPath(new URL("../../../pkg/components/runner/superplane_mcp/", import.meta.url));
+  const consumer = path.join(directory, "consumer.ts");
+  const source = `import superplane from "@superplane/sdk";
+await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "APPROVE" });
+await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "COMMENT", body: "Ready" });
+// @ts-expect-error A conversation review requires a body.
+await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "COMMENT" });
+// @ts-expect-error A change request requires a body.
+await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "REQUEST_CHANGES" });
+await superplane.github.createRelease({ repository: "acme/api", tagName: "v1" });
+await superplane.github.createRelease({ repository: "acme/api", versionStrategy: "patch" });
+// @ts-expect-error The default manual strategy requires a tag.
+await superplane.github.createRelease({ repository: "acme/api" });
+await superplane.github.getRelease({ repository: "acme/api", releaseStrategy: "latest" });
+await superplane.github.getRelease({ repository: "acme/api", releaseStrategy: "byId", releaseId: "1" });
+// @ts-expect-error Lookup by ID requires an ID.
+await superplane.github.getRelease({ repository: "acme/api", releaseStrategy: "byId" });
+// @ts-expect-error The default specific strategy requires a tag.
+await superplane.github.updateRelease({ repository: "acme/api", draft: false });
+await superplane.github.updateRelease({ repository: "acme/api", tagName: "v1", draft: false });
+await superplane.jira.getWorkflow({ project: "ENG", issueKey: "ENG-1" });
+// @ts-expect-error Workflow discovery requires its project context.
+await superplane.jira.getWorkflow({ issueKey: "ENG-1" });
+`;
+  const options: ts.CompilerOptions = {
+    noEmit: true,
+    strict: true,
+    skipLibCheck: true,
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+  };
+  const host = ts.createCompilerHost(options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) =>
+    fileName === consumer
+      ? ts.createSourceFile(fileName, source, ts.ScriptTarget.ESNext, true)
+      : getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+  const program = ts.createProgram(
+    [consumer, path.join(directory, "sdk.d.ts"), path.join(directory, "generated/integrations.d.ts")],
+    options,
+    host,
+  );
+  expect(
+    ts
+      .getPreEmitDiagnostics(program)
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")),
+  ).toEqual([]);
+});

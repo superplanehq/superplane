@@ -11,8 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -693,6 +693,15 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	require.Len(t, messages, 1)
 	require.NotNil(t, messages[0].ActivityID)
 	assert.Equal(t, activityID, *messages[0].ActivityID)
+	require.NoError(t, session.End(db))
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), strings.NewReader(strings.Replace(body, `"sequence":4`, `"sequence":5`, 1)))
+	request.Header.Set("Authorization", "Bearer "+token)
+	denied := httptest.NewRecorder()
+	server.Router.ServeHTTP(denied, request)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	activities, err = models.ListPlanningSessionActivities(db, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), activities[0].LastSequence)
 }
 
 func TestRunnerPlanningSessionActivityPublishesBoardUpdate(t *testing.T) {
@@ -911,7 +920,7 @@ func TestRunnerPlanningSessionRejectsRunMismatch(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		server.Router.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	}
 }
 
@@ -944,6 +953,47 @@ func TestRunnerPlanningWaitRestoresResultAfterConsumeCommitDrop(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &delivered))
 	assert.Equal(t, models.PlanningWaitKindMessage, delivered["status"])
 	assert.Equal(t, "Add refund retries.", delivered["text"])
+}
+
+func TestOpenPlanningWaitSurvivesAccessTokenExpiry(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, _, planningToken := mustPlanningRunnerSession(t, r)
+	issued := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
+	signer := jwt.NewSigner("test")
+	scope, err := runneraction.ParseRunnerToken(signer, issued)
+	require.NoError(t, err)
+	token, err := runneraction.MintRunnerToken(signer, *scope, 2*time.Second)
+	require.NoError(t, err)
+	claims, err := signer.ValidateAndGetClaims(token)
+	require.NoError(t, err)
+	expires := time.Unix(int64(claims["exp"].(float64)), 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=10", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { server.Router.ServeHTTP(rec, req); close(done) }()
+	db := database.DB(t.Context())
+	requirePlanningWaitPending(t, db, session)
+	timer := time.NewTimer(time.Until(expires.Add(1100 * time.Millisecond)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not start")
+	}
+	require.NoError(t, session.SendUserMessage(db, "Continue after token rotation", uuid.Nil))
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not deliver the next message")
+	}
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var delivered map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &delivered))
+	require.Equal(t, "Continue after token rotation", delivered["text"])
 }
 
 func TestConsumeResolvedWaitTreatsDoubleConsumeAsMiss(t *testing.T) {
@@ -1043,9 +1093,16 @@ func TestRunnerPlanningWaitLoadCanceledReturnsPending(t *testing.T) {
 	require.Equal(t, models.PlanningWaitResolved, session.WaitState)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
+	callback := "test:cancel-planning-authorization"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(query *gorm.DB) {
+		if query.Statement.Context.Done() == ctx.Done() {
+			cancel()
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=1", nil)
-	req = req.WithContext(&errAfterFirstCheckContext{Context: ctx})
+	req = req.WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	server.Router.ServeHTTP(rec, req)
@@ -1658,18 +1715,6 @@ func requireCapturedException(t *testing.T, events []*sentry.Event) *sentry.Even
 	}
 	require.Fail(t, "expected a captured exception", "events=%d", len(events))
 	return nil
-}
-
-type errAfterFirstCheckContext struct {
-	context.Context
-	checks atomic.Int32
-}
-
-func (c *errAfterFirstCheckContext) Err() error {
-	if c.checks.Add(1) == 1 {
-		return nil
-	}
-	return c.Context.Err()
 }
 
 func requirePlanningWaitPending(t *testing.T, db *gorm.DB, session *models.FactoryPlanningSession) {

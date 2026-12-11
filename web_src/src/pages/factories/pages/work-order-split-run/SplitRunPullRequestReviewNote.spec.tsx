@@ -162,15 +162,6 @@ describe("SplitRunAttentionNote for a pull request", () => {
     expect(within(note).getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 
-  it("keeps no box of its own in the stacked panel section", () => {
-    renderNote({ compact: true, stacked: true });
-
-    const note = screen.getByTestId("split-run-attention-note");
-    expect(note).toHaveAttribute("data-variant", "pull-request");
-    expect(note.className || "").not.toContain("rounded-lg");
-    expect(note.className || "").not.toContain("border");
-  });
-
   it("says the pull request waits for checks while checks run", () => {
     mergeability.current = {
       canMerge: false,
@@ -228,6 +219,25 @@ describe("SplitRunAttentionNote for a pull request", () => {
     expect(within(note).getByRole("heading", { name: "The pull request is ready for review" })).toBeInTheDocument();
   });
 
+  it.each([
+    { state: "a mergeable response", response: { canMerge: true, message: "The pull request can merge." } },
+    { state: "no response", response: undefined },
+    { state: "an empty message", response: { canMerge: false, message: "" } },
+    { state: "no message", response: { canMerge: false } },
+  ])("hides the status paragraph with $state", ({ response }) => {
+    mergeability.current = response;
+    renderNote({ pullRequests: [GITHUB_PR] });
+
+    expect(screen.queryByTestId("split-run-pr-status")).not.toBeInTheDocument();
+  });
+
+  it("shows the status message when merge permission is absent", () => {
+    mergeability.current = { message: "Checks are still running." };
+    renderNote({ pullRequests: [GITHUB_PR] });
+
+    expect(screen.getByTestId("split-run-pr-status")).toHaveTextContent("Checks are still running.");
+  });
+
   for (const pullRequest of [GITHUB_PR, BITBUCKET_PR]) {
     for (const presentation of [{}, { compact: true }, { ctaOnly: true }]) {
       it(`links to ${pullRequest.provider} without merge controls in ${JSON.stringify(presentation)}`, () => {
@@ -245,10 +255,12 @@ describe("SplitRunAttentionNote for a pull request", () => {
     for (const pullRequest of [GITHUB_PR, BITBUCKET_PR]) {
       it(`keeps ${pullRequest.provider} merged confirmation with status flag ${flagEnabled}`, () => {
         experimentalFeatureHas.current = () => flagEnabled;
+        mergeability.current = { canMerge: false, message: "Checks are still running." };
         const note = pullRequest.provider === "PROVIDER_BITBUCKET" ? BITBUCKET_PR_NOTE : PR_NOTE;
         renderNote({ note, pullRequests: [{ ...pullRequest, state: "STATE_MERGED" }] });
 
         expect(screen.getByTestId("split-run-pr-merged")).toHaveTextContent("The pull request is merged.");
+        expect(screen.queryByTestId("split-run-pr-status")).not.toBeInTheDocument();
       });
     }
 

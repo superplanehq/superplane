@@ -25,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestResetBuiltInAutomationPreservesTaskAnalysisRemoval(t *testing.T) {
@@ -77,7 +78,9 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			agent := findYAMLNode(t, doc, implementationAgentNodeID)
 			agent.Concurrency = &yaml.ConcurrencySpec{Max: &tc.max, Key: "team"}
 			agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
+			agent.Configuration[models.AutomationRequestedModelKey] = "claude-sonnet-4-6"
 			agent.Configuration["thinkingLevel"] = "low"
+			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["additionalInstructions"] = tc.instructions
 			agent.Configuration["executionTimeoutSeconds"] = 0
 			agent.Configuration["disabledAgentResourceIds"] = []any{}
@@ -95,7 +98,9 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			require.NotNil(t, agent)
 			assert.Equal(t, "runnerSuperPlane", agent.ComponentName())
 			assert.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
+			assert.Equal(t, "claude-sonnet-4-6", agent.Configuration[models.AutomationRequestedModelKey])
 			assert.Equal(t, "low", agent.Configuration["thinkingLevel"])
+			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			assert.Equal(t, tc.instructions, agent.Configuration["additionalInstructions"])
 			assert.EqualValues(t, 0, agent.Configuration["executionTimeoutSeconds"])
 			assert.Equal(t, []any{}, agent.Configuration["disabledAgentResourceIds"])
@@ -198,8 +203,10 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 	for _, fallback := range []string{"octocat", ""} {
 		t.Run("fallback="+fallback, func(t *testing.T) {
 			instructions := ""
+			reviewChecks := []any{}
 			if fallback != "" {
 				instructions = "Publish a detailed explanation of each reviewer. Keep {{ example }} literal."
+				reviewChecks = []any{"security"}
 			}
 			r, factory := resetTestFactory(t)
 			integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "github", "workspace-github", nil)
@@ -217,6 +224,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				trigger.Configuration["enabled"] = false
 				agent := findYAMLNode(t, doc, reviewRequestAgentNodeID)
 				agent.Configuration["fallbackReviewer"] = fallback
+				agent.Configuration["reviewThreshold"] = "critical"
+				agent.Configuration["reviewChecks"] = reviewChecks
 				agent.Configuration["publishPRCheck"] = fallback != ""
 				agent.Configuration["prCheckActivationGeneration"] = 7
 				// One case saves publication with only a comment; the other saves it
@@ -230,6 +239,7 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
 				agent.Configuration["thinkingLevel"] = "low"
 				agent.Configuration["executionTimeoutSeconds"] = 0
+				agent.Configuration["machineType"] = "team-builds"
 				agent.Configuration["steps"] = []any{map[string]any{"type": "prompt", "prompt": "Retired selection policy"}}
 				findYAMLNode(t, doc, "request-reviewers").Configuration["managed"] = false
 			})
@@ -265,6 +275,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				require.NotContains(t, prompt, instructions, "saved user instructions stay separate from the managed prompt")
 			}
 			require.Equal(t, fallback, agent.Configuration["fallbackReviewer"])
+			require.Equal(t, "critical", agent.Configuration["reviewThreshold"])
+			require.Equal(t, reviewChecks, agent.Configuration["reviewChecks"])
 			require.Equal(t, fallback != "", agent.Configuration["publishPRCheck"])
 			require.EqualValues(t, 7, agent.Configuration["prCheckActivationGeneration"])
 			check := findIntakeNode(version.Nodes, "pr-check-pending")
@@ -294,6 +306,7 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 			require.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
 			require.Equal(t, "low", agent.Configuration["thinkingLevel"])
 			require.EqualValues(t, 0, agent.Configuration["executionTimeoutSeconds"])
+			require.Equal(t, "team-builds", agent.Configuration["machineType"])
 			trigger := findIntakeNode(version.Nodes, reviewRequestTriggerNodeID)
 			require.Equal(t, source.ID.String(), trigger.Configuration["app"])
 			require.Equal(t, false, trigger.Configuration["enabled"])
@@ -395,6 +408,7 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 						node.Configuration["model"] = ""
 						node.Configuration["includeVisualEvidence"] = false
 						node.Configuration["executionTimeoutSeconds"] = 2400
+						node.Configuration["machineType"] = "team-builds"
 						if templateID == "risk-score" {
 							risk := maps.Clone(node.Configuration["steps"].([]any)[0].(map[string]any))
 							risk["name"] = "Risk approval"
@@ -450,6 +464,7 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 					assert.Equal(t, "", value)
 					assert.Equal(t, false, node.Configuration["includeVisualEvidence"])
 					assert.EqualValues(t, 2400, node.Configuration["executionTimeoutSeconds"])
+					assert.Equal(t, "team-builds", node.Configuration["machineType"])
 					if templateID == "risk-score" {
 						steps := node.Configuration["steps"].([]any)
 						require.Len(t, steps, 3)
@@ -485,6 +500,7 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 				findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = r.User.String()
 				agent := findYAMLNode(t, doc, "scheduled-agent")
 				agent.Configuration["executionTimeoutSeconds"] = 600
+				agent.Configuration["machineType"] = "team-builds"
 				implementationStep(t, agent, "Propose a task")["prompt"] = prompt + scheduledIntakeOutputInstructions
 			})
 			require.NoError(t, canvas.SetDisplayColumn(database.DB(t.Context()), "done"))
@@ -505,6 +521,7 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 			assert.Equal(t, "5.5", schedule.Configuration["timezone"])
 			agent := findIntakeNode(version.Nodes, "scheduled-agent")
 			assert.EqualValues(t, 600, agent.Configuration["executionTimeoutSeconds"])
+			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			steps := agent.Configuration["steps"].([]any)
 			assert.Equal(t, prompt+scheduledIntakeOutputInstructions, steps[1].(map[string]any)["prompt"])
 		})
@@ -783,6 +800,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						node := &doc.Spec.Nodes[i]
 						if isFactoryAgentHarness(node.Component) {
 							node.Configuration["executionTimeoutSeconds"] = 1200 + i
+							node.Configuration["machineType"] = "team-builds"
 							node.Configuration["includeVisualEvidence"] = i%2 == 0
 							node.Configuration["model"] = model
 							expected[node.ID] = 1200 + i
@@ -817,7 +835,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					require.NoError(t, resetTestOrganization(t, r))
 					version := resetTestLiveVersion(t, canvas)
 					spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
-					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withPrimaryRepository(factory)
+					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withRepositoryDefaults(factory, nil)
 					assert.Equal(t, "acme/app", actual.Repository)
 					if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
 						assert.Equal(t, "@review", actual.Mention)
@@ -875,6 +893,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.True(t, hasGitUser)
 						assert.True(t, hasDCOSigning)
 						assert.EqualValues(t, timeout, node.Configuration["executionTimeoutSeconds"])
+						assert.Equal(t, "team-builds", node.Configuration["machineType"])
 						assert.Equal(t, evidence[id], node.Configuration["includeVisualEvidence"])
 						assert.Equal(t, model, node.Configuration["model"])
 					}
@@ -950,6 +969,7 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 			agent.Configuration["model"] = model
 			agent.Configuration["thinkingLevel"] = "low"
 			agent.Configuration["executionTimeoutSeconds"] = 1250
+			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["disabledAgentResourceIds"] = []any{"skill-to-disable"}
 			for i := range doc.Spec.Edges {
 				if doc.Spec.Edges[i].SourceID == backlogRefinementNodeID {
@@ -972,6 +992,7 @@ func TestResetPlannerKeepsSettingsWhenGeneratedIDsChange(t *testing.T) {
 			assert.Equal(t, max, current.Concurrency.EffectiveMax())
 			assert.Equal(t, "planning-team", current.Concurrency.Key)
 			assert.EqualValues(t, 1250, current.Configuration["executionTimeoutSeconds"])
+			assert.Equal(t, "team-builds", current.Configuration["machineType"])
 			assert.Equal(t, []any{"skill-to-disable"}, current.Configuration["disabledAgentResourceIds"])
 		})
 	}
@@ -1154,6 +1175,13 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "native-allowed"}, {Model: "native-excluded"}}, time.Now()))
+	mode := models.FactoryCodexAssignmentModeRoundRobin
+	members := []string{otherOwner.ID.String(), r.User.String()}
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := factory.NextSubscriptionAssignee(tx, false)
+		return err
+	}))
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, datatypes.JSONSlice[string]{"native-allowed"}, &inherit)
 	require.NoError(t, err)
@@ -1182,6 +1210,11 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 	require.NoError(t, err)
 	assert.Equal(t, defaultOwnerID, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
+	assert.Equal(t, mode, reloaded.OnboardingConfigValue().CodexAssignmentMode)
+	assert.Equal(t, members, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
+	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {

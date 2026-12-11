@@ -8,6 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys } from "./useFactoryData";
+import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
 import { invalidateSubscriptionState, invalidateWorkspaceModelQueries } from "./workspaceModelQueries";
 import {
   applyWorkOrderToListCaches,
@@ -444,7 +445,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
   const onMessage = useCallback(
     (event: MessageEvent<unknown>) => {
       const data = parseFactoryEvent(event);
-      if (!data || data.event !== "work_order_updated") {
+      if (!data || !["work_order_updated", "factory_stage_run_updated"].includes(data.event ?? "")) {
         return;
       }
       if (!organizationId || !factoryId) {
@@ -454,6 +455,8 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       if (data.payload?.factoryId && data.payload.factoryId !== factoryId) {
         return;
       }
+      void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
+      if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
       if (!orderId) {
         return;
@@ -463,7 +466,8 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       refreshVersion.current.set(orderId, version);
       const isCurrent = () => refreshVersion.current.get(orderId) === version;
       void refreshUpdatedWorkOrder(queryClient, organizationId, factoryId, orderId, isCurrent).catch((error) => {
-        if (isExpiredSessionError(error)) {
+        // Keep cached tasks through transport failures; later events or reconnects refresh them.
+        if (isExpiredSessionError(error) || isBrowserTransportError(error)) {
           return;
         }
         if (!isMissingWorkOrderError(error)) {
@@ -490,6 +494,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
 
     // Catch updates missed while disconnected; WS is the only push channel.
     invalidateFactoryWorkOrdersOnReconnect(queryClient, organizationId, factoryId);
+    void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
   }, [queryClient, organizationId, factoryId]);
 
   const url = organizationId && factoryId ? `${SOCKET_SERVER_URL}${factoryId}?organization_id=${organizationId}` : null;

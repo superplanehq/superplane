@@ -188,6 +188,7 @@ type factoryTemplateIntegration struct {
 
 type factoryTemplateAgent struct {
 	component                 string
+	requestedModel            *string
 	model                     string
 	planningModel             string
 	credentialSource          string
@@ -199,14 +200,21 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 	if agent == nil {
 		return nil
 	}
+	requested := agent.RequestedModel
+	if requested == nil {
+		inherited := ""
+		requested = &inherited
+	}
 	if agent.Component == models.SuperPlaneRunnerComponent {
 		return &factoryTemplateAgent{
+			requestedModel:   requested,
 			component:        models.SuperPlaneRunnerComponent,
 			credentialSource: "hosted",
 		}
 	}
 	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
 		return &factoryTemplateAgent{
+			requestedModel:   requested,
 			component:        "runnerCodex",
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
@@ -218,6 +226,7 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 		return nil
 	}
 	return &factoryTemplateAgent{
+		requestedModel:            requested,
 		component:                 agent.component(),
 		model:                     agent.model(),
 		credentialSource:          "integration",
@@ -475,6 +484,12 @@ func applyFactoryVisualEvidence(node *yaml.Node, includeVisualEvidence *bool) {
 func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 	if agent == nil {
 		return
+	}
+	if agent.requestedModel != nil && isWorkspaceAgentComponent(node.Component) {
+		if node.Configuration == nil {
+			node.Configuration = map[string]any{}
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = *agent.requestedModel
 	}
 	if agent.credentialSource == runner.CredentialsSourceSubscription {
 		switch node.Component {
@@ -1045,6 +1060,9 @@ func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
 			Credentials: maps.Clone(credentials),
 			Model:       configString(node.Configuration, "model"),
 		}
+		if requested, ok := node.Configuration[models.AutomationRequestedModelKey].(string); ok {
+			agent.RequestedModel = &requested
+		}
 		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom {
 			agent.LLMProvider = provider
 		}
@@ -1063,7 +1081,15 @@ func materializePRFeedbackDefaults(
 ) (*materializedFactoryTemplate, error) {
 	spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 	graph := resolvePRFeedbackGraph(spec)
-	settings := prFeedbackSettingsFromGraph(graph, spec).withPrimaryRepository(factory)
+	savedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
+	settings := prFeedbackSettingsFromGraph(graph, spec).withRepositoryDefaults(factory, savedBinding)
+	binding, err := resolveInstalledPRFeedbackBinding(tx, factory, settings.Repository, savedBinding)
+	if err != nil {
+		return nil, err
+	}
 	request := prFeedbackBuildRequest{
 		Name:                   canvas.Name,
 		Repository:             settings.Repository,
@@ -1075,16 +1101,13 @@ func materializePRFeedbackDefaults(
 		CheckNames:             settings.CheckNames,
 		MaximumAttempts:        prFeedbackResetMaximumAttempts(handler),
 		RunnerIntegrationNames: settings.RunnerIntegrationNames,
-		Binding:                resolvePRFeedbackBinding(tx, factory, settings.Repository),
+		Binding:                binding,
 		Agent:                  resetFactoryIntakeAgent(tx, factory, version.Nodes),
 		VCSProvider:            factoryVCSProviderOrDefault(factory),
 		AgentSettings:          prFeedbackAgentSettingsFromGraph(graph, spec, savedSettings),
 		TriggerSettings:        prFeedbackTriggerSettingsFromGraph(graph, savedSettings),
 	}
 
-	if err := preserveFactoryConfigurationPRFeedbackBinding(tx, canvas, &request); err != nil {
-		return nil, err
-	}
 	templateID := prFeedbackDiscussionTemplateID
 	triggerID := prFeedbackCommentTriggerNodeID
 	defaults := buildDiscussionPRFeedbackCanvas(request)

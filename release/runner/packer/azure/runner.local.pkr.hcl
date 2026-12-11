@@ -81,7 +81,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the images."
-  default     = "0.163.0"
+  default     = "0.171.0"
 }
 
 variable "playwright_version" {
@@ -177,6 +177,17 @@ build {
   provisioner "shell" {
     script          = "${path.root}/../aws/scripts/install-yt-dlp.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
+    inline = [
+      "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog logrotate",
+      "sudo install -d -m 0755 /etc/systemd/journald.conf.d",
+      "printf '[Journal]\\nForwardToSyslog=yes\\n' | sudo tee /etc/systemd/journald.conf.d/20-superplane-logging.conf >/dev/null",
+      "sudo logrotate --debug /etc/logrotate.conf",
+      "sudo systemctl enable rsyslog.service logrotate.timer && sudo rsyslogd -N1",
+      "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
+    ]
   }
 
   provisioner "shell" {
