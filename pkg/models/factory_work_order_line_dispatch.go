@@ -119,8 +119,8 @@ func (l *FactoryWorkOrderLineDispatch) FirstStepIndexForStage(key string) (int, 
 type FactoryLineStartOptions struct {
 	Model         string
 	ThinkingLevel string
-	// ValidatePlan checks the steps that can run before a retry changes any dispatch.
-	ValidatePlan func(steps []FactoryLineStep, startIndex int, saved bool) error
+	// ValidatePlan checks the steps and effective choices before a retry changes any dispatch.
+	ValidatePlan func(steps []FactoryLineStep, startIndex int, model, thinkingLevel string, saved bool) error
 }
 
 func (FactoryWorkOrderLineDispatch) TableName() string {
@@ -713,7 +713,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 			return nil, nil, ErrFactoryLineStepOutOfRange
 		}
 		if options.ValidatePlan != nil {
-			if err := options.ValidatePlan(steps, stepIndex, false); err != nil {
+			if err := options.ValidatePlan(steps, stepIndex, options.Model, options.ThinkingLevel, false); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -750,7 +750,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		startIndex, _ = target.StageStepRange(stepIndex)
 	}
 	if options.ValidatePlan != nil {
-		if err := options.ValidatePlan(target.Steps, startIndex, true); err != nil {
+		if err := options.ValidatePlan(target.Steps, startIndex, target.Model, target.ThinkingLevel, true); err != nil {
 			return nil, nil, err
 		}
 	}
