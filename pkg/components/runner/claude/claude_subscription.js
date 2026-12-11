@@ -222,8 +222,9 @@ async function requestJSON(env, method, pathname, body) {
     }
     try {
       return await response.json();
-    } catch (_error) {
-      throw new Error("Claude subscription response is invalid");
+    } catch (error) {
+      if (error instanceof SyntaxError || attempt >= 2) throw new Error("Claude subscription response is invalid");
+      await sleep(1000 * (attempt + 1));
     }
   }
 }
@@ -299,11 +300,15 @@ function reportProgress(env, body) {
   return requestJSON(env, "POST", "/api/v1/runner/claude-subscription/progress", body);
 }
 
-async function waitForCode(env, deadline) {
+async function waitForCode(env, attempt, deadline) {
+  const endpoint = "/api/v1/runner/claude-subscription/code";
   while (Date.now() < deadline) {
-    const payload = await requestJSON(env, "GET", "/api/v1/runner/claude-subscription/code");
+    const payload = await requestJSON(env, "GET", endpoint);
     const code = typeof payload?.code === "string" ? payload.code.trim() : "";
-    if (code) return code;
+    if (code) {
+      await requestJSON(env, "POST", endpoint, { attempt });
+      return code;
+    }
     await sleep(CODE_POLL_MS);
   }
   return "";
@@ -421,10 +426,10 @@ async function login(env = process.env, options = {}) {
       if (!authorizeUrl) {
         throw new LoginFailure("Claude Code did not show a sign-in link. Try again.");
       }
-      await reportProgress(env, { authorizeUrl, error: previousError });
+      await reportProgress(env, { authorizeUrl, error: previousError, attempt });
       process.stdout.write("Waiting for the code from Claude\n");
 
-      const code = await waitForCode(env, deadline);
+      const code = await waitForCode(env, attempt, deadline);
       if (!code) {
         throw new LoginFailure("Claude sign-in timed out before a code was submitted. Try again.");
       }
