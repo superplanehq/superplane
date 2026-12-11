@@ -1092,11 +1092,11 @@ The Resolve Incident component resolves an existing PagerDuty incident.
 
 - **Incident ID**: The ID of the incident to resolve (e.g., A12BC34567...)
 - **From Email**: Email address of a valid PagerDuty user (required for App OAuth, optional for API tokens)
-- **Resolution Notes**: Optional notes about the resolution (saved to incident description)
+- **Resolution Notes**: Optional notes to add to the incident resolution log
 
 ### Behavior
 
-When an incident is resolved, the incident status changes to "resolved" and all escalations stop. If resolution notes are provided, they will be saved to the incident description.
+When an incident is resolved, the status changes to "resolved" and escalations stop. PagerDuty adds resolution notes to the resolution log entry.
 
 ### Output
 

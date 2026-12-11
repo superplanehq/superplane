@@ -413,6 +413,76 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
 
+### PagerDuty incident response
+
+Select a ready PagerDuty connection in your organization. Publication pins the selected connection to the automation revision.
+
+```yaml
+integrations:
+  pagerduty: { uses: on-call }
+```
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const page = await superplane.pagerduty.listIncidents({ limit: 20, services: ["PSVC123"] });
+if (page.incidents.length > 0) {
+  await superplane.pagerduty.acknowledgeIncident({
+    incidentId: page.incidents[0].id,
+    fromEmail: "oncall@example.com",
+  });
+}
+```
+
+```bash
+superplane integrations describe pagerduty.listIncidents
+superplane integrations call pagerduty.listIncidents --json '{"limit":20,"offset":0}'
+```
+
+In an MCP prompt, call `pagerduty_list_incidents` with `{"limit":20,"offset":0}`. Read the incidents in `result.incidents`.
+
+Use `superplane integrations describe pagerduty.<action>` for the complete input and result schemas.
+
+| Actions | App OAuth scopes | Result |
+| --- | --- | --- |
+| `createIncident`, `updateIncident`, `acknowledgeIncident`, `resolveIncident`, `escalateIncident`, `snoozeIncident`, `assignIncident` | `incidents.write` | `incident` |
+| `annotateIncident` | `incidents.write`, `incidents.read` | `incident` after adding the note |
+| `getIncident`, `listIncidents`, `listNotes`, `listLogEntries` | `incidents.read` | `incident`, `incidents`, `notes`, or `log_entries` |
+| `listUsers`, `listServices`, `listTeams` | `users.read`, `services.read`, `teams.read`, respectively | `users`, `services`, or `teams` page |
+| `listOnCalls`, `listSchedules`, `getSchedule`, `listEscalationPolicies`, `getEscalationPolicy` | `oncalls.read`, `schedules.read`, or `escalation_policies.read` | `oncalls`, `schedules`, or `escalation_policies` page, or a single `schedule` or `escalation_policy` |
+| `requestResponders`, `cancelResponderRequest` | `incidents.write` and coordinated responding | Request reference and observed provider state, or cancellation outcomes by target |
+| `getResponderRequest` | `incidents.read` and coordinated responding | Request match and correlated responder state |
+| `listMaintenanceWindows`, `getMaintenanceWindow` | `services.read` | `maintenance_windows` page or single `maintenance_window` |
+| `createMaintenanceWindow`, `updateMaintenanceWindow`, `deleteMaintenanceWindow` | `services.write` | `maintenance_window` or, after a successful delete, `maintenanceWindowId` |
+
+Pass `nextOffset` as `offset` to fetch the next page when `more` is true. Keep the same filters and `limit`.
+Set `total: true` to request the count. PagerDuty returns incident notes without paging.
+`listIncidents` defaults to triggered and acknowledged incidents. Pass `statuses: []` to remove that filter.
+
+For incident writes, use `incidentId` or, for creation, `title` and `service`.
+Provide `fromEmail` when you use App OAuth or an account API token. A user API token can use its own identity.
+Use the same actor input to create a maintenance window. Responder writes use `requesterId` instead.
+`acknowledgeIncident` sets `acknowledged`. `resolveIncident` sets `resolved` and can add `resolution` to the resolution log.
+`snoozeIncident` takes `duration` in seconds and requires an acknowledged incident.
+Omit optional update fields to keep their values. An empty `description` or `assignees` is sent explicitly.
+A maintenance window must cover at least one service. Deleting a future window removes it; deleting an active window ends it.
+PagerDuty rejects deletion of a window that already ended.
+
+For `requestResponders`, pass `incidentId`, `requesterId`, `message`, and `targets`.
+Each target has `id` and `type`: `user_reference` or `escalation_policy_reference`.
+`accepted: true` means PagerDuty accepted the request. It does not mean that anyone joined.
+Pass the returned `incidentId` and `responderRequestId` to `getResponderRequest`. If no ID is available, use `requestedAt`.
+Check `observation` before reading provider states. `unmatched` and `unavailable` do not confirm completion.
+`matched` identifies a request, but a responder can still be pending. Check the request's targets and correlated responders.
+`cancelResponderRequest` takes an incident, requester, and targets. It cancels pending requests for those targets on that incident.
+It can affect more than one request. Check each outcome: `cancelled`, `joined`, `declined`, `not_found`, or `unavailable`.
+If a mutation has an uncertain result, check PagerDuty before you repeat it.
+
+**Rollout:** Update the public API and OAuth sync workers first. Deploy dispatch workers, UI, and runner images with regenerated catalog assets.
+The existing runner token renewal and server-side connection credentials remain in use. No new deployment variables or secrets are required.
+For App OAuth maintenance writes, grant `services.write` in PagerDuty, then enable **Allow maintenance window changes** and save the connection.
+Reauthorize the PagerDuty app if it needs a new grant. Connections that do not enable the option keep their current scopes, including `services.read`.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.

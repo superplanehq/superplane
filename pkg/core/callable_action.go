@@ -53,10 +53,14 @@ func (c ActionCallContext) Validate(action Configurable) error {
 	if !ok {
 		return fmt.Errorf("pass an object with the action inputs")
 	}
-	if err := configuration.ValidateConfiguration(action.Configuration(), values); err != nil {
+	return validateCallFields(action.Configuration(), values)
+}
+
+func validateCallFields(fields []configuration.Field, values map[string]any) error {
+	if err := configuration.ValidateConfiguration(fields, values); err != nil {
 		return err
 	}
-	for _, field := range action.Configuration() {
+	for _, field := range fields {
 		if text, ok := values[field.Name].(string); configuration.IsFieldRequired(field, values) && ok && strings.TrimSpace(text) == "" {
 			return fmt.Errorf("field '%s' is required", field.Name)
 		}
