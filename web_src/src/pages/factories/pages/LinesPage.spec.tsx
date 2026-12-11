@@ -2063,7 +2063,8 @@ describe("LinesPage board extras", () => {
         await deletion;
         useFactoryAutomations.mockReturnValue({ data: [] });
       });
-      const user = userEvent.setup();
+      // Avoid timer delays between clicks when CI runs test files in parallel.
+      const user = userEvent.setup({ delay: null });
       renderLinesBoard();
 
       await user.click(screen.getByTestId(row));
