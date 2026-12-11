@@ -1,0 +1,150 @@
+apiVersion: v2
+kind: Factory
+name: "SuperPlane Prod \U0001F680"
+stages:
+  - id: backlog
+    name: Backlog
+    auto_advance: true
+    automations:
+      - id: backlog
+        name: Backlog
+        uses: '@superplane/task-analysis'
+        with:
+          agent:
+            additional_instructions: |-
+              These owner-selection rules override the default assignment rules.
+
+              Only assign an owner when the task has none. Never replace an existing owner.
+
+              Choose one eligible SuperPlane member in this order:
+
+              1. If the task has an explicit originating issue URL, inspect that issue. Prefer its assignee, then its author, if they match a member. Never infer an issue number from the SuperPlane task number.
+
+              2. Identify the affected behavior, files, and lines. Check CODEOWNERS for a matching member.
+
+              3. If CODEOWNERS provides no match, you MUST inspect commit history and blame for the affected lines. Follow file renames. Prefer members who introduced or substantially changed the behavior. Inspect commit messages and associated pull requests to identify human contributors behind bot-authored commits. Match co-authors to members by GitHub identity or email.
+
+              Do not treat formatting, import changes, file moves, or bulk migrations as stronger evidence than substantive contributions. Do not stop at the most recent commit.
+
+              4. If exact-file history provides no suitable member, inspect related files in the same subsystem.
+
+              5. Use the number of open tasks only to choose between similarly suitable candidates, or when all previous steps produce no suitable member. Refresh the counts immediately before using this fallback.
+
+              Before assigning, compare the strongest candidates. Record a concise reason naming the selection step and supporting evidence, such as a commit or pull request. If you use workload alone, explain why CODEOWNERS and commit history provided no suitable member.
+
+              Call assign_task_owner with only_if_unassigned set to true.
+            thinking_level: high
+      - id: ci-failure-intake
+        name: Fix main CI failures
+        uses: automations/ci-failure-intake.yaml
+      - id: cloudflare-security-audit
+        name: CloudFlare security audit
+        uses: automations/cloudflare-security-audit.yaml
+      - id: dependabot-alerts
+        name: Dependabot alerts
+        uses: '@superplane/intake/dependabot-alerts'
+      - id: e2e-pruner
+        name: E2E Pruner
+        uses: automations/e2e-pruner.yaml
+      - id: eslint-autofix
+        name: ESLint AutoFix
+        uses: automations/eslint-autofix.yaml
+      - id: github-issues
+        name: GitHub issues
+        uses: '@superplane/intake/github-issues'
+        with:
+          intake:
+            labels:
+              - superplane
+            superplane_label_added: true
+      - id: sentry-exceptions
+        name: Sentry exceptions
+        uses: '@superplane/intake/sentry-exceptions'
+        binding:
+          resource_id: production
+  - id: implement
+    name: Implement
+    run: implement
+    auto_advance: true
+    automations:
+      - id: implement
+        name: Implement
+        uses: '@superplane/implement'
+        with:
+          agent:
+            additional_instructions: |-
+              - Avoid running expensive full unit tests
+              - Any test run that takes more than 1 minute, should be stopped and run a smaller scope
+              - Aim to finish your work under 15 minutes. It is better to finish and open a PR compared to failing on timeout of 30 minutes
+              - use ponytail skill
+            model: gpt-6.2-sol
+            thinking_level: high
+            timeout: 2h
+  - id: verify
+    name: Verify
+    auto_advance: false
+    automations:
+      - id: import-pull-requests
+        name: Import new pull requests into Verify
+        uses: automations/import-pull-requests.yaml
+        with:
+          line_id: 9f2a291c-057d-4159-8eba-b4c59a125df2
+      - id: address-pr-feedback
+        name: Address PR feedback
+        uses: '@superplane/pr-discussion'
+        with:
+          agent:
+            model: gpt-6.2-sol
+          pr_feedback:
+            allowed_bots:
+              - greptile-apps
+      - id: deploy-to-preview
+        name: Deploy to Preview
+        uses: automations/deploy-to-preview.yaml
+      - id: fix-pull-request-checks
+        name: Fix pull request checks
+        uses: '@superplane/pr-checks'
+        with:
+          agent:
+            model: gpt-6.2-sol
+          pr_feedback:
+            check_names:
+              - 'ci/semaphoreci/pr: CI'
+      - id: merge-confidence
+        name: Merge confidence
+        uses: '@superplane/merge-confidence'
+        with:
+          agent:
+            model: claude-opus-5-5
+          template:
+            enabled_checks:
+              - risk
+              - performance
+              - security
+              - correctness
+              - reversibility
+            publish_pr_check: true
+      - id: review-request
+        name: Review request
+        uses: '@superplane/review-request'
+        with:
+          template:
+            fallback_reviewer: lucaspin
+            merge_confidence:
+              automation: merge-confidence
+              stage: verify
+            publish_pr_check: true
+            publish_review_findings: true
+            review_findings_body: false
+            review_findings_comment: true
+            review_threshold: critical
+      - id: resolve-pr-conflicts
+        name: Resolve PR conflicts
+        uses: automations/resolve-pr-conflicts.yaml
+  - id: done
+    name: Done
+    auto_advance: true
+    automations:
+      - id: pr-closure
+        name: PR Closure
+        uses: '@superplane/pr-closure'

@@ -23,6 +23,18 @@ export function factoryConfigurationFailure(source?: FactoryConfigurationSourceS
   return undefined;
 }
 
+export function factoryConfigurationWebhookError(source?: FactoryConfigurationSourceState): string | undefined {
+  if (!source?.enabled || source.webhookStatus === "ready") return undefined;
+  if (source.webhookError) return source.webhookError;
+  if (source.webhookStatus === "failed") return "SuperPlane could not set up automatic sync.";
+  return undefined;
+}
+
+export function factoryConfigurationWebhookStatus(source?: FactoryConfigurationSourceState): string {
+  if (!source?.enabled) return "disabled";
+  return source.webhookStatus || "missing";
+}
+
 export function factoryConfigurationSourceFileUrl(
   source?: FactoriesFactoryConfigurationSourceSnapshot,
   commit?: string,
@@ -30,5 +42,26 @@ export function factoryConfigurationSourceFileUrl(
   if (!source?.repository || !source.manifestPath || !(commit || source.branch)) return undefined;
   const repository = source.repository.split("/").map(encodeURIComponent).join("/");
   const path = source.manifestPath.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/${repository}/blob/${encodeURIComponent(commit || source.branch || "")}/${path}`;
+  const revision = encodeURIComponent(commit || source.branch || "");
+  return source.provider === "bitbucket"
+    ? `https://bitbucket.org/${repository}/src/${revision}/${path}`
+    : `https://github.com/${repository}/blob/${revision}/${path}`;
+}
+
+export function factoryConfigurationCommitUrl(source?: FactoriesFactoryConfigurationSourceSnapshot, commit?: string) {
+  if (!source?.repository || !commit) return undefined;
+  const repository = source.repository.split("/").map(encodeURIComponent).join("/");
+  return source.provider === "bitbucket"
+    ? `https://bitbucket.org/${repository}/commits/${encodeURIComponent(commit)}`
+    : `https://github.com/${repository}/commit/${encodeURIComponent(commit)}`;
+}
+
+export function factoryConfigurationSourceProvider(
+  source?: FactoriesFactoryConfigurationSourceSnapshot,
+): "github" | "bitbucket" {
+  return source?.provider === "bitbucket" ? "bitbucket" : "github";
+}
+
+export function factoryConfigurationSourceProviderName(source?: FactoriesFactoryConfigurationSourceSnapshot): string {
+  return factoryConfigurationSourceProvider(source) === "bitbucket" ? "Bitbucket" : "GitHub";
 }

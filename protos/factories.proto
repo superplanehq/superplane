@@ -28,6 +28,17 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc ListFactoryStageRuns(ListFactoryStageRunsRequest) returns (ListFactoryStageRunsResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs" };
+  }
+  rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
+  }
+  // The gateway matches the last registered route first. Keep the literal after the run wildcard.
+  rpc ListFactoryStageRunSummaries(ListFactoryStageRunSummariesRequest) returns (ListFactoryStageRunSummariesResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/summary" };
+  }
+
   rpc DescribeFactoryConfigurationSource(DescribeFactoryConfigurationSourceRequest) returns (DescribeFactoryConfigurationSourceResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/configuration/source" };
   }
@@ -1260,6 +1271,9 @@ message UpdateFactoryOnboardingRequest {
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
+  // Empty keeps saved owners. round_robin uses the ordered connected members.
+  optional string codex_assignment_mode = 13;
+  repeated string codex_assignment_member_ids = 14;
 }
 
 message UpdateFactoryOnboardingResponse {
@@ -1358,6 +1372,8 @@ message FactoryOnboarding {
   // True when setup uses a ChatGPT subscription instead of an API key.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
+  string codex_assignment_mode = 18;
+  repeated string codex_assignment_member_ids = 19;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -1548,6 +1564,8 @@ message FactoryCustomAutomation {
     START_MODE_SCHEDULED = 3;
     START_MODE_ON_LEAVE = 4;
     START_MODE_WEBHOOK = 5;
+    START_MODE_PR_OPENED = 6;
+    START_MODE_PR_UPDATED = 7;
   }
 
   message Step {
@@ -1555,14 +1573,14 @@ message FactoryCustomAutomation {
       TYPE_UNSPECIFIED = 0;
       TYPE_PROMPT = 1;
       TYPE_BASH = 2;
+      TYPE_JAVASCRIPT = 3;
     }
 
     string name = 1;
     Type type = 2;
     string prompt = 3;
     string command = 4;
-    string working_directory = 5;
-    repeated string secrets = 6;
+    repeated string secrets = 5;
   }
 
   message Schedule {
@@ -1575,6 +1593,12 @@ message FactoryCustomAutomation {
     Schedule schedule = 2;
     // ID of a workspace webhook. Set only for START_MODE_WEBHOOK.
     string webhook_id = 3;
+    // Resolved launch contexts: task, workspace, or both entries.
+    repeated string run_context = 4;
+    optional bool include_drafts = 5;
+    optional bool only_org_members = 6;
+    // Latest skipped membership check. Set in responses only.
+    string org_membership_warning = 7;
   }
 
   message Settings {
@@ -1589,6 +1613,8 @@ message FactoryCustomAutomation {
     optional bool runs_on_task = 8;
     optional bool skip_setup_commands = 9;
     optional bool skip_repository_checkout = 10;
+    string fleet_id = 11;
+    optional int32 max_simultaneous_runs = 12;
   }
 
   Factory.Automation automation = 1;
@@ -3961,6 +3987,77 @@ message ApplyFactoryConfigurationResponse {
   string coverage = 3;
 }
 
+// Factory stage history keeps invocation identity separate from task results.
+message FactoryStageRunTask {
+  string id = 1;
+  string key = 2;
+  string title = 3;
+  string stage_key = 4;
+  google.protobuf.Timestamp created_at = 5;
+  int64 number = 6;
+}
+message FactoryStageRun {
+  Superplane.Canvases.CanvasRun run = 1;
+  string automation_name = 2;
+  string stage_key = 3;
+  string stage_name = 4;
+  string trigger = 5;
+  string initiator_id = 6;
+  string initiator_name = 7;
+  repeated FactoryStageRunTask created_tasks = 8;
+  // created, no-task, or unknown. Absence of a task is not no-task evidence.
+  string task_outcome = 9;
+  string outcome_summary = 10;
+  string status = 11;
+  string template_id = 12;
+  // Set only for task run lists: the GitHub issue comment that the run posted.
+  string github_comment_url = 13;
+  google.protobuf.Timestamp github_comment_at = 14;
+  // The task that the run event names. Empty for runs attached to a task after they started.
+  string work_order_id = 15;
+}
+message ListFactoryStageRunSummariesRequest {
+  string factory_id = 1;
+  string line_id = 2;
+}
+message FactoryStageRunSummary {
+  string stage_key = 1;
+  uint32 active_count = 2;
+  repeated FactoryStageRun runs = 3;
+}
+message ListFactoryStageRunSummariesResponse {
+  repeated FactoryStageRunSummary stages = 1;
+}
+message ListFactoryStageRunsRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  string stage_key = 3;
+  string automation_id = 4;
+  string status = 5;
+  string search = 6;
+  uint32 limit = 7;
+  string cursor = 8;
+  string work_order_id = 9;
+}
+message ListFactoryStageRunsResponse {
+  repeated FactoryStageRun runs = 1;
+  uint32 total_count = 2;
+  string next_cursor = 3;
+  repeated FactoryStageRunAutomation automations = 4;
+}
+message DescribeFactoryStageRunRequest {
+  string factory_id = 1;
+  string run_id = 2;
+}
+message DescribeFactoryStageRunResponse {
+  FactoryStageRun run = 1;
+}
+
+message FactoryStageRunAutomation {
+  string id = 1;
+  string name = 2;
+}
+
 // Source identity captured independently for each attempt.
 message FactoryConfigurationSourceSnapshot {
   string line_id = 1;
@@ -3971,6 +4068,10 @@ message FactoryConfigurationSourceSnapshot {
   string branch = 6;
   string manifest_path = 7;
   string configured_by_user_id = 8;
+  // Empty values from older clients mean github.
+  string provider = 9;
+  string repository_external_id = 10;
+  string installation_external_id = 11;
 }
 
 message FactoryConfigurationSyncAttempt {
@@ -4005,6 +4106,9 @@ message FactoryConfigurationSource {
   FactoryConfigurationSourceSnapshot successful_source = 13;
   // Failed attempt that owns retained diagnostics, including during retries.
   FactoryConfigurationSyncAttempt diagnostic_attempt = 14;
+  // disabled, missing, pending, provisioning, ready, or failed.
+  string webhook_status = 15;
+  string webhook_error = 16;
 }
 
 message DescribeFactoryConfigurationSourceRequest { string factory_id = 1; }
@@ -4013,11 +4117,15 @@ message DescribeFactoryConfigurationSourceResponse { FactoryConfigurationSource 
 message ConfigureFactoryConfigurationSourceRequest {
   string factory_id = 1;
   string line_id = 2;
-  // Select from the GitHub repository catalog. Write access is required.
+  // Select from the authorized repository catalog. Write access is required.
   int64 repository_id = 3;
   string branch = 4;
   // Defaults to .superplane/main.yml.
   string manifest_path = 5;
+  // github (default) or bitbucket.
+  string provider = 6;
+  // Bitbucket repository full name from the authorized picker.
+  string repository = 7;
 }
 message ConfigureFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
 
@@ -4030,6 +4138,8 @@ message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source 
 message ListFactoryConfigurationSourceBranchesRequest {
   string factory_id = 1;
   int64 repository_id = 2;
+  string provider = 3;
+  string repository = 4;
 }
 
 message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }

@@ -21,6 +21,10 @@ type Feature struct {
 // for a organization until the feature is generally available.
 const FeatureFactories = "factories"
 
+// FeatureCursor admits personal sign-in, workspace switches into Cursor, and
+// new Cursor runs. Status, cleanup, and switch-away remain available when off.
+const FeatureCursor = "cursor"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -47,7 +51,8 @@ const FeatureModelStatus = "model_status"
 // organization Models page. It requires FeatureOrganizationBYOK as well.
 const FeatureOrganizationBYOKCustomProvider = "organization_byok_custom_provider"
 
-// FeatureFactoryAsCode gates YAML custom automations and workspace configuration.
+// FeatureFactoryAsCode is released. YAML automations and workspace configuration
+// are available to every organization with Factories enabled.
 const FeatureFactoryAsCode = "factory-as-code"
 
 // FeatureWorkspaceSkills gates workspace skill settings, skill APIs, and skill attach.
@@ -73,12 +78,17 @@ const FeatureFactoryStepActions = "factory_step_actions"
 
 const FeatureOrganizationRunners = "organization_runners"
 
+// FeatureFactoryStageRuns is the released stage board with run history,
+// notifications, and inline task runs. The ID preserves stored settings.
+const FeatureFactoryStageRuns = "factory_stage_runs"
+
 func released() *bool {
 	v := true
 	return &v
 }
 
 var registry = []Feature{
+	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
@@ -89,11 +99,12 @@ var registry = []Feature{
 	{ID: FeatureOrganizationBYOK, Label: "Organization BYOK", Description: "Show the organization Models settings page"},
 	{ID: FeatureModelStatus, Label: "Model status", Description: "Show the hosted Model status page in organization settings"},
 	{ID: FeatureOrganizationBYOKCustomProvider, Label: "Organization BYOK Custom Provider", Description: "Add a custom model provider with a URL, token, and API type"},
-	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML"},
+	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML", Released: released()},
 	{ID: FeatureWorkspaceSkills, Label: "Workspace Skills", Description: "Add skills for workspace agents"},
 	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
+	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show stage runs, run history, run notifications, and inline task runs", Released: released()},
 }
 
 func All() []Feature {

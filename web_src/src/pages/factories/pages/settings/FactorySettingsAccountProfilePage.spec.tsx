@@ -11,6 +11,7 @@ import { FactorySettingsAccountProfilePage } from "./FactorySettingsAccountProfi
 const refreshAccount = vi.fn(async () => undefined);
 const showSuccessToast = vi.fn();
 const showErrorToast = vi.fn();
+let linkableProviders = ["github", "bitbucket"];
 
 vi.mock("@/contexts/useAccount", () => ({
   useAccount: () => ({
@@ -23,6 +24,7 @@ vi.mock("@/contexts/useAccount", () => ({
       has_password: true,
       providers: [],
       linked_accounts: [],
+      linkable_providers: linkableProviders,
       organizations_pending_deletion: [],
     },
     refreshAccount,
@@ -56,6 +58,7 @@ function renderPage(path = "/settings/account/profile") {
 describe("FactorySettingsAccountProfilePage associated accounts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    linkableProviders = ["github", "bitbucket"];
   });
 
   it("shows Associated accounts for GitHub PR credit", () => {
@@ -74,6 +77,21 @@ describe("FactorySettingsAccountProfilePage associated accounts", () => {
     expect(screen.getByRole("button", { name: "Link Bitbucket" })).toBeInTheDocument();
     expect(screen.queryByTestId("account-redesign-sso-github")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign in with GitHub" })).not.toBeInTheDocument();
+  });
+
+  it("offers only the links that SuperPlane can start", () => {
+    linkableProviders = ["bitbucket"];
+    renderPage();
+
+    expect(screen.queryByRole("button", { name: "Link GitHub" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Link Bitbucket" })).toBeInTheDocument();
+  });
+
+  it("hides Associated accounts when no link is available", () => {
+    linkableProviders = [];
+    renderPage();
+
+    expect(screen.queryByTestId("account-redesign-associated-accounts")).not.toBeInTheDocument();
   });
 
   it("reports when another account already uses the GitHub link", async () => {

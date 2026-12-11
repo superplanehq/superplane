@@ -225,41 +225,31 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
 
 	routes := []struct {
-		method        string
-		path          string
-		action        string
-		configuration bool
+		method string
+		path   string
+		action string
 	}{
-		{"GET", "/api/v1/factories/{factory_id}/configuration", "read", true},
-		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update", true},
-		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update", true},
-		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update", true},
-		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update", true},
-		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read", false},
-		{"POST", "/api/v1/factories/{factory_id}/webhooks", "update", false},
-		{"PATCH", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update", false},
-		{"DELETE", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update", false},
-		{"POST", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}/secret", "update", false},
+		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
+		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
+		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update"},
+		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read"},
+		{"POST", "/api/v1/factories/{factory_id}/webhooks", "update"},
+		{"PATCH", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update"},
+		{"DELETE", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update"},
+		{"POST", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}/secret", "update"},
 	}
 	for _, route := range routes {
 		t.Run(route.method+route.path+" without optional features", func(t *testing.T) {
 			request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
 			_, err := NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request,
 				HTTPRoute{Method: route.method, Pattern: route.path}, nil)
-			want := codes.OK
-			if route.configuration {
-				want = codes.PermissionDenied
-			}
-			require.Equal(t, want, status.Code(err))
+			require.NoError(t, err)
 		})
 	}
 
 	for _, route := range routes {
-		clearOrgExperimentalFeatureCacheForTest()
-		require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactoryAsCode))
-		if route.configuration {
-			require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryAsCode))
-		}
 		t.Run(route.method+route.path+" permissions", func(t *testing.T) {
 			permission := "factories:" + route.action
 			for _, scenario := range []struct {

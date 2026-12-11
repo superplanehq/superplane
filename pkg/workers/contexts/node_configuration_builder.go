@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
@@ -115,6 +116,10 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 	} else {
 		resolved, err = b.applyLineDispatchOverrides(resolved)
 	}
+	if err != nil {
+		return nil, err
+	}
+	resolved, err = b.resolveAutomationModel(resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -2425,6 +2430,36 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 			return nil, err
 		}
 		override = models.ConcreteClaudeModelID(override, candidates)
+	}
+
+	canvas, err := b.automationModelCanvas(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if canvas != nil {
+		legacy := maps.Clone(resolved)
+		delete(legacy, models.AutomationRequestedModelKey)
+		legacy["model"] = override
+		requested, err := models.RequestedAutomationModel(node.ComponentName(), legacy)
+		if err != nil {
+			return nil, err
+		}
+		ownerID, err := b.automationModelOwner(canvas, resolved)
+		if err != nil {
+			return nil, err
+		}
+		_, err = models.ResolveAutomationModel(b.tx, canvas.OrganizationID, canvas.FactoryID, ownerID, node.ComponentName(), resolved, requested)
+		if err != nil {
+			if credentials["source"] == "subscription" && errors.Is(err, models.ErrAutomationModelUnavailable) {
+				return nil, models.SubscriptionModelUnavailableError(override)
+			}
+			return nil, err
+		}
+		// An explicit run choice must win over inherited legacy YAML, even
+		// when it matches the model baked into the old workflow node.
+		resolved["model"] = override
+		resolved[models.AutomationRequestedModelKey] = requested
+		return resolved, nil
 	}
 
 	ok, err := b.nodeAcceptsDispatchModel(resolved, override)

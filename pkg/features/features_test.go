@@ -7,13 +7,17 @@ import (
 )
 
 func Test__Get(t *testing.T) {
-	t.Run("factory as code is available and disabled by default", func(t *testing.T) {
+	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
+		assert.True(t, IsReleased("factory_stage_runs"))
+	})
+
+	t.Run("factory as code is released", func(t *testing.T) {
 		f, ok := Get("factory-as-code")
 		assert.True(t, ok)
 		assert.False(t, Exists("automations-as-code"))
 		assert.False(t, Exists("factory_as_code"))
 		assert.False(t, f.Hidden)
-		assert.False(t, IsReleased(f.ID))
+		assert.True(t, IsReleased(f.ID))
 	})
 
 	t.Run("model status is visible and unreleased", func(t *testing.T) {

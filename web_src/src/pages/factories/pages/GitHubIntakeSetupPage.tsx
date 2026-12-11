@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate } from "react-router";
 
@@ -8,11 +9,12 @@ import { GitHubIntakeSetupDialog } from "./GitHubIntakeSetupDialog";
 import { GITHUB_INTAKE_SETUP_COPY } from "./githubIntakeSetupCopy";
 
 export function GitHubIntakeSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const layout = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(layout.factory);
   const navigate = useNavigate();
-  const model = resolveGitHubIntakeSetupModel(layout, canAct("factories", "update"), lineId);
+  const model = resolveGitHubIntakeSetupModel(layout, canAct("factories", "update") && !configurationReadOnly, lineId);
 
   usePageTitle(model.titleParts);
 

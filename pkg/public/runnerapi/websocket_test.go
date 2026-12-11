@@ -1,11 +1,15 @@
 package runnerapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,10 +38,37 @@ import (
 	"gorm.io/gorm"
 )
 
+type failedTaskDeliveryListener struct {
+	net.Listener
+	failed atomic.Bool
+}
+
+func (l *failedTaskDeliveryListener) Accept() (net.Conn, error) {
+	connection, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &failedTaskDeliveryConnection{Conn: connection, failed: &l.failed}, nil
+}
+
+type failedTaskDeliveryConnection struct {
+	net.Conn
+	failed *atomic.Bool
+}
+
+func (c *failedTaskDeliveryConnection) Write(frame []byte) (int, error) {
+	if bytes.Contains(frame, []byte(`"type":"task"`)) && c.failed.CompareAndSwap(false, true) {
+		_ = c.Conn.Close()
+		return 0, io.ErrClosedPipe
+	}
+	return c.Conn.Write(frame)
+}
+
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "queued subscription"} {
+	for _, scenario := range []string{"complete", "cancel", "queued subscription", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure"} {
 		t.Run(scenario, func(t *testing.T) {
-			cancelOnHeartbeat := scenario == "cancel"
+			cancelOnHeartbeat := scenario == "cancel" || scenario == "managed early cancellation"
+			managed := strings.HasPrefix(scenario, "managed")
 			resource := support.Setup(t)
 			signer := jwt.NewSigner("registration-secret")
 			runner, registration, fleet := createRegistrationFixture(t)
@@ -63,6 +94,9 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				document["environment"] = []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: expired}}
 				document["execution_timeout_seconds"] = 30
+			}
+			if scenario == "runner upgrade required" || managed {
+				document["authorization"] = map[string]any{"RunnerTaskID": taskID.String()}
 			}
 			payload, err := json.Marshal(document)
 			require.NoError(t, err)
@@ -103,7 +137,11 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			require.NoError(t, err)
 			server, err := NewServer(signer, crypto.NewNoOpEncryptor(), runnerlogs.StoreFS, nil)
 			require.NoError(t, err)
-			httpServer := httptest.NewServer(server.Handler())
+			httpServer := httptest.NewUnstartedServer(server.Handler())
+			if scenario == "managed redelivery" {
+				httpServer.Listener = &failedTaskDeliveryListener{Listener: httpServer.Listener}
+			}
+			httpServer.Start()
 			defer httpServer.Close()
 
 			registerResponse := executeRegistrationRequest(
@@ -125,16 +163,51 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			}
 			defer socket.Close()
 
-			require.NoError(t, socket.WriteJSON(helloMessage{
+			hello := helloMessage{
 				Type:     messageTypeHello,
 				RunnerID: runner.ID.String(),
 				FleetID:  fleet.Slug,
 				Version:  runner.RunnerVersion,
-			}))
+			}
+			if managed {
+				hello.Capabilities = []string{"runner_token_rotation_v1", "runner_task_receipt_v1"}
+			}
+			require.NoError(t, socket.WriteJSON(hello))
+			if scenario == "managed redelivery" {
+				_, _, err := socket.ReadMessage()
+				require.Error(t, err)
+				stored, err := models.FindRunnerTask(db, task.ID)
+				require.NoError(t, err)
+				require.Equal(t, models.RunnerTaskStateReserved, stored.State, "a failed send must remain recoverable")
+				socket, response, err = websocket.DefaultDialer.Dial(socketURL, headers)
+				require.NoError(t, err)
+				if response != nil {
+					defer response.Body.Close()
+				}
+				defer socket.Close()
+				require.NoError(t, socket.SetReadDeadline(time.Now().Add(3*time.Second)))
+				require.NoError(t, socket.WriteJSON(hello))
+				var retried taskMessage
+				require.NoError(t, socket.ReadJSON(&retried))
+				require.Equal(t, messageTypeTask, retried.Type)
+				return
+			}
 
+			if scenario == "runner upgrade required" {
+				var denied protocolErrorMessage
+				require.NoError(t, socket.ReadJSON(&denied))
+				require.Equal(t, "runner_upgrade_required", denied.Code)
+				return
+			}
 			var delivered taskMessage
 			require.NoError(t, socket.ReadJSON(&delivered))
 			assert.Equal(t, messageTypeTask, delivered.Type)
+			if managed {
+				require.NoError(t, socket.WriteJSON(taskControlMessage{Type: messageTypeTaskReceived, TaskID: task.ID.String()}))
+				var started taskControlMessage
+				require.NoError(t, socket.ReadJSON(&started))
+				require.Equal(t, messageTypeTaskStarted, started.Type)
+			}
 			if subscription != nil {
 				var received struct {
 					Environment []runneraction.TaskEnvironmentVariable `json:"environment"`
@@ -156,16 +229,26 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, socket.SetReadDeadline(time.Now().Add(2*time.Second)))
 				var cancel taskControlMessage
 				require.NoError(t, socket.ReadJSON(&cancel))
+				if managed && cancel.Type == messageTypeTask {
+					require.NoError(t, socket.ReadJSON(&cancel))
+				}
 				assert.Equal(t, messageTypeCancel, cancel.Type)
 				assert.Equal(t, task.ID.String(), cancel.TaskID)
 			}
 
 			requestID := uuid.New()
+			exitCode := int32(0)
+			failure := ""
+			if scenario == "managed early failure" {
+				exitCode = 1
+				failure = "credentials unavailable"
+			}
 			require.NoError(t, socket.WriteJSON(completeMessage{
 				Type:      messageTypeComplete,
 				RequestID: requestID.String(),
 				TaskID:    task.ID.String(),
-				ExitCode:  0,
+				ExitCode:  exitCode,
+				Error:     failure,
 				Canceled:  cancelOnHeartbeat,
 				Result:    json.RawMessage(`{"value":"ok"}`),
 			}))
@@ -181,6 +264,9 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			reloadedTask, err := models.FindRunnerTask(db, task.ID)
 			require.NoError(t, err)
 			expectedState := models.RunnerTaskStateSucceeded
+			if scenario == "managed early failure" {
+				expectedState = models.RunnerTaskStateFailed
+			}
 			if cancelOnHeartbeat {
 				expectedState = models.RunnerTaskStateCanceled
 			}

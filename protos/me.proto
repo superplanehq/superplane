@@ -27,6 +27,22 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Me {
+  rpc DescribeCursorConnection(DescribeCursorConnectionRequest) returns (DescribeCursorConnectionResponse) {
+    option (google.api.http) = { get: "/api/v1/me/cursor-connection" };
+  }
+
+  rpc StartCursorConnection(StartCursorConnectionRequest) returns (StartCursorConnectionResponse) {
+    option (google.api.http) = { post: "/api/v1/me/cursor-connection" body: "*" };
+  }
+
+  rpc CancelCursorConnection(CancelCursorConnectionRequest) returns (CancelCursorConnectionResponse) {
+    option (google.api.http) = { post: "/api/v1/me/cursor-connection:cancel" body: "*" };
+  }
+
+  rpc DisconnectCursorConnection(DisconnectCursorConnectionRequest) returns (DisconnectCursorConnectionResponse) {
+    option (google.api.http) = { delete: "/api/v1/me/cursor-connection" };
+  }
+
   rpc DescribeCodexConnection(DescribeCodexConnectionRequest) returns (DescribeCodexConnectionResponse) {
     option (google.api.http) = { get: "/api/v1/me/codex-connection" };
   }
@@ -526,3 +542,24 @@ message CancelCodexConnectionResponse { Superplane.Factories.FactoryCodexConnect
 
 message DisconnectCodexConnectionRequest { }
 message DisconnectCodexConnectionResponse { Superplane.Factories.FactoryCodexConnection connection = 1; }
+
+// Safe personal connection information. Credentials never leave the API.
+message CursorConnection {
+  // disconnected, pending, ready, or reconnect_required.
+  string status = 1;
+  // The organization flag and this API runtime permit new sign-ins.
+  bool available = 2;
+  // Present only during an unexpired attempt.
+  string login_url = 3;
+  google.protobuf.Timestamp attempt_expires_at = 4;
+  google.protobuf.Timestamp credential_expires_at = 5;
+}
+
+message DescribeCursorConnectionRequest {}
+message DescribeCursorConnectionResponse { CursorConnection connection = 1; }
+message StartCursorConnectionRequest {}
+message StartCursorConnectionResponse { CursorConnection connection = 1; }
+message CancelCursorConnectionRequest {}
+message CancelCursorConnectionResponse { CursorConnection connection = 1; }
+message DisconnectCursorConnectionRequest {}
+message DisconnectCursorConnectionResponse { CursorConnection connection = 1; }

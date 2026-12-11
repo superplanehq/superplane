@@ -104,6 +104,15 @@ describe("FactorySettingsGeneralPage", () => {
     expect(mutateAsync.mock.calls[0][0]).not.toHaveProperty("description");
   });
 
+  it("saves a slug without writing the YAML-managed name", async () => {
+    const user = userEvent.setup();
+    renderPage({ ...REFUND_FACTORY, configurationSource: { enabled: true } });
+    await user.clear(screen.getByLabelText("Slug"));
+    await user.type(screen.getByLabelText("Slug"), "NEW");
+    await user.click(screen.getByTestId("factory-settings-save"));
+    expect(mutateAsync).toHaveBeenCalledWith({ key: "NEW" });
+  });
+
   it("shows the public badge toggle and saves it", async () => {
     const user = userEvent.setup();
     renderPage();

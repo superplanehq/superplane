@@ -124,7 +124,7 @@ func newLifecycleSteps(t *testing.T) *lifecycleSteps {
 	require.NoError(t, err)
 	runnerHTTP := httptest.NewServer(gateway.Handler())
 	t.Cleanup(runnerHTTP.Close)
-	api, err := public.NewServer(r.Encryptor, r.Registry, signer, support.NewOIDCProvider(), "", "", "", "test", "/app/templates", r.AuthService, false)
+	api, err := public.NewServer(r.Encryptor, r.Registry, signer, support.NewOIDCProvider(), "", "", "", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	enterpriseRegistry := enterprise.NewRegistry()
 	enterpriseRegistry.Register(enterprise.Billing, billingorganizations.New())
@@ -195,6 +195,12 @@ func (s *lifecycleSteps) createRunner(ephemeral bool, taskID *uuid.UUID) *pb.Cre
 
 func (s *lifecycleSteps) runCLI(input string, args ...string) []byte {
 	s.t.Helper()
+	out, err := s.executeCLI(input, args...)
+	require.NoError(s.t, err)
+	return out
+}
+
+func (s *lifecycleSteps) executeCLI(input string, args ...string) ([]byte, error) {
 	options := core.BindOptions{
 		NewAPIClient: func() *openapi_client.APIClient {
 			return cli.NewAPIClient(&cli.ClientConfig{BaseURL: s.api.URL, APIToken: s.token})
@@ -204,14 +210,14 @@ func (s *lifecycleSteps) runCLI(input string, args ...string) []byte {
 		},
 		DefaultOutputFormat: func() string { return "json" },
 	}
-	root := &cobra.Command{Use: "superplane"}
+	root := &cobra.Command{Use: "superplane", SilenceErrors: true, SilenceUsage: true}
 	root.AddCommand(clifleets.NewCommand(options), clirunners.NewCommand(options))
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetIn(strings.NewReader(input))
 	root.SetArgs(args)
-	require.NoError(s.t, root.Execute())
-	return out.Bytes()
+	err := root.Execute()
+	return out.Bytes(), err
 }
 
 func (s *lifecycleSteps) runnersPath() string {

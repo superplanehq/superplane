@@ -68,6 +68,7 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		if err != nil {
 			return err
 		}
+		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
 		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
 		if diagnostic == nil {
@@ -101,7 +102,7 @@ func ApplyFactoryConfiguration(ctx context.Context, deps IntakeDependencies, org
 	var response *pb.ApplyFactoryConfigurationResponse
 	var notifications []func()
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := requireFactoryAsCode(tx, orgID); err != nil {
+		if err := requireFactoryConfigurationAccess(tx, orgID); err != nil {
 			return err
 		}
 		target, err := lockFactoryConfigurationTarget(tx, orgID, req.GetFactoryId(), req.GetLineId())
@@ -222,7 +223,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				}
 			}
 			// Save identities before resolving automation dependencies.
-			if configurationShouldSaveOwnership(current, automation) {
+			if current == nil || current.placement != automation.placement {
 				if err := saveFactoryConfigurationOwnership(tx, target, live, automation, id); err != nil {
 					return nil, nil, err
 				}
@@ -251,7 +252,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) && (!factoryConfigurationBindingChanged(current, automation) || !configurationHasVCSListener(current)) {
+				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err
@@ -293,9 +294,14 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 			}
 
 			source := manifest.Sources[manifest.automationPath(automation.Uses)]
-			notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, automation.placement, source, actor)
+			notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, automation, source, actor)
 			if err != nil {
 				return nil, nil, err
+			}
+			if current.placement == automation.placement && factoryConfigurationSuppliedInputsChanged(current, automation.With) {
+				if err := saveFactoryConfigurationOwnership(tx, target, live, automation, current.canvas.ID); err != nil {
+					return nil, nil, err
+				}
 			}
 			notifications = append(notifications, notify)
 		}

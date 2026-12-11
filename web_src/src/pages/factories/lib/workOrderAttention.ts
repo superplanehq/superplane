@@ -26,6 +26,19 @@ export const WORK_ORDER_ATTENTION_LABEL: Record<WorkOrderAttentionReason, string
   stopped: "Stopped",
 };
 
+/** Filled status pill on task cards. Dark tones are opaque on the card surface. */
+export const WORK_ORDER_CHIP_CLASSNAME =
+  "inline-flex h-5 max-w-full shrink-0 items-center gap-1 rounded-full px-2 text-xs leading-5 font-medium";
+
+export const WORK_ORDER_CHIP_TONE = {
+  amber: "bg-amber-500/15 text-amber-800 dark:bg-[#433b27] dark:text-[#e9c686]",
+  blue: "bg-blue-500/15 text-blue-800 dark:bg-[#283a4a] dark:text-[#a9ceff]",
+  green: "bg-emerald-500/15 text-emerald-800 dark:bg-[#293d2d] dark:text-[#a5dfbd]",
+  red: "bg-red-500/15 text-red-800 dark:bg-[#452f2c] dark:text-[#f5b0a9]",
+  purple: "bg-purple-500/15 text-purple-800 dark:bg-[#3b2e43] dark:text-[#d5b4ef]",
+  slate: "bg-slate-500/15 text-slate-800 dark:bg-[#30373b] dark:text-[#c3ccd1]",
+} as const;
+
 export const WORK_ORDER_ATTENTION_CHIP_CLASSNAME: Record<WorkOrderAttentionReason, string> = {
   approval: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
   feedback: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
@@ -34,6 +47,16 @@ export const WORK_ORDER_ATTENTION_CHIP_CLASSNAME: Record<WorkOrderAttentionReaso
   fixesPaused: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
   failed: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400",
   stopped: "border-slate-500/40 bg-slate-500/15 text-slate-800 dark:text-slate-300",
+};
+
+export const STAGE_RUN_ATTENTION_CHIP_CLASSNAME: Record<WorkOrderAttentionReason, string> = {
+  approval: WORK_ORDER_CHIP_TONE.amber,
+  feedback: WORK_ORDER_CHIP_TONE.blue,
+  checks: WORK_ORDER_CHIP_TONE.blue,
+  checksPassed: WORK_ORDER_CHIP_TONE.green,
+  fixesPaused: WORK_ORDER_CHIP_TONE.amber,
+  failed: WORK_ORDER_CHIP_TONE.red,
+  stopped: WORK_ORDER_CHIP_TONE.slate,
 };
 
 export const WORK_ORDER_ATTENTION_ICON: Record<WorkOrderAttentionReason, LucideIcon> = {

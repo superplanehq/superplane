@@ -791,6 +791,7 @@ message SelectableLLMModel {
   SelectableLLMNamedID model = 3;
   string key = 4;
   string label = 5;
+  string portable_id = 6;
 }
 
 message ListSelectableLLMModelsResponse {
@@ -870,6 +871,8 @@ message CreateHostedCreditCheckoutRequest {
   int64 credit_amount_cents = 4;
   // The pre-tax subtotal the buyer confirmed. Checkout rejects a changed quote.
   int64 expected_subtotal_cents = 5;
+  // Local application path to resume after checkout. Defaults to organization billing.
+  string return_path = 6;
 }
 
 message QuoteHostedCreditCheckoutRequest {
@@ -1244,6 +1247,8 @@ message BillingPlanOption {
   bool subscription_required = 6;
   optional int32 seat_maximum = 7;
   optional int32 parallel_task_limit = 8;
+  repeated string product_features = 9;
+  bool checkout_available = 10;
 }
 
 message SelectBillingPlanRequest {
@@ -1263,6 +1268,7 @@ message CreateBusinessCheckoutRequest {
 
 message CreateBusinessCheckoutResponse {
   string checkout_url = 1;
+  string checkout_id = 2;
 }
 
 message SyncOrganizationBillingRequest {
@@ -1629,6 +1635,8 @@ message ListInvitationsResponse {
   repeated OrganizationInvitation invitations = 1;
   InvitationSeatSummary seats = 2;
   int32 invitation_duration_days = 3;
+  // True when this installation can send invitation email.
+  optional bool invitation_email_enabled = 4;
 }
 message ResendInvitationRequest {
   string id = 1;

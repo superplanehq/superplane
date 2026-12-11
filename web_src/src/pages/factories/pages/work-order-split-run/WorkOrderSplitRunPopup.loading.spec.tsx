@@ -1,10 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
+import { PermissionsContext } from "@/contexts/permissionsContextState";
+import { usePermissions } from "@/contexts/usePermissions";
+import type * as ApiClient from "@/api-client";
+import type { FactoriesFactoryStageRun } from "@/api-client";
 import type * as FactoryData from "@/hooks/useFactoryData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -14,9 +19,12 @@ import { APPROVAL_WORK_ORDER, DRAFT_WORK_ORDER, REFUND_FACTORY_LINES } from "../
 import { INTENT_DOCUMENT_TITLE } from "../../lib/intentDocument";
 import { WorkOrderSplitRunPopup } from "./WorkOrderSplitRunPopup";
 import { splitRunFixtureForWorkOrder } from "./splitRunMocks";
+import { WORK_ORDER_FULL_PAGE_STORAGE_KEY } from "./workOrderFullPagePreference";
 
 const lookupState = vi.hoisted(() => ({
   factoryPending: false,
+  factoryHasData: true,
+  factoryError: null as Error | null,
   planning: { enabled: true, clarity: true, confidence: true },
   sessionLoading: false,
   queryError: null as Error | null,
@@ -30,10 +38,13 @@ vi.mock("@/hooks/useFactoryData", () => {
   return {
     ...actual,
     useFactory: () => ({
-      data: lookupState.factoryPending
-        ? undefined
-        : { id: "factory-1", planning: lookupState.planning, lines: REFUND_FACTORY_LINES },
+      data: lookupState.factoryHasData
+        ? { id: "factory-1", planning: lookupState.planning, lines: REFUND_FACTORY_LINES }
+        : undefined,
       isPending: lookupState.factoryPending,
+      isSuccess: !lookupState.factoryPending && !lookupState.factoryError,
+      isError: lookupState.factoryError !== null,
+      error: lookupState.factoryError,
     }),
   };
 });
@@ -49,12 +60,10 @@ vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
   }),
 }));
 
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({
-    has: () => true,
-    enabledExperimentalFeatures: [],
-    isLoading: false,
-  }),
+const listTaskRuns = vi.fn<() => Promise<{ data: { runs: FactoriesFactoryStageRun[] } }>>();
+vi.mock("@/api-client", () => ({
+  ...unmockedSrc<typeof ApiClient>("api-client"),
+  factoriesListFactoryStageRuns: () => listTaskRuns(),
 }));
 
 vi.mock("./useAnalysisPlanningSession", () => ({
@@ -94,10 +103,23 @@ vi.mock("./useSplitRunPopupData", () => ({
   }),
 }));
 
+function TaskReaderPermissions({ canReadCanvases, children }: { canReadCanvases: boolean; children: ReactNode }) {
+  const permissions = usePermissions();
+  const canAct = (resource: string, action: string) =>
+    action === "read" &&
+    (resource === "factories" || resource === "work_orders" || (canReadCanvases && resource === "canvases"));
+  return (
+    <PermissionsContext.Provider value={{ ...permissions, canAct, hasPermission: canAct }}>
+      {children}
+    </PermissionsContext.Provider>
+  );
+}
+
 function renderPopup(
   onClose?: () => void,
   fixture = splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
   onDispatch?: (model?: string, thinking?: string) => Promise<void>,
+  canReadCanvases = true,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(canvasKeys.detail("organization-1", "app-refund-implementer"), {
@@ -111,38 +133,125 @@ function renderPopup(
       ],
     },
   });
-  render(
+  let open = true;
+  const popup = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <WorkOrderSplitRunPopup
-              organizationId="organization-1"
-              factoryId="factory-1"
-              orderId="work-order-1"
-              lineId={REFUND_FACTORY_LINES[0].id}
-              canDispatch
-              onDispatch={onDispatch}
-              fixture={fixture}
-              onClose={onClose}
-            />
+            {open && (
+              <TaskReaderPermissions canReadCanvases={canReadCanvases}>
+                <WorkOrderSplitRunPopup
+                  organizationId="organization-1"
+                  factoryId="factory-1"
+                  orderId="work-order-1"
+                  lineId={REFUND_FACTORY_LINES[0].id}
+                  canDispatch
+                  onDispatch={onDispatch}
+                  fixture={fixture}
+                  onClose={onClose}
+                />
+              </TaskReaderPermissions>
+            )}
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return client;
+  const view = render(popup());
+  return Object.assign(client, {
+    refreshPopup: () => view.rerender(popup()),
+    dismissPopup: () => {
+      open = false;
+      view.rerender(popup());
+    },
+  });
 }
 
 describe("WorkOrderSplitRunPopup loading mode", () => {
+  const refineWidth = "has-[[data-refine-chat-solo]]:w-[min(48rem,calc(100vw-5rem))]";
+  const consoleWidth = "w-[min(72rem,calc(100vw-5rem))]";
+  const sourceWidth = "w-[min(70rem,calc(100vw-5rem))]";
+
   beforeEach(() => {
+    listTaskRuns.mockReset();
+    listTaskRuns.mockResolvedValue({ data: { runs: [] } });
     lookupState.factoryPending = false;
+    lookupState.factoryHasData = true;
+    lookupState.factoryError = null;
     lookupState.planning = { enabled: true, clarity: true, confidence: true };
     lookupState.sessionLoading = false;
     lookupState.queryError = null;
     lookupState.artifactsLoading = false;
     lookupState.artifactsError = null;
     lookupState.ready = false;
+    window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
+  });
+
+  it("shows a task automation run without an experimental feature setting", async () => {
+    listTaskRuns.mockResolvedValueOnce({
+      data: {
+        runs: [
+          {
+            stageKey: "verify",
+            automationName: "Preview deployment",
+            workOrderId: "work-order-1",
+            status: "completed",
+            run: { id: "preview-run", createdAt: new Date().toISOString() },
+          },
+        ],
+      },
+    });
+    renderPopup(undefined, splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER));
+
+    expect(await screen.findByRole("button", { name: /Preview deployment/ })).toBeVisible();
+  });
+
+  it("opens tasks without requesting automation runs when canvas read access is missing", () => {
+    listTaskRuns.mockRejectedValue(new Error("Forbidden"));
+    renderPopup(undefined, splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER), undefined, false);
+
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(listTaskRuns).not.toHaveBeenCalled();
+    expect(screen.queryByRole("group", { name: "Automation runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("keeps one connected dialog through delayed data (full screen: %s)", (fullPage) => {
+    window.localStorage.setItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY, fullPage ? "1" : "0");
+    lookupState.sessionLoading = true;
+    lookupState.artifactsLoading = true;
+    const client = renderPopup();
+    const dialog = screen.getByRole("dialog");
+    const frameClass = dialog.className;
+    expect(screen.getByRole("status")).toBeVisible();
+    if (fullPage) expect(dialog).toHaveClass("h-full", "w-full");
+
+    lookupState.sessionLoading = false;
+    client.refreshPopup();
+    expect(dialog.isConnected).toBe(true);
+    lookupState.artifactsLoading = false;
+    lookupState.ready = true;
+    client.refreshPopup();
+
+    expect(dialog.isConnected).toBe(true);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(dialog.className).toBe(frameClass);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it.each(["close", "escape", "backdrop"])("stays closed after %s dismissal while data loads", (dismissal) => {
+    lookupState.sessionLoading = true;
+    const onClose = vi.fn(() => client.dismissPopup());
+    const client = renderPopup(onClose);
+    if (dismissal === "close") fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    if (dismissal === "escape") fireEvent.keyDown(document, { key: "Escape" });
+    if (dismissal === "backdrop") fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    lookupState.sessionLoading = false;
+    lookupState.ready = true;
+    client.refreshPopup();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("starts an untouched task without overriding saved High thinking", async () => {
@@ -199,13 +308,14 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     lookupState.factoryPending = true;
+    lookupState.factoryHasData = false;
 
     renderPopup(onClose);
 
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "RF-105 Draft: rework refund telemetry" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Loading task");
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -217,7 +327,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     renderPopup();
 
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("shows a loading popup while draft artifacts load", () => {
@@ -226,7 +336,7 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     renderPopup();
 
     expect(screen.getByTestId("work-order-split-run-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("keeps a started task on the analysis popup while artifacts load", () => {
@@ -243,23 +353,51 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     expect(screen.queryByTestId("split-run-intent-summary")).not.toBeInTheDocument();
   });
 
-  it("keeps a started task on the analysis popup when Planning is off", () => {
-    lookupState.planning = { enabled: false, clarity: true, confidence: true };
-    const fixture = splitRunFixtureForWorkOrder(APPROVAL_WORK_ORDER);
-    expect(fixture.footer.kind).not.toBe("draft");
+  it.each([
+    ["draft", true, DRAFT_WORK_ORDER, [refineWidth, refineWidth], false],
+    ["draft", false, DRAFT_WORK_ORDER, [refineWidth, sourceWidth], true],
+    ["started task", true, APPROVAL_WORK_ORDER, [consoleWidth, consoleWidth], true],
+    ["started task", false, APPROVAL_WORK_ORDER, [consoleWidth, consoleWidth], true],
+  ] as const)(
+    "uses the expected frame for a %s as the factory query settles (Planning enabled: %s)",
+    (_task, planningEnabled, workOrder, [pendingWidth, settledWidth], showsConsole) => {
+      // Supply Planning data while pending to verify that disabled Planning cannot select the source frame early.
+      lookupState.factoryPending = true;
+      lookupState.planning.enabled = planningEnabled;
+      const client = renderPopup(undefined, splitRunFixtureForWorkOrder(workOrder));
+      const dialog = screen.getByRole("dialog");
+      const loading = screen.getByRole("status");
+      expect(loading).toBeVisible();
+      expect(loading.hasAttribute("data-refine-chat-solo")).toBe(pendingWidth === refineWidth);
+      expect(dialog).toHaveClass(pendingWidth);
 
-    renderPopup(undefined, fixture);
+      lookupState.factoryPending = false;
+      client.refreshPopup();
 
-    expect(screen.getByTestId("work-order-split-run")).toBeInTheDocument();
-  });
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(loading).not.toBeInTheDocument();
+      expect(dialog).toHaveClass(settledWidth);
+      expect(Boolean(screen.queryByTestId("redesign-console-variant"))).toBe(showsConsole);
+    },
+  );
 
-  it("uses the analysis popup for a draft when Planning is off", () => {
-    lookupState.planning = { enabled: false, clarity: true, confidence: true };
+  it.each([
+    [false, refineWidth, false],
+    [true, sourceWidth, true],
+  ] as const)(
+    "preserves the draft frame after a factory query error (cached Planning off: %s)",
+    (cached, width, showsConsole) => {
+      lookupState.factoryError = new Error("factory unavailable");
+      lookupState.factoryHasData = cached;
+      lookupState.planning.enabled = false;
 
-    renderPopup();
+      renderPopup();
 
-    expect(screen.getByTestId("work-order-split-run")).toBeInTheDocument();
-  });
+      expect(screen.queryByTestId("work-order-split-run-loading")).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toHaveClass(width);
+      expect(Boolean(screen.queryByTestId("redesign-console-variant"))).toBe(showsConsole);
+    },
+  );
 
   it("keeps a draft on the analysis popup when artifact lookup fails", () => {
     lookupState.artifactsError = new Error("artifacts unavailable");

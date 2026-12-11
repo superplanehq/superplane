@@ -16,11 +16,10 @@ import {
   customAutomationColumn,
   customAutomationCredentials,
   customAutomationDraft,
-  customAutomationRunsOnTask,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSettingsForTriggers,
   customAutomationTriggers,
-  customAutomationRunContext,
-  customAutomationTriggersForRun,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   newCustomAutomationTrigger,
   type CustomAutomationColumn,
@@ -44,7 +43,6 @@ export function useCustomAutomationSetupPage(args: {
   const [triggers, setTriggers] = useState<CustomAutomationTrigger[]>(() => [
     defaultCustomAutomationTrigger(args.columnKey),
   ]);
-  const [runsOnTask, setRunsOnTask] = useState(true);
   const [icon, setIcon] = useState(DEFAULT_CUSTOM_AUTOMATION_ICON);
   const [edited, setDraft] = useState<PlanningReviewDraft>(() => customAutomationDraft({ settings: {} }));
   const [saveError, setSaveError] = useState("");
@@ -69,7 +67,6 @@ export function useCustomAutomationSetupPage(args: {
     }
     setName("Custom automation");
     setTriggers([defaultCustomAutomationTrigger(args.columnKey)]);
-    setRunsOnTask(true);
     setIcon(DEFAULT_CUSTOM_AUTOMATION_ICON);
     setDraft(customAutomationDraft({ settings: {} }));
     setSaveError("");
@@ -84,22 +81,19 @@ export function useCustomAutomationSetupPage(args: {
     const savedTriggers = customAutomationTriggers(automation);
     setName(automation.automation?.name?.trim() || "Custom automation");
     setTriggers(savedTriggers);
-    setRunsOnTask(customAutomationRunsOnTask(automation.settings?.runsOnTask, savedTriggers));
     setIcon(automation.settings?.icon?.trim() || DEFAULT_CUSTOM_AUTOMATION_ICON);
     setDraft(customAutomationDraft(automation));
     setBaseline(automation);
   }, [automation, dirty]);
 
   const validationError = useMemo(() => validateDraft(name, draft), [draft, name]);
-  const runContext = customAutomationRunContext(columnKey, triggers, runsOnTask);
 
   const save = async () => {
     if (hasNewerConfiguration) {
       setSaveError(conflictMessage);
       return false;
     }
-    const activeTriggers = customAutomationTriggersForRun(triggers, runContext);
-    const triggerError = validateTriggers(activeTriggers);
+    const triggerError = validateTriggers(triggers);
     if (triggerError) {
       setSaveError(triggerError);
       return false;
@@ -109,10 +103,11 @@ export function useCustomAutomationSetupPage(args: {
       return;
     }
     setSaveError("");
-    const input = {
-      name: name.trim(),
-      settings: customAutomationSettingsForTriggers(triggers, draft, icon, runContext),
-    };
+    const settings = customAutomationSettingsForTriggers(triggers, draft, icon);
+    if (draft.components[0]?.concurrency.max === (editorAutomation?.settings?.maxSimultaneousRuns?.toString() ?? "")) {
+      delete settings.maxSimultaneousRuns;
+    }
+    const input = { name: name.trim(), settings };
     try {
       if (args.automationId) {
         await update.mutateAsync({ ...input, expectedLiveVersionId: args.expectedLiveVersionId });
@@ -141,8 +136,6 @@ export function useCustomAutomationSetupPage(args: {
     setName: edit(setName),
     triggers,
     setTriggers: edit(setTriggers),
-    runsOnTask: runContext,
-    setRunsOnTask: edit(setRunsOnTask),
     icon,
     setIcon: edit(setIcon),
     draft,
@@ -186,6 +179,8 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
   if (!name.trim()) {
     return "Enter an automation name.";
   }
+  const limit = draft.components[0]?.concurrency.max;
+  if (limit && !validAutomationRunLimit(Number(limit))) return RUN_LIMIT_ERROR;
   const rawSteps = draft.components[0]?.configuration.steps;
   const steps = Array.isArray(rawSteps) ? (rawSteps as PlanningReviewStep[]) : [];
   if (steps.length === 0) {

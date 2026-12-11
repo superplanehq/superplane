@@ -39,10 +39,6 @@ func CreateURL() string {
 	return githubAppCreateURL
 }
 
-func OAuthCallbackURL(baseURL string) string {
-	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/auth/github/callback"
-}
-
 func CreatedPath() string {
 	return createdPath
 }
@@ -77,10 +73,9 @@ func PublicManifestJSON(baseURL, webhooksBaseURL string) (string, error) {
 		},
 		// membership, organization, team, and team_add refresh cached push access.
 		// repository and create keep the catalog default branch current.
-		// push queues Git-managed workspace configuration sync.
 		// An app created before these events were listed must subscribe to
 		// them in GitHub. The manifest applies to a new app only.
-		"default_events": []string{"member", "membership", "organization", "team", "team_add", "repository", "create", "push"},
+		"default_events": []string{"member", "membership", "organization", "team", "team_add", "repository", "create"},
 		"setup_url":      baseURL + setupPath,
 		"redirect_url":   baseURL + createdPath,
 		"hook_attributes": map[string]any{

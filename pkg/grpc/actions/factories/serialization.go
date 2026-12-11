@@ -127,22 +127,24 @@ func serializeFactoryWithLineMetrics(
 func serializeFactoryOnboarding(factory *models.Factory) *pb.FactoryOnboarding {
 	config := factory.OnboardingConfigValue()
 	onboarding := &pb.FactoryOnboarding{
-		VcsIntegrationId:        config.VCSIntegrationID,
-		AgentIntegrationId:      config.AgentIntegrationID,
-		AppRepository:           config.AppRepository,
-		AppRepositoryId:         config.AppRepositoryID,
-		AppRepositoryExternalId: config.AppRepositoryExternalID,
-		BacklogRepository:       config.BacklogRepository,
-		BacklogRepositoryId:     config.BacklogRepositoryID,
-		DefaultBranch:           config.DefaultBranch,
-		IssuesSource:            serializeFactoryOnboardingIssuesSource(config.IssuesSource),
-		AgentHarness:            serializeFactoryOnboardingAgentHarness(config.AgentHarness),
-		ProvisionedAppId:        config.ProvisionedAppID,
-		ProvisionedLineId:       config.ProvisionedLineID,
-		Initial:                 factory.IsInitialOnboarding(),
-		VcsProvider:             config.VCSProvider,
-		CodexSubscription:       config.CodexSubscription,
-		CodexDefaultOwnerId:     config.CodexDefaultOwnerID,
+		VcsIntegrationId:         config.VCSIntegrationID,
+		AgentIntegrationId:       config.AgentIntegrationID,
+		AppRepository:            config.AppRepository,
+		AppRepositoryId:          config.AppRepositoryID,
+		AppRepositoryExternalId:  config.AppRepositoryExternalID,
+		BacklogRepository:        config.BacklogRepository,
+		BacklogRepositoryId:      config.BacklogRepositoryID,
+		DefaultBranch:            config.DefaultBranch,
+		IssuesSource:             serializeFactoryOnboardingIssuesSource(config.IssuesSource),
+		AgentHarness:             serializeFactoryOnboardingAgentHarness(config.AgentHarness),
+		ProvisionedAppId:         config.ProvisionedAppID,
+		ProvisionedLineId:        config.ProvisionedLineID,
+		Initial:                  factory.IsInitialOnboarding(),
+		VcsProvider:              config.VCSProvider,
+		CodexSubscription:        config.CodexSubscription,
+		CodexDefaultOwnerId:      config.CodexDefaultOwnerID,
+		CodexAssignmentMode:      config.CodexAssignmentMode,
+		CodexAssignmentMemberIds: config.CodexAssignmentMemberIDs,
 	}
 
 	if factory.OnboardingCompletedAt != nil {
@@ -387,7 +389,8 @@ func serializeFactoryPRFeedbackHandler(tx *gorm.DB, orgID uuid.UUID, handler *mo
 	settings := prFeedbackSettingsFromGraph(graph, spec)
 	if settings.Repository == "" && tx != nil {
 		if factory, err := models.FindFactory(tx, orgID, handler.FactoryID); err == nil {
-			settings = settings.withPrimaryRepository(factory)
+			saved, _ := factoryConfigurationSavedBinding(tx, &models.Canvas{ID: handler.CanvasID})
+			settings = settings.withRepositoryDefaults(factory, saved)
 		}
 	}
 	if handler.MaximumAttempts != nil {

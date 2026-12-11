@@ -13,11 +13,13 @@ import (
 	gh "github.com/google/go-github/v84/github"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -87,12 +89,7 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 	ctx, cancel := context.WithTimeout(parent, factoryConfigurationSyncTimeout)
 	defer cancel()
 	logger := w.logger.WithField("factory_id", claim.Source.FactoryID).WithField("attempt_id", claim.Attempt.ID)
-	client, repository, err := w.client(ctx, claim)
-	commit := ""
-	var bundle *workspaceconfig.Bundle
-	if err == nil {
-		commit, bundle, err = workspaceconfig.LoadGitHubConfiguration(ctx, client, repository, claim.Source.Branch, claim.Source.ManifestPath)
-	}
+	commit, bundle, err := w.load(ctx, claim)
 	if parent.Err() != nil {
 		return
 	}
@@ -112,7 +109,7 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 		return
 	}
 	if len(diagnostics) == 0 {
-		diagnostics = []*pb.FactoryConfigurationDiagnostic{configurationSyncDiagnostic(err, claim.Source.ManifestPath)}
+		diagnostics = []*pb.FactoryConfigurationDiagnostic{configurationSyncDiagnostic(err, claim.Source.ManifestPath, claim.Attempt.ID.String())}
 	}
 	encoded, encodeErr := json.Marshal(diagnostics)
 	if encodeErr != nil {
@@ -129,7 +126,51 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 	if failErr := claim.Fail(database.DB(recordContext), commit, datatypes.JSON(encoded), retryAt, time.Now()); failErr != nil && !errors.Is(failErr, models.ErrFactoryConfigurationClaimExpired) {
 		logger.WithError(failErr).Error("failed to record workspace configuration failure")
 	}
+	if code, _, ok := grpcerrors.HandlerStatus(err); ok && code == codes.Internal {
+		logger = logger.WithField("cause", errors.Unwrap(err))
+	}
 	logger.WithError(err).WithField("retry_at", retryAt).Warn("workspace configuration sync failed")
+}
+
+func (w *FactoryConfigurationSyncWorker) load(ctx context.Context, claim *models.FactoryConfigurationSyncClaim) (string, *workspaceconfig.Bundle, error) {
+	if claim.Source.ProviderName() == models.ProviderGitHub {
+		client, repository, err := w.client(ctx, claim)
+		if err != nil {
+			return "", nil, err
+		}
+		return workspaceconfig.LoadGitHubConfiguration(ctx, client, repository, claim.Source.Branch, claim.Source.ManifestPath)
+	}
+	if claim.Source.ProviderName() != models.ProviderBitbucket {
+		return "", nil, models.ErrFactoryConfigurationSourceUnavailable
+	}
+	if err := factories.ValidateConfigurationSourceAccess(ctx, database.DB(ctx), &claim.Source); err != nil {
+		return "", nil, err
+	}
+	var repository string
+	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		source, err := claim.LockCurrent(tx, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := source.ValidateAccess(tx); err != nil {
+			return err
+		}
+		installation, err := models.FindBitbucketForgeInstallation(tx, source.InstallationExternalID)
+		if err != nil {
+			return err
+		}
+		repository = "{" + installation.WorkspaceUUID + "}/{" + source.RepositoryExternalID + "}"
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	token, _, err := bitbucketapp.CurrentSystemToken(claim.Source.InstallationExternalID)
+	if err != nil {
+		return "", nil, models.ErrFactoryConfigurationSourceUnavailable
+	}
+	client := &bitbucket.Client{AuthType: bitbucket.AuthTypeForgeApp, Token: token, HTTP: &http.Client{Timeout: time.Minute}}
+	return workspaceconfig.LoadBitbucketConfiguration(ctx, client, repository, claim.Source.Branch, claim.Source.ManifestPath)
 }
 
 func (w *FactoryConfigurationSyncWorker) client(ctx context.Context, claim *models.FactoryConfigurationSyncClaim) (*gh.Client, string, error) {
@@ -185,7 +226,7 @@ func (w *FactoryConfigurationSyncWorker) apply(ctx context.Context, claim *model
 			return nil, err
 		}
 		if len(plan.Diagnostics) > 0 {
-			return plan.Diagnostics, grpcerrors.InvalidArgument(nil, "The GitHub workspace configuration is invalid.")
+			return plan.Diagnostics, grpcerrors.InvalidArgument(nil, "The workspace configuration is invalid.")
 		}
 		_, err = factories.ApplyFactoryConfigurationSync(actorContext, w.deps, claim, bundle, plan.BaseStateToken, commit)
 		if errors.Is(err, factories.ErrFactoryConfigurationStalePlan) {
@@ -196,27 +237,35 @@ func (w *FactoryConfigurationSyncWorker) apply(ctx context.Context, claim *model
 	return nil, factories.ErrFactoryConfigurationStalePlan
 }
 
-func configurationSyncDiagnostic(err error, manifestPath string) *pb.FactoryConfigurationDiagnostic {
-	diagnostic := &pb.FactoryConfigurationDiagnostic{Path: manifestPath, Field: "$", Message: "Could not sync workspace configuration. Try again."}
+func configurationSyncDiagnostic(err error, manifestPath, attemptID string) *pb.FactoryConfigurationDiagnostic {
+	diagnostic := &pb.FactoryConfigurationDiagnostic{Path: manifestPath, Field: "$"}
 	var loadError *workspaceconfig.LoadError
 	if errors.As(err, &loadError) {
 		diagnostic.Path = loadError.Path
 		diagnostic.Line = loadError.Line
 		diagnostic.Column = loadError.Column
 		diagnostic.Message = loadError.Cause.Error()
+		var field *workspaceconfig.SettingsFieldError
+		if errors.As(loadError, &field) {
+			diagnostic.Field = field.Field
+			diagnostic.Message = field.Message
+		}
 		return diagnostic
 	}
 	if errors.Is(err, models.ErrFactoryConfigurationSourceUnavailable) {
-		diagnostic.Message = "The GitHub source is unavailable. Check its connection and repository access."
+		diagnostic.Message = "The repository source is unavailable. Check its connection and repository access."
 		return diagnostic
 	}
-	if _, message, ok := grpcerrors.HandlerStatus(err); ok {
+	if code, message, ok := grpcerrors.HandlerStatus(err); ok && code != codes.Internal && code != codes.Unknown {
 		diagnostic.Message = message
 		return diagnostic
 	}
-	if status := githubcommon.StatusCode(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
-		diagnostic.Message = "GitHub could not load the configured source. Check the repository, branch, path, and App access."
+	if status := configurationSyncStatusCode(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		diagnostic.Message = "The provider could not load the configured source. Check the repository, branch, path, and app access."
+		return diagnostic
 	}
+	diagnostic.Message = fmt.Sprintf("SuperPlane could not sync the workspace configuration. Select Sync now to try again. "+
+		"If the error continues, give support sync attempt ID %s.", attemptID)
 	return diagnostic
 }
 
@@ -236,7 +285,7 @@ func configurationSyncRetryable(err error) bool {
 	if errors.As(err, &rateLimit) || errors.As(err, &abuseLimit) {
 		return true
 	}
-	if status := githubcommon.StatusCode(err); status != 0 {
+	if status := configurationSyncStatusCode(err); status != 0 {
 		return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 	}
 	switch grpcerrors.Code(err) {
@@ -245,4 +294,12 @@ func configurationSyncRetryable(err error) bool {
 	default:
 		return true
 	}
+}
+
+func configurationSyncStatusCode(err error) int {
+	var api *bitbucket.APIError
+	if errors.As(err, &api) {
+		return api.StatusCode
+	}
+	return githubcommon.StatusCode(err)
 }

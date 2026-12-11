@@ -16,7 +16,6 @@ import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
-  FEATURE_FACTORY_AS_CODE,
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
@@ -393,9 +392,20 @@ async function resetLinesBoardMocks() {
 }
 
 describe("LinesPage custom Backlog runs", () => {
+  const mockEmptyTaskRuns = () =>
+    vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/stage-runs"),
+      response: new Response(),
+    });
+  let listTaskRuns: ReturnType<typeof mockEmptyTaskRuns>;
+
   beforeEach(async () => {
     await resetLinesBoardMocks();
+    listTaskRuns = mockEmptyTaskRuns();
   });
+
+  afterEach(() => listTaskRuns.mockRestore());
 
   it.each(["STATE_STARTED", "STATE_CANCELLING"] as const)(
     "refreshes older %s task-entry runs without reloading cached pages",
@@ -440,6 +450,8 @@ describe("LinesPage custom Backlog runs", () => {
             listRuns.mock.calls.some(([options]) => options.path.canvasId === "inspect-task" && options.query?.before),
           ).toBe(true),
         );
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         const stage = await screen.findByTestId("redesign-console-automation-inspect-task-inspect-task");
         expect(stage).toHaveTextContent("Inspect task");
         if (state !== "STATE_CANCELLING") {
@@ -448,9 +460,9 @@ describe("LinesPage custom Backlog runs", () => {
         expect(stage).toHaveTextContent("1 agent run");
         expect(screen.getByTestId("split-run-intent-document")).toBeInTheDocument();
 
-        const user = userEvent.setup();
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toHaveAttribute(
             "aria-expanded",
@@ -471,6 +483,7 @@ describe("LinesPage custom Backlog runs", () => {
         );
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByTestId("redesign-console-automation-inspect-task-inspect-task")).toHaveTextContent(
             "2 agent runs",
@@ -488,6 +501,11 @@ describe("LinesPage custom Backlog runs", () => {
   it("explains unavailable custom history and retries without hiding cached runs", async () => {
     const [order] = REVIEW_CANDIDATE_WORK_ORDERS;
     const listRuns = vi.spyOn(apiClient, "canvasesListRuns").mockRejectedValue(new Error("History unavailable"));
+    const listStageRuns = vi.spyOn(apiClient, "factoriesListFactoryStageRunSummaries").mockResolvedValue({
+      data: { stages: [] },
+      request: new Request("http://localhost/stage-runs/summary"),
+      response: new Response(),
+    });
     try {
       useFactoryWorkOrders.mockReturnValue({ data: [order] });
       useWorkOrder.mockReturnValue({ data: { ...order, checks: [] } });
@@ -495,7 +513,8 @@ describe("LinesPage custom Backlog runs", () => {
         data: [{ id: "inspect-task", name: "Inspect task", columnKey: "backlog", templateId: "custom-verification" }],
       });
       renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/842`);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      const historyError = await screen.findByRole("alert");
+      expect(historyError).toHaveTextContent("Could not load Backlog automation runs.");
       listRuns.mockResolvedValue({
         data: {
           runs: [
@@ -511,16 +530,19 @@ describe("LinesPage custom Backlog runs", () => {
         response: new Response(),
       });
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await user.click(within(historyError).getByRole("button", { name: "Retry" }));
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(await screen.findByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       listRuns.mockRejectedValue(new Error("Refresh unavailable"));
       await user.click(screen.getByRole("button", { name: "Close" }));
       await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
+      listStageRuns.mockRestore();
     }
   });
 });
@@ -528,6 +550,47 @@ describe("LinesPage custom Backlog runs", () => {
 describe("LinesPage board", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
+  });
+
+  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+    const user = userEvent.setup();
+    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
+      ...REFUND_FACTORY,
+      key: "TEAM",
+      urlId: "k7m2xqab",
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
+    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
+
+    if (activation === "keyboard") {
+      await user.tab();
+      expect(badge).toHaveFocus();
+    } else {
+      await user.hover(badge);
+    }
+    expect(await screen.findByRole("tooltip")).toBeVisible();
+
+    if (activation === "keyboard") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(badge);
+    }
+
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
+    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
+      "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
+    );
+  });
+
+  it("hides the subscription badge when subscription mode is disabled", () => {
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
+    });
+
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -847,11 +910,60 @@ const customStageFactory = (name = "QA"): FactoriesFactory => ({
   ),
 });
 
+it.each(["implement", "custom-qa"])("starts a board run without a task in %s", async (columnKey) => {
+  await resetLinesBoardMocks();
+  const board = { id: "app-board", name: "Workspace check", columnKey, templateId: "custom-verification" };
+  const task = { ...board, id: "app-task", name: "Task check" };
+  useFactoryAutomations.mockReturnValue({ data: [board, task] });
+  const describeAutomation = vi
+    .spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation")
+    .mockImplementation(async ({ path }) => {
+      const automation = path.automationId === board.id ? board : task;
+      return {
+        data: {
+          customAutomation: {
+            automation,
+            settings: {
+              triggers: [
+                { startMode: "START_MODE_MANUAL", runContext: automation === board ? ["workspace"] : ["task"] },
+              ],
+            },
+          },
+        },
+        request: new Request("http://localhost/automation"),
+        response: new Response(),
+      };
+    });
+  const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+    data: { runId: `board-run-${columnKey}` },
+    request: new Request("http://localhost/automation/run"),
+    response: new Response(),
+  });
+  try {
+    renderLinesBoard(undefined, vi.fn(), customStageFactory());
+    const stage = within(screen.getByTestId(`lines-stage-shell-${columnKey === "implement" ? "phase-0" : columnKey}`));
+    const expand = stage.queryByRole("button", { name: /Expand automations/ });
+    if (expand) await userEvent.click(expand);
+    await userEvent.click(await stage.findByRole("button", { name: "Run Workspace check" }));
+    expect(stage.queryByRole("button", { name: "Run Task check" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(runAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.objectContaining({ automationId: board.id }),
+          body: {},
+        }),
+      ),
+    );
+  } finally {
+    describeAutomation.mockRestore();
+    runAutomation.mockRestore();
+  }
+});
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
   });
-
   it("moves a task that passed a custom last stage to Verify", () => {
     const factory = {
       ...REFUND_FACTORY,
@@ -984,22 +1096,18 @@ describe("LinesPage board stages", () => {
       runAutomation.mockRestore();
     }
   });
-  it.each([false, true])(
-    "opens custom-stage automation configuration from a saved board row (YAML: %s)",
-    async (yamlEnabled) => {
-      const fetch = yamlEnabled
-        ? vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-            Response.json({
-              id: "app-qa",
-              factory_id: PRIMARY_FACTORY_ID,
-              stage: "custom-qa",
-              name: "Check QA",
-              revision: 1,
-              yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
-            }),
-          )
-        : undefined;
-      if (yamlEnabled) enabledExperimentalFeatures.add(FEATURE_FACTORY_AS_CODE);
+  it("opens custom-stage YAML editing without separate enrollment", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        id: "app-qa",
+        factory_id: PRIMARY_FACTORY_ID,
+        stage: "custom-qa",
+        name: "Check QA",
+        revision: 1,
+        yaml: "apiVersion: v2\nkind: Automation\nname: Check QA\ntriggers:\n  - uses: task_enters_stage\nsteps:\n  - name: Inspect\n    bash: make lint\n",
+      }),
+    );
+    try {
       useFactoryAutomations.mockReturnValue({ data: [{ id: "app-qa", name: "Check QA", columnKey: "custom-qa" }] });
       renderLinesBoard(undefined, vi.fn(), customStageFactory());
       await userEvent
@@ -1009,16 +1117,15 @@ describe("LinesPage board stages", () => {
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("customAutomation=app-qa");
       expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=custom-qa");
       expect(updateCanvasVersionMutateAsync).not.toHaveBeenCalled();
-      if (yamlEnabled) {
-        await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
-        expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
-        await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
-        expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
-        expect(fetch?.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-        fetch?.mockRestore();
-      }
-    },
-  );
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Edit YAML" }));
+      expect((screen.getByLabelText("Automation YAML") as HTMLTextAreaElement).value).toContain("task_enters_stage");
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByTestId("custom-automation-setup-modal")).not.toBeInTheDocument();
+      expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   const editStages = async () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("lines-board-view-menu"));
@@ -1893,7 +2000,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=backlog");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeEnabled();
-    expect(screen.queryByRole("menuitem", { name: /Every pull request commit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Every pull request commit/ })).toBeEnabled();
   });
 
   it("opens the created scheduled intake in the board automation view", async () => {
@@ -2763,10 +2870,10 @@ describe("LinesPage board editing", () => {
     expect(screen.queryByTestId("lines-backlog-menu-edit-automation")).not.toBeInTheDocument();
   });
 
-  it("opens Set parallelism and saves a new cap", async () => {
+  it.each([false, true])("saves a new parallelism cap with YAML management set to %s", async (yamlManaged) => {
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     const user = userEvent.setup();
-    renderLinesBoard();
+    renderLinesBoard(undefined, undefined, { ...REFUND_FACTORY, configurationSource: { enabled: yamlManaged } });
 
     await user.click(screen.getByTestId("lines-phase-menu-0"));
     expect(screen.getByTestId("lines-phase-menu-0-parallelism")).toHaveTextContent("Set parallelism (10)");
@@ -2787,13 +2894,20 @@ describe("LinesPage board editing", () => {
     });
   });
 
-  it("hydrates a persisted column color on mount", async () => {
-    renderLinesBoard();
+  it.each([
+    ["Teal", "teal"],
+    ["Purple", "purple"],
+  ])("shows persisted %s as selected on mount", async (label, color) => {
+    const user = userEvent.setup();
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      lines: REFUND_FACTORY.lines?.map((line) =>
+        line.id === REFUND_LINE_PLAN_ID ? { ...line, columnColors: { backlog: color } } : line,
+      ),
+    });
 
-    const backlogLane = screen.getByTestId("lines-backlog-column");
-    for (const className of lineBoardColumnLaneProps("lime").surfaceClassName!.split(" ")) {
-      expect(backlogLane).toHaveClass(className);
-    }
+    await user.click(screen.getByRole("button", { name: "Backlog menu" }));
+    expect(screen.getByRole("option", { name: label, selected: true })).toBeInTheDocument();
   });
 
   it("picking a color saves it on the line and updates the lane immediately", async () => {

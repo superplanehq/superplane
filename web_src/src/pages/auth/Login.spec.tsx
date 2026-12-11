@@ -8,10 +8,8 @@ import { savePendingSignupAnalyticsPreference } from "@/lib/signupAnalytics";
 import { Login } from "./Login";
 import { getSignupUnavailableReason, isSignupDisabledErrorBody } from "./signupUnavailableReason";
 
-const accountState = vi.hoisted(() => ({ account: null as { id: string } | null, loading: false }));
-
 vi.mock("@/contexts/useAccount", () => ({
-  useAccount: () => accountState,
+  useAccount: () => ({ account: null, loading: false }),
 }));
 
 vi.mock("@/hooks/useReportPageReady", () => ({
@@ -24,6 +22,7 @@ const authConfig = {
   signupEnabled: true,
   signupsBlockedByEnvironment: false,
   magicCodeEnabled: true,
+  ssoEnabled: false,
 };
 
 function mockAuthConfig() {
@@ -45,32 +44,6 @@ type SignupWaitlistWindow = Window & {
   SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_PORTAL_ID?: string;
   SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_FORM_ID?: string;
 };
-
-describe("Login authenticated return", () => {
-  let previousURL: string;
-
-  beforeEach(() => {
-    previousURL = window.location.href;
-    accountState.account = { id: "account-1" };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => mockAuthConfig()),
-    );
-  });
-
-  afterEach(() => {
-    accountState.account = null;
-    window.location.href = previousURL;
-  });
-
-  it("returns to the requested workspace path", async () => {
-    renderLogin("/login?redirect=%2Facme%2Fworkspaces%3Ftab%3Darchived");
-
-    await waitFor(() => {
-      expect(window.location.pathname + window.location.search).toBe("/acme/workspaces?tab=archived");
-    });
-  });
-});
 
 describe("getSignupUnavailableReason", () => {
   it("does not use waitlist state when signup is available", () => {
@@ -103,6 +76,7 @@ describe("Login automatic magic-code signup", () => {
     authConfig.magicCodeEnabled = true;
     authConfig.signupEnabled = true;
     authConfig.signupsBlockedByEnvironment = false;
+    authConfig.ssoEnabled = false;
     localStorage.clear();
     vi.restoreAllMocks();
   });
@@ -239,7 +213,7 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
 
@@ -272,7 +246,7 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Continue with email" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
@@ -287,6 +261,7 @@ describe("Login signup-disabled return", () => {
     authConfig.magicCodeEnabled = true;
     authConfig.signupEnabled = false;
     authConfig.signupsBlockedByEnvironment = true;
+    authConfig.ssoEnabled = false;
     delete waitlistWindow.SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_PORTAL_ID;
     delete waitlistWindow.SUPERPLANE_SIGNUP_WAITLIST_HUBSPOT_FORM_ID;
     vi.restoreAllMocks();
@@ -312,7 +287,7 @@ describe("Login signup-disabled return", () => {
 
     await screen.findByRole("heading", { name: "Signups are closed" });
 
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/logout");
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByRole("link", { name: "Continue with Google" })).not.toBeInTheDocument();
   });
 
@@ -355,6 +330,45 @@ describe("Login signup-disabled return", () => {
     expect(requests[0]).not.toContain("email_code=");
     expect(requests[1]).toContain("email_code=654321");
     expect(requests[1]).toContain("invite_token=email-token");
+  });
+
+  it("continues directly after invited password signup with registration closed", async () => {
+    authConfig.passwordLoginEnabled = true;
+    authConfig.magicCodeEnabled = false;
+    const previousURL = window.location.href;
+    let completeSignup!: (response: Response) => void;
+    const signupResponse = new Promise<Response>((resolve) => {
+      completeSignup = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/auth/config") return mockAuthConfig();
+      if (url.startsWith("/signup")) return signupResponse;
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    try {
+      renderLogin("/signup?redirect=%2Finvitations%2Femail-token", "signup");
+      await user.type(await screen.findByPlaceholderText("First name"), "Ada");
+      await user.type(screen.getByPlaceholderText("Last name"), "Lovelace");
+      await user.type(screen.getByPlaceholderText("Email"), "invited@example.com");
+      await user.type(screen.getByPlaceholderText("Password"), "password123");
+      await user.type(screen.getByPlaceholderText("Repeat password"), "password123");
+      await user.click(screen.getByRole("button", { name: "Create account" }));
+      expect(screen.getByRole("button", { name: "Creating account..." })).toBeDisabled();
+      const response = new Response(null, { status: 200 });
+      Object.defineProperty(response, "url", { value: `${window.location.origin}/invitations/email-token` });
+      completeSignup(response);
+      await waitFor(() => expect(window.location.pathname).toBe("/invitations/email-token"));
+      expect(screen.queryByLabelText("Email code")).not.toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/signup?redirect=%2Finvitations%2Femail-token",
+        expect.objectContaining({ body: expect.stringContaining("invite_token=email-token") }),
+      );
+    } finally {
+      window.location.href = previousURL;
+    }
   });
 
   it("carries an email invitation through signup when open registration is disabled", async () => {
@@ -409,100 +423,106 @@ describe("Login signup-disabled return", () => {
     await screen.findByRole("heading", { name: "SuperPlane Cloud" });
 
     expect(screen.getByRole("button", { name: "Notify me" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
   });
 });
 
-describe("Sign up terms disclosure", () => {
+describe("Login Single Sign-On", () => {
   beforeEach(() => {
-    authConfig.signupEnabled = true;
-    authConfig.signupsBlockedByEnvironment = false;
+    authConfig.providers = [];
     authConfig.passwordLoginEnabled = true;
     authConfig.magicCodeEnabled = true;
-    authConfig.providers = [];
+    authConfig.signupEnabled = true;
+    authConfig.ssoEnabled = true;
+    localStorage.clear();
     vi.restoreAllMocks();
   });
 
-  it("shows the terms disclosure in direct sign-up mode", async () => {
+  it("shows Continue with SSO when no social provider is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => mockAuthConfig()),
+    );
+    renderLogin();
+    expect(await screen.findByRole("button", { name: "Continue with SSO" })).toBeInTheDocument();
+  });
+
+  it("prompts after the magic code email when the domain uses SSO", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
+        if (url === "/auth/config") return mockAuthConfig();
+        if (url === "/auth/sso/discover") {
+          return {
+            ok: true,
+            json: async () => ({ ssoAvailable: true, startUrl: "/auth/sso/1/start", required: false }),
+          } as Response;
         }
         throw new Error(`unexpected fetch ${url}`);
       }),
     );
-
-    renderLogin("/signup", "signup");
-
-    await screen.findByRole("heading", { name: "Create your account" });
-
-    expect(screen.getByText(/By creating an account, you agree to the/)).toBeInTheDocument();
-
-    const tosLink = screen.getByRole("link", { name: "Terms of Service" });
-    expect(tosLink).toHaveAttribute("href", "https://superplane.com/terms/");
-    expect(tosLink).toHaveAttribute("target", "_blank");
-    expect(tosLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const privacyLink = screen.getByRole("link", { name: "Privacy Policy" });
-    expect(privacyLink).toHaveAttribute("href", "https://superplane.com/privacy/");
-    expect(privacyLink).toHaveAttribute("target", "_blank");
-    expect(privacyLink).toHaveAttribute("rel", "noopener noreferrer");
+    renderLogin();
+    await user.type(await screen.findByPlaceholderText("you@example.com"), "ada@example.com");
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    expect(await screen.findByText("Your organization uses SSO.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use another method" })).toBeInTheDocument();
   });
 
-  it("hides the terms disclosure on the normal login screen", async () => {
+  it("does not discover SSO during signup", async () => {
+    const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
+        calls.push(url);
+        if (url === "/auth/config") return mockAuthConfig();
+        if (url === "/auth/magic-code/request") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ message: "sent" }) } as Response;
         }
         throw new Error(`unexpected fetch ${url}`);
       }),
     );
-
-    renderLogin("/login", "login");
-
-    await screen.findByRole("heading", { name: "Welcome to SuperPlane" });
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    renderLogin("/signup", "signup");
+    await user.type(await screen.findByPlaceholderText("you@example.com"), "ada@example.com");
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    expect(await screen.findByText("Check your email")).toBeInTheDocument();
+    expect(calls.some((url) => url.includes("/auth/sso/discover"))).toBe(false);
   });
 
-  it("hides the terms disclosure when signups are closed", async () => {
-    authConfig.signupEnabled = false;
-    authConfig.signupsBlockedByEnvironment = true;
-
+  it("prompts after the password form when the domain uses SSO", async () => {
+    authConfig.magicCodeEnabled = false;
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === "/auth/config") {
-          return mockAuthConfig();
+        if (url === "/auth/config") return mockAuthConfig();
+        if (url === "/auth/sso/discover") {
+          return {
+            ok: true,
+            json: async () => ({ ssoAvailable: true, startUrl: "/auth/sso/1/start", required: true }),
+          } as Response;
         }
         throw new Error(`unexpected fetch ${url}`);
       }),
     );
-
-    renderLogin("/signup", "signup");
-
-    await screen.findByRole("heading", { name: "Signups are closed" });
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
+    renderLogin();
+    await user.type(await screen.findByPlaceholderText("Email"), "ada@example.com");
+    await user.type(screen.getByPlaceholderText("Password"), "secret");
+    await user.click(screen.getByRole("button", { name: "Login" }));
+    expect(await screen.findByText("Your organization requires SSO.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use another method" })).toBeInTheDocument();
   });
 
-  it("hides the terms disclosure during config loading", async () => {
+  it("shows the SSO failure message from the login URL", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        return new Promise(() => {});
-      }),
+      vi.fn(async () => mockAuthConfig()),
     );
-
-    renderLogin("/signup", "signup");
-
-    expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
+    renderLogin("/login?auth_error=sso_failed");
+    expect(await screen.findByText("Single Sign-On failed. Try again.")).toBeInTheDocument();
   });
 });

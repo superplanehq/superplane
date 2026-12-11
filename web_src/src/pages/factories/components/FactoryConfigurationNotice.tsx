@@ -1,11 +1,117 @@
 import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { Badge } from "@/components/ui/badge";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useOptionalFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
-import { factoryConfigurationSourceFileUrl } from "../lib/factoryConfigurationSource";
+import { factoryConfigurationSourceProviderName } from "../lib/factoryConfigurationSource";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { cn } from "@/lib/utils";
+import { useState, type ComponentProps, type PointerEvent, type ReactElement, type SyntheticEvent } from "react";
+
+const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
+
+const LOCKED_CONTROLS = [
+  "fieldset[disabled] button,fieldset[disabled] input,fieldset[disabled] select,fieldset[disabled] textarea",
+  "button:disabled,input:disabled,select:disabled,textarea:disabled,input[readonly],textarea[readonly]",
+  "button[aria-disabled=true],[role=combobox][aria-disabled=true],[role=switch][aria-disabled=true]",
+  "[role=textbox][aria-readonly=true],.planning-review-code-editor:has(textarea[readonly])",
+].join(",");
+
+export function FactoryConfigurationReadOnlyFields({
+  children,
+  className,
+  disabled,
+  ...props
+}: ComponentProps<"fieldset">) {
+  const readOnly = useFactoryConfigurationReadOnly();
+  return (
+    <FactoryConfigurationReadOnlyTooltip>
+      <fieldset disabled={readOnly || disabled} className={cn("min-w-0", className)} {...props}>
+        {children}
+      </fieldset>
+    </FactoryConfigurationReadOnlyTooltip>
+  );
+}
+
+export function FactoryConfigurationReadOnlyTooltip({ children }: { children: ReactElement }) {
+  const readOnly = useFactoryConfigurationReadOnly();
+  const [anchor, setAnchor] = useState<{ control: HTMLElement; x: number; y: number } | null>(null);
+  if (!readOnly) return children;
+
+  const showControl = (event: SyntheticEvent<HTMLElement>) => {
+    const control =
+      !event.defaultPrevented && event.target instanceof Element
+        ? event.target.closest<HTMLElement>(LOCKED_CONTROLS)
+        : null;
+    event.preventDefault();
+    if (!control || !event.currentTarget.contains(control)) {
+      if (anchor) setAnchor(null);
+      return;
+    }
+    const target = control.closest<HTMLElement>(".planning-review-code-editor") ?? control;
+    if (anchor?.control === target) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const targetBounds = target.getBoundingClientRect();
+    setAnchor({ control: target, x: targetBounds.left - bounds.left, y: targetBounds.top - bounds.top });
+  };
+
+  return (
+    <Tooltip
+      open={Boolean(anchor)}
+      onOpenChange={(open: boolean) => {
+        if (!open) setAnchor(null);
+      }}
+      disableHoverableContent
+    >
+      <TooltipTrigger
+        asChild
+        className="disabled:!pointer-events-auto [&_:disabled]:!pointer-events-auto"
+        onPointerDownCapture={(event: PointerEvent<HTMLElement>) => {
+          // Keep hover available, but do not let a disabled button open a menu on pointer down.
+          if (event.target instanceof Element && event.target.closest(LOCKED_CONTROLS)?.matches("button")) {
+            event.stopPropagation();
+          }
+        }}
+        onPointerOver={(event: PointerEvent<HTMLElement>) => {
+          if (event.pointerType !== "touch") showControl(event);
+        }}
+        // Radix would otherwise open the tooltip anywhere inside the trigger.
+        onPointerMove={(event: PointerEvent<HTMLElement>) => event.preventDefault()}
+        onFocus={showControl}
+        onScrollCapture={() => {
+          if (anchor) setAnchor(null);
+        }}
+      >
+        {children}
+      </TooltipTrigger>
+      {anchor && (
+        <TooltipContent
+          className="max-w-xs [&>svg]:hidden"
+          side="top"
+          align="start"
+          alignOffset={anchor.x}
+          sideOffset={8 - anchor.y}
+        >
+          {READ_ONLY_MESSAGE}
+        </TooltipContent>
+      )}
+    </Tooltip>
+  );
+}
+
+function resolveGitHubSyncSettingsUrl(
+  organizationId: string | undefined,
+  workspace: FactoriesFactory | null | undefined,
+  context: ResolvedFactoriesLayout | null,
+): string {
+  return `${factoryAgentPath(
+    organizationId ?? context?.organizationId ?? "",
+    context?.routeSegment ?? factoryRouteSegment(workspace),
+  )}#github-sync`;
+}
 
 export function FactoryConfigurationNotice({
   factory,
@@ -15,32 +121,23 @@ export function FactoryConfigurationNotice({
   const workspace = factory ?? context?.factory;
   const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
+  const providerName = factoryConfigurationSourceProviderName(source.source);
 
-  const sourceUrl = factoryConfigurationSourceFileUrl(source.source);
-  const settingsUrl = `${factoryAgentPath(
-    organizationId ?? context?.organizationId ?? "",
-    context?.routeSegment ?? factoryRouteSegment(workspace),
-  )}#github-sync`;
+  const settingsUrl = resolveGitHubSyncSettingsUrl(organizationId, workspace, context);
 
   return (
-    <Popover>
-      <Badge asChild variant="outline" className="font-normal">
-        <PopoverTrigger>GitHub sync</PopoverTrigger>
-      </Badge>
-      <PopoverContent align="start" aria-label="GitHub configuration" className="space-y-3 text-sm">
-        <p className="break-words">
-          {source.source?.repository} · {source.source?.branch}
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge asChild variant="outline" className="font-normal">
+          <Link href={settingsUrl}>{providerName} sync</Link>
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start" className="max-w-sm break-words">
+        <p>
+          This workspace is synced with {source.source?.repository} - {source.source?.branch}.
         </p>
-        <p>A successful sync can overwrite manual changes to fields declared in YAML.</p>
-        <div className="flex flex-col items-start gap-2">
-          {sourceUrl ? (
-            <Link href={sourceUrl} target="_blank" rel="noopener noreferrer">
-              View source file
-            </Link>
-          ) : null}
-          <Link href={settingsUrl}>GitHub sync settings</Link>
-        </div>
-      </PopoverContent>
-    </Popover>
+        <p className="mt-1">{READ_ONLY_MESSAGE}</p>
+      </TooltipContent>
+    </Tooltip>
   );
 }

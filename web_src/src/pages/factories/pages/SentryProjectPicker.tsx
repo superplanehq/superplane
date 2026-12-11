@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 
 export function SentryProjectPicker({
+  disabled = false,
   projects,
   selectedIds,
   loading,
@@ -16,6 +17,7 @@ export function SentryProjectPicker({
 }: {
   projects: Array<{ id?: string; name?: string }>;
   selectedIds: string[];
+  disabled?: boolean;
   loading: boolean;
   error: boolean;
   onToggle: (id: string) => void;
@@ -85,6 +87,7 @@ export function SentryProjectPicker({
                   <Button
                     type="button"
                     variant="ghost"
+                    disabled={disabled}
                     role="option"
                     aria-selected={selected}
                     onClick={() => onToggle(id)}

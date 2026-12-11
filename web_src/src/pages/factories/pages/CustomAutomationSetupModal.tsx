@@ -10,6 +10,7 @@ import {
   useSaveCustomAutomationSource,
 } from "@/hooks/useCustomAutomationSource";
 import { useDeleteFactoryAutomation } from "@/hooks/useFactoryData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useProtectCustomAutomationDraft } from "@/hooks/useProtectCustomAutomationDraft";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
@@ -34,6 +35,7 @@ import { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourc
 import { useAutomationRunNavigation } from "./useAutomationRunNavigation";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 import { factoryColumnAutomationViewPath } from "../lib/factoryPagePaths";
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 
 type CustomAutomationSetupModalProps = {
   automationId?: string;
@@ -43,6 +45,19 @@ type CustomAutomationSetupModalProps = {
 };
 
 export function CustomAutomationSetupModal(props: CustomAutomationSetupModalProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  if (configurationReadOnly && !props.automationId) {
+    return (
+      <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create automation</DialogTitle>
+          </DialogHeader>
+          <FactoryConfigurationNotice />
+        </DialogContent>
+      </Dialog>
+    );
+  }
   const key = props.automationId ?? "new";
   return props.yamlEnabled ? (
     <AutomationSourceModal key={key} {...props} />
@@ -58,6 +73,7 @@ function LegacyAutomationModal({
   expectedLiveVersionId,
 }: CustomAutomationSetupModalProps & { expectedLiveVersionId?: string }) {
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const model = useCustomAutomationSetupPage({
     organizationId,
     factoryId,
@@ -70,7 +86,7 @@ function LegacyAutomationModal({
   const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
   const deleting = deleteAutomation.isPending;
   const handleDelete = async () => {
-    if (!automationId) {
+    if (!automationId || configurationReadOnly) {
       return;
     }
     try {
@@ -105,7 +121,6 @@ function LegacyAutomationModal({
           name={model.name}
           icon={model.icon}
           triggers={model.triggers}
-          runsOnTask={model.runsOnTask}
           columnKey={model.columnKey}
           draft={model.draft}
           showModel={model.showModel}
@@ -118,9 +133,11 @@ function LegacyAutomationModal({
           onNameChange={model.setName}
           onIconChange={model.setIcon}
           onTriggersChange={model.setTriggers}
-          onRunsOnTaskChange={model.setRunsOnTask}
           onDraftChange={model.setDraft}
-          onSave={() => void model.save().then((saved) => saved && onClose())}
+          onSave={() => {
+            if (configurationReadOnly) return;
+            void model.save().then((saved) => saved && onClose());
+          }}
           onDelete={automationId ? () => void handleDelete() : undefined}
           onClose={onClose}
         />
@@ -130,54 +147,18 @@ function LegacyAutomationModal({
 }
 
 function AutomationSourceModal(props: CustomAutomationSetupModalProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { automationId, columnKey = "verify", onClose } = props;
   const [formVersion, setFormVersion] = useState<string>();
   const { organizationId, factoryId, routeSegment } = useFactoriesLayout();
   const source = useCustomAutomationSource(organizationId, factoryId, automationId);
-  if (formVersion) return <LegacyAutomationModal {...props} expectedLiveVersionId={formVersion} />;
   const safeFormVersion = source.error instanceof AutomationSourceError ? source.error.formVersion : undefined;
-
-  if (automationId && (!source.data || !source.isFetchedAfterMount)) {
-    return (
-      <AutomationDialog automationId={automationId} onClose={onClose}>
-        <AutomationLoadState
-          loading={!source.isError || source.isFetching}
-          error={source.error}
-          onClose={onClose}
-          onRetry={() => void source.refetch()}
-          onEditInForm={safeFormVersion ? () => setFormVersion(safeFormVersion) : undefined}
-          canvasHref={factoryColumnAutomationViewPath(organizationId, routeSegment, automationId)}
-        />
-      </AutomationDialog>
-    );
-  }
-
-  return (
-    <AutomationSourceDraftModal
-      automationId={automationId}
-      stage={source.data?.stage ?? columnKey}
-      initial={source.data?.yaml ?? automationDefinitionYaml(newAutomationDefinition(columnKey))}
-      revision={source.data?.revision}
-      onClose={onClose}
-    />
+  const awaitingSource = Boolean(automationId && (!source.data || !source.isFetchedAfterMount));
+  const draft = useCustomAutomationSourceDraft(
+    source.data?.yaml ?? automationDefinitionYaml(newAutomationDefinition(columnKey)),
+    source.data?.stage ?? columnKey,
+    source.data?.revision,
   );
-}
-
-function AutomationSourceDraftModal({
-  automationId,
-  stage,
-  initial,
-  revision,
-  onClose,
-}: {
-  automationId?: string;
-  stage: CustomAutomationColumn;
-  initial: string;
-  revision?: number;
-  onClose: () => void;
-}) {
-  const { organizationId, factoryId } = useFactoriesLayout();
-  const draft = useCustomAutomationSourceDraft(initial, stage, revision);
   const save = useSaveCustomAutomationSource(organizationId, factoryId, automationId);
   const remove = useDeleteCustomAutomationSource(organizationId, factoryId, automationId);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -193,12 +174,14 @@ function AutomationSourceDraftModal({
 
   useProtectCustomAutomationDraft(draft.dirty);
 
+  if (formVersion) return <LegacyAutomationModal {...props} expectedLiveVersionId={formVersion} />;
+
   const handleSave = () => {
-    if (busy) return;
+    if (busy || configurationReadOnly) return;
     save.mutate({ stage: draft.stage, yaml: draft.source, expectedRevision: draft.revision }, { onSuccess: onClose });
   };
   const handleDelete = () => {
-    if (busy) return;
+    if (busy || configurationReadOnly) return;
     remove.mutate(undefined, {
       onSuccess: () => {
         showSuccessToast("Automation deleted.");
@@ -215,34 +198,50 @@ function AutomationSourceDraftModal({
         busy={busy}
         onClose={requestClose}
         editorAction={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
-          >
-            {draft.isYamlOpen ? "Open visual editor" : "Edit YAML"}
-          </Button>
+          !awaitingSource && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={draft.isYamlOpen ? draft.openVisualEditor : draft.openYaml}
+            >
+              {draft.isYamlOpen ? "Open visual editor" : configurationReadOnly ? "View YAML" : "Edit YAML"}
+            </Button>
+          )
         }
       >
-        <CustomAutomationSourceEditor
-          automationId={automationId}
-          model={draft}
-          stage={draft.stage}
-          saving={save.isPending}
-          deleting={remove.isPending}
-          error={
-            save.error && save.variables?.yaml === draft.source
-              ? save.error.message
-              : draft.hasNewerRevision
-                ? "This automation changed. Your draft is kept. Copy your changes, then reopen the automation to use the current revision."
-                : ""
-          }
-          onSave={handleSave}
-          onDelete={automationId ? handleDelete : undefined}
-          onClose={requestClose}
-        />
+        {awaitingSource ? (
+          <AutomationLoadState
+            loading={!source.isError || source.isFetching}
+            error={source.error}
+            onClose={onClose}
+            onRetry={() => void source.refetch()}
+            onEditInForm={safeFormVersion ? () => setFormVersion(safeFormVersion) : undefined}
+            canvasHref={
+              automationId ? factoryColumnAutomationViewPath(organizationId, routeSegment, automationId) : undefined
+            }
+          />
+        ) : (
+          <CustomAutomationSourceEditor
+            key={`${draft.stage}:${draft.revision ?? "new"}`}
+            automationId={automationId}
+            model={draft}
+            stage={draft.stage}
+            saving={save.isPending}
+            deleting={remove.isPending}
+            error={
+              save.error && save.variables?.yaml === draft.source
+                ? save.error.message
+                : draft.hasNewerRevision
+                  ? "This automation changed. Your draft is kept. Copy your changes, then reopen the automation to use the current revision."
+                  : ""
+            }
+            onSave={handleSave}
+            onDelete={automationId ? handleDelete : undefined}
+            onClose={requestClose}
+          />
+        )}
       </AutomationDialog>
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
         <AlertDialogContent>
@@ -288,6 +287,14 @@ function AutomationDialog({
         className="flex h-[min(52rem,calc(100vh-5rem))] w-[min(84rem,calc(100vw-5rem))] !max-w-none flex-col gap-0 overflow-hidden p-0"
         showCloseButton={!busy}
         data-testid="custom-automation-setup-modal"
+        onEscapeKeyDown={(event) => {
+          const editor = event.target instanceof HTMLElement ? event.target.closest(".monaco-editor") : null;
+          // Radix handles Escape before Monaco can dismiss its authoring widgets.
+          const widgets = editor?.querySelectorAll(".suggest-widget, .parameter-hints-widget") ?? [];
+          if (Array.from(widgets).some((widget) => widget.getClientRects().length > 0)) {
+            event.preventDefault();
+          }
+        }}
       >
         <Tabs
           value={tab}

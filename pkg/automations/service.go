@@ -105,7 +105,9 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 			return err
 		}
 		if legacy == nil {
-			if _, parseErr := automationspec.Parse(record.Source); parseErr != nil {
+			var parseErr error
+			_, record.Source, parseErr = automationspec.ParseStored(record.Source)
+			if parseErr != nil {
 				importer, ok := s.Backend.(LegacyImporter)
 				if !ok {
 					return parseErr
@@ -133,6 +135,10 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 					return err
 				}
 			}
+		}
+		record.Source, err = NormalizeModelSelection(record.Source)
+		if err != nil {
+			return err
 		}
 		result = fromRecord(record, placement.Stage)
 		return nil
@@ -235,7 +241,10 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		}
 
 		record.Name = strings.TrimSpace(doc.Name)
-		record.Source = source
+		record.Source, err = NormalizeModelSelection(source)
+		if err != nil {
+			return nil, err
+		}
 		record.Revision++
 		record.ArtifactID = artifact.ID
 		record.ArtifactRevision = artifact.Revision
@@ -365,8 +374,8 @@ func requireFeatures(tx *gorm.DB, organizationID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureFactoryAsCode) {
-		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Enable Factory as code for this organization.")
+	if !organization.HasExperimentalFeature(features.FeatureFactories) {
+		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Factories is not enabled for this organization.")
 	}
 	return nil
 }
