@@ -62,12 +62,6 @@ func (c *FactoryClaudeConnection) AvailableSubscriptionModels() []string {
 	return CompactModelIDs(ids)
 }
 
-func usesClaudeCodeBYOS(node Node) bool {
-	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	return node.Ref.Component != nil && node.Ref.Component.Name == "runnerClaudeCode" &&
-		configurationStringValue(credentials, "source") == UsageFundingSourceSubscription
-}
-
 // RequireClaudeCodeBYOSNodes allows edits to historical canvases after rollback.
 // Adding a node or switching its credentials to a Claude subscription needs the flag.
 func RequireClaudeCodeBYOSNodes(tx *gorm.DB, organizationID uuid.UUID, previous, next []Node) error {
@@ -133,4 +127,10 @@ func ResolveFactorySubscriptionModel(tx *gorm.DB, provider SubscriptionProvider,
 		return "sonnet", nil
 	}
 	return permitted[0], nil
+}
+
+func usesClaudeCodeBYOS(node Node) bool {
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	return node.Ref.Component != nil && node.Ref.Component.Name == "runnerClaudeCode" &&
+		configurationStringValue(credentials, "source") == UsageFundingSourceSubscription
 }
