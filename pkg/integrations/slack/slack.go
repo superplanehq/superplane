@@ -100,10 +100,10 @@ func (s *Slack) Configuration() []configuration.Field {
 }
 
 func (s *Slack) Actions() []core.Action {
-	return append([]core.Action{
+	return []core.Action{
 		&SendTextMessage{},
 		&WaitForButtonClick{},
-	}, companionActions()...)
+	}
 }
 
 func (s *Slack) Triggers() []core.Trigger {

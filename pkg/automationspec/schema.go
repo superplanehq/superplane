@@ -2,6 +2,7 @@ package automationspec
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -18,6 +19,9 @@ const schemaName = "automation-v2.schema.json"
 //go:embed automation-v2.schema.json
 var schemaSource string
 
+//go:embed generated/integration-providers.json
+var integrationProvidersJSON []byte
+
 var (
 	definitionSchema = compileDefinitionSchema()
 	schemaMessages   = message.NewPrinter(language.English)
@@ -30,7 +34,11 @@ func compileDefinitionSchema() *jsonschema.Schema {
 	}
 	properties := schema.(map[string]any)["properties"].(map[string]any)
 	bindings := properties["integrations"].(map[string]any)["properties"].(map[string]any)
-	for _, provider := range integrationProviders {
+	var providers []string
+	if err := json.Unmarshal(integrationProvidersJSON, &providers); err != nil {
+		panic(err)
+	}
+	for _, provider := range providers {
 		bindings[provider] = map[string]any{"$ref": "#/$defs/integrationBinding"}
 	}
 	compiler := jsonschema.NewCompiler()

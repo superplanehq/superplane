@@ -21,7 +21,7 @@ type ActionCallDefinition struct {
 
 // Prepare applies defaults before validation, without changing the caller's map.
 // Optional patch fields stay absent so a body update cannot reopen an issue.
-func (c ActionCallContext) Prepare(action Action, definition ActionCallDefinition) (ActionCallContext, error) {
+func (c ActionCallContext) Prepare(action Configurable, definition ActionCallDefinition) (ActionCallContext, error) {
 	values, ok := c.Configuration.(map[string]any)
 	if !ok || values == nil {
 		return c, fmt.Errorf("pass an object with the action inputs")

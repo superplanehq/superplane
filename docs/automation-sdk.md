@@ -415,12 +415,14 @@ Keep Slack interactivity enabled for button callbacks.
 
 ### Add an action to the catalog
 
-Implement `core.CallableAction` on a registered integration action. Put provider
-logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
-schema and read-only or partial-update semantics in `CallDefinition`. Configuration
-fields define the inputs. Run `make runner.integrations.gen` after changes.
+For an existing canvas action, implement `core.CallableAction` on the action.
+Put provider logic in `Call` and retain the existing canvas output in `Execute`.
+For an action that only runners can use, declare it in the integration's
+`RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
+Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
 
-The generator produces ignored runner assets and editor declarations. Development
-setup, CI setup, and release builds regenerate them. API and dispatch workers need
+The generator includes integrations with callable actions in the automation schema
+and editor. Development setup, CI setup, and release builds regenerate these files
+and the runner assets. API and dispatch workers need
 the updated application binary. There are no new environment variables or service
 credentials. Existing GitHub and Jira permissions still apply.

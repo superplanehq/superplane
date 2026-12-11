@@ -43,7 +43,7 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	const botToken = "sdk-slack-bot-token"
 	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
 	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection)
-	r.Registry.Integrations["slack"] = slackTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
 			t.Error("unexpected Slack request")
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(""))}, nil

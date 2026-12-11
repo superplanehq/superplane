@@ -205,9 +205,6 @@ func loadExamples() (map[string]exampleRecord, error) {
 
 	for _, integration := range reg.ListIntegrations() {
 		for _, action := range integration.Actions() {
-			if registry.IsRunnerOnlyAction(action) {
-				continue
-			}
 			add(nodeKindAction, action.Name(), cloneMap(action.ExampleOutput()))
 		}
 		for _, trigger := range integration.Triggers() {
@@ -304,7 +301,6 @@ func newPackageAnalyzer(pkg *loadedPackage) *packageAnalyzer {
 		summarizing:  map[string]bool{},
 	}
 
-	runnerOnly := map[string]bool{}
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
@@ -328,8 +324,6 @@ func newPackageAnalyzer(pkg *loadedPackage) *packageAnalyzer {
 			}
 
 			switch fn.Name.Name {
-			case "RunnerOnly":
-				runnerOnly[recvType] = true
 			case "ExampleOutput":
 				meta := analyzer.typeMetas[recvType]
 				meta.Kind = nodeKindAction
@@ -342,10 +336,6 @@ func newPackageAnalyzer(pkg *loadedPackage) *packageAnalyzer {
 				analyzer.typeMetas[recvType] = meta
 			}
 		}
-	}
-	// Runner-only actions have call schemas and never emit a canvas payload.
-	for recvType := range runnerOnly {
-		delete(analyzer.typeMetas, recvType)
 	}
 
 	for _, file := range pkg.Syntax {

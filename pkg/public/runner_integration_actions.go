@@ -45,11 +45,6 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	name := provider + "." + method
-	action, err := s.registry.GetAction(name)
-	if err != nil {
-		http.Error(w, "Action not found", http.StatusNotFound)
-		return
-	}
 	callable, err := s.registry.GetCallableAction(name)
 	if err != nil {
 		http.Error(w, "Action does not support SDK calls", http.StatusNotFound)
@@ -83,7 +78,7 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	integration := contexts.NewIntegrationContext(db.WithContext(storageContext), nil, installation, s.encryptor, s.registry, nil)
 	logger := log.WithFields(log.Fields{"provider": provider, "action": method, "run_id": scope.CanvasRunID})
 	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration, Logger: logger, Execution: execution}
-	call, err = call.Prepare(action, definition)
+	call, err = call.Prepare(callable, definition)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

@@ -229,30 +229,44 @@ type slackTestHTTP func(*http.Request) (*http.Response, error)
 func (f slackTestHTTP) Do(req *http.Request) (*http.Response, error) { return f(req) }
 
 type slackTestIntegration struct {
-	core.Integration
+	*slack.Slack
 	http core.HTTPContext
 }
 
 func (i slackTestIntegration) Actions() []core.Action {
-	actions := i.Integration.Actions()
+	actions := i.Slack.Actions()
+	for index, action := range actions {
+		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+	}
+	return actions
+}
+
+func (i slackTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.Slack.RunnerActions()
 	for index, action := range actions {
 		actions[index] = slackTestAction{action, i.http}
 	}
 	return actions
 }
 
-type slackTestAction struct {
+type slackTestCanvasAction struct {
 	core.Action
-	http core.HTTPContext
+	call slackTestAction
 }
 
-func (a slackTestAction) CallDefinition() core.ActionCallDefinition {
-	return a.Action.(core.CallableAction).CallDefinition()
+func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
+	return a.call.CallDefinition()
+}
+func (a slackTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) { return a.call.Call(ctx) }
+
+type slackTestAction struct {
+	core.CallableIntegrationAction
+	http core.HTTPContext
 }
 
 func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
-	return a.Action.(core.CallableAction).Call(ctx)
+	return a.CallableIntegrationAction.Call(ctx)
 }
 
 func createSlackTestConnection(t *testing.T, r *support.ResourceRegistry, botToken, signingSecret string) *models.Integration {
@@ -288,7 +302,7 @@ func TestRunnerSlackInteractionLifecycle(t *testing.T) {
 	completionBody := `{"ok":true,"files":[{"id":"F42"}]}`
 	var stages []string
 	// Keep the real registry definition, runner dispatch, Slack client and store.
-	r.Registry.Integrations["slack"] = slackTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		respond := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}

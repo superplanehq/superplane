@@ -99,17 +99,17 @@ func operationSchema() map[string]any {
 	}, "operationId", "deadline", "state")
 }
 
-func operationActions() []core.Action {
+func operationActions() []core.CallableIntegrationAction {
 	ref := []configuration.Field{textField("operationId", "Operation ID", true)}
 	result := core.ActionCallDefinition{OutputSchema: operationSchema()}
 	read := core.ActionCallDefinition{OutputSchema: operationSchema(), ReadOnly: true}
-	return []core.Action{
-		runnerAction{"getInteraction", "Get Interaction", "Get the state and result of a button interaction without waiting.", ref, read, inspectOperation(interactionKind, false)},
-		runnerAction{"cancelInteraction", "Cancel Interaction", "Cancel a pending button interaction. The Slack message remains in the channel.", ref, result, inspectOperation(interactionKind, true)},
-		runnerAction{"uploadFile", "Upload File", "Upload up to 128 KiB of decoded file content. Complete the upload to publish the file.", uploadFields(), core.ActionCallDefinition{OutputSchema: operationSchema(), RequiresExecutionDeadline: true}, uploadFile},
-		runnerAction{"completeFileUpload", "Complete File Upload", "Complete an uploaded file and optionally share it in a conversation.", append(slices.Clone(ref), textField("title", "File title", false), textField("channel", "Channel ID", false), textField("threadTs", "Thread timestamp", false)), result, completeFileUpload},
-		runnerAction{"getFileUpload", "Get File Upload", "Get the state and file reference of an upload without waiting.", ref, read, inspectOperation(uploadKind, false)},
-		runnerAction{"cancelFileUpload", "Cancel File Upload", "Abandon a pending upload before completion. Slack discards uncompleted uploads.", ref, result, inspectOperation(uploadKind, true)},
+	return []core.CallableIntegrationAction{
+		runnerAction{"getInteraction", "Get the state and result of a button interaction without waiting.", ref, read, inspectOperation(interactionKind, false)},
+		runnerAction{"cancelInteraction", "Cancel a pending button interaction. The Slack message remains in the channel.", ref, result, inspectOperation(interactionKind, true)},
+		runnerAction{"uploadFile", "Upload up to 128 KiB of decoded file content. Complete the upload to publish the file.", uploadFields(), core.ActionCallDefinition{OutputSchema: operationSchema(), RequiresExecutionDeadline: true}, uploadFile},
+		runnerAction{"completeFileUpload", "Complete an uploaded file and optionally share it in a conversation.", append(slices.Clone(ref), textField("title", "File title", false), textField("channel", "Channel ID", false), textField("threadTs", "Thread timestamp", false)), result, completeFileUpload},
+		runnerAction{"getFileUpload", "Get the state and file reference of an upload without waiting.", ref, read, inspectOperation(uploadKind, false)},
+		runnerAction{"cancelFileUpload", "Abandon a pending upload before completion. Slack discards uncompleted uploads.", ref, result, inspectOperation(uploadKind, true)},
 	}
 }
 

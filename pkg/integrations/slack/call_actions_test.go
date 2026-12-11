@@ -135,15 +135,13 @@ func TestSlackTextUpdateKeepsExistingBlocks(t *testing.T) {
 func invokeSlackAction(t *testing.T, reg *registry.Registry, httpContext core.HTTPContext, method, raw string) (any, error) {
 	t.Helper()
 	name := "slack." + method
-	action, err := reg.GetAction(name)
-	require.NoError(t, err)
 	callable, err := reg.GetCallableAction(name)
 	require.NoError(t, err)
 	var input map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &input))
 	ctx, err := (core.ActionCallContext{Context: t.Context(), Configuration: input, HTTP: httpContext,
 		Integration: &contexts.IntegrationContext{Configuration: map[string]any{"botToken": "test-bot"}},
-	}).Prepare(action, callable.CallDefinition())
+	}).Prepare(callable, callable.CallDefinition())
 	if err != nil {
 		return nil, err
 	}

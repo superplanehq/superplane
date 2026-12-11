@@ -18,6 +18,19 @@ type CallableAction interface {
 	CallDefinition() ActionCallDefinition
 }
 
+// CallableIntegrationAction supplies the metadata and inputs for a runner call.
+type CallableIntegrationAction interface {
+	CallableAction
+	Configurable
+	Name() string
+	Description() string
+}
+
+// RunnerActionProvider declares actions that are only available to runners.
+type RunnerActionProvider interface {
+	RunnerActions() []CallableIntegrationAction
+}
+
 type ActionCallContext struct {
 	Context       context.Context
 	Configuration any
@@ -35,7 +48,7 @@ type ActionCallExecution struct {
 	Deadline     time.Time
 }
 
-func (c ActionCallContext) Validate(action Action) error {
+func (c ActionCallContext) Validate(action Configurable) error {
 	values, ok := c.Configuration.(map[string]any)
 	if !ok {
 		return fmt.Errorf("pass an object with the action inputs")

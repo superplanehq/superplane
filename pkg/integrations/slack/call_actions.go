@@ -14,34 +14,14 @@ import (
 )
 
 type runnerAction struct {
-	method, label, description string
-	fields                     []configuration.Field
-	definition                 core.ActionCallDefinition
-	call                       func(core.ActionCallContext) (any, error)
+	method, description string
+	fields              []configuration.Field
+	definition          core.ActionCallDefinition
+	call                func(core.ActionCallContext) (any, error)
 }
 
-func (a runnerAction) Name() string                            { return "slack." + a.method }
-func (a runnerAction) Label() string                           { return a.label }
-func (a runnerAction) Description() string                     { return a.description }
-func (a runnerAction) Documentation() string                   { return a.description }
-func (a runnerAction) Icon() string                            { return "slack" }
-func (a runnerAction) Color() string                           { return "gray" }
-func (a runnerAction) ExampleOutput() map[string]any           { return nil }
-func (a runnerAction) OutputChannels(any) []core.OutputChannel { return nil }
-func (a runnerAction) Setup(core.SetupContext) error {
-	return fmt.Errorf("use this action from a runner step")
-}
-func (a runnerAction) Execute(core.ExecutionContext) error {
-	return fmt.Errorf("use this action from a runner step")
-}
-func (a runnerAction) Hooks() []core.Hook                      { return nil }
-func (a runnerAction) HandleHook(core.ActionHookContext) error { return nil }
-func (a runnerAction) HandleWebhook(core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
-	return http.StatusNotFound, nil, nil
-}
-func (a runnerAction) Cancel(core.ExecutionContext) error           { return nil }
-func (a runnerAction) Cleanup(core.SetupContext) error              { return nil }
-func (a runnerAction) RunnerOnly()                                  {}
+func (a runnerAction) Name() string                                 { return "slack." + a.method }
+func (a runnerAction) Description() string                          { return a.description }
 func (a runnerAction) Configuration() []configuration.Field         { return a.fields }
 func (a runnerAction) CallDefinition() core.ActionCallDefinition    { return a.definition }
 func (a runnerAction) Call(ctx core.ActionCallContext) (any, error) { return a.call(ctx) }
@@ -77,7 +57,7 @@ func arraySchema(item map[string]any) map[string]any {
 	return map[string]any{"type": "array", "items": item}
 }
 
-func companionActions() []core.Action {
+func (*Slack) RunnerActions() []core.CallableIntegrationAction {
 	channel := textField("channel", "Channel ID", true)
 	ts := textField("ts", "Message timestamp", true)
 	reaction := textField("name", "Emoji name", true)
@@ -88,22 +68,22 @@ func companionActions() []core.Action {
 	user := core.ObjectCallSchema("SlackUser", map[string]any{"id": stringSchema, "name": stringSchema, "real_name": stringSchema}, "id")
 	file := core.ObjectCallSchema("SlackFile", map[string]any{"id": stringSchema, "name": stringSchema, "title": stringSchema, "mimetype": stringSchema, "size": numberSchema, "permalink": stringSchema}, "id")
 	messageFields := []configuration.Field{channel, ts}
-	actions := []core.Action{
-		runnerAction{"updateMessage", "Update Message", "Update only the supplied message fields; pass an empty blocks list to clear blocks.", append([]configuration.Field{channel, ts, textField("text", "Message text", false), {Name: "linkNames", Label: "Link names", Type: configuration.FieldTypeBool}}, sectionBlocksField()), core.ActionCallDefinition{OutputSchema: updatedSchema, PartialUpdate: true}, updateMessage},
-		runnerAction{"deleteMessage", "Delete Message", "Delete a message posted by the selected Slack app.", messageFields, core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("chat.delete", "ts")},
-		runnerAction{"sendThreadReply", "Send Thread Reply", "Send a reply to a Slack thread.", []configuration.Field{channel, textField("threadTs", "Thread timestamp", true), textField("text", "Reply text", true)}, core.ActionCallDefinition{OutputSchema: postedSchema}, (&SendTextMessage{}).Call},
-		readAction("listConversations", "List Conversations", "List visible conversations. Pass nextCursor to read the next page.", "conversations.list", append([]configuration.Field{{Name: "types", Label: "Conversation types", Type: configuration.FieldTypeList, TypeOptions: &configuration.TypeOptions{List: &configuration.ListTypeOptions{ItemDefinition: &configuration.ListItemDefinition{Type: configuration.FieldTypeString}}}}, {Name: "excludeArchived", Label: "Exclude archived", Type: configuration.FieldTypeBool}}, page...), "channels", pagedSchema("SlackConversationPage", "channels", conversation), true),
-		readAction("getConversation", "Get Conversation", "Get a Slack conversation by ID.", "conversations.info", []configuration.Field{channel}, "channel", conversation, false),
-		readAction("getConversationHistory", "Get Conversation History", "Read a page of messages in a conversation visible to the Slack app.", "conversations.history", append([]configuration.Field{channel}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
-		readAction("getThreadReplies", "Get Thread Replies", "Read a page of thread replies where Slack permits bot-token access.", "conversations.replies", append([]configuration.Field{channel, ts}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
-		readAction("getUser", "Get User", "Look up a Slack user by ID.", "users.info", []configuration.Field{textField("user", "User ID", true)}, "user", user, false),
-		readAction("lookupUserByEmail", "Look Up User by Email", "Look up a Slack user by email address.", "users.lookupByEmail", []configuration.Field{textField("email", "Email address", true)}, "user", user, false),
-		runnerAction{"addReaction", "Add Reaction", "Add an emoji reaction to a message.", append([]configuration.Field{channel, ts}, reaction), core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("reactions.add", "timestamp")},
-		runnerAction{"removeReaction", "Remove Reaction", "Remove the app's emoji reaction from a message.", append([]configuration.Field{channel, ts}, reaction), core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("reactions.remove", "timestamp")},
-		readAction("getReactions", "Get Reactions", "Read the reactions on a Slack message.", "reactions.get", messageFields, "message", core.ObjectCallSchema("SlackMessageReactions", map[string]any{
+	actions := []core.CallableIntegrationAction{
+		runnerAction{"updateMessage", "Update only the supplied message fields; pass an empty blocks list to clear blocks.", append([]configuration.Field{channel, ts, textField("text", "Message text", false), {Name: "linkNames", Label: "Link names", Type: configuration.FieldTypeBool}}, sectionBlocksField()), core.ActionCallDefinition{OutputSchema: updatedSchema, PartialUpdate: true}, updateMessage},
+		runnerAction{"deleteMessage", "Delete a message posted by the selected Slack app.", messageFields, core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("chat.delete", "ts")},
+		runnerAction{"sendThreadReply", "Send a reply to a Slack thread.", []configuration.Field{channel, textField("threadTs", "Thread timestamp", true), textField("text", "Reply text", true)}, core.ActionCallDefinition{OutputSchema: postedSchema}, (&SendTextMessage{}).Call},
+		readAction("listConversations", "List visible conversations. Pass nextCursor to read the next page.", "conversations.list", append([]configuration.Field{{Name: "types", Label: "Conversation types", Type: configuration.FieldTypeList, TypeOptions: &configuration.TypeOptions{List: &configuration.ListTypeOptions{ItemDefinition: &configuration.ListItemDefinition{Type: configuration.FieldTypeString}}}}, {Name: "excludeArchived", Label: "Exclude archived", Type: configuration.FieldTypeBool}}, page...), "channels", pagedSchema("SlackConversationPage", "channels", conversation), true),
+		readAction("getConversation", "Get a Slack conversation by ID.", "conversations.info", []configuration.Field{channel}, "channel", conversation, false),
+		readAction("getConversationHistory", "Read a page of messages in a conversation visible to the Slack app.", "conversations.history", append([]configuration.Field{channel}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
+		readAction("getThreadReplies", "Read a page of thread replies where Slack permits bot-token access.", "conversations.replies", append([]configuration.Field{channel, ts}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
+		readAction("getUser", "Look up a Slack user by ID.", "users.info", []configuration.Field{textField("user", "User ID", true)}, "user", user, false),
+		readAction("lookupUserByEmail", "Look up a Slack user by email address.", "users.lookupByEmail", []configuration.Field{textField("email", "Email address", true)}, "user", user, false),
+		runnerAction{"addReaction", "Add an emoji reaction to a message.", append([]configuration.Field{channel, ts}, reaction), core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("reactions.add", "timestamp")},
+		runnerAction{"removeReaction", "Remove the app's emoji reaction from a message.", append([]configuration.Field{channel, ts}, reaction), core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("reactions.remove", "timestamp")},
+		readAction("getReactions", "Read the reactions on a Slack message.", "reactions.get", messageFields, "message", core.ObjectCallSchema("SlackMessageReactions", map[string]any{
 			"ts": stringSchema, "reactions": arraySchema(core.ObjectCallSchema("SlackReaction", map[string]any{"name": stringSchema, "count": numberSchema, "users": arraySchema(stringSchema)}, "name", "count")),
 		}), false),
-		readAction("getFile", "Get File", "Read Slack file metadata by ID.", "files.info", []configuration.Field{textField("file", "File ID", true)}, "file", file, false),
+		readAction("getFile", "Read Slack file metadata by ID.", "files.info", []configuration.Field{textField("file", "File ID", true)}, "file", file, false),
 	}
 	return append(actions, operationActions()...)
 }
@@ -158,8 +138,8 @@ func checkedMessage(message *ChatPostMessageResponse) (*ChatPostMessageResponse,
 	return message, nil
 }
 
-func readAction(method, label, description, endpoint string, fields []configuration.Field, field string, schema map[string]any, paged bool) runnerAction {
-	return runnerAction{method, label, description, fields, core.ActionCallDefinition{OutputSchema: schema, ReadOnly: true}, func(ctx core.ActionCallContext) (any, error) {
+func readAction(method, description, endpoint string, fields []configuration.Field, field string, schema map[string]any, paged bool) runnerAction {
+	return runnerAction{method, description, fields, core.ActionCallDefinition{OutputSchema: schema, ReadOnly: true}, func(ctx core.ActionCallContext) (any, error) {
 		query, err := actionQuery(endpoint, ctx.Configuration.(map[string]any))
 		if err != nil {
 			return nil, err
