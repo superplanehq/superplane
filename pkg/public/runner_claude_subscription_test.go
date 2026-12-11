@@ -262,13 +262,21 @@ func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	require.Equal(t, http.StatusConflict, read(token).Code)
 	require.NoError(t, models.EnableExperimentalFeature(c.OrganizationID, features.FeatureClaudeCodeBYOS))
 	require.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, read(token).Body.String())
-	write := func(id string) *httptest.ResponseRecorder {
-		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodPost, token, map[string]any{"models": []models.ClaudeModel{{ID: id, DisplayName: "Model choice"}}})
+	write := func(id string, levels *[]string) *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodPost, token, map[string]any{
+			"models": []models.ClaudeModel{{ID: id, DisplayName: "Model choice", SupportedEffortLevels: levels}},
+		})
 	}
-	require.Equal(t, http.StatusBadRequest, write("--invalid").Code)
-	require.Equal(t, http.StatusOK, write("new-alias[1m]").Code)
+	require.Equal(t, http.StatusBadRequest, write("--invalid", nil).Code)
+	for _, invalid := range [][]string{{"future-level"}, {"high", "high"}, {""}} {
+		require.Equal(t, http.StatusBadRequest, write("new-alias[1m]", &invalid).Code)
+	}
+	levels := []string{"high", "max"}
+	require.Equal(t, http.StatusOK, write("new-alias[1m]", &levels).Code)
 	stored := f.reload()
 	require.Equal(t, []string{"new-alias[1m]"}, stored.AvailableSubscriptionModels())
+	require.Len(t, stored.AvailableModels, 1)
+	require.Equal(t, &levels, stored.AvailableModels[0].SupportedEffortLevels)
 	require.Equal(t, c.CredentialVersion, stored.CredentialVersion)
 	require.Equal(t, http.StatusConflict, read(token).Code)
 }
