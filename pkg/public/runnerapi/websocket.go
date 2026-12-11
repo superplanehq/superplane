@@ -444,9 +444,12 @@ func (s *Server) reconcileRunnerConnection(
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
 		}
-		managedCredentials = len(spec.Authorization) > 0
+		managedCredentials = len(spec.Authorization) > 0 || spec.ClaudeSubscription
 		if managedCredentials && (!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) ||
 			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)) {
+			return errRunnerUpgradeRequired
+		}
+		if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
 			return errRunnerUpgradeRequired
 		}
 	}
@@ -474,7 +477,7 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
-	if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
+	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
 		if err != nil {

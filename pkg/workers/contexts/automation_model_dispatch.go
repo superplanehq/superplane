@@ -54,7 +54,7 @@ func (b *NodeConfigurationBuilder) resolveAutomationModel(configuration map[stri
 	if err != nil {
 		return nil, err
 	}
-	ownerID, err := b.automationModelOwner(canvas, configuration)
+	ownerID, err := b.automationModelOwner(canvas, node.ComponentName(), configuration)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (b *NodeConfigurationBuilder) automationModelCanvas(configuration map[strin
 	return canvas, nil
 }
 
-func (b *NodeConfigurationBuilder) automationModelOwner(canvas *models.Canvas, configuration map[string]any) (uuid.UUID, error) {
+func (b *NodeConfigurationBuilder) automationModelOwner(canvas *models.Canvas, component string, configuration map[string]any) (uuid.UUID, error) {
 	credentials, _ := configuration["credentials"].(map[string]any)
 	if credentials["source"] != "subscription" {
 		return uuid.Nil, nil
@@ -104,5 +104,5 @@ func (b *NodeConfigurationBuilder) automationModelOwner(canvas *models.Canvas, c
 	if err != nil {
 		return uuid.Nil, err
 	}
-	return models.RequireSubscriptionRunOwner(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
+	return models.RequireSubscriptionRunOwnerFor(b.tx, models.SubscriptionProviderForRunner(component), canvas.OrganizationID, *canvas.FactoryID, runID)
 }
