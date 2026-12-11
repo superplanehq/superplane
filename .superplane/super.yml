@@ -116,7 +116,7 @@ stages:
         uses: '@superplane/merge-confidence'
         with:
           agent:
-            model: gpt-6.2-sol
+            model: claude-opus-5-5
           template:
             enabled_checks:
               - risk
