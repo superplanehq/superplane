@@ -1,7 +1,10 @@
 import type { MeClaudeConnection } from "@/api-client";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useState } from "react";
+import { Navigate } from "react-router";
 import { ClaudeConnectionDialog } from "../../claude/ClaudeConnectionDialog";
 import { claudeConnectLabel, claudeStatusText } from "../../claude/claudeConnectionState";
 import { useClaudeConnection, type ClaudeConnection } from "../../claude/useClaudeConnection";
@@ -129,6 +132,21 @@ function ClaudeUsageCard({ connection }: { connection: MeClaudeConnection }) {
       </div>
     </FactorySettingsCard>
   );
+}
+
+export function ClaudeAccountRoute() {
+  const { organizationId } = useFactorySettingsLayout();
+  const access = useClaudeSubscriptionAccess(organizationId);
+  if (access.enabled === false) return <Navigate to={`/${organizationId}`} replace />;
+  if (!access.enabled) {
+    return (
+      <FactorySettingsPageFrame title="Claude Code">
+        <p role="status">{access.message}</p>
+        {access.retry && <Button onClick={access.retry}>Try again</Button>}
+      </FactorySettingsPageFrame>
+    );
+  }
+  return <FactorySettingsAccountClaudePage />;
 }
 
 export function FactorySettingsAccountClaudePage() {

@@ -45,7 +45,7 @@ func (task *RunnerTask) RequireClaudeLoginTaskAdmission(tx *gorm.DB) error {
 	if connection.RevocationPendingAt != nil {
 		return ErrClaudeConnectionStale
 	}
-	return RequireClaudeConnectionAccess(tx, task.OrganizationID)
+	return RequireClaudeSubscriptionAccess(tx, task.OrganizationID)
 }
 
 // RejectRunnerTaskWithInvalidSubscription ends a task that lost its subscription

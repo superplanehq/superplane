@@ -28,7 +28,7 @@ vi.mock("@/api-client", () => ({
   meSubmitClaudeConnectionCode: vi.fn(),
 }));
 
-function renderPage(connection: MeClaudeConnection, enabled = true) {
+function renderPage(connection: MeClaudeConnection, enabled = true, hosted = true) {
   vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection } } as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   queryClient.setQueryData(organizationKeys.details("org-1"), {
@@ -37,6 +37,10 @@ function renderPage(connection: MeClaudeConnection, enabled = true) {
   queryClient.setQueryData(experimentalFeaturesKeys.registry(), {
     features: [{ id: "claude_code_byos", released: false }],
   });
+  queryClient.setQueryData(
+    ["organizations", "org-1", "workspace-usage", 30],
+    hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  );
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/org-1/workspaces/RF/settings/account/claude-code"]}>
@@ -63,6 +67,11 @@ describe("Claude Code settings", () => {
     renderPage({ status: "ready", eligible: true }, false);
     expect(await screen.findByRole("heading", { name: "Organization home" })).toBeInTheDocument();
     expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
+  });
+
+  it("lets members manage their connection without opt-in when there is no hosted default", async () => {
+    renderPage({ status: "disconnected", eligible: true }, false, false);
+    expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeEnabled();
   });
 
   it("shows remaining subscription usage without model controls", async () => {
