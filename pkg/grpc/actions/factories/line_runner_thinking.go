@@ -48,9 +48,13 @@ func loadLineThinkingRunners(tx *gorm.DB, steps []models.FactoryLineStep) (lineT
 			if !models.IsAgentRunnerComponent(component) {
 				continue
 			}
-			runners.hasNonCodexRunner = runners.hasNonCodexRunner || component != runnerCodex
 			credentials, _ := node.Configuration["credentials"].(map[string]any)
-			if component != runnerClaudeCode || credentials["source"] != models.UsageFundingSourceSubscription {
+			claudeSubscription := component == runnerClaudeCode && credentials["source"] == models.UsageFundingSourceSubscription
+			if claudeSubscription && models.ClaudeRunsOnlyScriptSteps(node.Configuration) {
+				continue
+			}
+			runners.hasNonCodexRunner = runners.hasNonCodexRunner || component != runnerCodex
+			if !claudeSubscription {
 				runners.hasNonClaudeSubscriptionRunner = true
 				continue
 			}
