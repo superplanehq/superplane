@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -98,12 +99,13 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			}
 			return err
 		}
-		if err := validateHandOffOverrides(tx, factory, order, line, req.GetModel(), req.GetThinkingLevel()); err != nil {
+		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
+		// Verify records a passed stage without running any line steps.
 		normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(req.GetThinkingLevel())
 		if err != nil {
-			return err
+			return invalidArgument(err.Error())
 		}
 		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequests, startIndex, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: normalizedThinking})
 	})
@@ -207,30 +209,17 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffOverrides(tx *gorm.DB, f *models.Factory, o *models.FactoryWorkOrder, line *models.FactoryLine, model, thinking string) error {
-	if strings.TrimSpace(model) != "" {
-		allowed, _, err := listLineRunnerModels(tx, f.OrganizationID, f.ID, line.Name, subscriptionOrderOwnerID(tx, o))
-		if err != nil {
-			return err
-		}
-		found := false
-		for _, id := range allowed {
-			if id == strings.TrimSpace(model) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return invalidArgument("The selected model is unavailable for this task owner.")
-		}
+func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil
 	}
-	normalized, err := runner.NormalizeDispatchThinkingLevel(thinking)
-	if err != nil {
-		return invalidArgument(err.Error())
-	}
-	steps, err := line.ExecutionPlan(tx)
+	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
 	if err != nil {
 		return err
 	}
-	return validateLineThinkingLevel(tx, steps, normalized)
+	if !slices.Contains(allowed, model) {
+		return invalidArgument("The selected model is unavailable for this task owner.")
+	}
+	return nil
 }
