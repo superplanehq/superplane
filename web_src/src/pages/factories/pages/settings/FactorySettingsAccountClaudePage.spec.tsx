@@ -74,7 +74,7 @@ describe("Claude Code settings", () => {
     expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeEnabled();
   });
 
-  it("shows remaining subscription usage without model controls", async () => {
+  it("shows remaining subscription usage without a model refresh button", async () => {
     renderPage({
       status: "ready",
       eligible: true,
@@ -176,21 +176,6 @@ describe("Claude Code settings", () => {
     await waitFor(() => expect(result.current.query.data?.status).toBe("ready"), { timeout: 3500 });
   });
 
-  it("retries model discovery with the saved connection", async () => {
-    const refreshing = { status: "ready", eligible: true, activeTaskId: "refresh-task" };
-    vi.mocked(meStartClaudeConnection).mockResolvedValue({ data: { connection: refreshing } } as never);
-    renderPage({ status: "ready", eligible: true, error: "Claude Code could not load the available models." });
-
-    const refresh = await screen.findByRole("button", { name: "Refresh models" });
-    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: refreshing } } as never);
-    await userEvent.setup().click(refresh);
-
-    expect(meStartClaudeConnection).toHaveBeenCalledTimes(1);
-    expect(meStartClaudeConnection).toHaveBeenCalledWith(expect.objectContaining({ body: { refreshCatalog: true } }));
-    expect(await screen.findByRole("button", { name: "Refreshing models..." })).toBeDisabled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("shows a connected subscription before Claude Code reports usage", async () => {
     renderPage({ status: "ready", eligible: true });
 
@@ -202,5 +187,6 @@ describe("Claude Code settings", () => {
 
     expect(await screen.findByText("Not connected")).toBeInTheDocument();
     expect(screen.queryByText(/No usage reported yet/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
   });
 });

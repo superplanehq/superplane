@@ -159,7 +159,7 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 			var available []string
 			names := map[string]string{}
 			for i := range connections {
-				for _, model := range connections[i].AvailableModels {
+				for _, model := range connections[i].CatalogModelChoices() {
 					if connections[i].CatalogLoadedAt == nil && !strings.HasPrefix(model.ID, "claude-") {
 						continue
 					}
@@ -219,12 +219,15 @@ func serializeFactoryLLMModels(ids []string, names map[string]string) []*pb.Fact
 	return out
 }
 
-func serializeLineRunnerModels(ids []string) []*pb.FactoryLLMModel {
+func serializeLineRunnerModels(ids []string, names map[string]string) []*pb.FactoryLLMModel {
 	out := make([]*pb.FactoryLLMModel, 0, len(ids))
 	for _, id := range models.CompactModelIDs(ids) {
-		name := id
-		if parsed, err := models.ParseSelectableLLMModelKey(id); err == nil {
-			name = parsed.Label
+		name := names[id]
+		if name == "" {
+			name = id
+			if parsed, err := models.ParseSelectableLLMModelKey(id); err == nil {
+				name = parsed.Label
+			}
 		}
 		out = append(out, &pb.FactoryLLMModel{Id: id, Name: name})
 	}

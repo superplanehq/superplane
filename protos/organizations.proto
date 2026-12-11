@@ -785,6 +785,11 @@ message SelectableLLMNamedID {
   string name = 2;
 }
 
+// Present when the provider reports the effort levels a model accepts.
+message SelectableLLMThinking {
+  repeated string supported_effort_levels = 1;
+}
+
 message SelectableLLMModel {
   SelectableLLMNamedID source = 1;
   SelectableLLMNamedID provider = 2;
@@ -792,10 +797,12 @@ message SelectableLLMModel {
   string key = 4;
   string label = 5;
   string portable_id = 6;
+  SelectableLLMThinking thinking = 7;
 }
 
 message ListSelectableLLMModelsResponse {
   repeated SelectableLLMModel models = 1;
+  SelectableLLMThinking default_thinking = 2;
 }
 
 message ListBYOKLLMModelsRequest {

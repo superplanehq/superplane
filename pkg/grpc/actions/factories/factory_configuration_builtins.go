@@ -326,11 +326,8 @@ func validateFactoryConfigurationAgentField(node *models.Node, field string, val
 			return &factoryConfigurationSettingError{Field: field, Message: "Use an explicit string value."}
 		}
 		if field == "thinking_level" {
-			normalize := runner.NormalizeThinkingLevel
-			if node.ComponentName() == "runnerCodex" {
-				normalize = runner.NormalizeCodexThinkingLevel
-			}
-			if _, err := normalize(text); err != nil {
+			credentials, _ := node.Configuration["credentials"].(map[string]any)
+			if _, err := normalizeFactoryAgentThinking(node.ComponentName(), configString(credentials, "source"), text); err != nil {
 				return &factoryConfigurationSettingError{Field: field, Message: err.Error()}
 			}
 		}
