@@ -237,6 +237,31 @@ func Test__Client__GetCurrentUser(t *testing.T) {
 		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 		assert.True(t, IsRetryableAPIError(err))
 	})
+
+	t.Run("401 whose token refresh hits a transport error stays retryable", func(t *testing.T) {
+		httpContext := &stubHTTPContext{
+			do: func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == TokenURL {
+					return nil, errors.New("dial tcp: lookup auth.atlassian.com: no such host")
+				}
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Body:       io.NopCloser(strings.NewReader(`{"message":"unauthorized"}`)),
+				}, nil
+			},
+		}
+
+		appCtx := newAuthorizedIntegration()
+		appCtx.Configuration = map[string]any{"clientId": "client-1", "clientSecret": "secret-1"}
+		client, err := NewClient(httpContext, appCtx)
+		require.NoError(t, err)
+
+		_, err = client.GetCurrentUser()
+		require.ErrorContains(t, err, "token refresh failed")
+		var apiErr *APIError
+		assert.False(t, errors.As(err, &apiErr))
+		assert.True(t, IsRetryableAPIError(err))
+	})
 }
 
 func Test__Client__Refresh(t *testing.T) {
