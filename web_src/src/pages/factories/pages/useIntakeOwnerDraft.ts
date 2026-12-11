@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import type { FactoriesFactoryIntakeSettings } from "@/api-client";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 
 export function useIntakeOwnerDraft(organizationId: string, factoryId: string) {
   const layout = useOptionalFactoriesLayout();
   const subscription = layout?.factory?.onboarding?.codexSubscription === true;
-  const rotationEnabled = usesCodexRoundRobin(layout?.factory?.onboarding);
+  const rotationEnabled = usesSubscriptionRoundRobin(layout?.factory?.onboarding);
   const required = subscription && !rotationEnabled;
   const scope = `${organizationId}:${factoryId}`;
   const [choice, setChoice] = useState<{ scope: string; value: string } | null>(null);
