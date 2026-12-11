@@ -84,16 +84,7 @@ export function eligibleColumnAutomations(
     const savedColumn = automation.columnKey ?? "verify";
     if (savedColumn !== columnId) return false;
     if (savedColumn.startsWith("custom-")) {
-      if (
-        fixture.currentStageKey !== savedColumn ||
-        !fixture.manualStageAppIds?.includes(automation.id) ||
-        fixture.queuedStageAppId === automation.id
-      )
-        return false;
-      const latest = [...fixture.phases]
-        .reverse()
-        .find((phase) => !phase.historyRun && phase.appId === automation.id && phase.columnKey === savedColumn);
-      return !latest || latest.status === "failed" || latest.status === "cancelled";
+      return canStartCustomStageFixtureAutomation(fixture, automation.id, savedColumn);
     }
     if (savedColumn === "backlog") return fixture.footer.kind === "draft";
     if (savedColumn === "implement") {
@@ -106,4 +97,17 @@ export function eligibleColumnAutomations(
     if (savedColumn === "done") return isClosedWorkOrderDisplayStatus(fixture.footer.status);
     return Boolean(fixture.canRunVerifyCustomAutomation);
   });
+}
+
+function canStartCustomStageFixtureAutomation(fixture: SplitRunFixture, appId: string, stageKey: string) {
+  if (
+    fixture.currentStageKey !== stageKey ||
+    !fixture.manualStageAppIds?.includes(appId) ||
+    fixture.queuedStageAppId === appId
+  )
+    return false;
+  const latest = [...fixture.phases]
+    .reverse()
+    .find((phase) => !phase.historyRun && phase.appId === appId && phase.columnKey === stageKey);
+  return !latest || latest.status === "failed" || latest.status === "cancelled";
 }
