@@ -164,20 +164,18 @@ export function IntakeSourceSettingsPopup({
           onClose={onClose}
         />
       )}
-      {history.tab !== "general" && canEdit && onDelete ? (
-        <IntakeSourceSettingsFooter
-          sourceId={sourceId}
-          draft={draft}
-          getDraft={getDraft}
-          canEdit={canEdit}
-          deletePending={deletePending}
-          deleteError={deleteError}
-          onDelete={onDelete}
-          onSave={onSave}
-          onClose={onClose}
-          historyOnly
-        />
-      ) : null}
+      <IntakeHistoryDeleteFooter
+        tab={history.tab}
+        sourceId={sourceId}
+        draft={draft}
+        getDraft={getDraft}
+        canEdit={canEdit}
+        deletePending={deletePending}
+        deleteError={deleteError}
+        onDelete={onDelete}
+        onSave={onSave}
+        onClose={onClose}
+      />
     </>
   );
 
@@ -205,6 +203,41 @@ function editableAgentSlot(agent: PlanningReviewAgentSlot | undefined, canEdit: 
     return undefined;
   }
   return agent;
+}
+
+function IntakeHistoryDeleteFooter({
+  tab,
+  sourceId,
+  draft,
+  getDraft,
+  canEdit,
+  deletePending,
+  deleteError,
+  onDelete,
+  onSave,
+  onClose,
+}: Pick<
+  IntakeGeneralTabProps,
+  "sourceId" | "draft" | "getDraft" | "canEdit" | "deletePending" | "deleteError" | "onDelete" | "onSave" | "onClose"
+> & { tab: IntakeSettingsTab }) {
+  if (tab === "general" || !canEdit || !onDelete) {
+    return null;
+  }
+
+  return (
+    <IntakeSourceSettingsFooter
+      sourceId={sourceId}
+      draft={draft}
+      getDraft={getDraft}
+      canEdit={canEdit}
+      deletePending={deletePending}
+      deleteError={deleteError}
+      onDelete={onDelete}
+      onSave={onSave}
+      onClose={onClose}
+      historyOnly
+    />
+  );
 }
 
 function IntakeSettingsTabPanel({
