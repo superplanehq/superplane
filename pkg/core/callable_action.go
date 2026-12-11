@@ -38,6 +38,9 @@ type ActionCallContext struct {
 	Integration   IntegrationContext
 	Logger        *log.Entry
 	Execution     *ActionCallExecution
+	// WithResourceLock runs an operation exclusively across API instances.
+	// Use the supplied HTTP context for requests made while holding the lock.
+	WithResourceLock func(key string, run func(HTTPContext) (any, error)) (any, error)
 }
 
 // ActionCallExecution is set by the server after authenticating a runner.

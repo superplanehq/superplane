@@ -254,6 +254,8 @@ integrations:
     uses: engineering-jira
   slack:
     uses: engineering-slack
+  datadog:
+    uses: engineering-datadog
 ```
 
 Publication resolves each name within the organization and pins that connection.
@@ -412,6 +414,65 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 `users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
+
+### Datadog incident investigation
+
+Select a ready Datadog connection under `integrations.datadog`. In the connection's
+**Capabilities** tab, enable the operations the automation needs. Create Event and
+Error Tracking alerts remain enabled by default. New runner capabilities start disabled.
+The application key must also permit the operation in Datadog.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const monitor = await superplane.datadog.getMonitor({ id: "12345" });
+console.log(monitor.name, monitor.overall_state);
+```
+
+```bash
+superplane integrations describe datadog.getMonitor
+superplane integrations call datadog.getMonitor --json '{"id":"12345"}'
+```
+
+In an MCP prompt, call `datadog_get_monitor` with `{"id":"12345"}`.
+Read the monitor from `result` in the structured response.
+
+| Capability group | Actions and Datadog endpoints | Datadog permissions |
+| --- | --- | --- |
+| Events | `createEvent`: POST `/api/v2/events` on `event-management-intake.{site}`; `getEvent`, `searchEvents`: GET `/api/v2/events/{id}` or `/api/v2/events` | API and application keys for intake; `events_read` for reads |
+| Metrics | `queryMetrics`: GET `/api/v1/query` | `timeseries_query` |
+| Logs | `searchLogs`: GET `/api/v2/logs/events` | `logs_read_data` |
+| Monitors | `listMonitors`, `getMonitor`, `createMonitor`, `updateMonitor`, `deleteMonitor`: GET, POST, PUT, DELETE `/api/v1/monitor` or `/api/v1/monitor/{id}` | `monitors_read` for reads and nested option updates; `monitors_write` for published monitor changes |
+| Monitors | `muteMonitor`, `unmuteMonitor`: POST `/api/v2/downtime`, DELETE `/api/v2/downtime/{id}` | `monitors_downtime` |
+| Downtime | `createDowntime`, `listDowntimes`, `getDowntime`, `updateDowntime`, `cancelDowntime`: POST, GET, PATCH, DELETE `/api/v2/downtime` or `/api/v2/downtime/{id}` | `monitors_downtime` |
+| Incidents | `listIncidents`, `getIncident`, `createIncident`, `updateIncident`: GET, POST, PATCH `/api/v2/incidents` or `/api/v2/incidents/{id}` | `incident_read` for reads; `incident_write` for changes |
+| Discovery | `listServices`: APM spans, logs, and open Error Tracking issues; `listHosts`: GET `/api/v1/hosts` | `apm_read`, `logs_read_data`, or `error_tracking_read` for the available service sources; `hosts_read` for hosts |
+
+Datadog product availability and permissions vary by account. See the
+[Datadog API reference](https://docs.datadoghq.com/api/latest/) for endpoint details.
+
+- Use string IDs for monitors, events, downtimes, and incidents.
+- `createEvent` returns `{ id, accepted: true }`. Datadog can return not found from `getEvent` until it indexes the event.
+  Datadog does not provide an intake cancellation endpoint. The canvas action keeps its existing event output.
+- Metrics use Unix seconds. Logs and events use RFC 3339 times. Query windows are at most 30 days.
+- List and search actions use a default page size of 50 and a maximum of 100.
+- Pass `nextCursor` as `cursor` for log and event searches. An empty cursor means there is no next page.
+  `partial: true` means Datadog returned warnings or a timeout with partial data.
+- Pass `next` as `page` for monitors or as `offset` for downtimes, incidents, and hosts.
+  A full page can report `hasMore` even if the next page is empty.
+- Service discovery combines bounded searches across available sources. It can omit services when a source is unavailable.
+- Omit update fields to keep their current values. Explicit `false`, zero, and empty lists are kept.
+- A downtime response identifies the scheduled resource. It does not guarantee that the monitor is muted yet.
+  Use `getDowntime` to read its state. Pass the ID from `muteMonitor` to `unmuteMonitor` to cancel that downtime only.
+- If Datadog does not confirm a mutation, check the resource before you try the call again.
+  `onErrorTrackingAlert` remains a canvas subscription.
+
+**Rollout:** Deploy the public API and Runner API before dispatch workers, runner
+images, and editor assets. Keep the existing server-side `apiKey`, `appKey`, and
+`site` connection fields. No environment variables or deployment secrets are
+required. Grant the Datadog permissions in the table before enabling the related
+capabilities. If API egress uses an allowlist, allow `api.{site}` and
+`event-management-intake.{site}` for the selected Datadog site.
 
 ### Add an action to the catalog
 

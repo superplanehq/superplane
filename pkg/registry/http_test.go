@@ -248,6 +248,27 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load())
 }
 
+func TestDatadogRequestDoesNotReplayCredentialsOnRedirect(t *testing.T) {
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writes.Add(1)
+		if r.URL.Path == "/write" {
+			http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx, err := NewHTTPContext(HTTPOptions{})
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/write", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	request.Header.Set("DD-API-KEY", "test-api-key")
+	response, err := ctx.Do(request)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	require.Equal(t, http.StatusTemporaryRedirect, response.StatusCode)
+	require.Equal(t, int32(1), writes.Load())
+}
+
 func Test__HTTPContext__Do__ResponseTooLarge_ContentLength(t *testing.T) {
 	ctx, err := NewHTTPContext(HTTPOptions{
 		MaxResponseBytes: 5,
