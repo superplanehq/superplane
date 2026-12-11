@@ -2423,6 +2423,9 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if !isAgentModelRunner(node.ComponentName()) {
 		return resolved, nil
 	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
 	credentials, _ := resolved["credentials"].(map[string]any)
 	if credentials["source"] != "subscription" && models.IsClaudeFamilyAlias(override) {
 		candidates, err := b.claudeAliasCandidates(resolved)
@@ -2444,7 +2447,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		if err != nil {
 			return nil, err
 		}
-		ownerID, err := b.automationModelOwner(canvas, resolved)
+		ownerID, err := b.automationModelOwner(canvas, node.ComponentName(), resolved)
 		if err != nil {
 			return nil, err
 		}
@@ -2499,24 +2502,28 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	if !isAgentModelRunner(node.ComponentName()) {
 		return resolved, nil
 	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
 	if err != nil {
 		return nil, err
 	}
 	if source == "subscription" {
-		if node.ComponentName() != "runnerCodex" || canvas.FactoryID == nil {
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		if provider == "" || canvas.FactoryID == nil {
 			return nil, models.ErrSubscriptionTaskAssociation
 		}
 		runID, err := b.executionRunID()
 		if err != nil {
 			return nil, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, runID)
 		if err != nil {
 			return nil, err
 		}
 		model, _ := resolved["model"].(string)
-		model, err = models.ResolveFactoryCodexSubscriptionModel(b.tx, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+		model, err = models.ResolveFactorySubscriptionModel(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
 		if err != nil {
 			return nil, err
 		}
@@ -2692,7 +2699,8 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 		if err != nil {
 			return false, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, workflow.OrganizationID, *workflow.FactoryID, runID)
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, workflow.OrganizationID, *workflow.FactoryID, runID)
 		if err != nil {
 			return false, err
 		}
