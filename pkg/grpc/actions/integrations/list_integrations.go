@@ -84,13 +84,8 @@ func serializeIntegrations(registry *registry.Registry, orgID uuid.UUID, in []co
 }
 
 func serializeCapabilityGroups(registry *registry.Registry, integration core.Integration) []*pb.CapabilityGroup {
-	setupProvider, err := registry.GetSetupProvider(integration.Name())
-	if err != nil {
-		return []*pb.CapabilityGroup{}
-	}
-
 	groups := []*pb.CapabilityGroup{}
-	for _, group := range setupProvider.CapabilityGroups() {
+	for _, group := range registry.CapabilityGroups(integration.Name()) {
 		g := &pb.CapabilityGroup{
 			Label:        group.Label,
 			Capabilities: []string{},
@@ -109,7 +104,15 @@ func serializeCapabilityGroups(registry *registry.Registry, integration core.Int
 func serializeCapabilities(registry *registry.Registry, integration core.Integration) []*pb.CapabilityDefinition {
 	setupProvider, err := registry.GetSetupProvider(integration.Name())
 	if err != nil {
-		return serializeLegacyCapabilities(integration)
+		out := serializeLegacyCapabilities(integration)
+		for _, capability := range registry.AllCapabilities(integration.Name()) {
+			if capability.Type == "" && capability.Description != "" {
+				out = append(out, &pb.CapabilityDefinition{
+					Name: capability.Name, Label: capability.Label, Description: capability.Description,
+				})
+			}
+		}
+		return out
 	}
 
 	out := []*pb.CapabilityDefinition{}

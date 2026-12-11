@@ -26,6 +26,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -227,6 +228,152 @@ func publishTestIntegrationBinding(t *testing.T, execution core.ExecutionContext
 type slackTestHTTP func(*http.Request) (*http.Response, error)
 
 func (f slackTestHTTP) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+type datadogTestIntegration struct {
+	*datadog.Datadog
+	http core.HTTPContext
+}
+
+func (i datadogTestIntegration) Actions() []core.Action {
+	actions := i.Datadog.Actions()
+	for index, action := range actions {
+		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+	}
+	return actions
+}
+
+func (i datadogTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.Datadog.RunnerActions()
+	for index, action := range actions {
+		actions[index] = slackTestAction{action, i.http}
+	}
+	return actions
+}
+
+func createDatadogTestConnection(t *testing.T, r *support.ResourceRegistry, apiKey, appKey string) *models.Integration {
+	t.Helper()
+	id := uuid.New()
+	config := map[string]any{"site": "datadoghq.eu"}
+	for name, secret := range map[string]string{"apiKey": apiKey, "appKey": appKey} {
+		ciphertext, err := r.Encryptor.Encrypt(t.Context(), []byte(secret), []byte(id.String()))
+		require.NoError(t, err)
+		config[name] = base64.StdEncoding.EncodeToString(ciphertext)
+	}
+	connection := models.NewIntegration(id, r.Organization.ID, "datadog", "engineering-datadog", config)
+	connection.State = models.IntegrationStateReady
+	require.NoError(t, database.DB(t.Context()).Create(connection).Error)
+	return connection
+}
+
+func TestRunnerDatadogConnectionAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	const apiKey, appKey = "selected-datadog-api-key", "selected-datadog-app-key"
+	const privateBody = "private-provider-error: " + apiKey
+	connection := createDatadogTestConnection(t, r, apiKey, appKey)
+	providerCalls, failureStatus := 0, 0
+	r.Registry.Integrations["datadog"] = datadogTestIntegration{&datadog.Datadog{}, slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		providerCalls++
+		require.Equal(t, apiKey, req.Header.Get("DD-API-KEY"))
+		require.Equal(t, appKey, req.Header.Get("DD-APPLICATION-KEY"))
+		if failureStatus != 0 {
+			return &http.Response{StatusCode: failureStatus, Body: io.NopCloser(strings.NewReader(privateBody))}, nil
+		}
+		var body string
+		status := http.StatusOK
+		switch req.URL.Path {
+		case "/api/v2/events":
+			require.Equal(t, "event-management-intake.datadoghq.eu", req.URL.Host)
+			require.Equal(t, http.MethodPost, req.Method)
+			body = `{"data":{"attributes":{"attributes":{"evt":{"uid":"event-123"}}}}}`
+			status = http.StatusAccepted
+		case "/api/v1/monitor/42":
+			require.Equal(t, "api.datadoghq.eu", req.URL.Host)
+			require.Equal(t, http.MethodGet, req.Method)
+			body = `{"id":42,"overall_state":"OK"}`
+		default:
+			t.Fatalf("unexpected Datadog request: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	withoutBinding := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	version, _ := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	newToken := func() string { return runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60)) }
+	token := newToken()
+	call := func(credential, action, body string, status int) string {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, credential, "/api/v1/runner/integrations/datadog/actions/"+action, body)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), apiKey)
+		require.NotContains(t, response.Body.String(), appKey)
+		return response.Body.String()
+	}
+	discover := func(credential string, status int) string {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodGet, credential, "/api/v1/runner/tools", "")
+		require.Equal(t, status, response.Code, response.Body.String())
+		return response.Body.String()
+	}
+	const monitorInput, eventInput = `{"id":"42"}`, `{"title":"Deployment","text":"Complete"}`
+	call(withoutBinding, "createEvent", eventInput, http.StatusForbidden)
+	require.NotContains(t, discover(withoutBinding, http.StatusOK), "datadog_")
+	call(token, "getMonitor", monitorInput, http.StatusForbidden)
+	require.NotContains(t, discover(token, http.StatusOK), "datadog_get_monitor")
+	require.Zero(t, providerCalls)
+	require.Contains(t, discover(token, http.StatusOK), "datadog_create_event")
+	require.JSONEq(t, `{"id":"event-123","accepted":true}`, call(token, "createEvent", eventInput, http.StatusOK))
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{Name: "datadog.getMonitor", State: core.IntegrationCapabilityStateEnabled}})).Error)
+	require.Contains(t, discover(token, http.StatusOK), "datadog_get_monitor")
+	require.Contains(t, call(token, "getMonitor", monitorInput, http.StatusOK), `"overall_state":"OK"`)
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests} {
+		failureStatus = status
+		call(token, "getMonitor", monitorInput, status)
+	}
+	for _, entry := range hook.AllEntries() {
+		text, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, text, apiKey)
+		require.NotContains(t, text, appKey)
+	}
+	failureStatus = 0
+	require.Equal(t, 5, providerCalls)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{Name: "datadog.getMonitor", State: core.IntegrationCapabilityStateDisabled}})).Error)
+	call(token, "getMonitor", monitorInput, http.StatusForbidden)
+	require.NotContains(t, discover(token, http.StatusOK), "datadog_get_monitor")
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateError).Error)
+	call(token, "createEvent", eventInput, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	call(token, "createEvent", eventInput, http.StatusForbidden)
+	discover(token, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	name := connection.InstallationName
+	require.NoError(t, db.Model(connection).Update("installation_name", "retired-datadog").Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	for _, org := range []uuid.UUID{r.Organization.ID, otherOrg.ID} {
+		other := models.NewIntegration(uuid.New(), org, "datadog", name, nil)
+		other.State = models.IntegrationStateReady
+		require.NoError(t, db.Create(other).Error)
+		call(token, "createEvent", eventInput, http.StatusForbidden)
+		if org != r.Organization.ID {
+			for i := range version.Nodes {
+				version.Nodes[i].Metadata[runner.IntegrationBindingsMetadataKey] = map[string]runner.PublishedIntegrationBinding{
+					"datadog": {Uses: other.InstallationName, ID: other.ID},
+				}
+			}
+			require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+			call(newToken(), "createEvent", eventInput, http.StatusForbidden)
+		}
+	}
+	require.Equal(t, 5, providerCalls)
+}
 
 type slackTestIntegration struct {
 	*slack.Slack

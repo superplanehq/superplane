@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Registry, orgID string, integrationID string, capabilities []*pb.Integration_CapabilityState) (*pb.UpdateIntegrationCapabilitiesResponse, error) {
@@ -39,6 +40,17 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 
 		log.WithError(err).Error("failed to find integration")
 		return nil, grpcerrors.Internal(err, "failed to find integration")
+	}
+
+	if registry.ManagesLegacyCapabilities(integration.AppName) {
+		if err := updateLegacyCapabilities(database.DB(ctx), registry, integration, capabilities); err != nil {
+			return nil, err
+		}
+		proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+		if err != nil {
+			return nil, err
+		}
+		return &pb.UpdateIntegrationCapabilitiesResponse{Integration: proto}, nil
 	}
 
 	changes := findChanges(integration.Capabilities, capabilities)
@@ -79,6 +91,39 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 	return &pb.UpdateIntegrationCapabilitiesResponse{
 		Integration: proto,
 	}, nil
+}
+
+func updateLegacyCapabilities(db *gorm.DB, registry *registry.Registry, integration *models.Integration, requested []*pb.Integration_CapabilityState) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(integration, "id = ? AND organization_id = ? AND deleted_at IS NULL", integration.ID, integration.OrganizationID).Error; err != nil {
+			return grpcerrors.Internal(err, "failed to load integration capabilities")
+		}
+		states := registry.LegacyCapabilityStates(integration)
+		known := capabilityMap(states)
+		seen := map[string]bool{}
+		for _, update := range requested {
+			name := update.GetName()
+			state := ProtoToCapabilityState(update.GetState())
+			if _, ok := known[name]; !ok || seen[name] || (state != core.IntegrationCapabilityStateEnabled && state != core.IntegrationCapabilityStateDisabled) {
+				return grpcerrors.InvalidArgument(nil, "use one enabled or disabled state per known capability")
+			}
+			seen[name] = true
+			known[name] = models.CapabilityState{Name: name, State: state}
+		}
+		changed := false
+		for i, state := range states {
+			states[i] = known[state.Name]
+			changed = changed || state.State != states[i].State
+		}
+		if !changed {
+			return grpcerrors.InvalidArgument(nil, "no changes")
+		}
+		integration.Capabilities = datatypes.NewJSONSlice(states)
+		if err := tx.Model(integration).Update("capabilities", integration.Capabilities).Error; err != nil {
+			return grpcerrors.Internal(err, "failed to save integration capabilities")
+		}
+		return nil
+	})
 }
 
 func findChanges(current []models.CapabilityState, updatedCapabilities []*pb.Integration_CapabilityState) map[core.IntegrationCapabilityState][]string {

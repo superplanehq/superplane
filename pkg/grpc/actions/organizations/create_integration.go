@@ -300,7 +300,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 			Metadata:         metadata,
 			UsedIn:           []*pb.Integration_NodeRef{},
 			Capabilities:     serializeCapabilities(registry, instance),
-			LegacySetup:      instance.IsLegacy(),
+			LegacySetup:      instance.IsLegacy() || registry.ManagesLegacyCapabilities(instance.AppName),
 		},
 	}
 
@@ -426,12 +426,15 @@ func serializeStepType(stepType core.SetupStepType) pb.Integration_SetupStepDefi
 }
 
 func serializeCapabilities(registry *registry.Registry, integration *models.Integration) []*pb.Integration_CapabilityState {
-	setupProvider, err := registry.GetSetupProvider(integration.AppName)
+	states := []models.CapabilityState(integration.Capabilities)
+	_, err := registry.GetSetupProvider(integration.AppName)
 
 	//
 	// If this is a legacy integration, all components are enabled.
 	//
-	if err != nil {
+	if registry.ManagesLegacyCapabilities(integration.AppName) {
+		states = registry.LegacyCapabilityStates(integration)
+	} else if err != nil {
 		impl, err := registry.GetIntegration(integration.AppName)
 		if err != nil {
 			return []*pb.Integration_CapabilityState{}
@@ -440,15 +443,8 @@ func serializeCapabilities(registry *registry.Registry, integration *models.Inte
 		return serializeLegacyCapabilities(impl)
 	}
 
-	//
-	// Otherwise, we use the capability states in the database.
-	//
-	capabilities := []core.Capability{}
-	for _, group := range setupProvider.CapabilityGroups() {
-		capabilities = append(capabilities, group.Capabilities...)
-	}
 	protos := []*pb.Integration_CapabilityState{}
-	for _, capability := range integration.Capabilities {
+	for _, capability := range states {
 		protos = append(protos, &pb.Integration_CapabilityState{
 			Name:  capability.Name,
 			State: CapabilityStateToProto(capability.State),

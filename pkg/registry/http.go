@@ -150,6 +150,9 @@ func (c *HTTPContext) transport(tx *gorm.DB, disableKeepAlives bool) *http.Trans
 }
 
 func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *gorm.DB) error {
+	if len(via) > 0 && (via[0].Header.Get("DD-API-KEY") != "" || via[0].Header.Get("DD-APPLICATION-KEY") != "") {
+		return http.ErrUseLastResponse
+	}
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
 	}
