@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -14,7 +15,11 @@ func TestListExperimentalFeatures(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 
-	t.Run("returns the static registry to a non-admin account", func(t *testing.T) {
+	t.Run("returns self-hosted releases to a non-admin account", func(t *testing.T) {
+		t.Setenv("SUPERPLANE_SELF_HOSTED", "yes")
+		t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "kubernetes")
+		t.Cleanup(features.WithRegistryForTest(features.All()))
+		features.ConfigureForInstallation()
 		response := execRequest(server, requestParams{
 			method:     "GET",
 			path:       "/account/experimental-features",
@@ -32,7 +37,11 @@ func TestListExperimentalFeatures(t *testing.T) {
 		for _, f := range body.Features {
 			id, _ := f["id"].(string)
 			ids = append(ids, id)
+			if id == features.FeatureClaudeCodeBYOS {
+				assert.Equal(t, true, f["released"])
+			}
 		}
+		assert.Contains(t, ids, features.FeatureClaudeCodeBYOS)
 		assert.Contains(t, ids, "factories")
 		assert.NotContains(t, ids, "github_enterprise")
 		assert.NotContains(t, ids, "factory_productive_intake")
