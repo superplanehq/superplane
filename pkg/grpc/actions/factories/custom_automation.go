@@ -522,13 +522,6 @@ func parseCustomAutomationSettings(
 		return nil, err
 	}
 
-	agent, err := customAutomationAgent(tx, factory, input.GetAgent())
-	if err != nil {
-		return nil, err
-	}
-	if agent == nil || !isFactoryAgentHarness(agent.component()) {
-		return nil, invalidArgument("agent component is not supported")
-	}
 	steps := make([]runner.AgentStep, 0, len(input.GetSteps()))
 	for _, step := range input.GetSteps() {
 		parsed := runner.AgentStep{
@@ -555,6 +548,13 @@ func parseCustomAutomationSettings(
 	}
 	if err := runner.ValidateAgentSteps(steps); err != nil {
 		return nil, invalidArgument(err.Error())
+	}
+	agent, err := customAutomationAgent(tx, factory, input.GetAgent(), steps)
+	if err != nil {
+		return nil, err
+	}
+	if agent == nil || !isFactoryAgentHarness(agent.component()) {
+		return nil, invalidArgument("agent component is not supported")
 	}
 	if input.MaxSimultaneousRuns != nil && input.GetMaxSimultaneousRuns() < 1 {
 		return nil, invalidArgument("Maximum simultaneous runs must be at least 1.")
@@ -771,8 +771,11 @@ func parseCustomAutomationSchedule(
 	}, nil
 }
 
-func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.FactoryAppTemplateAgent) (*intakeAgent, error) {
+func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.FactoryAppTemplateAgent, steps []runner.AgentStep) (*intakeAgent, error) {
 	if input == nil || strings.TrimSpace(input.GetComponent()) == "" {
+		if !runner.HasPromptSteps(steps) {
+			return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
+		}
 		return resolveIntakeAgent(tx, factory), nil
 	}
 	agent := &intakeAgent{

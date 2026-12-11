@@ -109,6 +109,7 @@ describe("InstallationSettings", () => {
     expect(await screen.findByRole("heading", { name: "Reset one automation" })).toBeInTheDocument();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Automations",
+      "Workspace templates",
       "Email",
       "Invitations",
       "Hosted LLM",
@@ -162,6 +163,7 @@ describe("InstallationSettings", () => {
 
     expect((await screen.findAllByRole("tab")).map((tab) => tab.textContent)).toEqual([
       "Automations",
+      "Workspace templates",
       "Email",
       "Invitations",
       "Hosted LLM",

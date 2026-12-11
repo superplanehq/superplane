@@ -12,6 +12,8 @@ import (
 	"github.com/google/go-github/v84/github"
 )
 
+const AllCheckNames = "*"
+
 const (
 	checkKindCheckRun = "check_run"
 	checkKindStatus   = "status"
@@ -142,6 +144,13 @@ func normalizePullRequestChecks(checkRuns *github.ListCheckRunsResults, combined
 }
 
 func evaluatePullRequestChecks(checks []PullRequestCheck, selectedNames []string, timedOut bool) waitChecksEvaluation {
+	// An empty snapshot can precede GitHub's first check_run or status event.
+	if len(selectedNames) == 1 && selectedNames[0] == AllCheckNames && len(checks) > 0 {
+		selectedNames = make([]string, 0, len(checks))
+		for _, check := range checks {
+			selectedNames = append(selectedNames, check.Name)
+		}
+	}
 	selected := selectedChecks(checks, selectedNames)
 	missing := missingSelectedNames(checks, selectedNames)
 	selected = append(selected, pendingSelectedChecks(missing)...)

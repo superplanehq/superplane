@@ -328,6 +328,27 @@ func TestRunSuperPlaneExecuteUsesNodeModelWhenDefaultIsMissing(t *testing.T) {
 	assert.Equal(t, "sk-hosted", requireEnvironmentValue(t, req.Environment, envAnthropicAPIKey))
 }
 
+func TestRunSuperPlaneDispatchesScriptsWithoutHostedAccess(t *testing.T) {
+	tasks := &contexts.RunnerTaskContext{}
+	err := (&RunSuperPlane{}).Execute(core.ExecutionContext{
+		RunnerTasks: tasks,
+		Configuration: map[string]any{"machineType": testRunnerMachineType, "steps": []any{
+			map[string]any{"name": "Scan", "type": "bash", "command": "osv-scanner --version"},
+			map[string]any{"name": "Report", "type": "javascript", "command": "console.log('done')"},
+		}},
+		HostedLLM:      &contexts.HostedLLMContext{CreditErr: billingmodels.ErrHostedCreditEmpty},
+		ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}}, Requests: &contexts.RequestContext{},
+	})
+	require.NoError(t, err)
+	var request createTaskRequest
+	require.NoError(t, json.Unmarshal(tasks.Payload, &request))
+	require.True(t, hasTaskFile(request.Files, "node_modules/@superplane/sdk/index.mjs"))
+	require.True(t, hasTaskFile(request.Files, "steps/01-scan.sh"))
+	for _, variable := range request.Environment {
+		require.NotContains(t, reservedHostedEnvNames, variable.Name)
+	}
+}
+
 func TestRunSuperPlaneExecuteRejectsMissingDefaultModel(t *testing.T) {
 	tasks := &contexts.RunnerTaskContext{}
 	component := &RunSuperPlane{}
