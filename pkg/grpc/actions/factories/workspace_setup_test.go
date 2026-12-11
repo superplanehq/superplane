@@ -68,6 +68,9 @@ func TestWorkspaceSetupInstallsPinnedBundleAndRecoversPR(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	org := r.Organization.ID.String()
 	db := database.DB(ctx)
+	const coAuthorName = "Test Maintainer"
+	const coAuthorEmail = "maintainer@example.com"
+	require.NoError(t, db.Model(r.UserModel).Updates(map[string]any{"name": coAuthorName, "email": coAuthorEmail}).Error)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	require.NoError(t, db.Where("organization_id = ?", r.Organization.ID).Delete(&billingmodels.OrganizationLLMCreditGrant{}).Error)
 	require.ErrorIs(t, billingmodels.AssertHostedCreditAvailable(db, r.Organization.ID), billingmodels.ErrHostedCreditEmpty)
@@ -130,6 +133,10 @@ func TestWorkspaceSetupInstallsPinnedBundleAndRecoversPR(t *testing.T) {
 		}
 	}
 	require.Len(t, fake.pulls, 2)
+	require.Len(t, fake.commitMessages, 2)
+	for _, message := range fake.commitMessages {
+		require.Contains(t, message, "\n\nCo-authored-by: "+coAuthorName+" <"+coAuthorEmail+">")
+	}
 	pending := &pb.WorkspaceSetupRequest{IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: "config/workspaces", Pr: proto.Bool(false), Sync: proto.Bool(false)}
 	_, err = PreviewWorkspaceSetup(ctx, deps, org, pending)
 	require.NoError(t, err)
@@ -142,9 +149,76 @@ func TestWorkspaceSetupInstallsPinnedBundleAndRecoversPR(t *testing.T) {
 	require.Equal(t, first.PullRequestUrl, recovered.PullRequestUrl)
 }
 
+func TestWorkspaceSetupUsesRepositoryGrantsForOrganizationAPIKey(t *testing.T) {
+	r := support.Setup(t)
+	saveInstallationGitHubApp(t)
+	t.Setenv("GITHUB_CLIENT_ID", "test-client")
+	t.Setenv("GITHUB_CLIENT_SECRET", "test-secret")
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	support.AssignOpenSystemTrial(t, orgID)
+	key, err := models.CreateAPIKey(db, orgID, "Workspace setup", nil, r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgMaintainer, orgID.String(), models.DomainTypeOrganization))
+	ctx := authentication.SetUserIdInMetadata(t.Context(), key.ID.String())
+
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+		Provider: models.ProviderGitHub, InstallationID: 303, AccountLogin: "config",
+	}))
+	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{
+		{RepositoryID: 404, FullName: "config/workspaces"},
+		{RepositoryID: 405, FullName: "config/other"},
+	}))
+	integration, err := models.FindOrCreateVCSProviderBinding(db, orgID, models.ProviderGitHub, 303, "config")
+	require.NoError(t, err)
+	require.NoError(t, models.GrantVCSProviderBindingRepository(db, integration.ID, models.ProviderGitHub, 404))
+	otherOrg, err := models.CreateOrganization("Other organization", "")
+	require.NoError(t, err)
+	otherIntegration, err := models.FindOrCreateVCSProviderBinding(db, otherOrg.ID, models.ProviderGitHub, 303, "config")
+	require.NoError(t, err)
+	require.NoError(t, models.GrantVCSProviderBindingRepository(db, otherIntegration.ID, models.ProviderGitHub, 405))
+
+	repositories, err := ListWorkspaceSetupRepositories(ctx, orgID.String())
+	require.NoError(t, err)
+	require.Equal(t, []string{"config/workspaces"}, repositories.GetRepositories())
+
+	template := models.WorkspaceTemplate{
+		Handle: "@config/scan", Repository: "config/templates", SHA: strings.Repeat("b", 40), ManifestPath: "scan.yml",
+		Files: map[string]string{"scan.yml": setupTestManifest, "automations/scan.yml": setupTestAutomation},
+	}
+	require.NoError(t, models.ReplaceWorkspaceTemplateRepository(db, template.Repository, []models.WorkspaceTemplate{template}))
+	previous := http.DefaultTransport
+	fake := &setupGitHub{pulls: map[string]string{}}
+	http.DefaultTransport = fake
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	deps := testIntakeDependencies(r)
+	request := &pb.WorkspaceSetupRequest{
+		IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: "config/workspaces",
+		Pr: proto.Bool(true), Sync: proto.Bool(false),
+	}
+	preview, err := PreviewWorkspaceSetup(ctx, deps, orgID.String(), request)
+	require.NoError(t, err)
+	require.Equal(t, "config/workspaces", preview.Repository)
+	setup, err := CreateWorkspaceSetup(ctx, deps, orgID.String(), request)
+	require.NoError(t, err)
+	require.NotEmpty(t, setup.PullRequestUrl)
+	require.Len(t, fake.commitMessages, 1)
+	require.NotContains(t, fake.commitMessages[0], "Co-authored-by:")
+	factory, err := models.FindFactory(db, orgID, uuid.MustParse(setup.FactoryId))
+	require.NoError(t, err)
+	require.Equal(t, integration.ID.String(), factory.OnboardingConfigValue().VCSIntegrationID)
+
+	request.IdempotencyKey = uuid.NewString()
+	request.Repository = "config/other"
+	_, err = PreviewWorkspaceSetup(ctx, deps, orgID.String(), request)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+}
+
 type setupGitHub struct {
-	pulls     map[string]string
-	interrupt bool
+	pulls          map[string]string
+	commitMessages []string
+	interrupt      bool
 }
 
 func (g *setupGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -166,6 +240,18 @@ func (g *setupGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
 	case p == "/git/trees":
 		body = `{"sha":"updated-tree"}`
 	case p == "/git/commits":
+		var commit struct {
+			Message   string
+			Author    *gh.CommitAuthor
+			Committer *gh.CommitAuthor
+		}
+		if err := json.NewDecoder(request.Body).Decode(&commit); err != nil {
+			return nil, err
+		}
+		if commit.Author != nil || commit.Committer != nil {
+			return nil, errors.New("expected the GitHub App to author the setup commit")
+		}
+		g.commitMessages = append(g.commitMessages, commit.Message)
 		body = `{"sha":"new-commit"}`
 	case strings.HasPrefix(p, "/git/ref/heads/superplane/workspace-"):
 		status = http.StatusNotFound
@@ -223,7 +309,7 @@ func TestWorkspaceSetupSkipsPullRequestWhenFilesMatch(t *testing.T) {
 	client.BaseURL, err = url.Parse(server.URL + "/")
 	require.NoError(t, err)
 	repository := setupRepository{client: client, owner: "org", name: "repo"}
-	result, err := repository.pullRequest(t.Context(), &pb.WorkspaceSetupResult{Id: uuid.NewString(), Branch: "main", Files: []*pb.WorkspaceSetupFile{{Path: "workspace.yml", After: "", Exists: true}}})
+	result, err := repository.pullRequest(t.Context(), &pb.WorkspaceSetupResult{Id: uuid.NewString(), Branch: "main", Files: []*pb.WorkspaceSetupFile{{Path: "workspace.yml", After: "", Exists: true}}}, "Add SuperPlane workspace configuration")
 	require.NoError(t, err)
 	require.Empty(t, result)
 }

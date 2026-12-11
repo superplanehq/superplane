@@ -81,6 +81,11 @@ func (s *FactoryService) ApplyFactoryConfiguration(ctx context.Context, req *pb.
 	return actions.ApplyFactoryConfiguration(ctx, s.intakeDeps, organizationID, req)
 }
 
+func (s *FactoryService) ListWorkspaceSetupRepositories(ctx context.Context, _ *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListWorkspaceSetupRepositories(ctx, organizationID)
+}
+
 func (s *FactoryService) PreviewWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.PreviewWorkspaceSetup(ctx, s.intakeDeps, organizationID, req)

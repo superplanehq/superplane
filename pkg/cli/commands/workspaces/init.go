@@ -2,12 +2,10 @@ package workspaces
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +34,7 @@ func newInitCommand(options core.BindOptions) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
-	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name, defaults to the local GitHub remote)")
+	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name, defaults to the only connected repository)")
 	f.BoolVar(&c.pr, "pr", false, "open a pull request for the template files")
 	f.BoolVar(&c.sync, "sync", false, "sync the workspace from the default branch")
 	f.StringVar(&c.key, "idempotency-key", "", "setup ID (UUID) to use or resume")
@@ -127,12 +125,22 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 
 func (c *initCommand) collectOptions(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest) error {
 	flags := ctx.Cmd.Flags()
+	interactive := ctx.IsInteractive()
+	repositorySpecified := flags.Changed("repo")
 	repository := strings.TrimSpace(c.repository)
-	if !flags.Changed("repo") {
-		repository = localGitHubRepository(ctx.Context)
+	var repositories []string
+	if !repositorySpecified {
+		result, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceSetupRepositories(ctx.Context).Execute()
+		if err != nil {
+			return err
+		}
+		repositories = result.GetRepositories()
+		if len(repositories) == 1 {
+			repository = repositories[0]
+		}
 	}
 	template := strings.TrimSpace(c.template)
-	if !ctx.IsInteractive() {
+	if !interactive {
 		var missing []string
 		if template == "" {
 			missing = append(missing, "--template")
@@ -152,7 +160,7 @@ func (c *initCommand) collectOptions(ctx core.CommandContext, request *openapi_c
 	}
 	reader := bufio.NewReader(ctx.Cmd.InOrStdin())
 	progress := ctx.Cmd.ErrOrStderr()
-	if ctx.IsInteractive() && !flags.Changed("template") {
+	if interactive && !flags.Changed("template") {
 		catalog, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(ctx.Context).Execute()
 		if err != nil {
 			return err
@@ -173,11 +181,25 @@ func (c *initCommand) collectOptions(ctx core.CommandContext, request *openapi_c
 			template = templates[i-1].GetHandle()
 		}
 	}
-	if ctx.IsInteractive() && !flags.Changed("repo") {
-		var err error
-		repository, err = setupPrompt(reader, progress, "GitHub repository (owner/name)", repository)
+	if interactive && !repositorySpecified {
+		question := "GitHub repository (owner/name)"
+		if len(repositories) > 0 {
+			for i, repo := range repositories {
+				fmt.Fprintf(progress, "%d. %s\n", i+1, repo)
+			}
+			question = "GitHub repository number or owner/name"
+		}
+		defaultAnswer := ""
+		if len(repositories) == 1 {
+			defaultAnswer = "1"
+		}
+		answer, err := setupPrompt(reader, progress, question, defaultAnswer)
 		if err != nil {
 			return err
+		}
+		repository = answer
+		if i, err := strconv.Atoi(answer); err == nil && i > 0 && i <= len(repositories) {
+			repository = repositories[i-1]
 		}
 	}
 	if template == "" {
@@ -258,38 +280,6 @@ func githubRepository(remote string) string {
 		return ""
 	}
 	return name
-}
-
-func localGitHubRepository(ctx context.Context) string {
-	output, err := exec.CommandContext(ctx, "git", "remote", "-v").Output()
-	if err != nil {
-		return ""
-	}
-	var repos []string
-	for line := range strings.SplitSeq(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[2] != "(fetch)" {
-			continue
-		}
-		// Local filesystem remotes can also look like owner/name.
-		if !strings.Contains(fields[1], ":") {
-			continue
-		}
-		name := githubRepository(fields[1])
-		if name == "" {
-			continue
-		}
-		if fields[0] == "origin" {
-			return name
-		}
-		if !slices.Contains(repos, name) {
-			repos = append(repos, name)
-		}
-	}
-	if len(repos) == 1 {
-		return repos[0]
-	}
-	return ""
 }
 
 func printSetupDiff(out io.Writer, file openapi_client.FactoriesWorkspaceSetupFile) {

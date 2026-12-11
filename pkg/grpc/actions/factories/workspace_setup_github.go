@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/mail"
 	"path"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	gh "github.com/google/go-github/v84/github"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -127,7 +130,31 @@ func setupNeedsChanges(files []*pb.WorkspaceSetupFile) bool {
 	return slices.ContainsFunc(files, func(f *pb.WorkspaceSetupFile) bool { return !f.Exists })
 }
 
-func (r *setupRepository) pullRequest(ctx context.Context, plan *pb.WorkspaceSetupResult) (string, error) {
+func workspaceSetupCommitMessage(ctx context.Context, setup *models.WorkspaceSetup) (string, error) {
+	const subject = "Add SuperPlane workspace configuration"
+	actor, err := models.FindActiveUserByIDInTransaction(database.DB(ctx), setup.OrganizationID.String(), setup.UserID.String())
+	if err != nil {
+		return "", fmt.Errorf("load the workspace setup caller: %w", err)
+	}
+	if !actor.IsHuman() {
+		return subject, nil
+	}
+
+	name, email := strings.TrimSpace(actor.Name), strings.TrimSpace(actor.GetEmail())
+	invalidCharacter := strings.IndexFunc(name+email, func(character rune) bool {
+		return unicode.In(character, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	}) >= 0
+	if name == "" || strings.ContainsAny(name, "<>") || invalidCharacter {
+		return subject, nil
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Name != "" || address.Address != email {
+		return subject, nil
+	}
+	return fmt.Sprintf("%s\n\nCo-authored-by: %s <%s>", subject, name, email), nil
+}
+
+func (r *setupRepository) pullRequest(ctx context.Context, plan *pb.WorkspaceSetupResult, commitMessage string) (string, error) {
 	branch := "superplane/workspace-" + plan.Id
 	opts := &gh.PullRequestListOptions{State: "all", Head: r.owner + ":" + branch, Base: plan.Branch}
 	if setupNeedsChanges(plan.Files) {
@@ -180,7 +207,7 @@ func (r *setupRepository) pullRequest(ctx context.Context, plan *pb.WorkspaceSet
 	if err != nil {
 		return "", err
 	}
-	if err := r.ensureSetupBranch(ctx, branch, plan.BaseSha, tree); err != nil {
+	if err := r.ensureSetupBranch(ctx, branch, plan.BaseSha, tree, commitMessage); err != nil {
 		return "", err
 	}
 	body := fmt.Sprintf("Install the workspace from %s at %s.\n\nSetup ID: %s", plan.Template, plan.SourceSha, plan.Id)
@@ -198,10 +225,10 @@ func (r *setupRepository) pullRequest(ctx context.Context, plan *pb.WorkspaceSet
 	return pr.GetHTMLURL(), nil
 }
 
-func (r *setupRepository) ensureSetupBranch(ctx context.Context, branch, base string, tree *gh.Tree) error {
+func (r *setupRepository) ensureSetupBranch(ctx context.Context, branch, base string, tree *gh.Tree, commitMessage string) error {
 	ref, resp, err := r.client.Git.GetRef(ctx, r.owner, r.name, "heads/"+branch)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		commit, _, err := r.client.Git.CreateCommit(ctx, r.owner, r.name, gh.Commit{Message: gh.Ptr("Add SuperPlane workspace configuration"), Tree: tree, Parents: []*gh.Commit{{SHA: &base}}}, nil)
+		commit, _, err := r.client.Git.CreateCommit(ctx, r.owner, r.name, gh.Commit{Message: &commitMessage, Tree: tree, Parents: []*gh.Commit{{SHA: &base}}}, nil)
 		if err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, setup *models.WorkspaceSetup, plan *pb.WorkspaceSetupResult) ([]func(), error) {
@@ -33,14 +34,7 @@ func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependen
 			return nil, err
 		}
 	}
-	selection, err := selectConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{RepositoryId: setup.RepositoryID})
-	if err != nil {
-		return nil, configurationSourceRepositoryError(err)
-	}
-	if selection.source.InstallationID != setup.InstallationID || selection.source.Repository != plan.Repository {
-		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Preview a new setup.")
-	}
-	integration, source, err := bindConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID, selection)
+	integration, source, err := bindWorkspaceSetupRepository(ctx, tx, deps, setup, plan.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +117,34 @@ func installWorkspaceSetup(ctx context.Context, tx *gorm.DB, deps IntakeDependen
 	plan.FactoryId = factory.ID.String()
 	plan.WorkspaceKey = factory.Key
 	return notifications, nil
+}
+
+func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, setup *models.WorkspaceSetup, name string) (*models.Integration, *models.FactoryConfigurationSource, error) {
+	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+	repository, err := findWorkspaceSetupRepository(ctx, locked, setup.OrganizationID, setup.RepositoryID, name)
+	if err != nil {
+		return nil, nil, configurationSourceRepositoryError(err)
+	}
+	if repository.InstallationID != setup.InstallationID || repository.FullName != name {
+		return nil, nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Preview a new setup.")
+	}
+	if repository.IntegrationID != uuid.Nil {
+		integration, err := models.FindIntegrationInTransaction(tx, setup.OrganizationID, repository.IntegrationID)
+		if err != nil {
+			return nil, nil, configurationSourceRepositoryError(err)
+		}
+		source := &models.FactoryConfigurationSource{
+			Provider: models.ProviderGitHub, Repository: repository.FullName,
+			RepositoryID: repository.RepositoryID, InstallationID: repository.InstallationID,
+		}
+		return integration, source, nil
+	}
+
+	selection, err := selectConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{RepositoryId: setup.RepositoryID})
+	if err != nil {
+		return nil, nil, configurationSourceRepositoryError(err)
+	}
+	return bindConfigurationSourceRepository(ctx, tx, deps, setup.OrganizationID, selection)
 }
 
 // Use the normal organization connection preference when BYOK is available.

@@ -19,6 +19,18 @@ import (
 	"gorm.io/gorm"
 )
 
+func ListWorkspaceSetupRepositories(ctx context.Context, organizationID string) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not list connected repositories.")
+	}
+	repositories, err := models.ListOrganizationTaskRepositoryNames(database.DB(ctx), orgID, models.ProviderGitHub)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not list connected repositories.")
+	}
+	return &pb.ListWorkspaceSetupRepositoriesResponse{Repositories: repositories}, nil
+}
+
 func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
 	setup, plan, err := workspaceSetupPlan(ctx, deps, organizationID, req)
 	if err != nil {
@@ -77,7 +89,11 @@ func CreateWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if err != nil {
 			return nil, err
 		}
-		url, err := repo.pullRequest(ctx, plan)
+		commitMessage, err := workspaceSetupCommitMessage(ctx, setup)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Workspace is ready. Retry with the setup ID to recover the pull request.")
+		}
+		url, err := repo.pullRequest(ctx, plan, commitMessage)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Workspace is ready. Retry with the setup ID to recover the pull request.")
 		}
@@ -164,7 +180,7 @@ func workspaceSetupPlan(ctx context.Context, deps IntakeDependencies, organizati
 	if err != nil {
 		return nil, nil, err
 	}
-	repository, err := findGitHubCatalogRepositoryByName(ctx, db, organizationID, req.Repository)
+	repository, err := findWorkspaceSetupRepository(ctx, db, org, 0, req.Repository)
 	if err != nil {
 		return nil, nil, configurationSourceRepositoryError(err)
 	}
@@ -315,8 +331,44 @@ func reserveWorkspaceSetup(ctx context.Context, db *gorm.DB, remote *setupReposi
 	return err
 }
 
+func findWorkspaceSetupRepository(ctx context.Context, db *gorm.DB, organizationID uuid.UUID, repositoryID int64, name string) (*models.GrantedVCSProviderRepository, error) {
+	var grant *models.GrantedVCSProviderRepository
+	var err error
+	if repositoryID == 0 {
+		grant, err = models.FindOrganizationTaskRepositoryByName(db, organizationID, models.ProviderGitHub, name)
+	} else {
+		grant, err = models.FindOrganizationTaskRepository(db, organizationID, models.ProviderGitHub, repositoryID)
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return grant, err
+	}
+
+	// A person can connect a repository for the first time with their GitHub
+	// collaborator access. An organization key can use an existing grant.
+	org := organizationID.String()
+	if githubapp.AccountConnectionRequired(ctx) {
+		actor, err := models.FindActiveUserByIDInTransaction(db, org, versionOwnerID(ctx).String())
+		if err != nil {
+			return nil, err
+		}
+		if actor.IsAPIKey() {
+			return nil, grpcerrors.PermissionDenied(nil, "Connect the repository to this SuperPlane organization before workspace setup.")
+		}
+	}
+	var repository *models.AccessibleVCSProviderRepository
+	if repositoryID == 0 {
+		repository, err = findGitHubCatalogRepositoryByName(ctx, db, org, name)
+	} else {
+		repository, err = findGitHubCatalogRepository(ctx, db, org, repositoryID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &models.GrantedVCSProviderRepository{AccessibleVCSProviderRepository: *repository}, nil
+}
+
 func workspaceSetupRemote(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, setup *models.WorkspaceSetup, name string, write bool) (*setupRepository, error) {
-	repository, err := findGitHubCatalogRepository(ctx, tx, setup.OrganizationID.String(), setup.RepositoryID)
+	repository, err := findWorkspaceSetupRepository(ctx, tx, setup.OrganizationID, setup.RepositoryID, name)
 	if err != nil {
 		return nil, configurationSourceRepositoryError(err)
 	}
@@ -330,7 +382,7 @@ func workspaceSetupRemote(ctx context.Context, tx *gorm.DB, deps IntakeDependenc
 	if !app.Enabled() {
 		return nil, grpcerrors.FailedPrecondition(nil, "Connect the GitHub App before workspace setup.")
 	}
-	return openSetupRepository(ctx, app, repository, write)
+	return openSetupRepository(ctx, app, &repository.AccessibleVCSProviderRepository, write)
 }
 
 func resolveSetupTemplate(tx *gorm.DB, handle string) (*models.WorkspaceTemplate, error) {

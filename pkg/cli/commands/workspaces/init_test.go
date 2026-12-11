@@ -13,7 +13,12 @@ import (
 
 func TestInitReportsAllMissingOptionsBeforeSetup(t *testing.T) {
 	t.Chdir(t.TempDir())
-	root, stdout := configurationCLI(t, func(_ http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request to %s", r.URL) })
+	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/api/v1/workspace-setups/repositories", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"repositories":[]}`))
+	})
 	root.PersistentFlags().StringP("output", "o", "", "Output format")
 	root.SetArgs([]string{"init", "-o", "json"})
 	err := root.Execute()
@@ -28,6 +33,12 @@ func TestInitReportsAllMissingOptionsBeforeSetup(t *testing.T) {
 func TestInitRecoversAnIDPrintedBeforeThePreviewWasSaved(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			require.Equal(t, "/api/v1/workspace-setups/repositories", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"repositories":[]}`))
+			return
+		}
 		require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
 		http.NotFound(w, r)
 	})
@@ -38,18 +49,34 @@ func TestInitRecoversAnIDPrintedBeforeThePreviewWasSaved(t *testing.T) {
 	}
 }
 
-func TestInitUsesRemoteAndKeepsJSONSeparateFromPrompts(t *testing.T) {
-	for _, interactive := range []bool{false, true} {
-		t.Run(map[bool]string{true: "interactive", false: "unattended"}[interactive], func(t *testing.T) {
+func TestInitDefaultsToConnectedRepositoryAndKeepsJSONSeparateFromPrompts(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		interactive      bool
+		repositories     []string
+		repositoryAnswer string
+		repositoryFlag   string
+	}{
+		{name: "interactive default", interactive: true, repositories: []string{"acme/widget"}},
+		{name: "unattended default", repositories: []string{"acme/widget"}},
+		{name: "interactive choice", interactive: true, repositories: []string{"acme/other", "acme/widget"}, repositoryAnswer: "2"},
+		{name: "explicit override", repositoryFlag: "acme/widget"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			require.NoError(t, exec.Command("git", "init").Run())
-			require.NoError(t, exec.Command("git", "remote", "add", "origin", "git@github.com:acme/widget.git").Run())
+			require.NoError(t, exec.Command("git", "remote", "add", "origin", "git@github.com:acme/local-only.git").Run())
 			var messages bytes.Buffer
 			var calls []string
 			var key string
 			root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/workspace-setups/repositories" {
+					require.Equal(t, http.MethodGet, r.Method)
+					require.NoError(t, json.NewEncoder(w).Encode(map[string][]string{"repositories": test.repositories}))
+					return
+				}
 				if r.Method == http.MethodGet {
 					require.Equal(t, "/api/v1/workspace-templates", r.URL.Path)
 					_, _ = w.Write([]byte(`{"templates":[{"handle":"@acme/audit","description":"Audit dependencies"}]}`))
@@ -64,7 +91,7 @@ func TestInitUsesRemoteAndKeepsJSONSeparateFromPrompts(t *testing.T) {
 				require.Equal(t, "acme/widget", body.Repository)
 				require.NotNil(t, body.Pr)
 				require.NotNil(t, body.Sync)
-				require.Equal(t, interactive, *body.Pr)
+				require.Equal(t, test.interactive, *body.Pr)
 				require.False(t, *body.Sync)
 				if r.URL.Path == "/api/v1/workspace-setups:preview" {
 					key = body.IdempotencyKey
@@ -83,25 +110,34 @@ func TestInitUsesRemoteAndKeepsJSONSeparateFromPrompts(t *testing.T) {
 			root.SetErr(&messages)
 			root.PersistentFlags().StringP("output", "o", "", "Output format")
 			args := []string{"init", "-o", "json", "--sync=false"}
-			if interactive {
+			if test.repositoryFlag != "" {
+				args = append(args, "--repo", test.repositoryFlag)
+			}
+			if test.interactive {
 				master, terminal, err := pty.Open()
 				require.NoError(t, err)
 				defer master.Close()
 				defer terminal.Close()
 				root.SetIn(terminal)
-				_, err = master.WriteString("1\n\ny\n")
+				_, err = master.WriteString("1\n" + test.repositoryAnswer + "\ny\n")
 				require.NoError(t, err)
 			} else {
 				args = append(args, "--template", "@acme/audit", "--pr=false")
 			}
 			root.SetArgs(args)
 			require.NoError(t, root.Execute())
+			if test.interactive && len(test.repositories) > 0 {
+				require.Contains(t, messages.String(), "1. "+test.repositories[0]+"\n")
+			}
 			var result map[string]any
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
 			require.Equal(t, "AUDIT", result["workspaceKey"])
 			expected := []string{"/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}
-			if interactive {
+			if test.interactive {
 				expected = append([]string{"/api/v1/workspace-templates"}, expected...)
+			}
+			if test.repositoryFlag == "" {
+				expected = append([]string{"/api/v1/workspace-setups/repositories"}, expected...)
 			}
 			require.Equal(t, expected, calls)
 		})

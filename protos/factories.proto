@@ -112,6 +112,10 @@ service Factories {
     };
   }
 
+  rpc ListWorkspaceSetupRepositories(ListWorkspaceSetupRepositoriesRequest) returns (ListWorkspaceSetupRepositoriesResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -4178,6 +4182,11 @@ message ResolveWorkspaceTemplateRequest {
 message ResolveWorkspaceTemplateResponse {
   WorkspaceTemplate template = 1;
   FactoryConfigurationBundle bundle = 2;
+}
+
+message ListWorkspaceSetupRepositoriesRequest {}
+message ListWorkspaceSetupRepositoriesResponse {
+  repeated string repositories = 1;
 }
 
 message WorkspaceSetupRequest {
