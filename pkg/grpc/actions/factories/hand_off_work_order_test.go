@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -992,6 +993,54 @@ func TestSubscriptionHandOffWaitsForAssignmentAndExplicitStart(t *testing.T) {
 			assert.Len(t, dispatches[order.ID], 1)
 		})
 	}
+}
+
+func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	factory := seedHandOffFactory(t, r, db)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	implement := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
+	verify := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "opus")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: implement.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: verify.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
+		FactoryID: factory.ID.String(), Title: "Verify existing changes", Plan: "The saved plan",
+		Column: HandOffColumnVerify, PullRequestURL: "https://github.com/acme/app/pull/42",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, handoff.Order.GetPendingHandoff())
+
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
+		{ID: "opus", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"high"}},
+	}, time.Now()))
+	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
+
+	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), ThinkingLevel: "high",
+	})
+	require.NoError(t, err)
+	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
+	require.Len(t, resumed.GetOrder().GetLineDispatches(), 1)
+	dispatch := resumed.GetOrder().GetLineDispatches()[0]
+	assert.Equal(t, "high", dispatch.GetThinkingLevel())
+	require.Len(t, dispatch.GetStepExecutions(), 1)
+	execution := dispatch.GetStepExecutions()[0]
+	assert.Equal(t, int32(1), execution.GetStepIndex())
+	assert.Equal(t, pb.WorkOrderExecution_STATE_FINISHED, execution.GetState())
+	assert.Nil(t, execution.GetRun())
 }
 
 func seedPendingVerifyHandOff(t *testing.T) (context.Context, *support.ResourceRegistry, *models.Factory, *models.FactoryWorkOrder) {
