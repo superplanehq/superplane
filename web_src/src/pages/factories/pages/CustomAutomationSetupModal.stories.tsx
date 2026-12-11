@@ -17,14 +17,31 @@ import {
 
 const automationId = factoryHistoryStoryCanvasId("custom-verify");
 const api = `/api/v1/factories/${factoryHistoryStoryFactory}/custom-automations`;
+const reportScript =
+  'import superplane from "@superplane/sdk";\nawait superplane.artifacts.add({ type: "markdown", title: "Test result", body: "All tests passed." });';
 
 function customAutomationHandlers({
   empty = false,
   automatic = false,
   runsState = "ready",
   sourceDelay = 0,
-}: { empty?: boolean; automatic?: boolean; runsState?: "ready" | "loading" | "error"; sourceDelay?: number } = {}) {
+  javascript = false,
+}: {
+  empty?: boolean;
+  automatic?: boolean;
+  runsState?: "ready" | "loading" | "error";
+  sourceDelay?: number;
+  javascript?: boolean;
+} = {}) {
   return [
+    http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/integrations`, () =>
+      HttpResponse.json({
+        integrations: ["github", "jira"].map((provider) => ({
+          metadata: { id: `${provider}-connection`, name: `engineering-${provider}`, integrationName: provider },
+          status: { state: "ready" },
+        })),
+      }),
+    ),
     http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/fleets/available`, () =>
       HttpResponse.json({ fleets: [] }),
     ),
@@ -45,7 +62,7 @@ triggers:
 steps:
   - name: Run checks
     bash: npm --prefix repo test
-  - name: Review preview
+${javascript ? "  - name: Report result\n    javascript: |\n      " + reportScript.replaceAll("\n", "\n      ") + "\n" : ""}  - name: Review preview
     prompt: Check the preview and report the result.
 `,
       });
@@ -62,6 +79,7 @@ steps:
               { name: "Install dependencies", type: "TYPE_BASH", command: "npm --prefix repo ci" },
               { name: "Run checks", type: "TYPE_BASH", command: "npm --prefix repo test" },
               { name: "Deploy preview", type: "TYPE_PROMPT", prompt: "Deploy a preview for this task." },
+              ...(javascript ? [{ name: "Report result", type: "TYPE_JAVASCRIPT", command: reportScript }] : []),
               { name: "Review preview", type: "TYPE_PROMPT", prompt: "Check the preview and report the result." },
             ],
           },
@@ -195,3 +213,13 @@ export const ErrorHistory: Story = {
   parameters: { msw: { handlers: customAutomationHandlers({ runsState: "error" }) } },
 };
 export const NewConfiguration: Story = { args: { isNew: true } };
+
+export const JavaScriptConfiguration: Story = {
+  args: { yamlEnabled: true },
+  parameters: { msw: { handlers: customAutomationHandlers({ javascript: true }) } },
+  play: async ({ canvasElement }) => {
+    const dialog = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await dialog.findByText("Report result"));
+    await expect(dialog.getByRole("combobox", { name: "Type" })).toHaveTextContent("JavaScript");
+  },
+};

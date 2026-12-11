@@ -19,6 +19,7 @@ import { SecretDetail } from "./SecretDetail";
 import { APIKeys } from "./ApiKeys";
 import { APIKeyDetail } from "./ApiKeyDetail";
 import SuperplaneLogo from "@/assets/superplane.svg";
+import { submitSignOut } from "@/lib/signOut";
 import { cn } from "@/lib/utils";
 import { appDarkModeClasses } from "@/lib/appDarkModeClasses";
 import {
@@ -235,7 +236,7 @@ export function OrganizationSettings() {
 
   const userLinks: NavLink[] = [
     { id: "profile", label: "Profile", href: `/${organizationId}/settings/profile`, Icon: CircleUser },
-    { id: "sign-out", label: "Sign Out", action: () => (window.location.href = "/logout"), Icon: LogOut },
+    { id: "sign-out", label: "Sign Out", action: () => submitSignOut(), Icon: LogOut },
   ];
 
   const isLinkActive = (link: NavLink) => {

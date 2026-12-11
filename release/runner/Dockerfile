@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -22,7 +22,9 @@ FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=build /runner /usr/local/bin/runner
 ENTRYPOINT ["/usr/local/bin/runner"]
 
-FROM node:22-bookworm-slim AS local
+# cursorsandbox on linux/arm64 needs glibc 2.39. Bookworm ships 2.36.
+# Trixie ships 2.41. Playwright 1.63 supports Debian 13.
+FROM node:22-trixie-slim AS local
 
 ARG CLAUDE_CODE_VERSION=2.1.282
 ARG OPENCODE_VERSION=1.18.31
@@ -80,6 +82,13 @@ RUN apt-get update \
 
 ENV WHISPER_MODEL=/usr/local/share/whisper/ggml-tiny.bin
 
+# Share the API login lockfile, but include the native execution dependencies.
+COPY release/cursor-login/package.json release/cursor-login/package-lock.json /opt/cursor-sdk/
+RUN npm ci --prefix /opt/cursor-sdk --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
+    --cache /tmp/cursor-npm-cache \
+  && rm -rf /tmp/cursor-npm-cache
+COPY scripts/check-cursor-sdk.cjs /usr/local/bin/check-cursor-sdk
+
 COPY --from=build /runner /usr/local/bin/runner
 
 ARG RUNNER_VERSION=dev
@@ -91,5 +100,7 @@ LABEL org.opencontainers.image.source="https://github.com/superplanehq/superplan
 ENV HOME=/home/node
 WORKDIR /home/node
 USER node
+
+RUN --network=none check-cursor-sdk
 
 ENTRYPOINT ["/usr/local/bin/runner"]

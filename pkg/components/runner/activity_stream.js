@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { readRunnerToken, hasRunnerCredentials } = require("./runner_credentials");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -583,9 +584,8 @@ function fitSnapshotToLimit(snapshot, maxBytes) {
 
 function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) {
   const baseURL = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
-  const token = String(env.SUPERPLANE_RUN_TOKEN || "");
   const request = fetchImpl || globalThis.fetch;
-  const enabled = Boolean(baseURL && token && typeof request === "function");
+  const enabled = Boolean(baseURL && (hasRunnerCredentials(env) || env.SUPERPLANE_RUN_TOKEN) && typeof request === "function");
   let timer;
   let dirty = false;
   let pending = Promise.resolve();
@@ -599,7 +599,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
       {
         method: "PUT",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${readRunnerToken(env, "SUPERPLANE_RUN_TOKEN")}`,
           Accept: "application/json",
           "Content-Type": "application/json",
           "ngrok-skip-browser-warning": "1",

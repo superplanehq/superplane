@@ -34,6 +34,9 @@ stages:
 
               Call assign_task_owner with only_if_unassigned set to true.
             thinking_level: high
+      - id: ci-failure-intake
+        name: Fix main CI failures
+        uses: automations/ci-failure-intake.yaml
       - id: cloudflare-security-audit
         name: CloudFlare security audit
         uses: automations/cloudflare-security-audit.yaml
@@ -74,17 +77,24 @@ stages:
               - Any test run that takes more than 1 minute, should be stopped and run a smaller scope
               - Aim to finish your work under 15 minutes. It is better to finish and open a PR compared to failing on timeout of 30 minutes
               - use ponytail skill
-              - in this stage, do not update the docs repo, we added a special stage for that
+            model: gpt-6.2-sol
             thinking_level: high
             timeout: 2h
   - id: verify
     name: Verify
     auto_advance: false
     automations:
+      - id: import-pull-requests
+        name: Import new pull requests into Verify
+        uses: automations/import-pull-requests.yaml
+        with:
+          line_id: 9f2a291c-057d-4159-8eba-b4c59a125df2
       - id: address-pr-feedback
         name: Address PR feedback
         uses: '@superplane/pr-discussion'
         with:
+          agent:
+            model: gpt-6.2-sol
           pr_feedback:
             allowed_bots:
               - greptile-apps
@@ -95,6 +105,8 @@ stages:
         name: Fix pull request checks
         uses: '@superplane/pr-checks'
         with:
+          agent:
+            model: gpt-6.2-sol
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
@@ -102,12 +114,14 @@ stages:
         name: Merge confidence
         uses: '@superplane/merge-confidence'
         with:
+          agent:
+            model: claude-opus-5-5
           template:
             enabled_checks:
               - risk
               - performance
               - security
-              - drift
+              - correctness
               - reversibility
             publish_pr_check: true
       - id: review-request
@@ -123,13 +137,10 @@ stages:
             publish_review_findings: true
             review_findings_body: false
             review_findings_comment: true
-  - id: update-docs
-    name: Update docs
-    auto_advance: true
-    automations:
-      - id: update-docs
-        name: Update Docs
-        uses: automations/update-docs.yaml
+            review_threshold: critical
+      - id: resolve-pr-conflicts
+        name: Resolve PR conflicts
+        uses: automations/resolve-pr-conflicts.yaml
   - id: done
     name: Done
     auto_advance: true

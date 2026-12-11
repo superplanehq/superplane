@@ -3,26 +3,69 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { load } from "js-yaml";
 import { MemoryRouter } from "react-router";
+import type { CustomAutomationColumn } from "../lib/customAutomation";
 import { AutomationModalProviders } from "./AutomationModalTestProviders";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
-import { resetModalHooks, savedAutomation, savedYaml } from "./customAutomationModalTestSupport";
+import { hooks, resetModalHooks, savedAutomation, savedYaml } from "./customAutomationModalTestSupport";
 
 beforeEach(resetModalHooks);
 afterEach(() => vi.restoreAllMocks());
 
-function mountAutomation() {
+function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvider?: string) {
   const onClose = vi.fn();
   const view = render(
     <MemoryRouter initialEntries={["/org/workspaces/sp?customAutomation=custom-1"]}>
-      <AutomationModalProviders>
-        <CustomAutomationSetupModal automationId="custom-1" columnKey="verify" yamlEnabled onClose={onClose} />
+      <AutomationModalProviders vcsProvider={vcsProvider}>
+        <CustomAutomationSetupModal automationId="custom-1" columnKey={columnKey} yamlEnabled onClose={onClose} />
       </AutomationModalProviders>
     </MemoryRouter>,
   );
   return { ...view, onClose };
 }
 
-it.each([true, false])("saves and reopens the PR-opened draft setting %s in Verify", async (includeDrafts) => {
+const membershipLabel = "Only authors with repository access";
+
+it.each([
+  ["backlog", true],
+  ["custom-qa", false],
+] as const)("saves and reopens PR triggers in %s", async (stage, includeDrafts) => {
+  let current = {
+    ...savedAutomation,
+    stage,
+    yaml: savedYaml,
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "PUT") current = { ...current, ...JSON.parse(String(init.body)), revision: 2 };
+    return Response.json(current);
+  });
+  const initial = mountAutomation(stage);
+  const user = userEvent.setup();
+  await screen.findByLabelText("Automation name");
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  await user.click(screen.getByRole("menuitem", { name: /Every pull request commit/ }));
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  await user.click(screen.getByRole("menuitem", { name: /On PR opened/ }));
+  const drafts = screen.getByRole("checkbox", { name: "Include draft pull requests" });
+  expect(drafts).not.toBeChecked();
+  await user.click(drafts);
+  if (!includeDrafts) await user.click(drafts);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(initial.onClose).toHaveBeenCalledTimes(1));
+  expect(load(current.yaml)).toMatchObject({
+    triggers: [
+      { uses: "task_enters_stage" },
+      { uses: "pull_request_updated" },
+      { uses: "pull_request_opened", config: { include_drafts: includeDrafts } },
+    ],
+  });
+  initial.unmount();
+  mountAutomation(stage);
+  const reopened = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Include draft pull requests" });
+  expect(reopened.checked).toBe(includeDrafts);
+  expect(screen.getByRole("button", { name: "Remove Every pull request commit" })).toBeEnabled();
+});
+
+it.each([true, false])("saves and reopens both PR-opened filters in Verify (drafts: %s)", async (includeDrafts) => {
   let current = {
     ...savedAutomation,
     stage: "verify",
@@ -39,6 +82,10 @@ it.each([true, false])("saves and reopens the PR-opened draft setting %s in Veri
   await user.click(screen.getByRole("menuitem", { name: /On PR opened/ }));
   const drafts = screen.getByRole("checkbox", { name: "Include draft pull requests" });
   expect(drafts).not.toBeChecked();
+  const members = screen.getByRole("checkbox", { name: membershipLabel });
+  expect(members).not.toBeChecked();
+  await user.click(members);
+  expect(screen.queryByText(/Members: Read/)).not.toBeInTheDocument();
   await user.click(drafts);
   if (!includeDrafts) await user.click(drafts);
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -46,15 +93,51 @@ it.each([true, false])("saves and reopens the PR-opened draft setting %s in Veri
   expect(load(current.yaml)).toMatchObject({
     triggers: [
       { uses: "pull_request_updated" },
-      { uses: "pull_request_opened", config: { include_drafts: includeDrafts } },
+      { uses: "pull_request_opened", config: { include_drafts: includeDrafts, only_org_members: true } },
     ],
   });
   initial.unmount();
-  mountAutomation();
+  const retuned = mountAutomation();
   const reopened = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Include draft pull requests" });
   expect(reopened.checked).toBe(includeDrafts);
+  const reopenedMembers = screen.getByRole("checkbox", { name: membershipLabel });
+  expect(reopenedMembers).toBeChecked();
+  await user.click(reopenedMembers);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(retuned.onClose).toHaveBeenCalledTimes(1));
+  expect(load(current.yaml)).toMatchObject({
+    triggers: [
+      { uses: "pull_request_updated" },
+      { uses: "pull_request_opened", config: { include_drafts: includeDrafts, only_org_members: false } },
+    ],
+  });
   await user.click(screen.getByRole("button", { name: "Remove Every pull request commit" }));
   expect(
     screen.getByRole("button", { name: "Trigger On PR opened Starts a workspace run when a pull request opens." }),
   ).toBeInTheDocument();
+});
+
+it("disables repository access checks for Bitbucket without helper text", async () => {
+  const yaml = savedYaml.replace("task_enters_stage", "pull_request_opened");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ ...savedAutomation, stage: "verify", yaml }),
+  );
+  mountAutomation("verify", "bitbucket");
+  const checkbox = await screen.findByRole("checkbox", { name: membershipLabel });
+  expect(checkbox).toBeDisabled();
+  expect(checkbox).not.toHaveAccessibleDescription();
+});
+
+it("hides verification warnings when editing YAML-backed settings", async () => {
+  const warning = "Skipped acme/app PR #42. GitHub denied access to repository permissions.";
+  hooks.describe.mockReturnValue({
+    data: { settings: { triggers: [{ startMode: "START_MODE_PR_OPENED", orgMembershipWarning: warning }] } },
+  });
+  const yaml = savedYaml.replace("task_enters_stage", "pull_request_opened\n    config: {only_org_members: true}");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ ...savedAutomation, stage: "verify", yaml }),
+  );
+  mountAutomation("verify", "github");
+  await screen.findByRole("checkbox", { name: membershipLabel });
+  expect(screen.queryByText(warning)).not.toBeInTheDocument();
 });

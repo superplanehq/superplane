@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -47,7 +48,29 @@ func Test__Logout(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 
-	req := httptest.NewRequest("GET", "/logout", nil)
+	for _, tc := range []struct {
+		name   string
+		method string
+		site   string
+		status int
+	}{
+		{"GET cannot sign out", http.MethodGet, "same-origin", http.StatusMethodNotAllowed},
+		{"a different origin cannot sign out", http.MethodPost, "same-site", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/logout", nil)
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+			w := httptest.NewRecorder()
+			server.Router.ServeHTTP(w, req)
+
+			assert.Equal(t, tc.status, w.Code)
+			assert.Empty(t, w.Result().Cookies())
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/logout?redirect=%2Fsetup", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.AddCookie(&http.Cookie{
 		Name:  "account_token",
 		Value: token,
@@ -56,7 +79,8 @@ func Test__Logout(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.Router.ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusTemporaryRedirect, w.Code)
+	assert.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, "/login?redirect=%2Fsetup", w.Header().Get("Location"))
 
 	// Check that auth cookie was cleared
 	cookies := w.Result().Cookies()
@@ -141,6 +165,25 @@ func Test__GetAccount(t *testing.T) {
 		response := httptest.NewRecorder()
 		server.Router.ServeHTTP(response, req)
 		assert.Equal(t, http.StatusOK, response.Code)
+	})
+	t.Run("signup credit is available only before this account claims it", func(t *testing.T) {
+		t.Setenv(billing.BillingEnabledEnv, "yes")
+		readCredit := func(accountToken string) int64 {
+			req := httptest.NewRequest(http.MethodGet, "/account", nil)
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: accountToken})
+			response := httptest.NewRecorder()
+			server.Router.ServeHTTP(response, req)
+			require.Equal(t, http.StatusOK, response.Code)
+			var account AccountResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &account))
+			return account.AvailableSignupCreditCents
+		}
+		require.Zero(t, readCredit(token)) // The setup account has already claimed its credit.
+		newAccount, err := models.CreateAccount("New owner", uuid.NewString()+"@example.com")
+		require.NoError(t, err)
+		newToken, err := authentication.GenerateAccountToken(server.jwt, newAccount.ID.String(), time.Now(), time.Hour)
+		require.NoError(t, err)
+		require.Equal(t, billing.SignupCreditCents, readCredit(newToken))
 	})
 }
 

@@ -20,6 +20,7 @@ export type SelectableLLMModel = {
   model: SelectableLLMNamedID;
   key: string;
   label: string;
+  portableId?: string;
 };
 
 export function selectableLLMModelKey(source: string, provider: string, model: string): string {
@@ -109,6 +110,7 @@ export function selectableLLMModelsFromResponse(
     model?: { id?: string; name?: string };
     key?: string;
     label?: string;
+    portableId?: string;
   }>,
   sources?: SelectableLLMSourceID[],
 ): SelectableLLMModel[] {
@@ -140,6 +142,7 @@ function selectableLLMModelFromResponse(item: {
   model?: { id?: string; name?: string };
   key?: string;
   label?: string;
+  portableId?: string;
 }): SelectableLLMModel | undefined {
   const key = item.key?.trim() ?? "";
   const source = selectableNamedID(item.source);
@@ -154,6 +157,7 @@ function selectableLLMModelFromResponse(item: {
     model,
     key,
     label: item.label?.trim() || model.id,
+    ...(item.portableId ? { portableId: item.portableId.trim() } : {}),
   };
 }
 

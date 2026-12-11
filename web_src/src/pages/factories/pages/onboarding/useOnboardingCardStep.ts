@@ -10,33 +10,31 @@ export type OnboardingCardStep = {
   failed: boolean;
   /** Billing is enabled and the user can manage the plan. */
   available: boolean;
-  /** The user must select a starter plan during workspace setup. */
+  /** The user must complete billing during workspace setup. */
   required: boolean;
   /** An organization admin must finish billing before workspace setup. */
   requiresAdmin: boolean;
-  plans: OrganizationsBillingPlanOption[];
+  payAsYouGo?: OrganizationsBillingPlanOption;
   planActive: boolean;
   activePlanKey?: string;
   hasPaymentMethod: boolean;
-  occupiedSeats?: number;
   welcomeCreditCents?: number;
+  remainingCreditCents?: number;
+  creditPurchaseAllowed?: boolean;
   refetch: () => Promise<unknown>;
 };
 
 /**
- * The card step follows the backlog step. The organization saves a card and
- * starts on Pay-as-you-go or Starter. An
- * organization that already has a paid plan, for example from an earlier
- * workspace, does not see the step.
+ * New organizations start on Pay-as-you-go. Organizations with an active
+ * plan and a saved card can skip payment setup.
  */
 export function useOnboardingCardStep(organizationId: string): OnboardingCardStep {
   const billing = useOrganizationBilling(organizationId);
   const { data: currentBilling = {} } = billing;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
-  const plans = ["pay_as_you_go", "starter"].flatMap((key) => {
-    const plan = currentBilling.availablePlans?.find((candidate) => candidate.key === key && !candidate.perSeat);
-    return plan ? [plan] : [];
-  });
+  const payAsYouGo = currentBilling.availablePlans?.find(
+    (plan) => plan.key === "pay_as_you_go" && !plan.perSeat && !plan.subscriptionRequired,
+  );
   const canManageBilling = !permissionsLoading && canAct("org", "update");
   const available = Boolean(currentBilling.billingEnabled) && canManageBilling;
   const planActive = currentBilling.planCategory === "paid";
@@ -47,12 +45,13 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
     available,
     required: available && billingRequired,
     requiresAdmin: !permissionsLoading && billingRequired && !canManageBilling,
-    plans,
+    payAsYouGo,
     planActive,
     activePlanKey: currentBilling.catalogKey,
     hasPaymentMethod: Boolean(currentBilling.hasPaymentMethod),
-    occupiedSeats: currentBilling.occupiedSeats,
     welcomeCreditCents: Number(currentBilling.welcomeRemainingCents ?? 0),
+    remainingCreditCents: Number(currentBilling.remainingCreditCents ?? 0),
+    creditPurchaseAllowed: currentBilling.creditPurchaseAllowed === true,
     refetch: billing.refetch,
   };
 }

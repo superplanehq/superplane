@@ -18,10 +18,19 @@ func HasRequiredScopedTokenPermissionForScopes(
 	}
 
 	permissions, err := permissionsFromScopedTokenScopes(tokenScopesJSON)
-	if err != nil || len(permissions) == 0 {
+	if err != nil {
 		return false
 	}
 
+	return hasRequiredScopedTokenPermission(permissions, pathParams, rule)
+}
+
+// HasRequiredScopedTokenPermission checks the scopes of an authenticated scoped token.
+func HasRequiredScopedTokenPermission(scopes []string, pathParams map[string]string, rule AuthorizationRule) bool {
+	return hasRequiredScopedTokenPermission(jwt.PermissionsFromScopes(scopes), pathParams, rule)
+}
+
+func hasRequiredScopedTokenPermission(permissions []jwt.Permission, pathParams map[string]string, rule AuthorizationRule) bool {
 	actions := rule.AllowedActions()
 	for _, permission := range permissions {
 		if permission.ResourceType != rule.Resource || !slices.Contains(actions, permission.Action) {

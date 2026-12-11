@@ -1,6 +1,7 @@
+import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
@@ -50,6 +51,9 @@ export function CustomAutomationSourceEditor({
   const yamlId = useId();
   const definition = model.definition;
   const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
+  const membershipWarning = live.data?.settings?.triggers?.find(
+    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
+  )?.orgMembershipWarning;
   const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
@@ -58,14 +62,7 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
-
-  const isHosted = agent?.component === "runnerSuperPlane";
-  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
-    factoryId,
-    sources: ["hosted"],
-    enabled: isHosted && !model.isYamlOpen,
-  });
-  const hosted = isHosted ? { models: hostedModels ?? [], savedKey: agent.model } : undefined;
+  const hosted = useAutomationHostedModels(model, agent);
 
   const save = () => {
     if (definition?.triggers.length === 0) {
@@ -117,13 +114,22 @@ export function CustomAutomationSourceEditor({
     <CustomAutomationSetupForm
       {...form}
       {...visual}
-      triggers={triggers}
+      triggers={triggers.map((trigger) =>
+        trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
+      )}
       showModel={ready}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={routeSegment}
       columnKey={stage}
       asCode
+      integrationSettings={
+        <AutomationIntegrationSettings
+          organizationId={organizationId}
+          value={definition.integrations}
+          onChange={(integrations) => model.editCanvas({ integrations })}
+        />
+      }
       error={saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
@@ -131,6 +137,29 @@ export function CustomAutomationSourceEditor({
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
+}
+
+function useAutomationHostedModels(
+  model: ReturnType<typeof useCustomAutomationSourceDraft>,
+  agent: ReturnType<typeof useCustomAutomationEditorAgent>["agent"],
+): AutomationHostedModels {
+  const { organizationId, factoryId } = useFactoriesLayout();
+  const definition = model.definition;
+  const isHosted = agent?.component === "runnerSuperPlane";
+  const modelSource = isHosted ? "hosted" : agent?.credentialSource === "subscription" ? "subscription" : "byok";
+  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
+    factoryId,
+    sources: [modelSource],
+    enabled: !!agent?.component && !model.isYamlOpen,
+  });
+  const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
+  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
+  useEffect(() => {
+    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
+      return;
+    model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
+  }, [model, definition, hostedModels, portableModel]);
+  return hosted;
 }
 
 function settingsEdit(

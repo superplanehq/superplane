@@ -2,15 +2,40 @@ import { describe, expect, it } from "bun:test";
 import { dump } from "js-yaml";
 import {
   automationDefinitionCanvas,
+  automationDefinitionSteps,
   automationDefinitionTriggers,
   automationDefinitionYaml,
   parseAutomationForCanvas,
   newAutomationDefinition,
   type AutomationDefinition,
 } from "./customAutomationDefinition";
+import type { PlanningReviewStep } from "../pages/planningReviewMockup";
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
+  it("keeps input declarations and references in serialized automation YAML", () => {
+    const source = `apiVersion: v2
+kind: Automation
+name: Check deployment
+inputs:
+  destination: {type: string, format: uuid, description: Destination line}
+  dry_run: {type: boolean, default: false, enum: [false, true]}
+  retries: {type: number, default: 0}
+triggers: [{uses: manual}]
+steps:
+  - name: Check
+    prompt: 'Check {{ inputs.destination }}.'
+`;
+    const definition = parseAutomationForCanvas(source, "verify");
+    const edited = parseAutomationForCanvas(automationDefinitionYaml({ ...definition, name: "Review" }), "verify");
+    expect(edited.inputs).toEqual({
+      destination: { type: "string", format: "uuid", description: "Destination line" },
+      dry_run: { type: "boolean", default: false, enum: [false, true] },
+      retries: { type: "number", default: 0 },
+    });
+    expect(edited.steps[0]?.prompt).toBe("Check {{ inputs.destination }}.");
+  });
+
   it.each([{ bash: "pwd" }, { prompt: "Review repo/README.md." }])("rejects a directory on step %j", (body) => {
     const step = { name: "Review", ...body };
     const first = { name: "Start", bash: "pwd" };
@@ -219,14 +244,19 @@ describe("webhook trigger conversion", () => {
 });
 
 describe("per-trigger run contexts", () => {
-  it.each([undefined, false, true])("preserves PR-opened draft inclusion %s alongside PR updates", (includeDrafts) => {
+  it.each([
+    undefined,
+    { only_org_members: false },
+    { include_drafts: false, only_org_members: true },
+    { include_drafts: true },
+  ])("preserves PR-opened configuration %j alongside PR updates", (config) => {
     const source = dump({
       ...newAutomationDefinition("verify"),
       triggers: [
         {
           id: "opened",
           uses: "pull_request_opened",
-          config: includeDrafts === undefined ? undefined : { include_drafts: includeDrafts },
+          config,
         },
         { id: "updated", uses: "pull_request_updated" },
       ],
@@ -234,12 +264,19 @@ describe("per-trigger run contexts", () => {
     const parsed = parseAutomationForCanvas(source, "verify");
     const visual = automationDefinitionCanvas(parsed);
     expect(automationDefinitionTriggers(visual.triggers, "verify")).toEqual(parsed.triggers);
-    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow("requires Verify");
+    for (const stage of ["backlog", "implement", "done", "custom-qa"] as const) {
+      const outsideVerify = parseAutomationForCanvas(source, stage);
+      expect(automationDefinitionTriggers(automationDefinitionCanvas(outsideVerify).triggers, stage)).toEqual(
+        parsed.triggers,
+      );
+    }
   });
   it.each([
     ["backlog", "manual", undefined],
     ["verify", "manual", ["workspace"]],
     ["backlog", "manual", ["workspace", "task"]],
+    ["implement", "manual", ["workspace"]],
+    ["custom-qa", "manual", ["task", "workspace"]],
     ["backlog", "task_enters_stage", ["task"]],
     ["verify", "pull_request_updated", ["task"]],
     ["backlog", "task_leaves_stage", ["task"]],
@@ -275,8 +312,7 @@ describe("per-trigger run contexts", () => {
     ["backlog", "manual", ["task", "task"]],
     ["backlog", "manual", ["both"]],
     ["backlog", "manual", "task"],
-    ["implement", "manual", ["workspace"]],
-    ["custom-qa", "manual", ["task", "workspace"]],
+    ["done", "manual", ["workspace"]],
     ["verify", "pull_request_updated", ["workspace"]],
     ["verify", "pull_request_opened", ["task"]],
     ["backlog", "schedule", ["task"]],
@@ -341,4 +377,62 @@ describe("per-trigger run contexts", () => {
       ).toThrow("triggers[0].uses");
     }
   });
+});
+
+describe("JavaScript steps", () => {
+  it("round trips scripts, secrets, and PR grants through the visual draft", () => {
+    const script =
+      'import superplane from "@superplane/sdk";\nawait superplane.pullRequests.addComment({body: `Review ${process.env.PR_NUMBER}`});\n';
+    const source = dump({
+      ...newAutomationDefinition("verify"),
+      github_pull_request_tools: ["add_pull_request_comment"],
+      steps: [{ name: "Comment", javascript: script, secrets: ["TOKEN"] }],
+    });
+    const definition = parseAutomationForCanvas(source, "verify");
+    const visual = automationDefinitionCanvas(definition);
+    const steps = visual.draft.components[0]!.configuration.steps as PlanningReviewStep[];
+    expect(steps[0]).toEqual(expect.objectContaining({ type: "javascript", command: script, secrets: ["TOKEN"] }));
+    const saved = { ...definition, steps: automationDefinitionSteps(steps) };
+    expect(parseAutomationForCanvas(automationDefinitionYaml(saved), "verify")).toEqual(definition);
+  });
+
+  it.each([
+    { javascript: "" },
+    { javascript: "console.log(1)", bash: "pwd" },
+    { javascript: "console.log(1)", prompt: "Review" },
+    { javascript: "console.log(1)", working_directory: "repo" },
+  ])("rejects invalid JavaScript steps %j", (step) => {
+    const source = dump({ ...newAutomationDefinition("verify"), steps: [{ name: "Run", ...step }] });
+    expect(() => parseAutomationForCanvas(source, "verify")).toThrow("steps[0]");
+  });
+});
+
+it.each([
+  { tools: ["unknown"] },
+  { tools: ["merge_pull_request", "merge_pull_request"] },
+  { tools: "merge_pull_request" },
+])("rejects invalid PR grants $tools", ({ tools }) => {
+  const source = dump({ ...newAutomationDefinition("verify"), github_pull_request_tools: tools });
+  expect(() => parseAutomationForCanvas(source, "verify")).toThrow("github_pull_request_tools");
+});
+
+it("keeps named integration bindings through visual edits and YAML serialization", () => {
+  const source = `apiVersion: v2
+kind: Automation
+name: Read issues
+integrations:
+  github: {uses: engineering-github}
+  jira: {uses: engineering-jira}
+triggers: [{uses: manual}]
+steps: [{name: Read, javascript: 'console.log("ready")'}]
+`;
+  const parsed = parseAutomationForCanvas(source, "verify");
+  const edited = { ...parsed, name: "Updated name" };
+  expect(parseAutomationForCanvas(automationDefinitionYaml(edited), "verify").integrations).toEqual({
+    github: { uses: "engineering-github" },
+    jira: { uses: "engineering-jira" },
+  });
+  expect(() =>
+    parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),
+  ).toThrow();
 });
