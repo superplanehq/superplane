@@ -27,15 +27,16 @@ type AgentTaskInput struct {
 	WorkingDirectory string
 	Steps            []AgentStep
 	// DispatchedSteps, when set to the same length as Steps, supply minted
-	// prompt/command text for task files and attachment fetches. Preview
-	// text stays on Steps.
+	// prompt/command text for task files. Preview text stays on Steps.
 	DispatchedSteps []AgentStep
 	Usage           string
 	Setups          []IntegrationSetup
 	Model           string
 	PromptCommand   AgentPromptCommand
-	Attachments     []TaskAttachment
-	InspectImages   bool
+	// Attachments is authoritative when non-nil, including an empty slice.
+	// Only nil permits the legacy fallback to URLs in step text.
+	Attachments   []TaskAttachment
+	InspectImages bool
 }
 
 type TaskAttachment struct {

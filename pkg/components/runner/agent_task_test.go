@@ -1,14 +1,18 @@
 package runner
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/blob"
 )
 
 func TestEffectiveWorkingDirectoryPrefersStepThenNode(t *testing.T) {
@@ -376,6 +380,46 @@ func TestBuildAgentTaskFetchesSignedAttachments(t *testing.T) {
 	assert.Contains(t, promptFile, "sp_file=1")
 	assert.NotContains(t, promptFile, "get_artifact")
 	assert.Equal(t, "Implement", commands[3].Name)
+}
+
+func TestResolveTaskAttachmentsUsesSuppliedMetadata(t *testing.T) {
+	t.Setenv("BASE_URL", "https://app.example")
+	key := []byte("test-signing-key")
+	promptURL, err := blob.FileAccessURL(uuid.New(), time.Hour, key)
+	require.NoError(t, err)
+	authorizedID := uuid.New()
+	authorizedURL, err := blob.FileAccessURL(authorizedID, time.Hour, key)
+	require.NoError(t, err)
+	authorized := TaskAttachment{
+		ID:          authorizedID.String(),
+		URL:         authorizedURL,
+		Filename:    "notes.txt",
+		ContentType: "text/plain",
+		SizeBytes:   5,
+		Checksum:    "test-checksum",
+	}
+	prompt := "Reference: " + promptURL
+	steps := []AgentStep{{Name: "Review", Type: AgentStepPrompt, Prompt: &prompt}}
+
+	assert.Empty(t, ResolveTaskAttachments(AgentTaskInput{Steps: steps, Attachments: []TaskAttachment{}}))
+	assert.Empty(t, ResolveTaskAttachments(AgentTaskInput{Steps: steps, Attachments: []TaskAttachment{{}}}))
+
+	commands, files := BuildAgentTask(AgentTaskInput{
+		Steps:       steps,
+		Attachments: []TaskAttachment{authorized, authorized},
+		PromptCommand: func(_, _ string) string {
+			return "true"
+		},
+	})
+	var manifest AttachmentManifest
+	require.NoError(t, json.Unmarshal([]byte(requireBrokerFile(t, files, "attachments/manifest.json").Content), &manifest))
+	require.Len(t, manifest.Files, 1)
+	assert.Equal(t, authorized.ID, manifest.Files[0].ID)
+	assert.Equal(t, authorized.URL, manifest.Files[0].URL)
+	assert.Equal(t, authorized.Filename, manifest.Files[0].Filename)
+	assert.Equal(t, authorized.SizeBytes, manifest.Files[0].SizeBytes)
+	assert.Equal(t, authorized.Checksum, manifest.Files[0].Checksum)
+	assert.Contains(t, commands[1].Command, "fetch_task_attachments.sh")
 }
 
 func TestBuildAgentTaskProcessesVideoAttachments(t *testing.T) {

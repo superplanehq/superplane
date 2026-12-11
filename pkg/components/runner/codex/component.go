@@ -158,7 +158,7 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
 	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	task := buildCodexTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
+	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
 	task = applyPlanningFollowUp(task, environment, spec)
 	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)

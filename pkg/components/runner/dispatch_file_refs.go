@@ -142,13 +142,14 @@ func (r *dispatchFileRewriter) resolve() {
 	}
 }
 
-// MintAgentStepFileRefs copies steps and rewrites prompt/command text with
-// rewrite. Preview callers keep the original steps.
 type MintedAgentDispatch struct {
-	Steps       []AgentStep
+	Steps []AgentStep
+	// Successful dispatch always supplies a non-nil list, even with no files.
 	Attachments []TaskAttachment
 }
 
+// MintAgentStepFileRefs copies steps and rewrites prompt/command text with
+// rewrite. Preview callers keep the original steps.
 func MintAgentStepFileRefs(steps []AgentStep, rewrite func(string) (string, error)) ([]AgentStep, error) {
 	if rewrite == nil {
 		return steps, nil
