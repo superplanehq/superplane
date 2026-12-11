@@ -50,6 +50,7 @@ type Client struct {
 	BaseURL         string
 	http            core.HTTPContext
 	requestDeadline time.Time
+	requestContext  context.Context
 }
 
 // SetRequestDeadline stops later Datadog calls at deadline. The zero time
@@ -75,6 +76,9 @@ func NewClient(httpCtx core.HTTPContext, ctx core.IntegrationContext) (*Client, 
 	}
 
 	siteValue := strings.TrimSpace(string(site))
+	if !isDatadogSite(siteValue) {
+		return nil, errors.New("Select a supported Datadog site")
+	}
 	return &Client{
 		APIKey:  string(apiKey),
 		AppKey:  string(appKey),
@@ -85,7 +89,10 @@ func NewClient(httpCtx core.HTTPContext, ctx core.IntegrationContext) (*Client, 
 }
 
 func (c *Client) execRequest(method, requestURL string, body io.Reader) ([]byte, error) {
-	ctx := context.Background()
+	ctx := c.requestContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if !c.requestDeadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, c.requestDeadline)
@@ -104,17 +111,28 @@ func (c *Client) execRequest(method, requestURL string, body io.Reader) ([]byte,
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
+		return nil, fmt.Errorf("error executing request: %w", err)
 	}
 	defer res.Body.Close()
 
-	responseBody, err := io.ReadAll(res.Body)
+	if c.requestContext != nil && (res.StatusCode < 200 || res.StatusCode >= 300) {
+		return nil, &APIError{StatusCode: res.StatusCode}
+	}
+	var responseReader io.Reader = res.Body
+	const maxRunnerResponseBytes = 16 << 20
+	if c.requestContext != nil {
+		responseReader = io.LimitReader(res.Body, maxRunnerResponseBytes+1)
+	}
+	responseBody, err := io.ReadAll(responseReader)
 	if err != nil {
 		return nil, fmt.Errorf("error reading body: %v", err)
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, &APIError{StatusCode: res.StatusCode, Body: string(responseBody)}
+	}
+	if c.requestContext != nil && len(responseBody) > maxRunnerResponseBytes {
+		return nil, errors.New("Datadog response exceeds the size limit")
 	}
 
 	return responseBody, nil
@@ -176,6 +194,45 @@ func (c *Client) CreateEvent(req CreateEventRequest) (*Event, error) {
 	}
 
 	return &response.Event, nil
+}
+
+// submitEvent uses the supported intake endpoint. Acceptance does not mean the
+// event is already available for reads.
+func (c *Client) submitEvent(req CreateEventRequest) (object, error) {
+	status := "ok"
+	switch req.AlertType {
+	case "error":
+		status = "error"
+	case "warning":
+		status = "warn"
+	}
+	priority := "3"
+	if req.Priority == "low" {
+		priority = "5"
+	}
+	attributes := object{"title": req.Title, "message": req.Text, "category": "alert", "attributes": object{
+		"status": status, "priority": priority,
+	}}
+	if len(req.Tags) > 0 {
+		attributes["tags"] = req.Tags
+	}
+	var receipt struct {
+		Data struct {
+			Attributes struct {
+				Attributes struct{ Evt struct{ UID string } }
+			}
+		}
+	}
+	endpoint := "https://event-management-intake." + c.Site + "/api/v2/events"
+	payload := object{"data": object{"type": "event", "attributes": attributes}}
+	if err := c.runnerRequestURL(http.MethodPost, endpoint, nil, payload, &receipt); err != nil {
+		return nil, err
+	}
+	id := receipt.Data.Attributes.Attributes.Evt.UID
+	if id == "" {
+		return nil, errors.New("Datadog accepted the event without a UID")
+	}
+	return object{"id": id, "accepted": true}, nil
 }
 
 // ErrorTrackingIssue is one Error Tracking issue from Datadog.

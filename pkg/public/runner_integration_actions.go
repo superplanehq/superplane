@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -29,7 +30,14 @@ type integrationCallHTTP struct {
 }
 
 func (c integrationCallHTTP) Do(request *http.Request) (*http.Response, error) {
-	return c.underlying.Do(request.WithContext(c.ctx))
+	ctx := c.ctx
+	if deadline, ok := request.Context().Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		// The response body remains in use after Do returns.
+		context.AfterFunc(c.ctx, cancel)
+	}
+	return c.underlying.Do(request.WithContext(ctx))
 }
 
 func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +58,7 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Action does not support SDK calls", http.StatusNotFound)
 		return
 	}
-	if !installation.HasCapabilityEnabled(name) {
+	if !s.registry.CapabilityEnabled(installation, name) {
 		http.Error(w, "The selected integration does not permit this action", http.StatusForbidden)
 		return
 	}
@@ -168,6 +176,7 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
 	var jiraError *jira.APIError
 	var slackError *slack.APIError
+	var datadogError *datadog.APIError
 	var rateLimit *github.RateLimitError
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
@@ -192,6 +201,21 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 			return http.StatusTooManyRequests, "provider_rate_limited"
 		}
 		return slackError.StatusCode, "provider_response_error"
+	case errors.As(err, &datadogError):
+		switch datadogError.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return http.StatusForbidden, "provider_permission_denied"
+		case http.StatusNotFound:
+			return http.StatusNotFound, "provider_resource_missing"
+		case http.StatusTooManyRequests:
+			return http.StatusTooManyRequests, "provider_rate_limited"
+		case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+			return datadogError.StatusCode, "provider_response_error"
+		default:
+			return http.StatusBadGateway, "provider_response_error"
+		}
+	case errors.Is(err, datadog.ErrErrorTrackingForbidden):
+		return http.StatusForbidden, "provider_permission_denied"
 	default:
 		return http.StatusBadGateway, "action_call_failed"
 	}

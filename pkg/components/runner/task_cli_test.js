@@ -66,13 +66,24 @@ test("integration commands discover permissions and preserve JSON inputs and res
   assert.ok(errors);
 });
 
-test("Slack SDK, CLI, and MCP use the same action inputs and results", async (t) => {
-  const toolNames = ["slack_send_text_message", "slack_wait_for_button_click", "slack_get_interaction"];
+test("SDK, CLI, and MCP use the same Slack and Datadog action inputs and results", async () => {
+  const actions = [
+    ["slack", "sendTextMessage", "slack_send_text_message", { channel: "C42", text: "Ready" }],
+    ["slack", "waitForButtonClick", "slack_wait_for_button_click", { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }],
+    ["slack", "getInteraction", "slack_get_interaction", { operationId: "handoff" }],
+    ["datadog", "createEvent", "datadog_create_event", { title: "Deploy", text: "Complete" }],
+    ["datadog", "updateMonitor", "datadog_update_monitor", { id: "9007199254740993", options: { notify_no_data: false, new_group_delay: 0 }, tags: [] }],
+    ["datadog", "listMonitors", "datadog_list_monitors", { limit: 1 }],
+  ];
+  const toolNames = actions.map(([, , name]) => name);
   const calls = [];
   const resultForMethod = {
     sendTextMessage: { channel: "C42", ts: "1700.000001", message: { text: "Ready" } },
     waitForButtonClick: { operationId: "handoff", state: "pending", channel: "C42", ts: "1700.000002" },
     getInteraction: { operationId: "handoff", state: "completed", value: "yes" },
+    createEvent: { id: "event-123", accepted: true },
+    updateMonitor: { id: "9007199254740993", tags: [], options: { notify_no_data: false, new_group_delay: 0 } },
+    listMonitors: { monitors: [{ id: "9007199254740993", overall_state: "OK" }], hasMore: true, next: 1 },
   };
   const fetchImpl = async (url, options) => {
     assert.equal(options.headers.Authorization, "Bearer token");
@@ -92,25 +103,29 @@ test("Slack SDK, CLI, and MCP use the same action inputs and results", async (t)
   };
   await mcp({ id: 1, method: "tools/list" }, transport);
   assert.deepEqual(replies.pop().tools.map(({ name }) => name).sort(), [...toolNames].sort());
-  for (const [method, name, input] of [
-    ["sendTextMessage", toolNames[0], { channel: "C42", text: "Ready" }],
-    ["waitForButtonClick", toolNames[1], { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }],
-    ["getInteraction", toolNames[2], { operationId: "handoff" }],
-  ]) {
+  for (const [provider, method, name, input] of actions) {
     let output = "";
     const stdout = { write: (value) => { output += value; } };
     const stderr = { write: (value) => assert.fail(value) };
-    assert.equal(await main(["integrations", "describe", `slack.${method}`], env, fetchImpl, stdout, stderr), 0);
+    assert.equal(await main(["integrations", "describe", `${provider}.${method}`], env, fetchImpl, stdout, stderr), 0);
     assert.equal(JSON.parse(output).toolName, name);
     output = "";
-    const sdkResult = await superplane.slack[method](input);
-    assert.equal(await main(["integrations", "call", `slack.${method}`, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
+    const sdkResult = await superplane[provider][method](input);
+    assert.equal(await main(["integrations", "call", `${provider}.${method}`, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
     await mcp({ id: 2, method: "tools/call", params: { name, arguments: input } }, transport);
     assert.deepEqual(sdkResult, resultForMethod[method]);
     assert.deepEqual(JSON.parse(output), sdkResult);
     assert.deepEqual(replies.pop().structuredContent, { result: sdkResult });
-    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/slack/actions/${method}`, body: input }));
+    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/${provider}/actions/${method}`, body: input }));
   }
+  const deniedOutput = [];
+  assert.equal(await main(["integrations", "call", "datadog.deleteMonitor", "--json", '{"id":"42"}'], env, fetchImpl, { write: assert.fail }, { write: (text) => deniedOutput.push(text) }), 1);
+  assert.ok(deniedOutput.length);
+  await mcp({ id: 3, method: "tools/call", params: { name: "datadog_delete_monitor", arguments: { id: "42" } } }, {
+    sendResult: (_id, result) => assert.equal(result.isError, true),
+    sendError: (_id, code) => assert.equal(typeof code, "number"),
+  });
+  assert.deepEqual(calls, []);
 });
 
 test("task PR commands use guarded endpoints and keep reviewer identities", async (t) => {

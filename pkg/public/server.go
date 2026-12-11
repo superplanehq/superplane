@@ -1096,8 +1096,13 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		),
 	})
 
-	integrationInstance.Capabilities = capabilityCtx.States()
-	err = database.Conn().Save(integrationInstance).Error
+	db := database.DB(r.Context())
+	if s.registry.ManagesLegacyCapabilities(integrationInstance.AppName) {
+		db = db.Omit("capabilities")
+	} else {
+		integrationInstance.Capabilities = capabilityCtx.States()
+	}
+	err = db.Save(integrationInstance).Error
 	if err != nil {
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)
