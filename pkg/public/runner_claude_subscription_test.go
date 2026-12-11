@@ -40,6 +40,12 @@ func newClaudeRunnerFixture(t *testing.T) *claudeRunnerFixture {
 	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	taskID := uuid.New()
+	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
+	require.NoError(t, fleet.Create(db))
+	require.NoError(t, db.Create(&models.RunnerTask{
+		ID: taskID, OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+		State: models.RunnerTaskStateRunning, PayloadCiphertext: []byte("test"), QueuedAt: time.Now(),
+	}).Error)
 	_, err = connection.BeginLogin(db, taskID, time.Now())
 	require.NoError(t, err)
 	signer := jwt.NewSigner("test-claude-subscription")
@@ -107,7 +113,12 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
 	token := f.loginToken()
 
-	for _, url := range []string{"http://claude.ai/oauth/authorize?x", "https://evil.example/oauth/authorize", "https://claude.ai.evil.example/x"} {
+	for _, url := range []string{
+		"http://claude.ai/oauth/authorize?x",
+		"https://evil.example/oauth/authorize",
+		"https://claude.ai.evil.example/oauth/authorize",
+		"https://claude.ai/settings?next=/oauth/authorize",
+	} {
 		assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]any{"authorizeUrl": url, "attempt": 1}).Code, url)
 	}
 	link := map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?abc", "attempt": 1}
@@ -196,6 +207,36 @@ func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	assert.Empty(t, f.reload().TokenCiphertext)
 }
 
+func TestStoppedClaudeRunnerCannotReadCodeOrSaveToken(t *testing.T) {
+	for _, state := range []string{models.RunnerTaskStateRunning, models.RunnerTaskStateCanceled} {
+		t.Run(state, func(t *testing.T) {
+			f := newClaudeRunnerFixture(t)
+			db := database.DB(t.Context())
+			token := f.loginToken()
+			link := map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?x", "attempt": 1}
+			require.Equal(t, http.StatusOK, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, link).Code)
+			connection := f.reload()
+			ciphertext, err := f.r.Encryptor.Encrypt(t.Context(), []byte("code#state"), []byte(connection.ID.String()))
+			require.NoError(t, err)
+			require.NoError(t, connection.SubmitCode(db, ciphertext, time.Now()))
+
+			task, err := models.FindRunnerTask(db, f.taskID)
+			require.NoError(t, err)
+			if state == models.RunnerTaskStateRunning {
+				require.NoError(t, task.RequestCancel(db, time.Now()))
+			} else {
+				require.NoError(t, db.Model(task).Update("state", state).Error)
+			}
+
+			read := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+			assert.Equal(t, http.StatusConflict, read.Code)
+			assert.NotContains(t, read.Body.String(), "code#state")
+			assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken}).Code)
+			assert.Empty(t, f.reload().TokenCiphertext)
+		})
+	}
+}
+
 func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
 	db := database.DB(t.Context())
@@ -203,9 +244,9 @@ func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	require.Equal(t, http.StatusOK, checkpoint.Code)
 	c := f.reload()
 	require.Empty(t, c.AvailableSubscriptionModels(), "an empty CLI catalog has no selectable models")
-	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
-	require.NoError(t, fleet.Create(db))
-	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: c.OrganizationID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+	loginTask, err := models.FindRunnerTask(db, f.taskID)
+	require.NoError(t, err)
+	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: c.OrganizationID, FleetID: loginTask.FleetID, Backend: models.RunnerTaskBackendIntegrated,
 		State: models.RunnerTaskStateRunning, PayloadCiphertext: []byte("test"), QueuedAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	require.NoError(t, db.Create(task).Error)
 	f.taskID = task.ID

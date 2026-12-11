@@ -52,7 +52,7 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 		return
 	}
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		connection, err := lockActiveClaudeLoginConnection(tx, scope)
 		if err != nil {
 			return err
 		}
@@ -89,7 +89,7 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 	}
 	var code []byte
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		connection, err := lockActiveClaudeLoginConnection(tx, scope)
 		if err != nil {
 			return err
 		}
@@ -135,7 +135,7 @@ func (s *Server) handleRunnerClaudeSubscriptionCheckpoint(w http.ResponseWriter,
 		return
 	}
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+		connection, err := lockActiveClaudeLoginConnection(tx, scope)
 		if err != nil {
 			return err
 		}
@@ -214,15 +214,8 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 		if err != nil {
 			return err
 		}
-		task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
-		if errors.Is(err, models.ErrRunnerTaskNotFound) {
-			return models.ErrClaudeConnectionStale
-		}
-		if err != nil {
+		if err := requireActiveClaudeSubscriptionTask(tx, scope); err != nil {
 			return err
-		}
-		if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
-			return models.ErrClaudeConnectionStale
 		}
 		now := time.Now()
 		if connection.CatalogTaskID == nil || *connection.CatalogTaskID != scope.TaskID ||
@@ -246,6 +239,32 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
 	_ = writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
+}
+
+func lockActiveClaudeLoginConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
+	connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireActiveClaudeSubscriptionTask(tx, scope); err != nil {
+		return nil, err
+	}
+	return connection, nil
+}
+
+// Keep task cancellation and completion from racing with the callback transaction.
+func requireActiveClaudeSubscriptionTask(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) error {
+	task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
+	if errors.Is(err, models.ErrRunnerTaskNotFound) {
+		return models.ErrClaudeConnectionStale
+	}
+	if err != nil {
+		return err
+	}
+	if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
+		return models.ErrClaudeConnectionStale
+	}
+	return nil
 }
 
 func (s *Server) authenticateClaudeSubscriptionRunner(w http.ResponseWriter, r *http.Request, purpose string) (*runneraction.ClaudeSubscriptionScope, bool) {

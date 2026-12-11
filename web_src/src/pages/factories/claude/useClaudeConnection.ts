@@ -87,9 +87,23 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
     return response.data?.connection;
   };
 
+  const submitCode = useMutation({
+    mutationFn: async (code: string) => {
+      const response = await meSubmitClaudeConnectionCode(
+        withOrganizationHeader({ organizationId, body: { code }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+      );
+      return response.data?.connection;
+    },
+    onSuccess: store,
+    onSettled: refresh,
+  });
+
   const start = useMutation({
     mutationFn: () => startConnection(),
-    onSuccess: store,
+    onSuccess: (connection) => {
+      submitCode.reset();
+      store(connection);
+    },
     onSettled: refresh,
     onError: (error) =>
       showErrorToast(getApiErrorMessage(error, "SuperPlane could not start Claude sign-in. Try again.")),
@@ -101,17 +115,6 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
     onSettled: refresh,
     onError: (error) =>
       showErrorToast(getApiErrorMessage(error, "SuperPlane could not refresh Claude models. Try again.")),
-  });
-
-  const submitCode = useMutation({
-    mutationFn: async (code: string) => {
-      const response = await meSubmitClaudeConnectionCode(
-        withOrganizationHeader({ organizationId, body: { code }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
-      );
-      return response.data?.connection;
-    },
-    onSuccess: store,
-    onSettled: refresh,
   });
 
   const cancel = useMutation({
@@ -128,7 +131,9 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
 
   const disconnect = useMutation({
     mutationFn: async () => {
-      const response = await meDisconnectClaudeConnection(withOrganizationHeader({ organizationId }));
+      const response = await meDisconnectClaudeConnection(
+        withOrganizationHeader({ organizationId, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+      );
       return response.data?.connection;
     },
     onSuccess: store,

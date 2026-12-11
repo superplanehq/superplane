@@ -101,7 +101,7 @@ func ValidClaudeAuthorizeURL(raw string) bool {
 	allowed := host == "claude.ai" || host == "claude.com" ||
 		strings.HasSuffix(host, ".claude.ai") || strings.HasSuffix(host, ".claude.com") ||
 		strings.HasSuffix(host, ".anthropic.com")
-	return allowed && parsed.Port() == ""
+	return allowed && parsed.Port() == "" && parsed.EscapedPath() == "/oauth/authorize"
 }
 
 // ValidClaudeOAuthToken checks the shape of a `claude setup-token` token.
