@@ -109,7 +109,14 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	assert.False(t, enabled)
 
 	// Check runner admission, including the association with the task owner.
-	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID}
+	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
+	require.NoError(t, fleet.Create(db))
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+		QueuedAt: time.Now(), PayloadCiphertext: []byte("encrypted"),
+	}
+	require.NoError(t, db.Create(task).Error)
 	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, db, r.Organization.ID, r.User, factory.ID, task.ID)
 	_, err = models.ReserveClaudeRunLease(db, r.Organization.ID, factory.ID, runID, task.ID, "", time.Now())
 	require.NoError(t, err)
