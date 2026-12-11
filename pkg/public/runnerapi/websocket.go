@@ -434,13 +434,13 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	var payload []byte
+	var spec api.TaskPayload
 	managedCredentials := false
 	if shouldSendTask {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		var spec api.TaskPayload
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
 		}
@@ -473,11 +473,23 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
+	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
+		db := database.DB(ctx)
+		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
+		if err != nil {
+			return err
+		}
+		messages.PublishRunnerTaskRejections(db, rejected)
+		if s.nodeRequestExecutor != nil && len(rejected.FailedTasks) > 0 {
+			go s.waitForTaskExecutionRequest(context.WithoutCancel(ctx), rejected.FailedTasks[0])
+		}
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	payload, err = s.refreshCodexSubscriptionTaskToken(ctx, task, payload)
-	if err != nil {
+	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
 	if err := connection.write(taskMessage{
