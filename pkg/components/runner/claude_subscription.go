@@ -15,8 +15,8 @@ const (
 	ClaudeSubscriptionLoginPurpose   = "claude_subscription_login"
 	ClaudeSubscriptionCatalogPurpose = "claude_subscription_catalog"
 	// ClaudeSubscriptionRunPurpose scopes a Run Claude Code task that uses a
-	// member's Claude subscription. It can restore its credential and report usage or rejection.
-	ClaudeSubscriptionRunPurpose = "claude_subscription_run"
+	// member's Claude subscription. Only the runner process receives this grant.
+	ClaudeSubscriptionRunPurpose = "claude_subscription_proxy"
 	EnvClaudeSubscriptionToken   = "SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN"
 	// ClaudeOAuthTokenPrefix starts every long-lived `claude setup-token` token.
 	ClaudeOAuthTokenPrefix = "sk-ant-oat01-"
