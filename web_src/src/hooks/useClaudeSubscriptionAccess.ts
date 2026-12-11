@@ -18,10 +18,7 @@ export function useClaudeSubscriptionAccess(organizationId?: string, action: "us
   const usage = useOrganizationWorkspaceUsage(id);
   const workspace = usage.isSuccess && !usage.isError ? usage.data : undefined;
   const noHostedDefault = workspace && !hasHostedDefaultModel(workspace);
-  if (action === "switch") {
-    return noHostedDefault && workspace.selfHosted === true ? { enabled: true } : optIn;
-  }
-  if (noHostedDefault) return { enabled: true };
+  if (noHostedDefault && (action === "use" || workspace.selfHosted === true)) return { enabled: true };
   if (optIn.enabled !== false) return optIn;
   if (id && usage.isPending) return { message: "Checking model access..." };
   if (usage.isError) {
