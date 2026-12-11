@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/superplanehq/superplane/pkg/configuration"
 )
@@ -14,6 +15,7 @@ import (
 type ActionCallDefinition struct {
 	Description               string
 	InputFields               []configuration.Field // Optional override for a standalone call.
+	ExactlyOneOf              []string              // Input fields of which exactly one must be present.
 	OutputSchema              map[string]any
 	ReadOnly                  bool
 	PartialUpdate             bool
@@ -40,7 +42,37 @@ func (c ActionCallContext) Prepare(action Configurable, definition ActionCallDef
 		return c, err
 	}
 	c.Configuration = normalized
-	return c, validateCallFields(fields, normalized)
+	if err := validateCallFields(fields, normalized); err != nil {
+		return c, err
+	}
+	if len(definition.ExactlyOneOf) > 0 {
+		present := 0
+		for _, name := range definition.ExactlyOneOf {
+			if _, ok := normalized[name]; ok {
+				present++
+			}
+		}
+		if present != 1 {
+			return c, fmt.Errorf("supply exactly one of: %s", strings.Join(definition.ExactlyOneOf, ", "))
+		}
+	}
+	return c, nil
+}
+
+// InputSchema describes the inputs accepted by Prepare.
+func (d ActionCallDefinition) InputSchema(action Configurable) (map[string]any, error) {
+	schema, err := CallInputSchema(d.Fields(action), d.PartialUpdate)
+	if err != nil {
+		return nil, err
+	}
+	if len(d.ExactlyOneOf) > 0 {
+		alternatives := make([]any, 0, len(d.ExactlyOneOf))
+		for _, name := range d.ExactlyOneOf {
+			alternatives = append(alternatives, map[string]any{"required": []string{name}})
+		}
+		schema["oneOf"] = alternatives
+	}
+	return schema, nil
 }
 
 func prepareCallFields(fields []configuration.Field, values map[string]any, partial bool) (map[string]any, error) {

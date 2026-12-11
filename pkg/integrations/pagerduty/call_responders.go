@@ -95,10 +95,19 @@ func requestResponders(c *Client, i callInput) (any, error) {
 }
 
 func getResponderRequestAction() runnerAction {
+	selectors := []configuration.Field{
+		textField("responderRequestId", "PagerDuty responder request ID", false),
+		textField("requestedAt", "Exact provider timestamp in RFC 3339 format", false),
+	}
+	minLength := 1
+	for i := range selectors {
+		selectors[i].TypeOptions = &configuration.TypeOptions{String: &configuration.StringTypeOptions{MinLength: &minLength}}
+	}
 	return runnerAction{"getResponderRequest", core.ActionCallDefinition{
-		Description: "Read observed responder state on an incident. Use the responder request ID or the provider timestamp if no ID was returned.",
-		InputFields: []configuration.Field{incidentIDField, textField("responderRequestId", "PagerDuty responder request ID", false), textField("requestedAt", "Exact provider timestamp when no request ID is available", false)},
-		ReadOnly:    true, OutputSchema: core.ObjectCallSchema("PagerDutyResponderRequestState", map[string]any{
+		Description:  "Read observed responder state on an incident. Supply exactly one selector: responderRequestId or requestedAt.",
+		InputFields:  append([]configuration.Field{incidentIDField}, selectors...),
+		ExactlyOneOf: []string{"responderRequestId", "requestedAt"},
+		ReadOnly:     true, OutputSchema: core.ObjectCallSchema("PagerDutyResponderRequestState", map[string]any{
 			"incidentId": stringSchema, "observation": map[string]any{"type": "string", "enum": []string{"matched", "unmatched", "unavailable"}},
 			"responder_request": responderRequestSchema, "incidents_responders": arraySchema(responderSchema),
 		}, "incidentId", "observation", "incidents_responders"),
@@ -107,9 +116,6 @@ func getResponderRequestAction() runnerAction {
 
 func getResponderRequest(c *Client, i callInput) (any, error) {
 	id, ref, timestamp := i.text("incidentId"), i.text("responderRequestId"), i.text("requestedAt")
-	if (ref == "") == (timestamp == "") {
-		return nil, inputError("supply either responderRequestId or requestedAt")
-	}
 	requestedAt, err := time.Parse(time.RFC3339Nano, timestamp)
 	if timestamp != "" && err != nil {
 		return nil, inputError("enter requestedAt in RFC 3339 format")

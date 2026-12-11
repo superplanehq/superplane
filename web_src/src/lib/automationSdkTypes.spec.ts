@@ -39,6 +39,13 @@ const next: number | undefined = page.nextOffset;
 await superplane.pagerduty.acknowledgeIncident({ incidentId: page.incidents[0].id });
 // @ts-expect-error Incident IDs are strings.
 await superplane.pagerduty.acknowledgeIncident({ incidentId: 42 });
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123", responderRequestId: "PREQ" });
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123", requestedAt: "2026-12-11T18:17:00Z" });
+// @ts-expect-error A responder lookup requires a selector.
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123" });
+const conflictingSelectors = { incidentId: "P123", responderRequestId: "PREQ", requestedAt: "2026-12-11T18:17:00Z" };
+// @ts-expect-error A responder lookup cannot use both selectors, even from a variable.
+await superplane.pagerduty.getResponderRequest(conflictingSelectors);
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,

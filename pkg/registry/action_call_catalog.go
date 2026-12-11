@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-
-	"github.com/superplanehq/superplane/pkg/core"
 )
 
 // ActionCall is the contract shared by runner SDKs, CLI, MCP, and editors.
@@ -42,7 +40,7 @@ func (r *Registry) CallableActions() ([]ActionCall, error) {
 			if len(definition.OutputSchema) == 0 {
 				return nil, fmt.Errorf("action %s has no call output schema", action.Name())
 			}
-			input, err := core.CallInputSchema(definition.Fields(action), definition.PartialUpdate)
+			input, err := definition.InputSchema(action)
 			if err != nil {
 				return nil, fmt.Errorf("action %s: %w", action.Name(), err)
 			}
