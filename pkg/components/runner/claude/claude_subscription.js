@@ -233,15 +233,16 @@ async function requestJSON(env, method, pathname, body) {
 // Keep the CLI selection value and name the concrete version it resolves to.
 function catalogModel({ value, displayName, resolvedModel }) {
   const native = resolvedModel || value;
+  const model = { id: value, ...(resolvedModel?.startsWith("claude-") ? { resolvedModel } : {}) };
   const match = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-(\d{8}))?(\[1m\])?$/.exec(native);
-  if (!match) return { id: value, displayName: native.startsWith("claude-") ? native : `${displayName} (version unavailable)` };
+  if (!match) return { ...model, displayName: native.startsWith("claude-") ? native : `${displayName} (version unavailable)` };
   const [, family, major, minor, date, context] = match;
   let name = `Claude ${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? "." + minor : ""}`;
   if (date) name += ` (${date})`;
   if (context || value.endsWith("[1m]")) name += " (1M context)";
   if (value === "default") name += " (default)";
   else if (value !== native && value.replace(/\[1m\]$/, "") !== family) name += ` (${displayName})`;
-  return { id: value, displayName: name };
+  return { ...model, displayName: name };
 }
 
 // Initializing a stream session returns the CLI's model picker without running a prompt.
