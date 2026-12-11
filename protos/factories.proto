@@ -1388,11 +1388,15 @@ message FactoryOnboarding {
   string vcs_provider = 14;
   // Bitbucket repository UUID. GitHub leaves this empty.
   string app_repository_external_id = 15;
-  // True when setup uses a ChatGPT subscription instead of an API key.
+  // True when workspace agents run on member subscriptions instead of an API
+  // key. subscription_provider names the subscription.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
   string codex_assignment_mode = 18;
   repeated string codex_assignment_member_ids = 19;
+  // codex (ChatGPT) or claude (Claude) when codex_subscription is true.
+  // Empty otherwise.
+  string subscription_provider = 20;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -3850,6 +3854,9 @@ message ListFactoryOwnerEligibilityRequest {
   string factory_id = 1;
   string order_id = 2;
   bool prospective_subscription = 3;
+  // codex or claude. The subscription that a prospective switch uses.
+  // Empty means codex.
+  string prospective_subscription_provider = 4;
 }
 
 message FactoryOwnerEligibility {

@@ -2,19 +2,25 @@ package public
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/google/go-github/v84/github"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/sentry"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 )
 
@@ -41,11 +47,6 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	name := provider + "." + method
-	action, err := s.registry.GetAction(name)
-	if err != nil {
-		http.Error(w, "Action not found", http.StatusNotFound)
-		return
-	}
 	callable, err := s.registry.GetCallableAction(name)
 	if err != nil {
 		http.Error(w, "Action does not support SDK calls", http.StatusNotFound)
@@ -61,13 +62,25 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
+	execution := &core.ActionCallExecution{ID: scope.NodeExecutionID, RunID: scope.CanvasRunID, RunnerTaskID: scope.RunnerTaskID}
+	definition := callable.CallDefinition()
+	if definition.RequiresExecutionDeadline {
+		execution.Deadline, err = s.runnerIntegrationDeadline(ctx, scope)
+		if err != nil || !execution.Deadline.After(time.Now()) {
+			http.Error(w, "The runner execution is unavailable", http.StatusForbidden)
+			return
+		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, execution.Deadline)
+		defer stop()
+	}
 	// A completed OAuth refresh must persist its rotated token even if the runner disconnects.
 	storageContext, stopStorage := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 	defer stopStorage()
 	integration := contexts.NewIntegrationContext(db.WithContext(storageContext), nil, installation, s.encryptor, s.registry, nil)
 	logger := log.WithFields(log.Fields{"provider": provider, "action": method, "run_id": scope.CanvasRunID})
-	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration}
-	call, err = call.Prepare(action, callable.CallDefinition())
+	call := core.ActionCallContext{Context: ctx, Configuration: input, HTTP: integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()}, Integration: integration, Logger: logger, Execution: execution}
+	call, err = call.Prepare(callable, definition)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -80,6 +93,37 @@ func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	_ = writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) runnerIntegrationDeadline(ctx context.Context, scope *runner.RunnerScope) (time.Time, error) {
+	db := database.DB(ctx)
+	if scope.RunnerTaskID != uuid.Nil {
+		task, err := models.FindRunnerTask(db, scope.RunnerTaskID)
+		if err != nil || task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.StartedAt == nil || task.CancelRequestedAt != nil {
+			return time.Time{}, fmt.Errorf("runner task is inactive")
+		}
+		payload, err := s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
+		var spec api.TaskPayload
+		if err != nil || json.Unmarshal(payload, &spec) != nil {
+			return time.Time{}, fmt.Errorf("runner task deadline is unavailable")
+		}
+		timeout := api.DefaultExecutionTimeoutSeconds
+		if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
+			timeout = *spec.ExecutionTimeoutSeconds
+		}
+		return task.StartedAt.Add(time.Duration(timeout) * time.Second), nil
+	}
+	// Older credentials have no runner task ID. The node's immutable settings
+	// still supply a bounded lifetime without using the short token expiry.
+	execution, err := models.FindNodeExecutionInTransaction(db, scope.CanvasID, scope.NodeExecutionID)
+	if err != nil || execution.CreatedAt == nil {
+		return time.Time{}, fmt.Errorf("runner execution deadline is unavailable")
+	}
+	timeout := float64(runner.DefaultExecutionTimeoutSeconds)
+	if seconds, ok := execution.Configuration.Data()["executionTimeoutSeconds"].(float64); ok && seconds > 0 && seconds <= runner.MaxExecutionTimeoutSecondsRequest {
+		timeout = seconds
+	}
+	return execution.CreatedAt.Add(time.Duration(timeout) * time.Second), nil
 }
 
 func runnerIntegrationInstallation(r *http.Request, scope *runner.RunnerScope, provider string) (*models.Integration, error) {
@@ -119,16 +163,23 @@ func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callE
 	}
 	// Provider errors can include URLs or response bodies. Log only a fixed reason and the status.
 	logger.WithFields(log.Fields{"reason": reason, "status": status}).Warn("runner integration action failed")
+	if errors.Is(callErr, linear.ErrPartialLabelMutation) {
+		http.Error(w, "Linear applied some label changes. Read the issue and labels before trying again.", status)
+		return
+	}
 	http.Error(w, "The integration action failed. Check the connection permissions and action inputs.", status)
 }
 
 func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
 	var jiraError *jira.APIError
+	var slackError *slack.APIError
 	var rateLimit *github.RateLimitError
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
 	switch {
+	case errors.Is(err, linear.ErrPartialLabelMutation):
+		return http.StatusBadGateway, "partial_label_mutation"
 	case errors.As(err, &inputError):
 		return http.StatusBadRequest, "action_input_invalid"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -144,7 +195,20 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		return http.StatusBadGateway, "jira_oauth_app_credentials_missing"
 	case errors.As(err, &jiraError):
 		return jiraError.StatusCode, "provider_response_error"
+	case errors.As(err, &slackError):
+		if slackError.StatusCode == http.StatusTooManyRequests {
+			return http.StatusTooManyRequests, "provider_rate_limited"
+		}
+		return slackError.StatusCode, "provider_response_error"
 	default:
+		if status, ok := sentry.StatusCode(err); ok {
+			if status == http.StatusTooManyRequests {
+				return status, "provider_rate_limited"
+			}
+			if status >= 400 && status < 600 {
+				return status, "provider_response_error"
+			}
+		}
 		return http.StatusBadGateway, "action_call_failed"
 	}
 }

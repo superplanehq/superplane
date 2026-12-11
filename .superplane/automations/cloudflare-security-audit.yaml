@@ -5,6 +5,7 @@ icon: shield-check
 max_simultaneous_runs: 1
 fleet: e1-large-amd64
 agent:
+  model: gpt-6.2-sol
   skip_repository_checkout: false
   skip_setup_commands: false
 triggers:

@@ -27,6 +27,21 @@ await superplane.github.updateRelease({ repository: "acme/api", tagName: "v1", d
 await superplane.jira.getWorkflow({ project: "ENG", issueKey: "ENG-1" });
 // @ts-expect-error Workflow discovery requires its project context.
 await superplane.jira.getWorkflow({ issueKey: "ENG-1" });
+const notification = await superplane.slack.sendTextMessage({ channel: "C123", text: "Ready" });
+await superplane.slack.sendThreadReply({ channel: notification.channel, threadTs: notification.ts, text: "Done" });
+const handoff = await superplane.slack.waitForButtonClick({ channel: notification.channel, message: "Approve?" });
+const status = await superplane.slack.getInteraction({ operationId: handoff.operationId });
+const selection: string | undefined = status.value;
+// @ts-expect-error Slack timestamps must be strings.
+await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const page = await superplane.linear.listIssues({ team: "t1", includeCompleted: false });
+const issue = await superplane.linear.updateIssue({ team: "t1", issue: page.nodes[0].id, labels: [], assignee: "" });
+const assignee: string | undefined = issue.assignee?.id;
+const next = await superplane.linear.listIssues({ team: "t1", after: page.pageInfo.endCursor });
+const archived = await superplane.linear.archiveIssue({ team: "t1", issue: next.nodes[0].id });
+const archivedIssue: string | undefined = archived.entity?.identifier;
+// @ts-expect-error A label replacement is an array of IDs.
+await superplane.linear.updateIssue({ team: "t1", issue: "ENG-42", labels: "l1" });
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,

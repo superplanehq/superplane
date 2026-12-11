@@ -81,7 +81,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the images."
-  default     = "0.171.0"
+  default     = "0.177.1"
 }
 
 variable "playwright_version" {

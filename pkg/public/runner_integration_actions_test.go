@@ -2,10 +2,22 @@ package public
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
@@ -16,8 +28,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
@@ -190,17 +205,569 @@ func TestRunnerIntegrationBindingAuthorization(t *testing.T) {
 	}
 }
 
-func publishTestIntegrationBinding(t *testing.T, execution core.ExecutionContext, factoryID uuid.UUID, installation *models.Integration) (*models.CanvasVersion, *models.AutomationSource) {
+func publishTestIntegrationBinding(t *testing.T, execution core.ExecutionContext, factoryID uuid.UUID, installation *models.Integration, additional ...*models.Integration) (*models.CanvasVersion, *models.AutomationSource) {
 	t.Helper()
 	db := database.DB(t.Context())
 	canvasID := uuid.MustParse(execution.WorkflowID)
 	version, err := models.FindLiveCanvasVersionInTransaction(db, canvasID)
 	require.NoError(t, err)
+	bindings := map[string]runner.PublishedIntegrationBinding{}
+	var references []string
+	for _, connection := range append([]*models.Integration{installation}, additional...) {
+		bindings[connection.AppName] = runner.PublishedIntegrationBinding{Uses: connection.InstallationName, ID: connection.ID}
+		references = append(references, fmt.Sprintf("%s: {uses: %q}", connection.AppName, connection.InstallationName))
+	}
 	for i := range version.Nodes {
-		version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{"github": {Uses: installation.InstallationName, ID: installation.ID}}}
+		version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: bindings}
 	}
 	require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
-	source := &models.AutomationSource{ID: uuid.New(), OrganizationID: installation.OrganizationID, FactoryID: factoryID, Name: "SDK integrations", Revision: 1, ArtifactID: canvasID.String(), ArtifactRevision: version.ID.String(), Source: githubToolsTestSource + fmt.Sprintf("integrations: {github: {uses: %q}}\n", installation.InstallationName)}
+	sort.Strings(references)
+	source := &models.AutomationSource{ID: uuid.New(), OrganizationID: installation.OrganizationID, FactoryID: factoryID, Name: "SDK integrations", Revision: 1, ArtifactID: canvasID.String(), ArtifactRevision: version.ID.String(), Source: githubToolsTestSource + "integrations: {" + strings.Join(references, ", ") + "}\n"}
 	require.NoError(t, source.Save(db))
 	return version, source
+}
+
+func createSentryTestConnection(t *testing.T, r *support.ResourceRegistry, baseURL, token string) *models.Integration {
+	t.Helper()
+	id := uuid.New()
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), []byte(token), []byte(id.String()))
+	require.NoError(t, err)
+	connection := models.NewIntegration(id, r.Organization.ID, "sentry", "engineering-sentry", map[string]any{
+		"baseUrl": baseURL, "userToken": base64.StdEncoding.EncodeToString(ciphertext),
+	})
+	connection.State = models.IntegrationStateReady
+	connection.Metadata = datatypes.NewJSONType(map[string]any{"organization": map[string]any{"slug": "engineering"}})
+	require.NoError(t, database.DB(t.Context()).Create(connection).Error)
+	return connection
+}
+
+func TestRunnerSentryActionAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	const secret = "sentry-provider-secret"
+	const providerBody = "private upstream response"
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+secret || req.URL.Path != "/api/0/organizations/engineering/projects/" {
+			t.Error("Unexpected Sentry request")
+		}
+		requests.Add(1)
+		switch req.URL.Query().Get("cursor") {
+		case "forbidden":
+			http.Error(w, providerBody, http.StatusForbidden)
+		case "limited":
+			http.Error(w, providerBody, http.StatusTooManyRequests)
+		default:
+			_, _ = io.WriteString(w, `[{"id":"9","slug":"api","name":"API"}]`)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	connection := createSentryTestConnection(t, r, provider.URL, secret)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	request := func(body string, status int) string {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/sentry/actions/listProjects", body)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), secret)
+		require.NotContains(t, response.Body.String(), providerBody)
+		return response.Body.String()
+	}
+	request(`{}`, http.StatusForbidden)
+	version, source := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	require.JSONEq(t, `{"items":[{"id":"9","slug":"api","name":"API"}],"nextCursor":""}`, request(`{}`, http.StatusOK))
+	validToken := token
+	claims, err := jwt.NewSigner("test").ValidateAndGetClaims(token)
+	require.NoError(t, err)
+	custom := map[string]string{}
+	for key, value := range claims {
+		if text, ok := value.(string); ok {
+			custom[key] = text
+		}
+	}
+	token, err = jwt.NewSigner("test").GenerateWithClaims(-time.Minute, custom)
+	require.NoError(t, err)
+	request(`{}`, http.StatusUnauthorized)
+	token = validToken
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	request(`{"cursor":"forbidden"}`, http.StatusForbidden)
+	request(`{"cursor":"limited"}`, http.StatusTooManyRequests)
+	for _, entry := range hook.AllEntries() {
+		text, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, text, secret)
+		require.NotContains(t, text, providerBody)
+	}
+	capability := models.CapabilityState{Name: "sentry.listProjects", State: core.IntegrationCapabilityStateDisabled}
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{capability})).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	originalSource := source.Source
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	request(`{}`, http.StatusForbidden)
+	source.Source = originalSource
+	require.NoError(t, source.Save(db))
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "sentry", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	setBinding := func(id uuid.UUID) {
+		t.Helper()
+		for i := range version.Nodes {
+			version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{
+				"sentry": {Uses: connection.InstallationName, ID: id},
+			}}
+		}
+		require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	}
+	setBinding(foreign.ID)
+	request(`{}`, http.StatusForbidden) // The active token still refers to the old connection.
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	request(`{}`, http.StatusForbidden) // The new binding is not in the runner's tenant.
+	setBinding(connection.ID)
+	token = runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStatePending).Error)
+	request(`{}`, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	request(`{}`, http.StatusForbidden)
+	require.EqualValues(t, 3, requests.Load())
+}
+
+type slackTestHTTP func(*http.Request) (*http.Response, error)
+
+func (f slackTestHTTP) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+type providerTestIntegration struct {
+	core.Integration
+	http core.HTTPContext
+}
+
+func (i providerTestIntegration) Actions() []core.Action {
+	actions := i.Integration.Actions()
+	for index, action := range actions {
+		if callable, ok := action.(core.CallableIntegrationAction); ok {
+			actions[index] = providerTestCanvasAction{action, providerTestAction{callable, i.http}}
+		}
+	}
+	return actions
+}
+
+func (i providerTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.Integration.(core.RunnerActionProvider).RunnerActions()
+	for index, action := range actions {
+		actions[index] = providerTestAction{action, i.http}
+	}
+	return actions
+}
+
+type providerTestCanvasAction struct {
+	core.Action
+	call providerTestAction
+}
+
+func (a providerTestCanvasAction) CallDefinition() core.ActionCallDefinition {
+	return a.call.CallDefinition()
+}
+func (a providerTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) {
+	return a.call.Call(ctx)
+}
+
+type providerTestAction struct {
+	core.CallableIntegrationAction
+	http core.HTTPContext
+}
+
+func (a providerTestAction) Call(ctx core.ActionCallContext) (any, error) {
+	ctx.HTTP = a.http
+	return a.CallableIntegrationAction.Call(ctx)
+}
+
+func createLinearTestConnection(t *testing.T, r *support.ResourceRegistry, accessToken string) *models.Integration {
+	t.Helper()
+	db := database.DB(t.Context())
+	connection := models.NewIntegration(uuid.New(), r.Organization.ID, "linear", "engineering-linear", nil)
+	connection.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(connection).Error)
+	integration := contexts.NewIntegrationContext(db, nil, connection, r.Encryptor, r.Registry, nil)
+	require.NoError(t, integration.SetSecret(linear.OAuthAccessToken, []byte(accessToken)))
+	return connection
+}
+
+func TestRunnerLinearBindingAuthorization(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	const providerToken = "private-linear-provider-token"
+	calls := 0
+	r.Registry.Integrations["linear"] = providerTestIntegration{Integration: &linear.Linear{}, http: slackTestHTTP(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if request.Header.Get("Authorization") != "Bearer "+providerToken {
+			t.Error("Linear did not receive the selected connection's token")
+		}
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(providerToken))}, nil
+	})}
+	connection := createLinearTestConnection(t, r, providerToken)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	issue := func(token string, status int) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/linear/actions/getIssue", `{"issue":"ENG-42"}`)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), providerToken)
+	}
+	discover := func(token string, name string, want bool) {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Equal(t, want, strings.Contains(response.Body.String(), `"`+name+`"`))
+	}
+	newToken := func() string { return runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60)) }
+	unselected := newToken()
+	issue(unselected, http.StatusForbidden)
+	discover(unselected, "linear_get_issue", false)
+	version, source := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := newToken()
+	discover(token, "linear_get_issue", true)
+	discover(token, "linear_list_teams", true)
+	issue(unselected, http.StatusForbidden)
+	previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
+	hook := logtest.NewGlobal()
+	issue(token, http.StatusBadGateway)
+	for _, entry := range hook.AllEntries() {
+		text, err := entry.String()
+		require.NoError(t, err)
+		require.NotContains(t, text, providerToken)
+	}
+	require.Equal(t, 1, calls)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "linear.getIssue", State: core.IntegrationCapabilityStateDisabled},
+		{Name: "linear.listTeams", State: core.IntegrationCapabilityStateEnabled},
+	})).Error)
+	issue(token, http.StatusForbidden)
+	discover(token, "linear_get_issue", false)
+	discover(token, "linear_list_teams", true)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateError).Error)
+	issue(token, http.StatusForbidden)
+	discover(token, "linear_list_teams", false)
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateReady).Error)
+	originalSource := source.Source
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	issue(token, http.StatusForbidden)
+	source.Source = originalSource
+	require.NoError(t, source.Save(db))
+	otherOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "linear", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	setBinding := func(id uuid.UUID) {
+		for i := range version.Nodes {
+			version.Nodes[i].Metadata = map[string]any{runner.IntegrationBindingsMetadataKey: map[string]runner.PublishedIntegrationBinding{
+				"linear": {Uses: connection.InstallationName, ID: id},
+			}}
+		}
+		require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	}
+	setBinding(foreign.ID)
+	issue(newToken(), http.StatusForbidden)
+	setBinding(connection.ID)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateFinished).Error)
+	issue(token, http.StatusForbidden)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", execution.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	replacement := createLinearTestConnection(t, r, "replacement-linear-token")
+	issue(token, http.StatusForbidden)
+	setBinding(replacement.ID)
+	issue(token, http.StatusForbidden)
+	require.Equal(t, 1, calls)
+}
+
+func createSlackTestConnection(t *testing.T, r *support.ResourceRegistry, botToken, signingSecret string) *models.Integration {
+	t.Helper()
+	connectionID := uuid.New()
+	config := map[string]any{}
+	for key, value := range map[string]string{"botToken": botToken, "signingSecret": signingSecret} {
+		ciphertext, err := r.Encryptor.Encrypt(t.Context(), []byte(value), []byte(connectionID.String()))
+		require.NoError(t, err)
+		config[key] = base64.StdEncoding.EncodeToString(ciphertext)
+	}
+	connection := models.NewIntegration(connectionID, r.Organization.ID, "slack", "engineering-slack", config)
+	connection.State = models.IntegrationStateReady
+	require.NoError(t, database.DB(t.Context()).Create(connection).Error)
+	return connection
+}
+
+func TestRunnerSlackInteractionLifecycle(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	const botToken, secret = "test-slack-bot-token", "test-slack-signing-secret"
+	connection := createSlackTestConnection(t, r, botToken, secret)
+	const sendPath = "/api/v1/runner/integrations/slack/actions/"
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	withoutBinding := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	version, _ := publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	var actionID string
+	var providerCalls int
+	postBody := `{"ok":true,"channel":"C42","ts":"1700.000001","message":{"text":"Ready"}}`
+	completionBody := `{"ok":true,"files":[{"id":"F42"}]}`
+	var stages []string
+	// Keep the real registry definition, runner dispatch, Slack client and store.
+	r.Registry.Integrations["slack"] = providerTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		respond := func(body string) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		switch req.URL.Path {
+		case "/api/files.getUploadURLExternal":
+			stages = append(stages, "allocate")
+			require.Equal(t, "Bearer "+botToken, req.Header.Get("Authorization"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, "filename=report.txt&length=2", string(body))
+			return respond(`{"ok":true,"file_id":"F42","upload_url":"https://files.slack.com/upload/v1/private-ticket"}`)
+		case "/upload/v1/private-ticket":
+			stages = append(stages, "bytes")
+			require.Equal(t, "files.slack.com", req.URL.Host)
+			require.Empty(t, req.Header.Get("Authorization"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, "hi", string(body))
+			return respond("OK - 2")
+		case "/api/files.completeUploadExternal":
+			stages = append(stages, "complete")
+			require.Equal(t, "Bearer "+botToken, req.Header.Get("Authorization"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"files":[{"id":"F42"}],"channel_id":"C42","thread_ts":"1700.000001"}`, string(body))
+			return respond(completionBody)
+		}
+		providerCalls++
+		require.Equal(t, "/api/chat.postMessage", req.URL.Path)
+		require.Equal(t, "Bearer "+botToken, req.Header.Get("Authorization"))
+		var input struct {
+			Blocks []struct {
+				Elements []struct {
+					ActionID string `json:"action_id"`
+				}
+			}
+		}
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&input))
+		if len(input.Blocks) != 0 {
+			actionID = input.Blocks[1].Elements[0].ActionID
+		}
+		return respond(postBody)
+	})}
+	rawCall := func(credential, method, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := runnerRequest(t, server, http.MethodPost, credential, sendPath+method, body)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), botToken)
+		require.NotContains(t, response.Body.String(), secret)
+		require.NotContains(t, response.Body.String(), "private-ticket")
+		return response
+	}
+	call := func(method, body string) map[string]any {
+		t.Helper()
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(rawCall(token, method, body, http.StatusOK).Body.Bytes(), &result))
+		return result
+	}
+	const send = `{"channel":"C42","text":"Ready"}`
+	rawCall(withoutBinding, "sendTextMessage", send, http.StatusForbidden)
+	require.Zero(t, providerCalls)
+	tools := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+	require.Equal(t, http.StatusOK, tools.Code)
+	require.Contains(t, tools.Body.String(), "slack_get_interaction")
+	require.Equal(t, "1700.000001", call("sendTextMessage", send)["ts"])
+	start := func(timeout int) string {
+		t.Helper()
+		result := call("waitForButtonClick", fmt.Sprintf(`{"channel":"C42","message":"Approve?","buttons":[{"name":"Yes","value":"yes"}],"timeout":%d}`, timeout))
+		require.Equal(t, "pending", result["state"])
+		require.Equal(t, "1700.000001", result["ts"])
+		return fmt.Sprintf(`{"operationId":%q}`, result["operationId"])
+	}
+	click := func(channel, value, user, signatureSecret string, status int) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"type":"block_actions","container":{"message_ts":"1700.000001"},"channel":{"id":%q},"user":{"id":%q},"actions":[{"type":"button","action_id":%q,"value":%q}]}`, channel, user, actionID, value)
+		body := url.Values{"payload": {payload}}.Encode()
+		timestamp := fmt.Sprint(time.Now().Unix())
+		sign := hmac.New(sha256.New, []byte(signatureSecret))
+		fmt.Fprintf(sign, "v0:%s:%s", timestamp, body)
+		request := httptest.NewRequest(http.MethodPost, server.BasePath+"/integrations/"+connection.ID.String()+"/interactions", strings.NewReader(body))
+		request.Header.Set("X-Slack-Request-Timestamp", timestamp)
+		request.Header.Set("X-Slack-Signature", fmt.Sprintf("v0=%x", sign.Sum(nil)))
+		response := httptest.NewRecorder()
+		server.Router.ServeHTTP(response, request)
+		require.Equal(t, status, response.Code, response.Body.String())
+	}
+	ref := start(60)
+	click("C42", "yes", "U1", "wrong-secret", http.StatusBadRequest)
+	click("C42", "other", "U1", secret, http.StatusOK)
+	click("C99", "yes", "U1", secret, http.StatusOK)
+	require.Equal(t, "pending", call("getInteraction", ref)["state"])
+	click("C42", "yes", "U1", secret, http.StatusOK)
+	click("C42", "yes", "U2", secret, http.StatusOK)
+	result := call("getInteraction", ref)
+	require.Equal(t, "completed", result["state"])
+	require.Equal(t, "U1", result["clickedBy"])
+	require.Equal(t, "yes", result["value"])
+	assertSlackInterfacesSeeClick(t, server, token, ref, result)
+	ref = start(60)
+	require.Equal(t, "canceled", call("cancelInteraction", ref)["state"])
+	click("C42", "yes", "U1", secret, http.StatusOK)
+	require.Equal(t, "canceled", call("getInteraction", ref)["state"])
+	ref = start(1)
+	time.Sleep(time.Second)
+	click("C42", "yes", "U1", secret, http.StatusOK)
+	require.Equal(t, "timed_out", call("getInteraction", ref)["state"])
+	postBody = `{"ok":false,"error":"missing_scope"}`
+	failure := call("waitForButtonClick", `{"channel":"C42","message":"Approve?"}`)
+	require.Equal(t, "failed", failure["state"])
+	require.Equal(t, "slack_access_denied", failure["failure"])
+
+	other, otherFactory, _ := mustTaskLinkedAgentRun(t, r)
+	publishTestIntegrationBinding(t, other, otherFactory.ID, connection)
+	otherToken := runnerTokenFrom(runner.AttachRunnerEnv(other, nil, 60))
+	rawCall(otherToken, "getInteraction", ref, http.StatusNotFound)
+	rawCall(otherToken, "cancelInteraction", ref, http.StatusNotFound)
+	upload := func() string {
+		t.Helper()
+		result := call("uploadFile", `{"filename":"report.txt","length":2,"contentBase64":"aGk="}`)
+		require.Equal(t, "pending", result["state"])
+		require.Equal(t, "F42", result["fileId"])
+		return fmt.Sprintf(`{"operationId":%q}`, result["operationId"])
+	}
+	completeInput := func(ref string) string {
+		return strings.TrimSuffix(ref, "}") + `,"channel":"C42","threadTs":"1700.000001"}`
+	}
+	file := upload()
+	require.Equal(t, []string{"allocate", "bytes"}, stages)
+	require.Equal(t, "pending", call("getFileUpload", file)["state"])
+	rawCall(otherToken, "completeFileUpload", completeInput(file), http.StatusNotFound)
+	require.Equal(t, "completed", call("completeFileUpload", completeInput(file))["state"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	rawCall(token, "cancelFileUpload", file, http.StatusConflict)
+	require.Equal(t, []string{"allocate", "bytes", "complete"}, stages)
+	file = upload()
+	require.Equal(t, "canceled", call("cancelFileUpload", file)["state"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	file = upload()
+	completionBody = `{"ok":false,"error":"file_not_found"}`
+	require.Equal(t, "failed", call("completeFileUpload", completeInput(file))["state"])
+	require.Equal(t, "failed", call("getFileUpload", file)["state"])
+
+	// Restore the durable claim left behind when the process cannot record Slack's result.
+	file = upload()
+	var uploadRef struct{ OperationID string }
+	require.NoError(t, json.Unmarshal([]byte(file), &uploadRef))
+	key := "slack-runner-operation:" + uploadRef.OperationID
+	claimAt := time.Now().UTC()
+	setClaim := func(startedAt time.Time) {
+		t.Helper()
+		require.NoError(t, models.UpdateOrderedPublication(db, connection.ID, key, func(record *core.OrderedPublication) error {
+			var payload map[string]any
+			if err := json.Unmarshal(record.Payload, &payload); err != nil {
+				return err
+			}
+			payload["InFlight"] = true
+			payload["completionStartedAt"] = startedAt
+			encoded, err := json.Marshal(payload)
+			record.Payload = encoded
+			return err
+		}))
+	}
+	setClaim(claimAt)
+	stagesBeforeRecovery := len(stages)
+	require.Equal(t, "pending", call("getFileUpload", file)["state"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	setClaim(claimAt.Add(-3 * time.Minute))
+	abandoned := call("getFileUpload", file)
+	require.Equal(t, "failed", abandoned["state"])
+	require.Equal(t, "upload_completion_unconfirmed", abandoned["failure"])
+	rawCall(token, "completeFileUpload", completeInput(file), http.StatusConflict)
+	rawCall(token, "cancelFileUpload", file, http.StatusConflict)
+	require.Len(t, stages, stagesBeforeRecovery)
+
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "slack.sendTextMessage", State: core.IntegrationCapabilityStateDisabled},
+	})).Error)
+	rawCall(token, "sendTextMessage", send, http.StatusForbidden)
+	require.NoError(t, db.Model(connection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{})).Error)
+	for _, state := range []string{models.IntegrationStateError, models.IntegrationStateReady} {
+		require.NoError(t, db.Model(connection).Update("state", state).Error)
+		if state != models.IntegrationStateReady {
+			rawCall(token, "sendTextMessage", send, http.StatusForbidden)
+		}
+	}
+	require.NoError(t, connection.SoftDeleteInTransaction(db))
+	rawCall(token, "sendTextMessage", send, http.StatusForbidden)
+	require.NoError(t, db.Unscoped().Model(connection).Update("deleted_at", nil).Error)
+	foreignOrg := support.CreateOrganization(t, r, r.User)
+	foreign := models.NewIntegration(uuid.New(), foreignOrg.ID, "slack", connection.InstallationName, nil)
+	foreign.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(foreign).Error)
+	validNodes := version.Nodes
+	version.Nodes = append(version.Nodes[:0:0], version.Nodes...)
+	for i := range version.Nodes {
+		version.Nodes[i].Metadata = map[string]any{}
+		version.Nodes[i].Metadata[runner.IntegrationBindingsMetadataKey] = map[string]runner.PublishedIntegrationBinding{"slack": {Uses: connection.InstallationName, ID: foreign.ID}}
+	}
+	require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+	rawCall(token, "sendTextMessage", send, http.StatusForbidden)
+	rawCall(runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60)), "sendTextMessage", send, http.StatusForbidden)
+	require.NoError(t, db.Model(version).Update("nodes", validNodes).Error)
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", execution.RunID).Update("state", models.CanvasRunStateCancelling).Error)
+	rawCall(token, "sendTextMessage", send, http.StatusForbidden)
+	require.Equal(t, 5, providerCalls)
+}
+
+func assertSlackInterfacesSeeClick(t *testing.T, server *Server, token, ref string, expected map[string]any) {
+	t.Helper()
+	httpServer := httptest.NewServer(server.Router)
+	t.Cleanup(httpServer.Close)
+	var input struct{ OperationID string }
+	require.NoError(t, json.Unmarshal([]byte(ref), &input))
+	const script = `
+const assert = require("node:assert/strict");
+const {superplane} = require("./superplane_mcp/sdk");
+const {main} = require("./task_cli");
+const {createHandler} = require("./superplane_mcp/server");
+(async () => {
+  const input = {operationId:process.env.SLACK_TEST_OPERATION_ID};
+  const sdk = await superplane.slack.getInteraction(input);
+  let output = "";
+  const out = {write: value => output += value};
+  const err = {write: value => assert.fail(value)};
+  assert.equal(await main(["integrations", "call", "slack.getInteraction", "--json", JSON.stringify(input)], process.env, fetch, out, err),0);
+  assert.deepEqual(JSON.parse(output),sdk);
+  const handle = createHandler();
+  const transport = {sendResult: (_id,result) => assert.deepEqual(result.structuredContent,{result:sdk}), sendError: (_id,_code,message) => assert.fail(message)};
+  await handle({id:1,method:"tools/call",params:{name:"slack_get_interaction",arguments:input}},transport);
+  process.stdout.write(JSON.stringify(sdk));
+})().catch(error => {console.error(error.message); process.exitCode = 1;});`
+	cmd := exec.CommandContext(t.Context(), "node", "-e", script) // #nosec G204 -- executable and script are fixed test fixtures.
+	cmd.Dir = filepath.Join("..", "components", "runner")
+	cmd.Env = append(cmd.Environ(), "SUPERPLANE_BASE_URL="+httpServer.URL, "SUPERPLANE_RUNNER_TOKEN="+token,
+		"SUPERPLANE_RUNNER_TOKEN_FILE=", "SLACK_TEST_OPERATION_ID="+input.OperationID)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(output, &result))
+	require.Equal(t, expected, result)
 }
