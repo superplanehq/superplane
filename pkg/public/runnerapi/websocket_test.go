@@ -23,7 +23,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -103,7 +102,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				document["authorization"] = map[string]any{"RunnerTaskID": taskID.String()}
 			}
 			if claudeSignIn {
-				require.NoError(t, models.EnableExperimentalFeature(resource.Organization.ID, features.FeatureClaudeCodeBYOS))
+				support.SetHostedDefaultModel(t, "")
 				login, err := models.FindOrCreateClaudeConnection(db, resource.Organization.ID, resource.User, time.Now())
 				require.NoError(t, err)
 				_, err = login.BeginLogin(db, taskID, time.Now())

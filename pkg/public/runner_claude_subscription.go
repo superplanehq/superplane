@@ -207,7 +207,7 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 		if _, err := models.ActiveClaudeMember(tx, scope.OrganizationID, snapshot.OwnerUserID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeCodeBYOS(tx, scope.OrganizationID); err != nil {
+		if err := models.RequireClaudeConnectionAccess(tx, scope.OrganizationID); err != nil {
 			return err
 		}
 		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)

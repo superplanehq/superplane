@@ -42,7 +42,7 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 			}
 			return err
 		}
-		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureClaudeCodeBYOS)
+		eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
 		if err != nil {
 			return err
 		}
@@ -74,7 +74,9 @@ func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor, refr
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeCodeBYOS(tx, orgID); err != nil {
+		now := time.Now()
+		connection, err = models.FindOrCreateClaudeConnection(tx, orgID, callerID, now)
+		if err != nil {
 			return err
 		}
 		if encryptor == nil {
@@ -87,11 +89,6 @@ func StartClaudeConnection(ctx context.Context, encryptor crypto.Encryptor, refr
 		baseURL := runner.RunnerSuperplaneBaseURL("")
 		if baseURL == "" {
 			return grpcerrors.Internal(errors.New("base url is empty"), "Claude sign-in is not configured")
-		}
-		now := time.Now()
-		connection, err = models.FindOrCreateClaudeConnection(tx, orgID, callerID, now)
-		if err != nil {
-			return err
 		}
 		if err := reconcileClaudeLogin(tx, encryptor, connection, now); err != nil {
 			return err
@@ -151,7 +148,7 @@ func SubmitClaudeConnectionCode(ctx context.Context, encryptor crypto.Encryptor,
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeCodeBYOS(tx, orgID); err != nil {
+		if err := models.RequireClaudeConnectionAccess(tx, orgID); err != nil {
 			return err
 		}
 		code, err := runner.NormalizeClaudeAuthorizeCode(rawCode)
@@ -198,7 +195,7 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureClaudeCodeBYOS)
+		eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
 		if err != nil {
 			return err
 		}
@@ -235,9 +232,15 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 		if _, err := models.ActiveClaudeConnectionOwner(tx, orgID, callerID); err != nil {
 			return err
 		}
-		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories, features.FeatureClaudeCodeBYOS)
+		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories)
 		if err != nil {
 			return err
+		}
+		if eligible {
+			eligible, err = models.ClaudeConnectionAllowed(tx, orgID)
+			if err != nil {
+				return err
+			}
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
 		if errors.Is(err, models.ErrClaudeConnectionNotFound) {

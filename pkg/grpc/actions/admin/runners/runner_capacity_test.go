@@ -138,6 +138,7 @@ func TestCreateRunnerRejectsUnavailableClaudeLogin(t *testing.T) {
 			_, err = connection.BeginLogin(db, task.ID, time.Now())
 			require.NoError(t, err)
 			if reason == models.ErrClaudeCodeBYOSDisabled {
+				support.SetHostedDefaultModel(t, "sonnet")
 				require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 			} else {
 				member := models.User{ID: r.User, OrganizationID: r.Organization.ID}

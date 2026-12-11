@@ -36,12 +36,9 @@ func memberContext(organizationID, userID uuid.UUID) context.Context {
 	))
 }
 
-func TestSelfHostedMemberCanStartClaudeSignInWithoutOrganizationOptIn(t *testing.T) {
+func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOrganizationOptIn(t *testing.T) {
 	r := claudeTestSetup(t)
-	t.Setenv("SUPERPLANE_SELF_HOSTED", "")
-	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "single-host")
-	t.Cleanup(features.WithRegistryForTest(features.All()))
-	features.ConfigureForInstallation()
+	support.SetHostedDefaultModel(t, "")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 
@@ -59,6 +56,9 @@ func TestSelfHostedMemberCanStartClaudeSignInWithoutOrganizationOptIn(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, models.ClaudeConnectionStatusPending, described.Connection.Status)
 	assert.True(t, described.Connection.Eligible)
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, r.Organization.ID, features.FeatureClaudeCodeBYOS)
+	require.NoError(t, err)
+	assert.False(t, enabled)
 }
 
 func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *testing.T) {
@@ -270,10 +270,7 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 
 func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
 	r := claudeTestSetup(t)
-	t.Setenv("SUPERPLANE_SELF_HOSTED", "")
-	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "kubernetes")
-	t.Cleanup(features.WithRegistryForTest(features.All()))
-	features.ConfigureForInstallation()
+	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := meContext(r)
 	_, err := StartClaudeConnection(ctx, r.Encryptor, false)
 	require.NoError(t, err)

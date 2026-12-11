@@ -6,8 +6,6 @@
 // be enabled through the admin API.
 package features
 
-import "os"
-
 type Feature struct {
 	ID          string
 	Label       string
@@ -111,21 +109,6 @@ var registry = []Feature{
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
 	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show stage runs, run history, run notifications, and inline task runs", Released: released()},
-}
-
-// ConfigureForInstallation sets installation-wide releases before the server
-// starts serving requests or running workers. The self-hosted Helm chart sets
-// SUPERPLANE_SELF_HOSTED. Single-host packages already identify themselves.
-func ConfigureForInstallation() {
-	if os.Getenv("SUPERPLANE_SELF_HOSTED") != "yes" && os.Getenv("SUPERPLANE_INSTALLATION_TYPE") != "single-host" {
-		return
-	}
-	for i := range registry {
-		if registry[i].ID == FeatureClaudeCodeBYOS {
-			registry[i].Released = released()
-			return
-		}
-	}
 }
 
 func All() []Feature {
