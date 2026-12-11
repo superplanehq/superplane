@@ -9,14 +9,22 @@ import (
 )
 
 // ActionCallDefinition describes the standalone result and input semantics.
-// Names and input fields remain owned by Action. A call can describe a result
-// that differs from the canvas behavior.
+// A call uses the action's configuration by default. Standalone inputs and
+// results can differ from the canvas contract.
 type ActionCallDefinition struct {
 	Description               string
+	InputFields               []configuration.Field // Optional override for a standalone call.
 	OutputSchema              map[string]any
 	ReadOnly                  bool
 	PartialUpdate             bool
 	RequiresExecutionDeadline bool
+}
+
+func (d ActionCallDefinition) Fields(action Configurable) []configuration.Field {
+	if d.InputFields != nil {
+		return d.InputFields
+	}
+	return action.Configuration()
 }
 
 // Prepare applies defaults before validation, without changing the caller's map.
@@ -26,12 +34,13 @@ func (c ActionCallContext) Prepare(action Configurable, definition ActionCallDef
 	if !ok || values == nil {
 		return c, fmt.Errorf("pass an object with the action inputs")
 	}
-	normalized, err := prepareCallFields(action.Configuration(), values, definition.PartialUpdate)
+	fields := definition.Fields(action)
+	normalized, err := prepareCallFields(fields, values, definition.PartialUpdate)
 	if err != nil {
 		return c, err
 	}
 	c.Configuration = normalized
-	return c, c.Validate(action)
+	return c, validateCallFields(fields, normalized)
 }
 
 func prepareCallFields(fields []configuration.Field, values map[string]any, partial bool) (map[string]any, error) {
