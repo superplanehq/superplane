@@ -45,11 +45,7 @@ export function useClaudeConnection(organizationId: string, enabled = true) {
       );
       return response.data?.connection;
     },
-    refetchInterval: (current) =>
-      current.state.status !== "error" &&
-      (Boolean(current.state.data?.activeTaskId) || claudeSignInActive(current.state.data))
-        ? 2000
-        : false,
+    refetchInterval: ({ state: { data } }) => (data?.activeTaskId || claudeSignInActive(data) ? 2000 : false),
     refetchIntervalInBackground: true,
   });
 
