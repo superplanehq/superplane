@@ -24,6 +24,7 @@ const maxClaudeSubscriptionBodyBytes = 16 * 1024
 type claudeProgressRequest struct {
 	AuthorizeURL string `json:"authorizeUrl"`
 	Error        string `json:"error"`
+	Attempt      int32  `json:"attempt"`
 }
 
 type claudeCheckpointRequest struct {
@@ -46,7 +47,7 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 	}
 	authorizeURL := strings.TrimSpace(request.AuthorizeURL)
 	message := strings.TrimSpace(request.Error)
-	if (authorizeURL == "" && message == "") || (authorizeURL != "" && !runneraction.ValidClaudeAuthorizeURL(authorizeURL)) {
+	if (authorizeURL == "" && message == "") || (authorizeURL != "" && (request.Attempt < 1 || !runneraction.ValidClaudeAuthorizeURL(authorizeURL))) {
 		http.Error(w, "Invalid sign-in details", http.StatusBadRequest)
 		return
 	}
@@ -58,7 +59,7 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 		if authorizeURL == "" {
 			return connection.RecordLoginError(tx, scope.TaskID, scope.Generation, message, time.Now())
 		}
-		return connection.RecordAuthorizeURL(tx, scope.TaskID, scope.Generation, authorizeURL, message, time.Now())
+		return connection.RecordAuthorizeURL(tx, scope.TaskID, scope.Generation, request.Attempt, authorizeURL, message, time.Now())
 	})
 	if err != nil {
 		writeClaudeSubscriptionError(w, r, err)
@@ -68,11 +69,23 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 }
 
 // handleRunnerClaudeSubscriptionCode gives the sign-in task the code that its
-// member submitted. A code is returned once.
+// member submitted and accepts an acknowledgement once the runner has the code.
 func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionLoginPurpose)
 	if !ok {
 		return
+	}
+	var receipt struct {
+		Attempt int32 `json:"attempt"`
+	}
+	if r.Method == http.MethodPost {
+		if !readClaudeSubscriptionJSON(w, r, &receipt) {
+			return
+		}
+		if receipt.Attempt < 1 {
+			http.Error(w, "Invalid sign-in attempt", http.StatusBadRequest)
+			return
+		}
 	}
 	var code []byte
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -80,8 +93,11 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 		if err != nil {
 			return err
 		}
-		ciphertext, err := connection.ConsumeCode(tx, scope.TaskID, scope.Generation, time.Now())
-		if err != nil || ciphertext == nil {
+		if r.Method == http.MethodPost {
+			return connection.AcknowledgeCode(tx, scope.TaskID, scope.Generation, receipt.Attempt)
+		}
+		ciphertext, err := connection.ReadCode(tx, scope.TaskID, scope.Generation)
+		if err != nil || len(ciphertext) == 0 {
 			return err
 		}
 		code, err = s.encryptor.Decrypt(r.Context(), ciphertext, []byte(connection.ID.String()))
@@ -92,6 +108,10 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPost {
+		_ = writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
+		return
+	}
 	if code == nil {
 		_ = writeJSON(w, http.StatusOK, map[string]any{"pending": true})
 		return
@@ -226,77 +246,6 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
 	_ = writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
-}
-
-// requireClaudeRunConnection accepts callbacks only from the running task that owns the lease.
-func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
-	task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
-	if errors.Is(err, models.ErrRunnerTaskNotFound) {
-		return nil, models.ErrClaudeConnectionStale
-	}
-	if err != nil {
-		return nil, err
-	}
-	if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning {
-		return nil, models.ErrClaudeConnectionStale
-	}
-	lease, err := models.FindClaudeRunLease(tx, scope.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	if lease == nil || lease.ConnectionID != scope.ConnectionID || lease.CredentialVersion != scope.Generation {
-		return nil, models.ErrClaudeConnectionStale
-	}
-	return lease.RequireConnection(tx, task, false)
-}
-
-// Restore the token only into the Claude CLI process after the task starts.
-func (s *Server) handleRunnerClaudeSubscriptionCredentials(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionRunPurpose)
-	if !ok {
-		return
-	}
-	var token []byte
-	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		connection, err := requireClaudeRunConnection(tx, scope)
-		if err != nil {
-			return err
-		}
-		token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
-		return err
-	})
-	if err != nil {
-		writeClaudeSubscriptionError(w, r, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	_ = writeJSON(w, http.StatusOK, map[string]string{"token": string(token)})
-}
-
-// handleRunnerClaudeSubscriptionAuthFailure lets a Run Claude Code task report
-// that Claude rejected its token. Only the token version of that run changes.
-func (s *Server) handleRunnerClaudeSubscriptionAuthFailure(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionRunPurpose)
-	if !ok {
-		return
-	}
-	var marked bool
-	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		_, err := requireClaudeRunConnection(tx, scope)
-		if err != nil {
-			return err
-		}
-		marked, err = models.MarkClaudeConnectionReconnectRequired(tx, scope.ConnectionID, scope.Generation, time.Now())
-		return err
-	})
-	if err != nil {
-		writeClaudeSubscriptionError(w, r, err)
-		return
-	}
-	if marked {
-		_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(r.Context()), scope.OrganizationID)
-	}
-	_ = writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "marked": marked})
 }
 
 func (s *Server) authenticateClaudeSubscriptionRunner(w http.ResponseWriter, r *http.Request, purpose string) (*runneraction.ClaudeSubscriptionScope, bool) {

@@ -101,7 +101,6 @@ func TestClaudeRunnerEndpointsRequireTheLoginToken(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Code)
 		assert.Equal(t, http.StatusUnauthorized, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken}).Code)
 	}
-	assert.Equal(t, http.StatusUnauthorized, f.call(f.server.handleRunnerClaudeSubscriptionAuthFailure, http.MethodPost, f.loginToken(), nil).Code)
 }
 
 func TestClaudeRunnerSignInFlow(t *testing.T) {
@@ -109,9 +108,10 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	token := f.loginToken()
 
 	for _, url := range []string{"http://claude.ai/oauth/authorize?x", "https://evil.example/oauth/authorize", "https://claude.ai.evil.example/x"} {
-		assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]string{"authorizeUrl": url}).Code, url)
+		assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]any{"authorizeUrl": url, "attempt": 1}).Code, url)
 	}
-	response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, map[string]string{"authorizeUrl": "https://claude.ai/oauth/authorize?abc"})
+	link := map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?abc", "attempt": 1}
+	response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, link)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Equal(t, "https://claude.ai/oauth/authorize?abc", f.reload().AuthorizeURL)
 
@@ -132,11 +132,31 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, response.Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
 	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	t.Run("lost code response", func(t *testing.T) {
+		// The request reached the server, but the runner did not receive the response.
+		f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.JSONEq(t, `{"code":"code#state"}`, response.Body.String())
+	})
+	t.Run("lost link response", func(t *testing.T) {
+		// The member could already see the link and submit a code before this retry.
+		response := f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, token, link)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.True(t, f.reload().CodeSubmitted())
+	})
 	response = f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"code":"code#state"}`, response.Body.String())
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-	assert.JSONEq(t, `{"pending":true}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String(), "a code is returned once")
+	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodPost, token, map[string]int{"attempt": 2}).Code)
+	assert.JSONEq(t, `{"code":"code#state"}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String())
+	for range 2 { // The acknowledgement response can also be lost.
+		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodPost, token, map[string]int{"attempt": 1})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	assert.JSONEq(t, `{"pending":true}`, f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil).Body.String())
+	assert.True(t, f.reload().CodeSubmitted(), "the member still sees verification in progress")
 
 	assert.Equal(t, http.StatusBadRequest, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": "sk-ant-api03-key"}).Code)
 	label := strings.Repeat("a", 255)
@@ -171,7 +191,7 @@ func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	oldToken := f.loginToken()
 	_, err := f.connection.BeginLogin(database.DB(t.Context()), uuid.New(), time.Now())
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, oldToken, map[string]string{"authorizeUrl": "https://claude.ai/oauth/authorize?x"}).Code)
+	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionProgress, http.MethodPost, oldToken, map[string]any{"authorizeUrl": "https://claude.ai/oauth/authorize?x", "attempt": 1}).Code)
 	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, oldToken, map[string]string{"token": testClaudeToken}).Code)
 	assert.Empty(t, f.reload().TokenCiphertext)
 }
@@ -210,77 +230,4 @@ func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	require.Equal(t, []string{"new-alias[1m]"}, stored.AvailableSubscriptionModels())
 	require.Equal(t, c.CredentialVersion, stored.CredentialVersion)
 	require.Equal(t, http.StatusConflict, read(token).Code)
-}
-
-func TestClaudeRunRestoresAndReportsOnlyItsLeasedToken(t *testing.T) {
-	f := newClaudeRunnerFixture(t)
-	db := database.DB(t.Context())
-	sealed, err := f.r.Encryptor.Encrypt(t.Context(), []byte(testClaudeToken), []byte(f.connection.ID.String()))
-	require.NoError(t, err)
-	require.NoError(t, f.connection.StoreToken(db, f.taskID, f.connection.LoginGeneration, sealed, "", time.Now()))
-	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
-	require.NoError(t, fleet.Create(db))
-	runTask := &models.RunnerTask{
-		ID: uuid.New(), OrganizationID: f.r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
-		State: models.RunnerTaskStateRunning, PayloadCiphertext: []byte("x"), QueuedAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now(),
-	}
-	require.NoError(t, db.Create(runTask).Error)
-	f.taskID = runTask.ID
-	factory, err := models.CreateFactory(db, f.r.Organization.ID, support.RandomName("Claude runs"), "", "")
-	require.NoError(t, err)
-	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, db, f.r.Organization.ID, f.r.User, factory.ID, runTask.ID)
-	token := f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion)
-	restore := func() *httptest.ResponseRecorder {
-		return f.call(f.server.handleRunnerClaudeSubscriptionCredentials, http.MethodGet, token, nil)
-	}
-	denied := restore()
-	require.Equal(t, http.StatusConflict, denied.Code)
-	assert.NotContains(t, denied.Body.String(), testClaudeToken)
-	_, err = models.ReserveClaudeRunLease(db, f.r.Organization.ID, factory.ID, runID, runTask.ID, "sonnet", time.Now())
-	require.NoError(t, err)
-	_, err = f.connection.Disconnect(db, time.Now())
-	require.ErrorIs(t, err, models.ErrClaudeConnectionActive)
-	grant := restore()
-	require.Equal(t, http.StatusOK, grant.Code, grant.Body.String())
-	assert.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, grant.Body.String())
-	assert.Equal(t, "no-store", grant.Header().Get("Cache-Control"))
-
-	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	require.ErrorIs(t, runTask.RequireSubscriptionLeaseAdmission(db), models.ErrClaudeCodeBYOSDisabled)
-	denied = restore()
-	require.Equal(t, http.StatusConflict, denied.Code)
-	assert.NotContains(t, denied.Body.String(), testClaudeToken)
-	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
-
-	observe := func(grant, window string, percent float64) *httptest.ResponseRecorder {
-		return f.call(f.server.handleRunnerClaudeSubscriptionUsage, http.MethodPost, grant, map[string]any{
-			"model":   "claude-sonnet-4-6",
-			"windows": []map[string]any{{"id": window, "usedPercent": percent}},
-		})
-	}
-	require.Equal(t, http.StatusNoContent, observe(token, models.ClaudeUsageWindowFiveHour, 15).Code)
-	require.Equal(t, http.StatusNoContent, observe(token, models.ClaudeUsageWindowSevenDay, 40).Code)
-	staleGrant := f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion+1)
-	require.Equal(t, http.StatusConflict, observe(staleGrant, models.ClaudeUsageWindowFiveHour, 99).Code)
-	recorded := f.reload()
-	require.Len(t, recorded.UsageWindows, 2)
-	assert.Equal(t, 15.0, recorded.UsageWindows[0].UsedPercent)
-	assert.Equal(t, 40.0, recorded.UsageWindows[1].UsedPercent)
-	require.Len(t, recorded.AvailableModels, 1)
-	assert.Equal(t, "claude-sonnet-4-6", recorded.AvailableModels[0].ID)
-	modelOnly := f.call(f.server.handleRunnerClaudeSubscriptionUsage, http.MethodPost, token, map[string]any{"model": "claude-opus-4-6"})
-	require.Equal(t, http.StatusNoContent, modelOnly.Code)
-	after := f.reload()
-	require.Len(t, after.AvailableModels, 2)
-	assert.Equal(t, recorded.UsageObservedAt, after.UsageObservedAt)
-	assert.Equal(t, recorded.UsageWindows, after.UsageWindows)
-
-	stale := f.call(f.server.handleRunnerClaudeSubscriptionAuthFailure, http.MethodPost, f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion+1), nil)
-	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
-	assert.Equal(t, models.ClaudeConnectionStatusReady, f.reload().Status)
-
-	response := f.call(f.server.handleRunnerClaudeSubscriptionAuthFailure, http.MethodPost, f.token(runneraction.ClaudeSubscriptionRunPurpose, f.connection.CredentialVersion), nil)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Equal(t, models.ClaudeConnectionStatusReconnectRequired, f.reload().Status)
-	require.Equal(t, http.StatusConflict, restore().Code)
 }

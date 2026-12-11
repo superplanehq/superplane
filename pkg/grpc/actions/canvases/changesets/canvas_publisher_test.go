@@ -199,6 +199,38 @@ func Test__NewCanvasPublisher(t *testing.T) {
 	require.ErrorContains(t, err, "no changes between live and draft version being applied")
 }
 
+func TestCanvasPublisherRejectsClaudeSubscriptionDraftAfterFeatureIsDisabled(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	configuration := map[string]any{
+		"machineType": "e1-large-amd64",
+		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+		"steps":       []any{map[string]any{"type": "prompt", "name": "Read", "prompt": "Read the input."}},
+	}
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Claude Code", []models.Node{
+		componentNode("agent", "Claude Code", "runnerClaudeCode", configuration),
+	}, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	err = publisher.Publish(ctx)
+	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	unchanged, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.Equal(t, live.ID, unchanged.ID)
+	nodes, err := models.FindCanvasNodes(canvas.ID)
+	require.NoError(t, err)
+	require.Empty(t, nodes)
+}
+
 func Test__CanvasPublisher_Publish(t *testing.T) {
 	t.Run("publishes mixed changes and promotes commit version to live", func(t *testing.T) {
 		r := support.Setup(t)

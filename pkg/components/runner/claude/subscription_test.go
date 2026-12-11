@@ -18,7 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -71,7 +71,7 @@ func TestClaudeKeepsBareModeWithAnAPIKey(t *testing.T) {
 	assert.Empty(t, result.Env["CLAUDE_CONFIG_DIR"])
 }
 
-func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
+func TestClaudePromptUsesTheProxyAndReportsSubscriptionUsage(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Unix()
 	for _, test := range []struct {
 		name     string
@@ -96,33 +96,42 @@ func TestClaudePromptRestoresOnlyItsSubscriptionIntoTheCLI(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			const testToken = "sk-ant-oat01-synthetic-test-token"
 			usage := make(chan json.RawMessage, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "Bearer task-grant", r.Header.Get("Authorization"))
-				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/claude-subscription/usage" {
+				if r.Method == http.MethodPost && r.URL.Path == "/usage" {
+					assert.Empty(t, r.Header.Get("Authorization"))
 					var observation json.RawMessage
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&observation))
 					usage <- observation
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
-				assert.Equal(t, "/api/v1/runner/claude-subscription/credentials", r.URL.Path)
-				_ = json.NewEncoder(w).Encode(map[string]string{"token": testToken})
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" {
+					assert.Equal(t, "Bearer superplane-proxy", r.Header.Get("Authorization"))
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
 			}))
 			defer server.Close()
 			dir := t.TempDir()
 			cli := `#!/usr/bin/env node
 const { env, argv } = process;
-if (env.CLAUDE_CODE_OAUTH_TOKEN !== "sk-ant-oat01-synthetic-test-token"
-  || env.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN || env.ANTHROPIC_API_KEY
-  || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL
+if (env.CLAUDE_CODE_OAUTH_TOKEN !== "superplane-proxy"
+  || env.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN || env.SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY
+  || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN
   || env.CLAUDE_CONFIG_DIR !== env.SUPERPLANE_TASK_DIR + "/claude-config"
   || argv.includes("--bare") || !argv.includes("--strict-mcp-config")) process.exit(2);
-console.log(JSON.stringify({type:"system",subtype:"init",model:"claude-sonnet-4-6"}));
-console.log(JSON.stringify(` + test.event + `));
-console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed"}}));
-console.log(JSON.stringify({type:"result",subtype:"success",result:"Done.",is_error:false}));
+fetch(env.ANTHROPIC_BASE_URL + "/v1/messages", {
+  method: "POST", headers: {Authorization: "Bearer " + env.CLAUDE_CODE_OAUTH_TOKEN},
+}).then((response) => {
+  if (!response.ok) process.exit(3);
+  console.log(JSON.stringify({type:"system",subtype:"init",model:"claude-sonnet-4-6"}));
+  console.log(JSON.stringify(` + test.event + `));
+  console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed"}}));
+  console.log(JSON.stringify({type:"result",subtype:"success",result:"Done.",is_error:false}));
+});
 `
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(cli), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "prompt_count"), []byte("0"), 0o600))
@@ -133,11 +142,10 @@ console.log(JSON.stringify({type:"result",subtype:"success",result:"Done.",is_er
 			cmd := exec.Command("node", script, prompt)
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "SUPERPLANE_TASK_DIR=" + dir,
 				"SUPERPLANE_RESULT_FILE=" + filepath.Join(dir, "result.json"), "SUPERPLANE_BASE_URL=" + server.URL,
-				"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN=task-grant", "ANTHROPIC_API_KEY=stray",
+				"SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY=" + server.URL, "ANTHROPIC_API_KEY=stray",
 				"ANTHROPIC_AUTH_TOKEN=stray", "ANTHROPIC_BASE_URL=http://invalid.test"}
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, string(output))
-			assert.NotContains(t, string(output), testToken)
 			assert.NotContains(t, string(output), "waiting to continue")
 			select {
 			case observation := <-usage:
@@ -190,7 +198,7 @@ func executeWithClaudeSubscription(t *testing.T, subscription core.ClaudeSubscri
 	return tasks, err
 }
 
-func TestRunClaudeCodeSubscriptionOnlyQueuesATaskScopedCredential(t *testing.T) {
+func TestRunClaudeCodeSubscriptionQueuesWithoutCredentialsInTheEnvironment(t *testing.T) {
 	connectionID := uuid.New()
 	tasks, err := executeWithClaudeSubscription(t, &fakeClaudeSubscription{credentials: core.ClaudeSubscriptionLease{
 		ConnectionID:      connectionID,
@@ -198,21 +206,15 @@ func TestRunClaudeCodeSubscriptionOnlyQueuesATaskScopedCredential(t *testing.T) 
 	}}, nil)
 	require.NoError(t, err)
 
-	var req createTaskRequest
+	var req api.TaskPayload
 	require.NoError(t, json.Unmarshal(tasks.Payload, &req))
+	assert.True(t, req.ClaudeSubscription)
 	for _, variable := range req.Environment {
+		assert.NotEqual(t, runner.EnvClaudeSubscriptionToken, variable.Name)
 		assert.NotEqual(t, envClaudeOAuthToken, variable.Name)
 		assert.NotEqual(t, envAnthropicAPIKey, variable.Name)
 		assert.NotEqual(t, envAnthropicAuthToken, variable.Name)
 	}
-	runToken := requireEnvironmentValue(t, req.Environment, runner.EnvClaudeSubscriptionToken)
-	scope, err := runner.ParseClaudeSubscriptionToken(jwt.NewSigner("test-secret"), runToken, runner.ClaudeSubscriptionRunPurpose)
-	require.NoError(t, err)
-	assert.Equal(t, connectionID, scope.ConnectionID)
-	assert.Equal(t, int64(3), scope.Generation)
-	assert.Equal(t, tasks.CreatedID, scope.TaskID.String(), "the run token must name the created task")
-	_, err = runner.ParseClaudeSubscriptionToken(jwt.NewSigner("test-secret"), runToken, runner.ClaudeSubscriptionLoginPurpose)
-	require.Error(t, err, "a run token must not act as a sign-in token")
 }
 
 func TestRunClaudeCodeSubscriptionRequiresAFactoryCanvas(t *testing.T) {

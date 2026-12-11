@@ -48,7 +48,7 @@ func (f claudeFixture) connect(t *testing.T) *models.FactoryClaudeConnection {
 	now := time.Now()
 	_, err := connection.BeginLogin(f.db, taskID, now)
 	require.NoError(t, err)
-	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, connection.LoginGeneration, "https://claude.ai/oauth/authorize?x", "", now))
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, connection.LoginGeneration, 1, "https://claude.ai/oauth/authorize?x", "", now))
 	require.NoError(t, connection.StoreToken(f.db, taskID, connection.LoginGeneration, []byte("token-ciphertext"), "", now))
 	return connection
 }
@@ -84,22 +84,19 @@ func TestClaudeSignInStoresATokenValidForOneYear(t *testing.T) {
 	require.NoError(t, err)
 	generation := connection.LoginGeneration
 	require.ErrorIs(t, connection.SubmitCode(f.db, []byte("code"), now), models.ErrClaudeCodeNotExpected, "a code needs a sign-in link first")
-	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, "https://claude.ai/oauth/authorize?x", "", now))
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 1, "https://claude.ai/oauth/authorize?x", "", now))
 
-	code, err := connection.ConsumeCode(f.db, taskID, generation, now)
+	code, err := connection.ReadCode(f.db, taskID, generation)
 	require.NoError(t, err)
 	assert.Nil(t, code, "no code before the member submits one")
 	require.NoError(t, connection.SubmitCode(f.db, []byte("code-ciphertext"), now))
 	assert.True(t, reloadClaudeConnection(t, f.db, connection.ID).CodeSubmitted())
 
-	_, err = connection.ConsumeCode(f.db, uuid.New(), generation, now)
+	_, err = connection.ReadCode(f.db, uuid.New(), generation)
 	require.ErrorIs(t, err, models.ErrClaudeConnectionStale, "another task cannot read the code")
-	code, err = connection.ConsumeCode(f.db, taskID, generation, now)
+	code, err = connection.ReadCode(f.db, taskID, generation)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("code-ciphertext"), code)
-	code, err = connection.ConsumeCode(f.db, taskID, generation, now)
-	require.NoError(t, err)
-	assert.Nil(t, code, "a code is returned once")
 
 	require.ErrorIs(t, connection.StoreToken(f.db, taskID, generation-1, []byte("token"), "", now), models.ErrClaudeConnectionStale)
 	require.NoError(t, connection.StoreToken(f.db, taskID, generation, []byte("token"), "", now))
@@ -158,15 +155,17 @@ func TestClaudeRejectedCodeKeepsTheSignInWithANewLink(t *testing.T) {
 	_, err := connection.BeginLogin(f.db, taskID, now)
 	require.NoError(t, err)
 	generation := connection.LoginGeneration
-	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, "https://claude.ai/oauth/authorize?a", "", now))
+	const link = "https://claude.ai/oauth/authorize?a"
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 1, link, "", now))
 	require.NoError(t, connection.SubmitCode(f.db, []byte("wrong"), now))
 	_, err = connection.BeginLogin(f.db, uuid.New(), now)
 	require.ErrorIs(t, err, models.ErrClaudeConnectionBusy, "a submitted code is being verified")
 
-	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, "https://claude.ai/oauth/authorize?b", "Claude did not accept the code.", now))
+	// The CLI can repeat the URL for a new attempt.
+	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 2, link, "Claude did not accept the code.", now))
 	stored := reloadClaudeConnection(t, f.db, connection.ID)
 	assert.Equal(t, models.ClaudeConnectionStatusPending, stored.Status)
-	assert.Equal(t, "https://claude.ai/oauth/authorize?b", stored.AuthorizeURL)
+	assert.Equal(t, link, stored.AuthorizeURL)
 	assert.Equal(t, "Claude did not accept the code.", stored.LoginError)
 	assert.False(t, stored.CodeSubmitted())
 
@@ -174,7 +173,7 @@ func TestClaudeRejectedCodeKeepsTheSignInWithANewLink(t *testing.T) {
 	stored = reloadClaudeConnection(t, f.db, connection.ID)
 	assert.Equal(t, models.ClaudeConnectionStatusDisconnected, stored.Status)
 	assert.Equal(t, "Claude sign-in failed.", stored.LoginError)
-	require.ErrorIs(t, stored.RecordAuthorizeURL(f.db, taskID, generation, "https://claude.ai/oauth/authorize?c", "", now), models.ErrClaudeConnectionStale)
+	require.ErrorIs(t, stored.RecordAuthorizeURL(f.db, taskID, generation, 3, link, "", now), models.ErrClaudeConnectionStale)
 }
 
 func TestClaudeStartReplacesASignInThatWaitsForACode(t *testing.T) {
