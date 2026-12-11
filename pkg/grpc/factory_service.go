@@ -23,15 +23,16 @@ func NewFactoryService(
 	reg *registry.Registry,
 	encryptor crypto.Encryptor,
 	authService authorization.Authorization,
-	webhookBaseURL string,
+	webhookBaseURL, baseURL string,
 ) *FactoryService {
 	return &FactoryService{
 		registry: reg,
 		intakeDeps: actions.IntakeDependencies{
-			Registry:       reg,
-			Encryptor:      encryptor,
-			AuthService:    authService,
-			WebhookBaseURL: webhookBaseURL,
+			Registry:             reg,
+			Encryptor:            encryptor,
+			AuthService:          authService,
+			WebhookBaseURL:       webhookBaseURL,
+			OAuthCallbackBaseURL: baseURL,
 		},
 	}
 }

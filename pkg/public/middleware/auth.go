@@ -157,7 +157,7 @@ func AccountAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
 			// target user's account so that non-admin handlers
 			// (getAccount, listOrganizations, etc.) see the target
 			// user's data instead of the admin's.
-			targetAccount, info, supportSessionErr := resolveSupportSessionAccount(jwtSigner, r, account)
+			targetAccount, info, supportSessionErr := ResolveSupportSessionAccount(jwtSigner, r, account)
 			if errors.Is(supportSessionErr, models.ErrAccountBlocked) {
 				supportsession.ClearCookie(w, r)
 			}
@@ -185,10 +185,10 @@ func AccountAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
 	}
 }
 
-// resolveSupportSessionAccount checks for a support session cookie and,
+// ResolveSupportSessionAccount checks for a support session cookie and,
 // if valid, returns the target Account so it can be used as the
-// effective account for non-admin endpoints.
-func resolveSupportSessionAccount(
+// effective account for non-admin endpoints. The admin must already be authenticated.
+func ResolveSupportSessionAccount(
 	jwtSigner *jwt.Signer,
 	r *http.Request,
 	admin *models.Account,

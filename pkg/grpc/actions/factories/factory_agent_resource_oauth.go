@@ -1,13 +1,16 @@
 package factories
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/encryption"
@@ -57,12 +60,12 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(invalidArgument("this connection uses a header, not sign-in"), "failed to start MCP OAuth")
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(deps.WebhookBaseURL), "/")
-	if baseURL == "" {
+	callbackBaseURL := strings.TrimRight(strings.TrimSpace(cmp.Or(deps.OAuthCallbackBaseURL, deps.WebhookBaseURL)), "/")
+	if callbackBaseURL == "" {
 		return nil, factoryErrorToStatus(invalidArgument("public SuperPlane URL is missing"), "failed to start MCP OAuth")
 	}
 
-	httpClient := mcp.DoerFromCore(deps.Registry.HTTPContext())
+	httpClient := mcpHTTPClient(deps)
 	oauthCtx, cancel := mcp.TimeoutContext(ctx)
 	defer cancel()
 
@@ -72,8 +75,9 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(invalidArgument(mcp.UserFacingOAuthError(err)), "failed to start MCP OAuth")
 	}
 
-	redirectURI := mcp.CallbackURL(baseURL)
-	clientMetadataURL := mcp.ClientMetadataURL(baseURL)
+	redirectURI := mcp.CallbackURL(callbackBaseURL)
+	// The provider must be able to fetch the metadata, even when the app runs on localhost.
+	clientMetadataURL := mcp.ClientMetadataURL(cmp.Or(deps.WebhookBaseURL, callbackBaseURL))
 	clientID, useDCR, err := discovery.SelectClientID(clientMetadataURL)
 	if err != nil {
 		_ = resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthVendorRejected, mcp.UserFacingOAuthError(err), nil)
@@ -100,7 +104,9 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(err, "failed to start MCP OAuth")
 	}
 
-	if err := persistOAuthStart(ctx, db, deps.Encryptor, resource, discovery, clientID, clientSecret, pkce.Verifier, state, connectedBy); err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return persistOAuthStart(ctx, tx, deps.Encryptor, resource, discovery, clientID, clientSecret, pkce.Verifier, state, connectedBy)
+	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to start MCP OAuth")
 	}
 
@@ -200,10 +206,10 @@ func persistOAuthStart(
 			return err
 		}
 	}
-	if err := resource.SetOAuthConnector(db, connectedBy); err != nil {
+	if err := resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNotConnected, "", nil); err != nil {
 		return err
 	}
-	return resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNotConnected, "", nil)
+	return resource.SetOAuthConnector(db, connectedBy)
 }
 
 func factoryAgentPagePath(orgSlug, factoryKey string) string {
@@ -213,12 +219,22 @@ func factoryAgentPagePath(orgSlug, factoryKey string) string {
 func CompleteFactoryAgentResourceOAuth(
 	ctx context.Context,
 	deps IntakeDependencies,
+	accountID uuid.UUID,
 	baseURL, code, state, oauthError string,
 ) (redirectPath string, statusCode int, message string) {
+	if accountID == uuid.Nil {
+		return "", http.StatusUnauthorized, "Unauthorized"
+	}
+	if deps.AuthService == nil {
+		return "", http.StatusForbidden, "Forbidden"
+	}
 	db := database.DB(ctx)
 	resource, err := models.FindFactoryAgentResourceByOAuthState(db, state)
 	if err != nil {
 		return "", 404, "agent resource not found"
+	}
+	if !canCompleteFactoryAgentResourceOAuth(ctx, db, deps.AuthService, resource, accountID) {
+		return "", http.StatusForbidden, "Forbidden"
 	}
 	factory, err := models.FindFactory(db, resource.OrganizationID, resource.FactoryID)
 	if err != nil {
@@ -276,6 +292,21 @@ func CompleteFactoryAgentResourceOAuth(
 	_ = resource.ClearOAuthPending(db)
 	finishFactoryAgentResourceOAuthConnect(ctx, deps, db, resource)
 	return redirectPath, 302, ""
+}
+
+func canCompleteFactoryAgentResourceOAuth(
+	ctx context.Context, db *gorm.DB, authService authorization.Authorization, resource *models.FactoryAgentResource, accountID uuid.UUID,
+) bool {
+	if resource.OAuthConnectedBy == nil {
+		return false
+	}
+	orgID := resource.OrganizationID.String()
+	user, err := models.FindActiveUserByIDInTransaction(db.Preload("Account"), orgID, resource.OAuthConnectedBy.String())
+	if err != nil || !user.IsHuman() || user.Account == nil || user.Account.ID != accountID || user.Account.IsBlocked() {
+		return false
+	}
+	allowed, err := authService.CheckOrganizationPermission(ctx, user.ID.String(), orgID, "factories", "update")
+	return err == nil && allowed
 }
 
 func finishFactoryAgentResourceOAuthConnect(ctx context.Context, deps IntakeDependencies, db *gorm.DB, resource *models.FactoryAgentResource) {
