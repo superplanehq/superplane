@@ -249,3 +249,26 @@ func Test__IsHidden(t *testing.T) {
 	assert.False(t, IsHidden(FeatureFactories))
 	assert.False(t, IsHidden("github_enterprise"))
 }
+
+func TestConfigureForInstallation_ClaudeSubscriptionRelease(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		selfHosted       string
+		installationType string
+		released         bool
+	}{
+		{name: "hosted Kubernetes", installationType: "kubernetes"},
+		{name: "self-hosted Kubernetes", selfHosted: "yes", installationType: "kubernetes", released: true},
+		{name: "single-host package", installationType: "single-host", released: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SUPERPLANE_SELF_HOSTED", tt.selfHosted)
+			t.Setenv("SUPERPLANE_INSTALLATION_TYPE", tt.installationType)
+			t.Cleanup(WithRegistryForTest(All()))
+
+			ConfigureForInstallation()
+
+			assert.Equal(t, tt.released, IsReleased(FeatureClaudeCodeBYOS))
+		})
+	}
+}
