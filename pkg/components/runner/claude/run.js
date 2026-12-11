@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { spawn, spawnSync } = require("child_process");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const TOOL_RESULT_MAX_CHARS = 800;
 const TOOL_RESULT_MAX_LINES = 24;
@@ -386,10 +387,18 @@ async function restoreClaudeEnvironment(env) {
   const grant = env[CLAUDE_SUBSCRIPTION_RUN_TOKEN_ENV];
   if (!grant) return env;
   const base = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
-  const response = await fetch(base + "/api/v1/runner/claude-subscription/credentials", {
-    headers: { Authorization: "Bearer " + grant },
-    signal: AbortSignal.timeout(15000),
-  });
+  const fetchCredentials = () =>
+    fetch(base + "/api/v1/runner/claude-subscription/credentials", {
+      headers: { Authorization: "Bearer " + grant },
+      signal: AbortSignal.timeout(15000),
+    });
+  let response = await fetchCredentials();
+  for (const delayMs of [250, 500, 1000]) {
+    if (response.status !== 503) break;
+    await response.body?.cancel();
+    await delay(delayMs);
+    response = await fetchCredentials();
+  }
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error("Could not restore the task owner's Claude connection (" + response.status + ").");

@@ -21,6 +21,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/metadata"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const testClaudeToken = "sk-ant-oat01-0123456789abcdefABCDEF_-0123456789"
@@ -351,6 +353,16 @@ func TestClaudeRunRestoresAndReportsOnlyItsLeasedToken(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.connection.Disconnect(db, time.Now())
 	require.ErrorIs(t, err, models.ErrClaudeConnectionActive)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var order models.FactoryWorkOrder
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "source_run_id = ?", runID).Error; err != nil {
+			return err
+		}
+		busy := restore()
+		assert.Equal(t, http.StatusServiceUnavailable, busy.Code)
+		assert.NotContains(t, busy.Body.String(), testClaudeToken)
+		return nil
+	}))
 	grant := restore()
 	require.Equal(t, http.StatusOK, grant.Code, grant.Body.String())
 	assert.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, grant.Body.String())
