@@ -137,6 +137,27 @@ func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	noEffortApp := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
+	laterStartLine, err := factory.CreateLine(db, "later-start", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: noEffortApp.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	t.Run("later start skips the model with no effort options", func(t *testing.T) {
+		order, err := factory.CreateWorkOrder(db, "Start at the second step", "", &r.User, []uuid.UUID{owner.ID}, nil)
+		require.NoError(t, err)
+		response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+			FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: laterStartLine.Name,
+			StartStepIndex: 1, ThinkingLevel: "high",
+		})
+		require.NoError(t, err)
+		require.Len(t, response.Order.LineDispatches, 1)
+		dispatch := response.Order.LineDispatches[0]
+		assert.Equal(t, "high", dispatch.ThinkingLevel)
+		require.Len(t, dispatch.StepExecutions, 1)
+		assert.Equal(t, int32(1), dispatch.StepExecutions[0].StepIndex)
+	})
 
 	for _, scenario := range []struct {
 		name  string
