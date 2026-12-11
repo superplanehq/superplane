@@ -229,7 +229,7 @@ func Test__NodeRequestCleanupWorker_DeletesExpiredDatadogWebhookReceipts(t *test
 	assert.Equal(t, int64(1), countDatadogReceiptsByID(t, recent))
 }
 
-func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *testing.T) {
+func Test__NodeRequestCleanupWorker_DeletesRunnerOperationsAfterRetention(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	integration := models.NewIntegration(uuid.New(), r.Organization.ID, "slack", "slack-retention", nil)
@@ -242,6 +242,8 @@ func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *test
 		{"slack-runner-operation:expired", now.Add(-48 * time.Hour)},
 		{"slack-runner-operation:recent", now.Add(-time.Hour)},
 		{"slack-runner-operation:active", now.Add(time.Hour)},
+		{"gcp-runner-workflow:expired", now.Add(-48 * time.Hour)},
+		{"gcp-runner-workflow:active", now.Add(time.Hour)},
 		{"review-check:other", now.Add(-48 * time.Hour)},
 	} {
 		payload, err := json.Marshal(map[string]time.Time{"deadline": tc.deadline})
@@ -260,7 +262,7 @@ func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *test
 	for _, record := range records {
 		keys = append(keys, record.Key)
 	}
-	require.ElementsMatch(t, []string{"slack-runner-operation:recent", "slack-runner-operation:active", "review-check:other"}, keys)
+	require.ElementsMatch(t, []string{"slack-runner-operation:recent", "slack-runner-operation:active", "gcp-runner-workflow:active", "review-check:other"}, keys)
 }
 
 func Test__NodeRequestCleanupWorker_DeletesExpiredOrganizationInvitationSends(t *testing.T) {

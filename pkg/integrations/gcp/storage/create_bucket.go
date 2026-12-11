@@ -238,9 +238,21 @@ func (c *CreateBucket) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", "location is required")
 	}
 
+	client, err := getClient(ctx.HTTP, ctx.Integration)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+	}
+	bucket, err := createBucket(context.Background(), client, client.ProjectID(), bucketRequest(spec))
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create bucket", err, roleHintAdmin))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, bucketPayloadType, []any{bucketPayload(bucket)})
+}
+
+func bucketRequest(spec CreateBucketSpec) map[string]any {
 	body := map[string]any{
-		"name":     name,
-		"location": location,
+		"name":     strings.TrimSpace(spec.Name),
+		"location": strings.TrimSpace(spec.Location),
 	}
 	if storageClass := strings.TrimSpace(spec.StorageClass); storageClass != "" {
 		body["storageClass"] = storageClass
@@ -258,17 +270,7 @@ func (c *CreateBucket) Execute(ctx core.ExecutionContext) error {
 		body["labels"] = labels
 	}
 
-	client, err := getClient(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
-	}
-
-	bucket, err := createBucket(context.Background(), client, client.ProjectID(), body)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create bucket", err, roleHintAdmin))
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, bucketPayloadType, []any{bucketPayload(bucket)})
+	return body
 }
 
 func (c *CreateBucket) Cancel(ctx core.ExecutionContext) error {

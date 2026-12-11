@@ -22,7 +22,7 @@ const (
 	expiredRecordCleanupBatch             = 500
 	hostedModelCallOutcomeRetention       = 25 * time.Hour
 	hostedModelCallOutcomeCleanupBatches  = 10
-	slackRunnerOperationRetention         = 24 * time.Hour
+	runnerOperationRetention              = 24 * time.Hour
 )
 
 // deleteExpiredHostedModelCallOutcomesBatch is replaced in tests so a model
@@ -78,7 +78,7 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	w.deleteExpiredOrganizationInvitationSends()
 	w.deleteUnusedSSOIdentitySessions()
 	w.deleteExpiredSSOLogoutReplays()
-	w.deleteExpiredSlackRunnerOperations(ctx)
+	w.deleteExpiredRunnerOperations(ctx)
 
 	startedAt := time.Now()
 	olderThan := startedAt.AddDate(0, 0, -w.retentionDays)
@@ -106,15 +106,15 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	logger.Info("Deleted completed node requests")
 }
 
-func (w *NodeRequestCleanupWorker) deleteExpiredSlackRunnerOperations(ctx context.Context) {
-	cutoff := time.Now().Add(-slackRunnerOperationRetention)
-	deleted, err := models.DeleteExpiredSlackRunnerOperations(database.DB(ctx), cutoff, expiredRecordCleanupBatch)
+func (w *NodeRequestCleanupWorker) deleteExpiredRunnerOperations(ctx context.Context) {
+	cutoff := time.Now().Add(-runnerOperationRetention)
+	deleted, err := models.DeleteExpiredRunnerOperations(database.DB(ctx), cutoff, expiredRecordCleanupBatch)
 	if err != nil {
-		w.logger.Errorf("Error cleaning Slack runner operations: %v", err)
+		w.logger.Errorf("Error cleaning runner operations: %v", err)
 		return
 	}
 	if deleted > 0 {
-		w.logger.WithField("deleted", deleted).Info("Deleted expired Slack runner operations")
+		w.logger.WithField("deleted", deleted).Info("Deleted expired runner operations")
 	}
 }
 

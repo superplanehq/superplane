@@ -21,6 +21,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/aws"
+	"github.com/superplanehq/superplane/pkg/integrations/gcp"
+	gcpcommon "github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -43,6 +45,49 @@ func (i awsTestIntegration) RunnerActions() []core.CallableIntegrationAction {
 		actions[index] = testActionHTTP{action, i.http}
 	}
 	return actions
+}
+
+type sdkGCPIntegration struct {
+	*gcp.GCP
+	http core.HTTPContext
+}
+
+func (i sdkGCPIntegration) Actions() []core.Action {
+	actions := i.GCP.Actions()
+	for index, action := range actions {
+		wrapped := slackTestCanvasAction{action, testActionHTTP{action.(core.CallableIntegrationAction), i.http}}
+		if configured, ok := action.(core.RunnerActionConfiguration); ok {
+			actions[index] = sdkConfiguredAction{wrapped, configured}
+		} else {
+			actions[index] = wrapped
+		}
+	}
+	return actions
+}
+
+func (i sdkGCPIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.GCP.RunnerActions()
+	for index, action := range actions {
+		actions[index] = testActionHTTP{action, i.http}
+	}
+	return actions
+}
+
+type sdkConfiguredAction struct {
+	slackTestCanvasAction
+	core.RunnerActionConfiguration
+}
+
+func createSDKGCPConnection(t *testing.T, r *support.ResourceRegistry) *models.Integration {
+	t.Helper()
+	db := database.DB(t.Context())
+	connection := models.NewIntegration(uuid.New(), r.Organization.ID, "gcp", "sandbox-cloud", nil)
+	connection.State = models.IntegrationStateReady
+	connection.Metadata = datatypes.NewJSONType(map[string]any{"projectId": "sandbox", "authMethod": gcpcommon.AuthMethodWIF})
+	require.NoError(t, db.Create(connection).Error)
+	ctx := contexts.NewIntegrationContext(db, nil, connection, r.Encryptor, r.Registry, nil)
+	require.NoError(t, ctx.SetSecret(gcpcommon.SecretNameAccessToken, []byte("sandbox-gcp-token")))
+	return connection
 }
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
@@ -71,7 +116,8 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	for key, value := range map[string]string{"accessKeyId": "sdk-aws-access", "secretAccessKey": "sdk-aws-key", "sessionToken": "sdk-aws-session"} {
 		require.NoError(t, awsContext.SetSecret(key, []byte(value)))
 	}
-	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, awsConnection)
+	gcpConnection := createSDKGCPConnection(t, r)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, awsConnection, gcpConnection)
 	r.Registry.Integrations["aws"] = awsTestIntegration{AWS: &aws.AWS{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if err := req.ParseForm(); err != nil {
 			return nil, err
@@ -80,6 +126,21 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 			return nil, fmt.Errorf("unexpected AWS request")
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-123</instanceId><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`))}, nil
+	})}
+	r.Registry.Integrations["gcp"] = sdkGCPIntegration{GCP: &gcp.GCP{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer sandbox-gcp-token" {
+			return nil, fmt.Errorf("unexpected Google Cloud credentials or method")
+		}
+		var response string
+		switch req.URL.String() {
+		case "https://compute.googleapis.com/compute/v1/projects/sandbox/zones/us-central1-a/instances/test-vm":
+			response = `{"id":"123","name":"test-vm","status":"RUNNING"}`
+		case "https://cloudbuild.googleapis.com/v1/projects/sandbox/builds/test-build":
+			response = `{"id":"test-build","status":"SUCCESS"}`
+		default:
+			return nil, fmt.Errorf("unexpected Google Cloud request")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
 	})}
 	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
@@ -157,6 +218,17 @@ assert.equal(handoff.state,"pending");
 await handle({id:4,method:"tools/call",params:{name:"slack_get_interaction",arguments:{operationId:handoff.operationId}}},transport);
 assert.deepEqual(replies[3].result.structuredContent.result,handoff);
 assert.ok(!JSON.stringify(replies).includes("sdk-slack-bot-token"));
+const vm = await superplane.gcp.getVMInstance({instance:"zones/us-central1-a/instances/test-vm"});
+assert.equal(vm.status, "RUNNING");
+const buildInput = {buildId:"test-build"};
+const build = await superplane.gcp.cloudbuild.getBuild(buildInput);
+assert.equal(build.status, "SUCCESS");
+assert.equal(integrations("describe", "gcp.cloudbuild.getBuild").name, "gcp.cloudbuild.getBuild");
+assert.deepEqual(integrations("call", "gcp.cloudbuild.getBuild", "--json", JSON.stringify(buildInput)), build);
+assert.ok(replies[0].result.tools.some(tool => tool.name === "gcp_cloudbuild_get_build"));
+await handle({id:5,method:"tools/call",params:{name:"gcp_cloudbuild_get_build",arguments:buildInput}},transport);
+assert.deepEqual(replies[4].result.structuredContent.result, build);
+assert.ok(!JSON.stringify(replies).includes("sandbox-gcp-token"));
 await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);

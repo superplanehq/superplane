@@ -152,48 +152,50 @@ func (g *GetVMInstanceMetrics) Setup(ctx core.SetupContext) error {
 }
 
 func (g *GetVMInstanceMetrics) Execute(ctx core.ExecutionContext) error {
-	spec := GetVMInstanceMetricsSpec{}
-	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode configuration: %v", err))
-	}
-
-	duration, ok := instanceLookbackDurations[spec.LookbackPeriod]
-	if !ok {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("invalid lookbackPeriod %q", spec.LookbackPeriod))
-	}
-
-	urlProject, zone, instanceName, err := parseInstancePath(spec.Instance)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
-	}
-
 	client, err := getClient(ctx)
 	if err != nil {
 		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
 	}
+	result, err := instanceMetrics(context.Background(), client, ctx.Configuration)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.compute.vmInstance.metrics", []any{result})
+}
 
-	project := client.ProjectID()
-	if urlProject != "" && urlProject != project {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf(
-			"instance belongs to project %q but this GCP integration is bound to project %q; cross-project operations are not supported",
-			urlProject, project,
-		))
+func instanceMetrics(callCtx context.Context, client Client, configuration any) (map[string]any, error) {
+	spec := GetVMInstanceMetricsSpec{}
+	if err := mapstructure.Decode(configuration, &spec); err != nil {
+		return nil, &core.ActionInputError{Err: err}
 	}
 
-	callCtx := context.Background()
+	duration, ok := instanceLookbackDurations[spec.LookbackPeriod]
+	if !ok {
+		return nil, &core.ActionInputError{Err: fmt.Errorf("invalid lookbackPeriod %q", spec.LookbackPeriod)}
+	}
+
+	urlProject, zone, instanceName, err := parseInstancePath(spec.Instance)
+	if err != nil {
+		return nil, &core.ActionInputError{Err: err}
+	}
+
+	project := client.ProjectID()
+	if err := boundComputeResource(project, urlProject, zone, instanceName); err != nil {
+		return nil, err
+	}
 
 	// Cloud Monitoring filters by the numeric instance_id, so resolve it first.
 	body, err := GetInstance(callCtx, client, project, zone, instanceName)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to read instance: %v", err))
+		return nil, fmt.Errorf("failed to read instance: %w", err)
 	}
 	instancePayload, err := InstancePayloadFromGetResponse(body, zone)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse instance: %v", err))
+		return nil, fmt.Errorf("failed to parse instance: %w", err)
 	}
 	instanceID, _ := instancePayload["instanceId"].(string)
 	if instanceID == "" || instanceID == "0" {
-		return ctx.ExecutionState.Fail("error", "could not resolve numeric instance ID for metrics query")
+		return nil, fmt.Errorf("could not resolve numeric instance ID for metrics query")
 	}
 
 	endTime := time.Now().UTC()
@@ -202,19 +204,19 @@ func (g *GetVMInstanceMetrics) Execute(ctx core.ExecutionContext) error {
 	cpu, err := queryInstanceMetric(callCtx, client, project, instanceID,
 		"compute.googleapis.com/instance/cpu/utilization", "ALIGN_MEAN", startTime, endTime)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to get CPU metrics: %v", err))
+		return nil, fmt.Errorf("failed to get CPU metrics: %w", err)
 	}
 
 	inbound, err := queryInstanceMetric(callCtx, client, project, instanceID,
 		"compute.googleapis.com/instance/network/received_bytes_count", "ALIGN_RATE", startTime, endTime)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to get inbound network metrics: %v", err))
+		return nil, fmt.Errorf("failed to get inbound network metrics: %w", err)
 	}
 
 	outbound, err := queryInstanceMetric(callCtx, client, project, instanceID,
 		"compute.googleapis.com/instance/network/sent_bytes_count", "ALIGN_RATE", startTime, endTime)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to get outbound network metrics: %v", err))
+		return nil, fmt.Errorf("failed to get outbound network metrics: %w", err)
 	}
 
 	payload := map[string]any{
@@ -229,11 +231,7 @@ func (g *GetVMInstanceMetrics) Execute(ctx core.ExecutionContext) error {
 		"avgNetworkOutboundBytesPerSec": roundTo(averageTimeSeries(outbound), 2),
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.compute.vmInstance.metrics",
-		[]any{payload},
-	)
+	return payload, nil
 }
 
 // timeSeriesResponse models the subset of the Cloud Monitoring timeSeries.list

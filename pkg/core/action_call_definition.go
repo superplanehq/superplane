@@ -134,7 +134,9 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 					alternatives = append(alternatives, map[string]any{"not": map[string]any{"required": []string{condition.Field}}})
 				}
 			}
-			conditions = append(conditions, map[string]any{"if": map[string]any{"anyOf": alternatives}, "then": map[string]any{"required": []string{field.Name}}})
+			if len(alternatives) > 0 {
+				conditions = append(conditions, map[string]any{"if": map[string]any{"anyOf": alternatives}, "then": map[string]any{"required": []string{field.Name}}})
+			}
 		}
 	}
 	schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
@@ -147,7 +149,7 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeDateTime, configuration.FieldTypeXML, configuration.FieldTypeTimezone:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeDateTime, configuration.FieldTypeXML, configuration.FieldTypeTimezone, configuration.FieldTypeGitRef:
 		schema["type"] = "string"
 	case configuration.FieldTypeIntegrationResource:
 		schema["type"] = "string"

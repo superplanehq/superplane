@@ -12,6 +12,8 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
 	"golang.org/x/oauth2/google"
+	"google.golang.org/api/idtoken"
+	"google.golang.org/api/option"
 )
 
 const defaultComputeBaseURL = "https://compute.googleapis.com/compute/v1"
@@ -68,11 +70,52 @@ func (c *Client) ExecRequest(ctx context.Context, method, url string, body io.Re
 		return nil, fmt.Errorf("failed to get GCP access token: %w", err)
 	}
 
+	return c.execAuthenticated(ctx, method, url, body, "Authorization", token.AccessToken)
+}
+
+// InvokeCloudRun sends an audience-bound identity token instead of an OAuth
+// access token. The target service can read the Authorization header.
+func (c *Client) InvokeCloudRun(ctx context.Context, integration core.IntegrationContext, endpoint string, body any) ([]byte, error) {
+	secrets, err := integration.GetSecrets()
+	if err != nil {
+		return nil, err
+	}
+	if AuthMethodFromMetadata(integration.GetMetadata()) == AuthMethodWIF {
+		return nil, &core.ActionInputError{Err: fmt.Errorf("Cloud Run invocation requires a service account key connection")}
+	}
+	key := FindSecretValue(secrets, SecretNameServiceAccountKey)
+	var credential struct {
+		TokenURI string `json:"token_uri"`
+	}
+	if json.Unmarshal(key, &credential) != nil || credential.TokenURI != "https://oauth2.googleapis.com/token" {
+		return nil, fmt.Errorf("the service account key has an unsupported token endpoint")
+	}
+	audience := strings.TrimSuffix(endpoint, "/")
+	source, err := idtoken.NewTokenSource(ctx, audience, idtoken.WithAuthCredentialsJSON(option.ServiceAccount, key))
+	if err != nil {
+		return nil, err
+	}
+	token, err := source.Token()
+	if err != nil {
+		return nil, err
+	}
+	payload, err := marshalRequestBody(body)
+	if err != nil {
+		return nil, err
+	}
+	// Cloud Run strips the signature before forwarding this header to user code.
+	return c.execAuthenticated(ctx, http.MethodPost, endpoint, payload, "X-Serverless-Authorization", token.AccessToken)
+}
+
+func (c *Client) execAuthenticated(ctx context.Context, method, url string, body io.Reader, header, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
+	req.Header.Set(header, "Bearer "+token)
+	if header == "X-Serverless-Authorization" {
+		req = core.WithoutHTTPRedirects(req)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

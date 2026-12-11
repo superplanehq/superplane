@@ -380,6 +380,27 @@ func (c *CreateInstance) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", "name is required")
 	}
 
+	body := instanceRequest(spec)
+	client, err := getClient(ctx.HTTP, ctx.Integration)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+	}
+
+	if _, err := createInstance(context.Background(), client, client.ProjectID(), body); err != nil {
+		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create instance", err, roleHintAdmin))
+	}
+
+	// Do not retry creation if scheduling fails after Cloud SQL accepts it.
+	if err := ctx.Metadata.Set(instanceExecMetadata{Instance: name}); err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("instance creation started but failed to record poll state: %v", err))
+	}
+	if err := ctx.Requests.ScheduleActionCall(pollHookName, map[string]any{}, instancePollInterval); err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("instance creation started but failed to schedule the status poll: %v", err))
+	}
+	return nil
+}
+
+func instanceRequest(spec CreateInstanceSpec) map[string]any {
 	// Cloud SQL rejects disks below 10 GB, so clamp anything under the minimum
 	// (including the 0 default) up to it rather than forwarding a value the API
 	// will reject.
@@ -424,7 +445,7 @@ func (c *CreateInstance) Execute(ctx core.ExecutionContext) error {
 	}
 
 	body := map[string]any{
-		"name":            name,
+		"name":            strings.TrimSpace(spec.Name),
 		"region":          strings.TrimSpace(spec.Region),
 		"databaseVersion": strings.TrimSpace(spec.DatabaseVersion),
 		"settings":        settings,
@@ -433,27 +454,7 @@ func (c *CreateInstance) Execute(ctx core.ExecutionContext) error {
 		body["rootPassword"] = pw
 	}
 
-	client, err := getClient(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
-	}
-
-	if _, err := createInstance(context.Background(), client, client.ProjectID(), body); err != nil {
-		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create instance", err, roleHintAdmin))
-	}
-
-	// Instance creation takes minutes, so record what to poll and schedule the
-	// first poll instead of blocking this execution until the instance is ready.
-	// Failures here are terminal: the GCP operation is already running, and a
-	// plain error would roll back the request and re-run Execute against an
-	// instance that already exists.
-	if err := ctx.Metadata.Set(instanceExecMetadata{Instance: name}); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("instance creation started but failed to record poll state: %v", err))
-	}
-	if err := ctx.Requests.ScheduleActionCall(pollHookName, map[string]any{}, instancePollInterval); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("instance creation started but failed to schedule the status poll: %v", err))
-	}
-	return nil
+	return body
 }
 
 // poll re-checks the instance until it reaches RUNNABLE (then emits it), fails,

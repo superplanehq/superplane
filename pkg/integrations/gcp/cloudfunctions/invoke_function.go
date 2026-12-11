@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/integrations/gcp/common"
 )
 
 const (
@@ -176,54 +178,107 @@ func (c *InvokeFunction) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode metadata: %v", err))
 	}
 
-	output := map[string]any{"functionName": config.Function}
+	output, err := invokeFunction(context.Background(), client, config, metadata)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	return ctx.ExecutionState.Emit(invokeFunctionOutputChannel, invokeFunctionPayloadType, []any{output})
+}
 
+func (*InvokeFunction) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("GCPFunctionInvocation", map[string]any{
+		"functionName": map[string]any{"type": "string"}, "executionId": map[string]any{"type": "string"},
+		"result": map[string]any{}, "resultRaw": map[string]any{"type": "string"},
+	}, "functionName")}
+}
+
+func (*InvokeFunction) Call(ctx core.ActionCallContext) (any, error) {
+	config, err := decodeInvokeFunctionConfiguration(ctx.Configuration)
+	if err != nil {
+		return nil, &core.ActionInputError{Err: err}
+	}
+	parts := strings.Split(config.Function, "/")
+	if len(parts) != 6 || parts[0] != "projects" || parts[2] != "locations" || (parts[4] != "functions" && parts[4] != "services") || parts[3] != config.Location {
+		return nil, &core.ActionInputError{Err: fmt.Errorf("enter a function or Cloud Run service resource name in the selected location")}
+	}
+	if err := common.ValidateResourceSegments(parts[1], parts[3], parts[5]); err != nil {
+		return nil, err
+	}
+	client, err := getClient(ctx.HTTP, ctx.Integration)
+	if err != nil {
+		return nil, err
+	}
+	details, err := GetFunctionDetails(ctx.Context, client, config.Function)
+	if err != nil {
+		return nil, err
+	}
+	if details.Environment == "GEN_2" || details.URI != "" {
+		if err := validateInvocationURI(details.URI); err != nil {
+			return nil, err
+		}
+		client, err := common.NewClient(ctx.HTTP, ctx.Integration)
+		if err != nil {
+			return nil, err
+		}
+		body, err := client.InvokeCloudRun(ctx.Context, ctx.Integration, details.URI, config.Payload)
+		if err != nil {
+			return nil, err
+		}
+		return functionHTTPResult(config.Function, body), nil
+	}
+	return invokeFunction(ctx.Context, client, config, InvokeFunctionMetadata{Environment: details.Environment, FunctionURI: details.URI})
+}
+
+func validateInvocationURI(value string) error {
+	endpoint, err := url.Parse(value)
+	if err != nil || endpoint.Scheme != "https" || endpoint.User != nil || endpoint.Port() != "" ||
+		endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") ||
+		!strings.HasSuffix(endpoint.Hostname(), ".run.app") || strings.Contains(strings.TrimSuffix(endpoint.Hostname(), ".run.app"), ".") {
+		return fmt.Errorf("Google Cloud returned an invalid invocation destination")
+	}
+	return nil
+}
+
+func invokeFunction(ctx context.Context, client Client, config InvokeFunctionConfiguration, metadata InvokeFunctionMetadata) (map[string]any, error) {
 	if metadata.Environment == "GEN_2" || metadata.FunctionURI != "" {
 		// Gen 2: invoke via HTTP trigger URL, payload sent directly as JSON body.
-		responseBody, err := client.PostURL(context.Background(), metadata.FunctionURI, config.Payload)
+		responseBody, err := client.PostURL(ctx, metadata.FunctionURI, config.Payload)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to invoke function: %v", err))
+			return nil, fmt.Errorf("failed to invoke function: %w", err)
 		}
 
-		var parsed any
-		if json.Unmarshal(responseBody, &parsed) == nil {
-			output["result"] = parsed
-		} else {
-			output["resultRaw"] = string(responseBody)
-		}
-	} else {
-		// Gen 1: use the v1 :call API, payload wrapped as a JSON string in "data".
-		payloadBytes, err := json.Marshal(config.Payload)
-		if err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to marshal payload: %v", err))
-		}
-
-		responseBody, err := client.PostURL(context.Background(), functionCallURL(config.Function), map[string]any{
-			"data": string(payloadBytes),
-		})
-		if err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to invoke function: %v", err))
-		}
-
-		var callResp callFunctionResponse
-		if err := json.Unmarshal(responseBody, &callResp); err != nil {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse invocation response: %v", err))
-		}
-
-		if callResp.Error != "" {
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("function returned error: %s", callResp.Error))
-		}
-
-		output["executionId"] = callResp.ExecutionId
-		var parsed any
-		if json.Unmarshal([]byte(callResp.Result), &parsed) == nil {
-			output["result"] = parsed
-		} else {
-			output["resultRaw"] = callResp.Result
-		}
+		return functionHTTPResult(config.Function, responseBody), nil
 	}
+	// Gen 1 uses the v1 :call API with a JSON string in "data".
+	payloadBytes, err := json.Marshal(config.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal payload: %w", err)
+	}
+	responseBody, err := client.PostURL(ctx, functionCallURL(config.Function), map[string]any{"data": string(payloadBytes)})
+	if err != nil {
+		return nil, fmt.Errorf("failed to invoke function: %w", err)
+	}
+	var callResp callFunctionResponse
+	if err := json.Unmarshal(responseBody, &callResp); err != nil {
+		return nil, fmt.Errorf("failed to parse invocation response: %w", err)
+	}
+	if callResp.Error != "" {
+		return nil, fmt.Errorf("function returned error: %s", callResp.Error)
+	}
+	output := functionHTTPResult(config.Function, []byte(callResp.Result))
+	output["executionId"] = callResp.ExecutionId
+	return output, nil
+}
 
-	return ctx.ExecutionState.Emit(invokeFunctionOutputChannel, invokeFunctionPayloadType, []any{output})
+func functionHTTPResult(name string, body []byte) map[string]any {
+	result := map[string]any{"functionName": name}
+	var parsed any
+	if json.Unmarshal(body, &parsed) == nil {
+		result["result"] = parsed
+	} else {
+		result["resultRaw"] = string(body)
+	}
+	return result
 }
 
 type callFunctionResponse struct {

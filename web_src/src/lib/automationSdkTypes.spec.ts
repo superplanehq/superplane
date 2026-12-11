@@ -36,6 +36,12 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const vm = await superplane.gcp.getVMInstance({ instance: "zones/us-central1-a/instances/sandbox" });
+const vmStatus: string | undefined = vm.status;
+const build = await superplane.gcp.cloudbuild.getBuild({ buildId: "sandbox-build" });
+const buildStatus: string | undefined = build.status;
+// @ts-expect-error Build IDs must be strings.
+await superplane.gcp.cloudbuild.getBuild({ buildId: 17 });
 `;
   const service = sdkLanguageService(source);
   try {

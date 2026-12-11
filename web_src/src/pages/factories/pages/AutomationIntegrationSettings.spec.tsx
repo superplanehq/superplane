@@ -6,12 +6,16 @@ import { integrationKeys } from "@/hooks/useIntegrations";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
-test("keeps an unavailable AWS selection until the user selects a ready AWS connection", async () => {
+test.each([
+  ["aws", "AWS"],
+  ["slack", "Slack"],
+  ["gcp", "Google Cloud"],
+] as const)("keeps an unavailable %s selection until the user selects a ready connection", async (provider, label) => {
   const organizationId = "selected-organization";
   const query = new QueryClient();
   query.setQueryData(integrationKeys.connected(organizationId), [
-    { metadata: { id: "selected", name: "engineering-aws", integrationName: "aws" }, status: { state: "ready" } },
-    { metadata: { id: "pending", name: "pending-aws", integrationName: "aws" }, status: { state: "pending" } },
+    { metadata: { id: "selected", name: "engineering", integrationName: provider }, status: { state: "ready" } },
+    { metadata: { id: "pending", name: "pending", integrationName: provider }, status: { state: "pending" } },
     { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
   ]);
   const changes: Array<AutomationIntegrationBindings | undefined> = [];
@@ -20,17 +24,17 @@ test("keeps an unavailable AWS selection until the user selects a ready AWS conn
     <QueryClientProvider client={query}>
       <AutomationIntegrationSettings
         organizationId={organizationId}
-        value={{ aws: { uses: "unavailable-aws" }, github: { uses: "engineering-github" } }}
+        value={{ [provider]: { uses: "unavailable" }, github: { uses: "engineering-github" } }}
         onChange={(next) => changes.push(next)}
       />
     </QueryClientProvider>,
   );
-  const aws = screen.getByRole("combobox", { name: "AWS connection" });
-  expect(aws).toHaveTextContent("unavailable-aws");
+  const connection = screen.getByRole("combobox", { name: `${label} connection` });
+  expect(connection).toHaveTextContent("unavailable");
   expect(changes).toEqual([]);
-  await user.click(aws);
-  expect(screen.queryByRole("option", { name: "pending-aws" })).toBeNull();
+  await user.click(connection);
+  expect(screen.queryByRole("option", { name: "pending" })).toBeNull();
   expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
-  await user.click(screen.getByRole("option", { name: "engineering-aws" }));
-  expect(changes).toEqual([{ aws: { uses: "engineering-aws" }, github: { uses: "engineering-github" } }]);
+  await user.click(screen.getByRole("option", { name: "engineering" }));
+  expect(changes).toEqual([{ [provider]: { uses: "engineering" }, github: { uses: "engineering-github" } }]);
 });

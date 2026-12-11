@@ -534,7 +534,13 @@ func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
 }
 
 func TestIntegrationBindingsRoundTrip(t *testing.T) {
-	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n  slack:\n    uses: engineering-slack\n" + manualTrigger + bashStep
+	source := definitionHeader + `integrations:
+  aws: {uses: engineering-aws}
+  gcp: {uses: engineering-cloud}
+  github: {uses: engineering-github}
+  jira: {uses: engineering-jira}
+  slack: {uses: engineering-slack}
+` + manualTrigger + bashStep
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		t.Fatal(err)

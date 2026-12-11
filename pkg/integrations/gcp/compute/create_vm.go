@@ -498,13 +498,31 @@ func parseAllowed(s string) ([]*compute.FirewallAllowed, error) {
 
 // CreateFirewallRule creates a single firewall rule in the project. If the rule already exists (409), it is treated as success.
 func CreateFirewallRule(ctx context.Context, c Client, project, network string, rule CreateFirewallRuleEntry) error {
+	project = ensureProject(project, c)
+	fw, err := vmFirewallRequest(project, network, rule)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("projects/%s/global/firewalls", project)
+	_, err = c.Post(ctx, path, fw)
+	if err != nil {
+		errStr := err.Error()
+		if strings.Contains(errStr, "already exists") || strings.Contains(errStr, "409") {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func vmFirewallRequest(project, network string, rule CreateFirewallRuleEntry) (*compute.Firewall, error) {
 	name := strings.TrimSpace(rule.Name)
 	if name == "" {
-		return fmt.Errorf("firewall rule name is required")
+		return nil, fmt.Errorf("firewall rule name is required")
 	}
 	allowed, err := parseAllowed(rule.Allowed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sourceRanges := strings.Split(rule.SourceRanges, ",")
 	for i := range sourceRanges {
@@ -520,35 +538,24 @@ func CreateFirewallRule(ctx context.Context, c Client, project, network string, 
 		}
 	}
 	if len(trimmed) == 0 {
-		return fmt.Errorf("sourceRanges is required")
+		return nil, fmt.Errorf("sourceRanges is required")
 	}
 	targetTag := strings.TrimSpace(rule.TargetTag)
 	if targetTag == "" {
-		return fmt.Errorf("targetTag is required")
+		return nil, fmt.Errorf("targetTag is required")
 	}
-	project = ensureProject(project, c)
 	networkURL := resolveNetworkURL(project, network)
 	if networkURL == "" {
 		networkURL = fmt.Sprintf("projects/%s/global/networks/default", project)
 	}
-	fw := &compute.Firewall{
+	return &compute.Firewall{
 		Name:         name,
 		Network:      networkURL,
 		Direction:    "INGRESS",
 		Allowed:      allowed,
 		SourceRanges: trimmed,
 		TargetTags:   []string{targetTag},
-	}
-	path := fmt.Sprintf("projects/%s/global/firewalls", project)
-	_, err = c.Post(ctx, path, fw)
-	if err != nil {
-		errStr := err.Error()
-		if strings.Contains(errStr, "already exists") || strings.Contains(errStr, "409") {
-			return nil
-		}
-		return err
-	}
-	return nil
+	}, nil
 }
 
 // EnsureFirewallRules creates each rule and returns the list of target tags to apply to the instance.
@@ -1246,11 +1253,50 @@ func InstancePayloadFromGetResponse(body []byte, zone string) (map[string]any, e
 }
 
 func CreateVMAndWait(ctx context.Context, client Client, config CreateVMConfig) (map[string]any, error) {
+	body, zone, err := startVM(ctx, client, config)
+	if err != nil {
+		return nil, err
+	}
+	project := client.ProjectID()
+	opName, err := operationNameFromResponse(body, "create VM")
+	if err != nil {
+		return nil, err
+	}
+	if err := WaitForZoneOperation(ctx, client, project, zone, opName); err != nil {
+		return nil, err
+	}
+	instBody, err := GetInstance(ctx, client, project, zone, strings.TrimSpace(config.InstanceName))
+	if err != nil {
+		return nil, fmt.Errorf("fetch created instance: %w", err)
+	}
+	return InstancePayloadFromGetResponse(instBody, zone)
+}
+
+func startVM(ctx context.Context, client Client, config CreateVMConfig) ([]byte, string, error) {
+	instance, zone, err := prepareVM(ctx, client, config)
+	if err != nil {
+		return nil, "", err
+	}
+	project := client.ProjectID()
+	if len(config.CreateFirewallRules) > 0 {
+		firewallTags, err := EnsureFirewallRules(ctx, client, project, config.Network, config.CreateFirewallRules)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(firewallTags) > 0 {
+			instance.Tags = &compute.Tags{Items: BuildInstanceTags(config.NetworkTags, firewallTags)}
+		}
+	}
+	body, err := InsertInstance(ctx, client, project, zone, instance)
+	return body, zone, err
+}
+
+func prepareVM(ctx context.Context, client Client, config CreateVMConfig) (*compute.Instance, string, error) {
 	project := client.ProjectID()
 	zone := strings.TrimSpace(config.Zone)
 	region := strings.TrimSpace(config.Region)
 	if zone == "" {
-		return nil, fmt.Errorf("zone is required")
+		return nil, "", fmt.Errorf("zone is required")
 	}
 	if region == "" {
 		region = deriveRegionFromZone(zone)
@@ -1264,48 +1310,17 @@ func CreateVMAndWait(ctx context.Context, client Client, config CreateVMConfig) 
 	if config.InternalIPType == InternalIPStatic && strings.TrimSpace(config.InternalIPAddress) != "" {
 		resolved, err := ResolveInternalIPAddress(ctx, client, project, region, config.InternalIPAddress)
 		if err != nil {
-			return nil, fmt.Errorf("reserved internal IP: %w", err)
+			return nil, "", fmt.Errorf("reserved internal IP: %w", err)
 		}
 		config.InternalIPAddress = resolved
 	}
 
 	instance, err := BuildInstanceFromConfig(project, zone, region, config)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	var firewallTags []string
-	if len(config.CreateFirewallRules) > 0 {
-		createdTags, err := EnsureFirewallRules(ctx, client, project, config.Network, config.CreateFirewallRules)
-		if err != nil {
-			return nil, err
-		}
-		firewallTags = append(firewallTags, createdTags...)
-	}
-	if len(firewallTags) > 0 {
-		instance.Tags = &compute.Tags{Items: BuildInstanceTags(config.NetworkTags, firewallTags)}
-	}
-
-	body, err := InsertInstance(ctx, client, project, zone, instance)
-	if err != nil {
-		return nil, err
-	}
-	var opResp struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(body, &opResp); err != nil || opResp.Name == "" {
-		return nil, fmt.Errorf("parse insert operation response: %w", err)
-	}
-
-	if err := WaitForZoneOperation(ctx, client, project, zone, lastSegment(opResp.Name)); err != nil {
-		return nil, err
-	}
-
-	instBody, err := GetInstance(ctx, client, project, zone, instance.Name)
-	if err != nil {
-		return nil, fmt.Errorf("fetch created instance: %w", err)
-	}
-	return InstancePayloadFromGetResponse(instBody, zone)
+	return instance, zone, nil
 }
 
 var gcpInstanceNameRegex = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)

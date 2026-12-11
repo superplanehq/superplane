@@ -262,7 +262,9 @@ func (w *typeWriter) conditionalRequirements(schema map[string]any, fields map[s
 				choices = []any{false, true}
 			}
 			if len(choices) == 0 {
-				return nil, fmt.Errorf("conditional field %s needs finite choices", name)
+				// TypeScript cannot exclude individual values from an open string.
+				// Validation still applies the condition at the call boundary.
+				continue
 			}
 			matching, remaining := []any{}, []any{}
 			for _, choice := range choices {

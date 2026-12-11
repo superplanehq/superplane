@@ -477,6 +477,90 @@ No new environment variables or deployment secrets are required. Grant the IAM
 role the permissions for the actions you use. ECS Exec session status and
 termination require `ssm:DescribeSessions` and `ssm:TerminateSession`, respectively.
 
+### Google Cloud
+
+Select a ready Google Cloud connection in the automation editor, or add its
+name to the automation YAML:
+
+```yaml
+integrations:
+  gcp:
+    uses: sandbox-cloud
+```
+
+JavaScript supports flat and service-qualified names. A build launch returns
+a build reference. Read the build later to check its status and get the result.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const vm = await superplane.gcp.getVMInstance({ instance: "zones/us-central1-a/instances/sandbox" });
+const launch = await superplane.gcp.cloudbuild.runTrigger({ trigger: "sandbox-build" });
+const build = await superplane.gcp.cloudbuild.getBuild({ buildId: launch.buildId });
+console.log(vm.status, build.status, build.logUrl);
+```
+
+```bash
+superplane integrations describe gcp.cloudbuild.getBuild
+superplane integrations call gcp.cloudbuild.getBuild --json '{"buildId":"sandbox-build-id"}'
+```
+
+For MCP, discover the tools with `tools/list` and pass the same inputs:
+
+```json
+{"name":"gcp_cloudbuild_get_build","arguments":{"buildId":"sandbox-build-id"}}
+```
+
+For regional builds, use the full build resource name. `cancelBuild` requests
+cancellation. Read the build again to confirm the final state. Use the provider
+operation readers for Compute Engine, Cloud SQL, Cloud DNS, and function
+deployments. Check both the status and error fields before using the resource.
+Pass `nextPageToken` as `pageToken` to read the next page of a list.
+
+Compute resize, VM creation with firewall rules, image updates, load balancers,
+and static IP attachment can require multiple operations. Call
+`gcp.compute.getWorkflow` with the returned `workflowId`. If the state is `ready`,
+call `gcp.compute.advanceWorkflow`. Repeat until `completed` or `failed`.
+If the workflow fails, use `errorCode` and `failedStep` to diagnose the failure.
+The first step is `1`. If the state is `unconfirmed`, inspect the provider before
+retrying. These workflows are available to the same run and connection until the
+run deadline. A failed load balancer workflow can leave resources from earlier
+steps. Inspect them before starting another workflow.
+
+The following inventory uses canonical action IDs. Prefix each method with its
+namespace. Use `superplane integrations describe` to see inputs and result fields.
+
+| Namespace | Canvas actions available to runners | Runner companions |
+| --- | --- | --- |
+| `gcp` | `createVM`, `deleteVMInstance`, `getVMInstance`, `manageVMInstancePower`, `updateVMInstanceType`, `getVMInstanceMetrics`, `createImage`, `updateImage`, `deleteImage` | — |
+| `gcp.compute` | `createStaticIP`, `deleteStaticIP`, `manageStaticIP`, `createLoadBalancer`, `deleteLoadBalancer`, `createFirewallRule`, `updateFirewallRule`, `deleteFirewallRule` | `listVMInstances`, `listImages`, `getImage`, `listStaticIPs`, `getStaticIP`, `listLoadBalancers`, `getLoadBalancer`, `listFirewallRules`, `getFirewallRule`, `getZoneOperation`, `getRegionOperation`, `getGlobalOperation`, `getWorkflow`, `advanceWorkflow` |
+| `gcp.cloudbuild` | `createBuild`, `getBuild`, `runTrigger` | `listBuilds`, `listTriggers`, `getTrigger`, `cancelBuild` |
+| `gcp.cloudfunctions` | `invokeFunction` | `listFunctions`, `getFunction`, `deployFunction`, `getOperation` |
+| `gcp.artifactregistry` | `getArtifact`, `getArtifactAnalysis` | `listRepositories`, `listPackages`, `listVersions` |
+| `gcp.pubsub` | `publishMessage`, `createTopic`, `deleteTopic`, `createSubscription`, `deleteSubscription` | `listTopics`, `getTopic`, `listSubscriptions`, `getSubscription` |
+| `gcp.clouddns` | `createRecord`, `deleteRecord`, `updateRecord` | `listManagedZones`, `listRecords`, `getRecord`, `getChange` |
+| `gcp.monitoring` | `createAlertingPolicy`, `getAlertingPolicy`, `deleteAlertingPolicy`, `updateAlertingPolicy`, `createSnooze`, `getSnooze`, `expireSnooze` | `listAlertingPolicies`, `listSnoozes` |
+| `gcp.cloudsql` | `createDatabase`, `getDatabase`, `deleteDatabase`, `createInstance`, `getInstance`, `deleteInstance` | `listInstances`, `listDatabases`, `getOperation`, `cancelOperation` |
+| `gcp.storage` | `createBucket`, `getBucket`, `deleteBucket` | `listBuckets` |
+| `gcp.prometheus` | `query`, `queryRange` | — |
+
+**Rollout:** Deploy the public API and dispatch workers together with matching
+generated SDK, CLI, and MCP assets. The Runner API continues to issue and renew
+execution credentials. Runner images need no Google Cloud CLI or service account
+files. No new SuperPlane environment variables or deployment secrets are required.
+
+Enable the APIs for the actions you use. Grant only the Google Cloud IAM
+permissions needed by the selected connection. List and status actions require
+the relevant resource `list` and `get` permissions. Build cancellation requires
+`cloudbuild.builds.update`. Cloud SQL cancellation requires
+`cloudsql.instances.update` and applies only to operations Cloud SQL can cancel.
+Function deployment requires the Cloud Functions, Cloud Build, Cloud Run, and
+Artifact Registry APIs. Grant `cloudfunctions.functions.create`, access to the
+Cloud Storage source, and `iam.serviceAccounts.actAs` on the runtime service
+account. Deployment status requires `cloudfunctions.operations.get`.
+Gen 2 and Cloud Run invocation use an audience-bound identity token. Select a
+service account key connection with `run.routes.invoke` for those calls.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.

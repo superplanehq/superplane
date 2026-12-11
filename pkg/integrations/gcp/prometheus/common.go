@@ -58,8 +58,8 @@ type promData struct {
 
 // runQuery issues the query and normalizes the Prometheus response into the
 // component output payload (resultType, result, seriesCount).
-func runQuery(client Client, fullURL string) (map[string]any, error) {
-	body, err := client.GetURL(context.Background(), fullURL)
+func runQuery(ctx context.Context, client Client, fullURL string) (map[string]any, error) {
+	body, err := client.GetURL(ctx, fullURL)
 	if err != nil {
 		return nil, err
 	}

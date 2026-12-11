@@ -502,7 +502,33 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	if err := json.Unmarshal(body, &current); err != nil {
 		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse firewall rule: %v", err))
 	}
+	patch, err := firewallPatch(spec, current, name)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	respBody, err := client.Patch(callCtx, fmt.Sprintf("projects/%s/global/firewalls/%s", project, name), patch)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to update firewall rule: %v", err))
+	}
+	opName, err := operationNameFromResponse(respBody, "update firewall rule")
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	if err := WaitForGlobalOperation(callCtx, client, project, opName); err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("error waiting for update firewall rule operation: %v", err))
+	}
+	updated, err := GetFirewall(callCtx, client, project, name)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to read firewall rule after update: %v", err))
+	}
+	payload, err := FirewallPayloadFromGetResponse(updated, project)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse updated firewall rule: %v", err))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.compute.firewallRule.updated", []any{payload})
+}
 
+func firewallPatch(spec UpdateFirewallSpec, current firewallGetResp, name string) (map[string]any, error) {
 	patch := map[string]any{}
 
 	egress := strings.EqualFold(current.Direction, FirewallDirectionEgress)
@@ -523,26 +549,26 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	case FirewallFilterTags:
 		tags := trimList(spec.TargetTags)
 		if len(tags) == 0 {
-			return ctx.ExecutionState.Fail("error", `select at least one target tag, or choose "All instances in the network"`)
+			return nil, fmt.Errorf(`select at least one target tag, or choose "All instances in the network"`)
 		}
 		patch["targetTags"] = tags
 		patch["targetServiceAccounts"] = []string{}
 	case FirewallFilterServiceAccounts:
 		if len(mergedTargetServiceAccounts) == 0 {
-			return ctx.ExecutionState.Fail("error", `select at least one target service account, or choose "All instances in the network"`)
+			return nil, fmt.Errorf(`select at least one target service account, or choose "All instances in the network"`)
 		}
 		writtenTargetSAs = mergedTargetServiceAccounts
 		patch["targetServiceAccounts"] = mergedTargetServiceAccounts
 		patch["targetTags"] = []string{}
 	default:
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("invalid target type %q", spec.TargetType))
+		return nil, fmt.Errorf("invalid target type %q", spec.TargetType)
 	}
 
 	// ---- Source filter ---- (INGRESS only).
 	var writtenSourceSAs []string
 	if sel := strings.TrimSpace(spec.SourceFilterType); sel != "" && sel != FirewallTargetingNoChange {
 		if egress {
-			return ctx.ExecutionState.Fail("error", "source filters apply only to INGRESS firewall rules; this rule is EGRESS")
+			return nil, fmt.Errorf("source filters apply only to INGRESS firewall rules; this rule is EGRESS")
 		}
 		switch sel {
 		case FirewallSourceRanges:
@@ -552,25 +578,25 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 		case FirewallFilterTags:
 			tags := trimList(spec.SourceTags)
 			if len(tags) == 0 {
-				return ctx.ExecutionState.Fail("error", `select at least one source tag, or choose "IP ranges only"`)
+				return nil, fmt.Errorf(`select at least one source tag, or choose "IP ranges only"`)
 			}
 			patch["sourceTags"] = tags
 			patch["sourceServiceAccounts"] = []string{}
 		case FirewallFilterServiceAccounts:
 			if len(mergedSourceServiceAccounts) == 0 {
-				return ctx.ExecutionState.Fail("error", `select at least one source service account, or choose "IP ranges only"`)
+				return nil, fmt.Errorf(`select at least one source service account, or choose "IP ranges only"`)
 			}
 			writtenSourceSAs = mergedSourceServiceAccounts
 			patch["sourceServiceAccounts"] = mergedSourceServiceAccounts
 			patch["sourceTags"] = []string{}
 		default:
-			return ctx.ExecutionState.Fail("error", fmt.Sprintf("invalid source filter type %q", spec.SourceFilterType))
+			return nil, fmt.Errorf("invalid source filter type %q", spec.SourceFilterType)
 		}
 	}
 
 	// SA email format — validate only the lists actually written to the patch.
 	if err := validateServiceAccountEmails(mergeDedup(writtenTargetSAs, writtenSourceSAs)); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, err
 	}
 
 	// Validate the rule's *resulting* targeting won't mix network tags and service
@@ -589,8 +615,7 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 		resolved("sourceServiceAccounts", current.SourceServiceAccounts),
 		resolved("targetServiceAccounts", current.TargetServiceAccounts),
 	); err != nil {
-		return ctx.ExecutionState.Fail("error",
-			fmt.Sprintf("%v — set both Targets and Source filter to the same kind (tags or service accounts)", err))
+		return nil, fmt.Errorf("%v — set both Targets and Source filter to the same kind (tags or service accounts)", err)
 	}
 
 	switch strings.TrimSpace(spec.EnabledState) {
@@ -601,7 +626,7 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	}
 
 	if err := validateFirewallPriority(spec.Priority); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, err
 	}
 	if spec.Priority != nil {
 		patch["priority"] = *spec.Priority
@@ -620,7 +645,7 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	case FirewallProtocolsSpecified:
 		rules, err := buildFirewallRules(spec.Rules)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, err
 		}
 		if len(current.Denied) > 0 {
 			patch["denied"] = rules
@@ -641,7 +666,7 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	case FirewallEnabledEnabled:
 		metadata, err := normalizeFirewallLogMetadata(spec.LogMetadata)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, err
 		}
 		patch["logConfig"] = map[string]any{"enable": true, "metadata": metadata}
 	case FirewallEnabledDisabled:
@@ -653,38 +678,12 @@ func (u *UpdateFirewall) Execute(ctx core.ExecutionContext) error {
 	}
 
 	if len(patch) == 0 {
-		return ctx.ExecutionState.Fail("error", "nothing to update: change at least one field")
+		return nil, fmt.Errorf("nothing to update: change at least one field")
 	}
 	// Include the resource name in the body; firewalls.patch expects it to match
 	// the rule being patched.
 	patch["name"] = name
-
-	respBody, err := client.Patch(callCtx, fmt.Sprintf("projects/%s/global/firewalls/%s", project, name), patch)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to update firewall rule: %v", err))
-	}
-	opName, err := operationNameFromResponse(respBody, "update firewall rule")
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
-	}
-	if err := WaitForGlobalOperation(callCtx, client, project, opName); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("error waiting for update firewall rule operation: %v", err))
-	}
-
-	updated, err := GetFirewall(callCtx, client, project, name)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to read firewall rule after update: %v", err))
-	}
-	payload, err := FirewallPayloadFromGetResponse(updated, project)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse updated firewall rule: %v", err))
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.compute.firewallRule.updated",
-		[]any{payload},
-	)
+	return patch, nil
 }
 
 func (u *UpdateFirewall) Cancel(ctx core.ExecutionContext) error {

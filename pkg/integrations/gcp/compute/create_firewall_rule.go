@@ -460,25 +460,58 @@ func (c *CreateFirewall) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateFirewall) Execute(ctx core.ExecutionContext) error {
+	client, err := getClient(ctx)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+	}
+	callCtx := context.Background()
+	project := client.ProjectID()
+	body, name, err := firewallRequest(project, ctx.Configuration)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	respBody, err := client.Post(callCtx, fmt.Sprintf("projects/%s/global/firewalls", project), body)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create firewall rule: %v", err))
+	}
+	opName, err := operationNameFromResponse(respBody, "create firewall rule")
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", err.Error())
+	}
+	if err := WaitForGlobalOperation(callCtx, client, project, opName); err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("error waiting for create firewall rule operation: %v", err))
+	}
+	fwBody, err := GetFirewall(callCtx, client, project, name)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to read created firewall rule: %v", err))
+	}
+	payload, err := FirewallPayloadFromGetResponse(fwBody, project)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse firewall rule: %v", err))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.compute.firewallRule.created", []any{payload})
+}
+
+func firewallRequest(project string, input any) (map[string]any, string, error) {
 	spec := CreateFirewallSpec{}
-	if err := mapstructure.WeakDecode(ctx.Configuration, &spec); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode configuration: %v", err))
+	if err := mapstructure.WeakDecode(input, &spec); err != nil {
+		return nil, "", err
 	}
 
 	name := strings.TrimSpace(spec.Name)
 	if name == "" {
-		return ctx.ExecutionState.Fail("error", "name is required")
+		return nil, "", fmt.Errorf("name is required")
 	}
 	if strings.TrimSpace(spec.Network) == "" {
-		return ctx.ExecutionState.Fail("error", "network is required")
+		return nil, "", fmt.Errorf("network is required")
 	}
 	direction, err := normalizeFirewallDirection(spec.Direction)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	action, err := normalizeFirewallAction(spec.Action)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	var rules []map[string]any
 	if strings.EqualFold(strings.TrimSpace(spec.ProtocolsAndPorts), FirewallProtocolsAll) {
@@ -486,11 +519,11 @@ func (c *CreateFirewall) Execute(ctx core.ExecutionContext) error {
 	} else {
 		rules, err = buildFirewallRules(spec.Rules)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, "", err
 		}
 	}
 	if err := validateFirewallPriority(spec.Priority); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	mergedTargetSAs := mergeDedup(trimList(spec.TargetServiceAccounts), trimList(spec.TargetServiceAccountsCustom))
 	mergedSourceSAs := mergeDedup(trimList(spec.SourceServiceAccounts), trimList(spec.SourceServiceAccountsCustom))
@@ -499,24 +532,17 @@ func (c *CreateFirewall) Execute(ctx core.ExecutionContext) error {
 		trimList(spec.TargetTags), mergedTargetSAs, trimList(spec.SourceTags), mergedSourceSAs,
 	)
 	if err := validateServiceAccountEmails(mergeDedup(sourceSAs, targetSAs)); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	if err := validateFirewallTargetsAndSources(sourceTags, targetTags, sourceSAs, targetSAs); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	if err := validateFirewallFilterSelections(spec.TargetType, spec.SourceFilterType, direction == FirewallDirectionIngress, targetTags, targetSAs, sourceTags, sourceSAs); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
 	if err := validateFirewallRangesNotEmpty(direction == FirewallDirectionIngress, spec.SourceFilterType, trimList(spec.SourceRanges), trimList(spec.DestinationRanges)); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, "", err
 	}
-
-	client, err := getClient(ctx)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
-	}
-	project := client.ProjectID()
-	callCtx := context.Background()
 
 	body := map[string]any{
 		"name":      name,
@@ -566,37 +592,12 @@ func (c *CreateFirewall) Execute(ctx core.ExecutionContext) error {
 	if spec.EnableLogging {
 		metadata, err := normalizeFirewallLogMetadata(spec.LogMetadata)
 		if err != nil {
-			return ctx.ExecutionState.Fail("error", err.Error())
+			return nil, "", err
 		}
 		body["logConfig"] = map[string]any{"enable": true, "metadata": metadata}
 	}
 
-	respBody, err := client.Post(callCtx, fmt.Sprintf("projects/%s/global/firewalls", project), body)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create firewall rule: %v", err))
-	}
-	opName, err := operationNameFromResponse(respBody, "create firewall rule")
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
-	}
-	if err := WaitForGlobalOperation(callCtx, client, project, opName); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("error waiting for create firewall rule operation: %v", err))
-	}
-
-	fwBody, err := GetFirewall(callCtx, client, project, name)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to read created firewall rule: %v", err))
-	}
-	payload, err := FirewallPayloadFromGetResponse(fwBody, project)
-	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse created firewall rule: %v", err))
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.compute.firewallRule.created",
-		[]any{payload},
-	)
+	return body, name, nil
 }
 
 // normalizeFirewallAction validates the configured action, defaulting to allow.

@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -113,7 +114,7 @@ func (q *Query) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
 	}
 
-	payload, err := runQuery(client, instantQueryURL(client.ProjectID(), query))
+	payload, err := runQuery(context.Background(), client, instantQueryURL(client.ProjectID(), query))
 	if err != nil {
 		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to query managed prometheus", err))
 	}

@@ -1,7 +1,6 @@
 package monitoring
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -267,23 +266,35 @@ func (c *CreateAlertingPolicy) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateAlertingPolicy) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create alerting policy", roleHintWrite, err))
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gcp.monitoring.alertingPolicy.created", []any{result})
+}
+
+func (*CreateAlertingPolicy) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: policySchema}
+}
+
+func (*CreateAlertingPolicy) Call(ctx core.ActionCallContext) (any, error) {
 	spec := CreateAlertingPolicySpec{}
 	if err := mapstructure.WeakDecode(ctx.Configuration, &spec); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to decode configuration: %v", err))
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	if err := validateCreateSpec(spec); err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	conditions, err := buildPolicyConditions(spec.PromQL, spec.Conditions)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", err.Error())
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := getClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to create GCP client: %v", err))
+		return nil, err
 	}
 
 	combiner := spec.Combiner
@@ -317,22 +328,21 @@ func (c *CreateAlertingPolicy) Execute(ctx core.ExecutionContext) error {
 		policy["alertStrategy"] = strategy
 	}
 
+	if err := validateMonitoringProject(client); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/projects/%s/alertPolicies", monitoringBaseURL, client.ProjectID())
-	body, err := client.PostURL(context.Background(), endpoint, policy)
+	body, err := client.PostURL(ctx.Context, endpoint, policy)
 	if err != nil {
-		return ctx.ExecutionState.Fail("error", apiErrorMessage("failed to create alerting policy", roleHintWrite, err))
+		return nil, err
 	}
 
 	var created alertPolicy
 	if err := json.Unmarshal(body, &created); err != nil {
-		return ctx.ExecutionState.Fail("error", fmt.Sprintf("parse alerting policy response: %v", err))
+		return nil, fmt.Errorf("parse alerting policy response: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gcp.monitoring.alertingPolicy.created",
-		[]any{policyPayload(&created)},
-	)
+	return policyPayload(&created), nil
 }
 
 func (c *CreateAlertingPolicy) Cancel(ctx core.ExecutionContext) error {

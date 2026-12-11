@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -29,6 +30,9 @@ func callableIntegrationActions(integration core.Integration) []core.CallableInt
 	var calls []core.CallableIntegrationAction
 	for _, action := range integration.Actions() {
 		if callable, ok := action.(core.CallableIntegrationAction); ok {
+			if config, ok := action.(core.RunnerActionConfiguration); ok {
+				callable = configuredCallableAction{callable, config.RunnerConfiguration()}
+			}
 			calls = append(calls, callable)
 		}
 	}
@@ -37,6 +41,13 @@ func callableIntegrationActions(integration core.Integration) []core.CallableInt
 	}
 	return calls
 }
+
+type configuredCallableAction struct {
+	core.CallableIntegrationAction
+	fields []configuration.Field
+}
+
+func (a configuredCallableAction) Configuration() []configuration.Field { return a.fields }
 
 type panicableCallableAction struct{ core.CallableIntegrationAction }
 
