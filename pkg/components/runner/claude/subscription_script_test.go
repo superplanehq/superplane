@@ -307,7 +307,7 @@ func TestClaudeSetupTokenLoginRetriesARejectedCodeThroughThePty(t *testing.T) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	assert.Equal(t, fakeToken, fake.token)
-	assert.Equal(t, []map[string]string{{"id": "sonnet", "displayName": "Claude Sonnet 5.5"}}, fake.models)
+	assert.Equal(t, []map[string]string{{"id": "sonnet", "displayName": "Claude Sonnet 5.5", "resolvedModel": "claude-sonnet-5-5"}}, fake.models)
 	require.Len(t, fake.progress, 2)
 	assert.Equal(t, fixtureURL, fake.progress[0].AuthorizeURL)
 	assert.Empty(t, fake.progress[0].Error)

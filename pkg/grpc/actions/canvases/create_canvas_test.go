@@ -107,3 +107,19 @@ func TestCreateCanvasOnFreshOrganization(t *testing.T) {
 	require.Empty(t, liveVersion.Nodes)
 	require.Empty(t, liveVersion.Edges)
 }
+
+func TestCreateCanvasRejectsClaudeSubscriptionWithoutOrganizationFeature(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	factory, err := models.CreateFactory(database.DB(ctx), r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	nodes := []models.Node{{
+		ID: "agent", Name: "Claude Code", Type: models.NodeTypeComponent, Ref: models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}},
+		Configuration: map[string]any{
+			"machineType": "e1-large-amd64", "credentials": map[string]any{"source": "subscription"},
+			"steps": []any{map[string]any{"type": "prompt", "name": "Read", "prompt": "Read the input."}},
+		},
+	}}
+	_, err = CreateCanvas(ctx, r.Registry, r.Encryptor, r.AuthService, "https://example.com", r.Organization.ID, "Claude subscription", "", &factory.ID, nodes, nil)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+}
