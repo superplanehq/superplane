@@ -33,20 +33,12 @@ func (r *Registry) CallableActions() ([]ActionCall, error) {
 	calls := []ActionCall{}
 	tools := map[string]bool{}
 	for provider, integration := range r.Integrations {
-		for _, action := range integration.Actions() {
-			underlying := action
-			if guarded, ok := action.(*PanicableAction); ok {
-				underlying = guarded.underlying
-			}
-			callable, ok := underlying.(core.CallableAction)
-			if !ok {
-				continue
-			}
+		for _, action := range callableIntegrationActions(integration) {
 			method, found := strings.CutPrefix(action.Name(), provider+".")
 			if !found || !validCallIdentifier(provider) || !validCallIdentifier(method) {
 				return nil, fmt.Errorf("invalid callable action name %q", action.Name())
 			}
-			definition := callable.CallDefinition()
+			definition := action.CallDefinition()
 			if len(definition.OutputSchema) == 0 {
 				return nil, fmt.Errorf("action %s has no call output schema", action.Name())
 			}
@@ -67,7 +59,11 @@ func (r *Registry) CallableActions() ([]ActionCall, error) {
 				return nil, fmt.Errorf("duplicate call tool %s", tool.String())
 			}
 			tools[tool.String()] = true
-			calls = append(calls, ActionCall{action.Name(), provider, method, tool.String(), action.Description(), input, definition.OutputSchema, definition.ReadOnly})
+			description := definition.Description
+			if description == "" {
+				description = action.Description()
+			}
+			calls = append(calls, ActionCall{action.Name(), provider, method, tool.String(), description, input, definition.OutputSchema, definition.ReadOnly})
 		}
 	}
 	sort.Slice(calls, func(i, j int) bool { return calls[i].Name < calls[j].Name })

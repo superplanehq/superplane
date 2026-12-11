@@ -252,6 +252,8 @@ integrations:
     uses: engineering-github
   jira:
     uses: engineering-jira
+  slack:
+    uses: engineering-slack
 ```
 
 Publication resolves each name within the organization and pins that connection.
@@ -340,19 +342,87 @@ superplane task pr merge --method squash --expected-head-sha "$HEAD_SHA"
 needed. Raw `github.mergePullRequest` is not callable. Use the guarded task merge
 method, CLI command, or MCP tool.
 
-Other providers and actions that require durable scheduling or canvas publication
-state remain outside the synchronous catalog. This includes workflow dispatch,
+Other providers and actions that require canvas publication
+state remain outside the catalog. This includes workflow dispatch,
 waiting for checks, and managed PR review/check publications. The SDK does not
 expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 
+### Slack notifications and handoffs
+
+Select a ready Slack connection under `integrations.slack`. Use Slack channel IDs
+and keep Slack message timestamps as strings.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const sent = await superplane.slack.sendTextMessage({ channel: "C012345", text: "Checks passed." });
+const handoff = await superplane.slack.waitForButtonClick({
+  channel: sent.channel,
+  message: "Is the release ready?",
+  buttons: [{ name: "Approve", value: "approve" }, { name: "Decline", value: "decline" }],
+});
+const status = await superplane.slack.getInteraction({ operationId: handoff.operationId });
+console.log(status.state, status.value);
+```
+
+`waitForButtonClick` posts the message and returns its channel, timestamp, and
+operation ID. `getInteraction` returns immediately. If the state is `pending`,
+check again later in the same execution. Use `value` only if the state is
+`completed`. The default timeout is one hour and cannot exceed the execution deadline.
+`cancelInteraction` stops accepting clicks without deleting the Slack message.
+Other terminal states are `timed_out`, `failed`, and `canceled`.
+
+```bash
+superplane integrations describe slack.sendTextMessage
+superplane integrations call slack.sendTextMessage --json '{"channel":"C012345","text":"Checks passed."}'
+superplane integrations call slack.getInteraction --json "{\"operationId\":\"$OPERATION_ID\"}"
+```
+
+In an MCP prompt, call `slack_send_text_message` with `{"channel":"C012345","text":"Checks passed."}`.
+Use `slack_wait_for_button_click` to start a handoff. Pass its `result.operationId`
+to `slack_get_interaction` to check the result.
+
+| Use | Slack actions |
+| --- | --- |
+| Post or modify messages | `sendTextMessage`, `sendThreadReply`, `updateMessage`, `deleteMessage` |
+| Find or read conversations | `listConversations`, `getConversation`, `getConversationHistory`, `getThreadReplies` |
+| Find users | `getUser`, `lookupUserByEmail` |
+| Manage reactions | `getReactions`, `addReaction`, `removeReaction` |
+| Manage files | `getFile`, `uploadFile`, `completeFileUpload`, `getFileUpload`, `cancelFileUpload` |
+| Request a button click | `waitForButtonClick`, `getInteraction`, `cancelInteraction` |
+
+Conversation lists, history, and replies accept `cursor` and `limit`.
+Pass the returned `nextCursor` to fetch the next page. Slack may restrict thread
+reads on public and private channels for bot tokens. Omit `text` or `blocks` to
+keep that content. Pass `blocks: []` to clear the blocks. Text-only updates also
+require `reactions:read` so SuperPlane can preserve existing blocks.
+
+`uploadFile` accepts `filename`, `contentBase64`, and `length` in decoded bytes.
+The decoded limit is 128 KiB. Pass the pending operation ID to `completeFileUpload`
+to publish the file. Pass `channel` to share it, and `threadTs` to share it in a thread.
+`getFileUpload` returns the state and Slack file ID. Cancel a pending upload before
+completion starts to let Slack discard it. A completed upload cannot be canceled.
+If Slack does not confirm a mutation, check Slack before trying it again.
+
+**Rollout:** Update the public API and Slack callback handlers first. Update dispatch
+workers and the UI so the runner catalog and editor use the same contracts.
+Use runner images that support the existing renewable token protocol. Keep the existing
+server-side `botToken` and `signingSecret` connection fields. No new environment
+variables or deployment secrets are required. Add `files:read`, `files:write`,
+`users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
+Reauthorize the app and update the saved bot token if Slack issues a new one.
+Keep Slack interactivity enabled for button callbacks.
+
 ### Add an action to the catalog
 
-Implement `core.CallableAction` on a registered integration action. Put provider
-logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
-schema and read-only or partial-update semantics in `CallDefinition`. Configuration
-fields define the inputs. Run `make runner.integrations.gen` after changes.
+For an existing canvas action, implement `core.CallableAction` on the action.
+Put provider logic in `Call` and retain the existing canvas output in `Execute`.
+For an action that only runners can use, declare it in the integration's
+`RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
+Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
 
-The generator produces ignored runner assets and editor declarations. Development
-setup, CI setup, and release builds regenerate them. API and dispatch workers need
+The generator includes integrations with callable actions in the automation schema
+and editor. Development setup, CI setup, and release builds regenerate these files
+and the runner assets. API and dispatch workers need
 the updated application binary. There are no new environment variables or service
 credentials. Existing GitHub and Jira permissions still apply.

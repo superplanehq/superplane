@@ -4,16 +4,31 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/superplanehq/superplane/pkg/configuration"
 )
 
-// CallableAction opts an action into synchronous runner execution without canvas state.
+// CallableAction opts an action into bounded runner calls without canvas state.
 type CallableAction interface {
 	Call(ActionCallContext) (any, error)
 	CallDefinition() ActionCallDefinition
+}
+
+// CallableIntegrationAction supplies the metadata and inputs for a runner call.
+type CallableIntegrationAction interface {
+	CallableAction
+	Configurable
+	Name() string
+	Description() string
+}
+
+// RunnerActionProvider declares actions that are only available to runners.
+type RunnerActionProvider interface {
+	RunnerActions() []CallableIntegrationAction
 }
 
 type ActionCallContext struct {
@@ -22,9 +37,18 @@ type ActionCallContext struct {
 	HTTP          HTTPContext
 	Integration   IntegrationContext
 	Logger        *log.Entry
+	Execution     *ActionCallExecution
 }
 
-func (c ActionCallContext) Validate(action Action) error {
+// ActionCallExecution is set by the server after authenticating a runner.
+type ActionCallExecution struct {
+	ID           uuid.UUID
+	RunID        uuid.UUID
+	RunnerTaskID uuid.UUID
+	Deadline     time.Time
+}
+
+func (c ActionCallContext) Validate(action Configurable) error {
 	values, ok := c.Configuration.(map[string]any)
 	if !ok {
 		return fmt.Errorf("pass an object with the action inputs")
