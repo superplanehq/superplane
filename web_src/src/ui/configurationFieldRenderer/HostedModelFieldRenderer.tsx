@@ -26,6 +26,7 @@ import {
   THINKING_LEVEL_KEY,
   THINKING_LEVELS,
   normalizeThinkingLevel,
+  visibleThinkingLevelLabel,
 } from "@/lib/thinkingLevel";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
@@ -126,13 +127,11 @@ const SUBSCRIPTION_MODEL_FIELDS = {
   openai: {
     empty: "No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models.",
     unavailable: "Your Codex account cannot run this model. Choose an available model here or for a specific task.",
-    thinkingOptions: CODEX_THINKING_LEVELS,
   },
   anthropic: {
     empty: "No Claude models are available. Connect Claude in your account settings.",
     unavailable:
       "Your Claude subscription cannot run this model. Choose an available model here or for a specific task.",
-    thinkingOptions: THINKING_LEVELS,
   },
 } as const;
 
@@ -161,28 +160,46 @@ function SubscriptionModelField(props: FieldRendererProps & { provider: keyof ty
   if (models.length === 0 && current === "") {
     return <Text className="text-sm text-gray-500 dark:text-gray-400">{copy.empty}</Text>;
   }
+  const usesClaudeThinking = props.provider === "anthropic";
+  const reportedLevels = (model: string) =>
+    model === "" ? selection.defaultThinkingLevels : models.find((entry) => entry.model.id === model)?.thinkingLevels;
+  const savedThinking = props.allValues?.[THINKING_LEVEL_KEY];
+  const thinkingLevel =
+    usesClaudeThinking && typeof savedThinking === "string" ? savedThinking : normalizeThinkingLevel(savedThinking);
+  const options = models.map((model) => ({ value: model.model.id, label: model.model.name }));
+  if (usesClaudeThinking && !props.modelOnly) {
+    options.unshift({ value: "", label: "Default" });
+  }
   return (
     <ModelThinkingSelect
       fieldName={props.field.name}
       model={current}
       committedModel={current}
-      thinkingLevel={normalizeThinkingLevel(props.allValues?.[THINKING_LEVEL_KEY])}
+      thinkingLevel={thinkingLevel}
+      savedThinkingLabel={usesClaudeThinking ? claudeThinkingLabel(thinkingLevel) : undefined}
       placeholder="Default"
       readOnly={props.readOnly}
-      options={models.map((model) => ({
-        value: model.model.id,
-        label: (props.provider === "anthropic" ? shortClaudeModelLabel(model.model.id) : null) ?? model.model.name,
-      }))}
+      options={options}
       modelOnly={props.modelOnly ?? false}
-      thinkingOptions={copy.thinkingOptions}
+      thinkingOptions={usesClaudeThinking ? claudeThinkingOptions(reportedLevels(current)) : CODEX_THINKING_LEVELS}
       unavailableSeverity="warning"
       unavailableMessage={copy.unavailable}
       triggerClassName={props.triggerClassName}
-      onCommit={(model, thinking) =>
-        commitModelAndThinking(props.field.name, model, thinking, props.onChange, props.onValuesChange)
-      }
+      onCommit={(model, thinking) => {
+        const nextLevels = usesClaudeThinking && model !== current ? reportedLevels(model) : undefined;
+        const nextThinking = nextLevels && !nextLevels.includes(thinking.trim().toLowerCase()) ? "" : thinking;
+        commitModelAndThinking(props.field.name, model, nextThinking, props.onChange, props.onValuesChange);
+      }}
     />
   );
+}
+
+function claudeThinkingLabel(level: string) {
+  return visibleThinkingLevelLabel(level) ?? (level || THINKING_LEVELS[0].label);
+}
+
+function claudeThinkingOptions(levels?: string[]) {
+  return [THINKING_LEVELS[0], ...(levels ?? []).map((value) => ({ value, label: claudeThinkingLabel(value) }))];
 }
 
 function ProviderBYOKModelField({
@@ -272,6 +289,7 @@ function ModelThinkingSelect({
   model,
   committedModel,
   thinkingLevel,
+  savedThinkingLabel,
   placeholder,
   readOnly,
   options,
@@ -286,6 +304,7 @@ function ModelThinkingSelect({
   model: string;
   committedModel: string;
   thinkingLevel: string;
+  savedThinkingLabel?: string;
   placeholder: string;
   readOnly?: boolean;
   options: Array<{ value: string; label: string }>;
@@ -297,7 +316,8 @@ function ModelThinkingSelect({
   onCommit: (model: string, thinkingLevel: string) => void;
 }) {
   const { unavailable, label: selectedLabel } = modelSelectionLabel(model, options, placeholder);
-  const thinkingLabel = thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
+  const thinkingLabel =
+    savedThinkingLabel ?? thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
   const modelListTestId = modelFieldTestId(fieldName, "model-list");
   const thinkingTestId = modelFieldTestId(fieldName, "thinking");
 
@@ -347,6 +367,7 @@ function ModelThinkingSelect({
                   label="Thinking"
                   testId={thinkingTestId}
                   value={thinkingLevel}
+                  displayedValue={savedThinkingLabel}
                   options={[...thinkingOptions]}
                   disabled={unavailable}
                   onValueChange={(nextThinking) => onCommit(committedModel, nextThinking)}
@@ -418,5 +439,6 @@ function useSelectablePickerModels(
     isLoading: waitingForCanvas || query.isLoading,
     isError: Boolean(query.isError),
     models: query.data ?? [],
+    defaultThinkingLevels: query.defaultThinkingLevels,
   };
 }

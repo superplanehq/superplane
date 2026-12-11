@@ -2,7 +2,8 @@ package factories
 
 import (
 	"context"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -37,62 +38,71 @@ func ListFactoryLineRunnerModels(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to resolve model owner")
 	}
-	ids, usesHostedFunding, err := listLineRunnerModels(db, orgID, factory.ID, req.GetLineName(), ownerID)
+	catalog, err := loadLineRunnerModelCatalog(db, orgID, factory.ID, req.GetLineName(), ownerID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
 
 	return &pb.ListFactoryLineRunnerModelsResponse{
-		Models:            serializeLineRunnerModels(ids),
-		UsesHostedFunding: usesHostedFunding,
+		Models:            serializeLineRunnerModels(catalog.ids(), catalog.names),
+		UsesHostedFunding: catalog.usesHostedFunding,
 	}, nil
 }
 
 func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) ([]string, bool, error) {
+	catalog, err := loadLineRunnerModelCatalog(tx, orgID, factoryID, lineName, ownerIDs...)
+	return catalog.ids(), catalog.usesHostedFunding, err
+}
+
+type lineRunnerModelCatalog struct {
+	names             map[string]string
+	usesHostedFunding bool
+}
+
+func (c lineRunnerModelCatalog) ids() []string {
+	return slices.Sorted(maps.Keys(c.names))
+}
+
+func loadLineRunnerModelCatalog(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) (lineRunnerModelCatalog, error) {
 	lineName = strings.TrimSpace(lineName)
 	if lineName == "" {
-		return nil, false, invalidArgument("line_name is required")
+		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
 	}
 
 	factory, err := models.FindFactory(tx, orgID, factoryID)
 	if err != nil {
-		return nil, false, err
+		return lineRunnerModelCatalog{}, err
 	}
 	line, err := factory.FindLineByName(tx, lineName)
 	if err != nil {
-		return nil, false, err
+		return lineRunnerModelCatalog{}, err
 	}
 
-	seen := map[string]struct{}{}
-	usesHostedFunding := false
-	var out []string
+	catalog := lineRunnerModelCatalog{names: map[string]string{}}
 	for _, step := range line.Steps {
 		if step.AppID == uuid.Nil {
 			continue
 		}
 		version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
 		if err != nil {
-			return nil, false, err
+			return lineRunnerModelCatalog{}, err
 		}
 		for _, node := range []models.Node(version.Nodes) {
 			if lineRunnerNodeUsesHostedFunding(node) {
-				usesHostedFunding = true
+				catalog.usesHostedFunding = true
 			}
-			ids, err := lineRunnerModelsForNode(tx, orgID, factoryID, node, ownerIDs...)
+			ids, names, err := lineRunnerModelsForNode(tx, orgID, factoryID, node, ownerIDs...)
 			if err != nil {
-				return nil, false, err
+				return lineRunnerModelCatalog{}, err
 			}
 			for _, id := range ids {
-				if _, dup := seen[id]; dup {
-					continue
+				if catalog.names[id] == "" {
+					catalog.names[id] = names[id]
 				}
-				seen[id] = struct{}{}
-				out = append(out, id)
 			}
 		}
 	}
-	sort.Strings(out)
-	return out, usesHostedFunding, nil
+	return catalog, nil
 }
 
 // lineRunnerNodeUsesHostedFunding reports whether a runner node spends
@@ -108,21 +118,22 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 	return runnerFundingSource(node.Configuration) == models.UsageFundingSourceHosted
 }
 
-func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, error) {
+func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, map[string]string, error) {
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
 		if len(ownerIDs) != 1 {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return models.FactorySubscriptionModels(tx, provider, orgID, factoryID, ownerIDs[0])
+		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, ownerIDs[0])
 	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
-		return hostedSelectableLineRunnerModels(tx, orgID, factoryID)
+		ids, err := hostedSelectableLineRunnerModels(tx, orgID, factoryID)
+		return ids, nil, err
 	}
 
 	provider, ok := runnerNodeProvider(node)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ids, err := models.ResolveSelectableLLMModels(
 		tx,
@@ -132,19 +143,19 @@ func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node model
 		runnerFundingSource(node.Configuration),
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stored := storedRunnerModel(node.Configuration)
 	if stored != "" {
 		include, err := storedRunnerModelIsAvailable(tx, orgID, factoryID, node)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if include {
 			ids = append(ids, stored)
 		}
 	}
-	return concreteLineRunnerModels(ids), nil
+	return concreteLineRunnerModels(ids), nil, nil
 }
 
 // storedRunnerModelIsAvailable applies the execution gate to stored BYOK
