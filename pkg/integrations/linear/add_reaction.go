@@ -171,28 +171,43 @@ func (c *AddReaction) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddReaction) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, ReactionPayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.add(call, false)
+	})
+}
+
+func (c *AddReaction) Call(ctx core.ActionCallContext) (any, error) {
+	return c.add(ctx, true)
+}
+
+func (c *AddReaction) add(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := AddReactionSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid reaction input")
 	}
 
 	input, err := spec.targetInput()
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	emoji := strings.TrimSpace(spec.Emoji)
 	if emoji == "" {
-		return fmt.Errorf("emoji is required")
+		return nil, inputError("emoji is required")
 	}
 
 	input["emoji"] = emoji
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
+	if commentID, ok := input["commentId"].(string); validateScope && ok {
+		if err := client.requireChildIssue(commentResource, commentID, spec.Issue); err != nil {
+			return nil, err
+		}
+	}
 	reaction, err := client.CreateReaction(input)
 	if err != nil {
 		//
@@ -201,18 +216,13 @@ func (c *AddReaction) Execute(ctx core.ExecutionContext) error {
 		// reaction here, so the emitted payload carries only what is known.
 		//
 		if !isReactionConflict(err) {
-			return fmt.Errorf("failed to add reaction: %v", err)
+			return nil, fmt.Errorf("failed to add reaction: %w", err)
 		}
 
-		ctx.Logger.Infof("Reaction %s is already present - skipping", emoji)
 		reaction = &Reaction{Emoji: emoji}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		ReactionPayloadType,
-		[]any{reaction},
-	)
+	return reaction, nil
 }
 
 // targetInput builds the ReactionCreateInput target key for the selected target,

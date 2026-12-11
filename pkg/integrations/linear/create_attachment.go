@@ -140,18 +140,22 @@ func (c *CreateAttachment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateAttachment) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, AttachmentPayloadType, c.Call)
+}
+
+func (c *CreateAttachment) Call(ctx core.ActionCallContext) (any, error) {
 	spec := CreateAttachmentSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid attachment input")
 	}
 
 	if err := spec.validate(); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	// issueId accepts the human identifier (e.g. ENG-142), so no lookup is needed.
@@ -171,14 +175,10 @@ func (c *CreateAttachment) Execute(ctx core.ExecutionContext) error {
 
 	attachment, err := client.CreateAttachment(input)
 	if err != nil {
-		return fmt.Errorf("failed to create attachment: %v", err)
+		return nil, fmt.Errorf("failed to create attachment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		AttachmentPayloadType,
-		[]any{attachment},
-	)
+	return attachment, nil
 }
 
 func (s *CreateAttachmentSpec) validate() error {

@@ -54,6 +54,9 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"sentry.enrichIssue", `{"issue":{"id":"42"}}`, false},
 		{"sentry.updateIssue", `{"issueId":"42","assignedTo":"","isSubscribed":false}`, true},
 		{"sentry.listIssues", `{"limit":101}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","priority":"0","labels":[],"assignee":""}`, true},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","labels":"l1"}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","assignee":null}`, false},
 	} {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))

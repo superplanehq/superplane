@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,17 +81,30 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
+	for _, provider := range []string{"slack", "linear", "sentry"} {
+		t.Run(provider, func(t *testing.T) { testFactoryConfigurationIntegrationBindingReplacement(t, provider) })
+	}
+}
+
+func testFactoryConfigurationIntegrationBindingReplacement(t *testing.T, provider string) {
+	t.Helper()
 	f := newConfigurationLifecycleFixture(t)
 	db := database.DB(t.Context())
-	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	name := "engineering-" + provider
+	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	connection.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(connection).Error)
-	sentryConnection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "sentry", "engineering-sentry", nil)
-	sentryConnection.State = models.IntegrationStateReady
-	require.NoError(t, db.Create(sentryConnection).Error)
+	otherProvider := "sentry"
+	if provider == "sentry" {
+		otherProvider = "slack"
+	}
+	otherName := "engineering-" + otherProvider
+	otherConnection := models.NewIntegration(uuid.New(), f.r.Organization.ID, otherProvider, otherName, nil)
+	otherConnection.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(otherConnection).Error)
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "sdk", "SDK integrations")
-	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}, sentry: {uses: engineering-sentry}}\n"
+	bundle.Files[1].Content += fmt.Sprintf("integrations: {%s: {uses: %s}, %s: {uses: %s}}\n", provider, name, otherProvider, otherName)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
@@ -109,8 +123,8 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		t.Fatal("runner missing")
 		return uuid.Nil
 	}
-	require.Equal(t, connection.ID, pinnedID("slack"))
-	require.Equal(t, sentryConnection.ID, pinnedID("sentry"))
+	require.Equal(t, connection.ID, pinnedID(provider))
+	require.Equal(t, otherConnection.ID, pinnedID(otherProvider))
 	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
 	require.NoError(t, err)
 	found := false
@@ -122,26 +136,26 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		if document.Name == "SDK integrations" {
 			found = true
-			require.Equal(t, "engineering-slack", document.Integrations["slack"].Uses)
-			require.Equal(t, "engineering-sentry", document.Integrations["sentry"].Uses)
+			require.Equal(t, name, document.Integrations[provider].Uses)
+			require.Equal(t, otherName, document.Integrations[otherProvider].Uses)
 			require.NotContains(t, file.Content, connection.ID.String())
-			require.NotContains(t, file.Content, sentryConnection.ID.String())
+			require.NotContains(t, file.Content, otherConnection.ID.String())
 		}
 	}
 	require.True(t, found)
 	_, err = ResetOrganizationBuiltInAutomations(f.ctx, f.r.Organization.ID, testIntakeDependencies(f.r))
 	require.NoError(t, err)
-	require.Equal(t, connection.ID, pinnedID("slack"))
-	require.Equal(t, sentryConnection.ID, pinnedID("sentry"))
+	require.Equal(t, connection.ID, pinnedID(provider))
+	require.Equal(t, otherConnection.ID, pinnedID(otherProvider))
 	bundle = exported.Bundle
 	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
-	require.NoError(t, db.Model(sentryConnection).Update("installation_name", "retired").Error)
-	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "sentry", "engineering-sentry", nil)
+	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
+	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	replacement.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(replacement).Error)
-	require.Equal(t, sentryConnection.ID, pinnedID("sentry"))
+	require.Equal(t, connection.ID, pinnedID(provider))
 	_, err = f.apply(bundle, plan.BaseStateToken)
 	require.ErrorIs(t, err, ErrFactoryConfigurationStalePlan)
 	fresh := f.plan(t, bundle)
@@ -150,6 +164,6 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	result, err := f.apply(bundle, fresh.BaseStateToken)
 	require.NoError(t, err)
 	require.True(t, result.Changed)
-	require.Equal(t, replacement.ID, pinnedID("sentry"))
-	require.Equal(t, connection.ID, pinnedID("slack"))
+	require.Equal(t, replacement.ID, pinnedID(provider))
+	require.Equal(t, otherConnection.ID, pinnedID(otherProvider))
 }

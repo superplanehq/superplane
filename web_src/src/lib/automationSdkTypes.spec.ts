@@ -34,6 +34,14 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const page = await superplane.linear.listIssues({ team: "t1", includeCompleted: false });
+const issue = await superplane.linear.updateIssue({ team: "t1", issue: page.nodes[0].id, labels: [], assignee: "" });
+const assignee: string | undefined = issue.assignee?.id;
+const next = await superplane.linear.listIssues({ team: "t1", after: page.pageInfo.endCursor });
+const archived = await superplane.linear.archiveIssue({ team: "t1", issue: next.nodes[0].id });
+const archivedIssue: string | undefined = archived.entity?.identifier;
+// @ts-expect-error A label replacement is an array of IDs.
+await superplane.linear.updateIssue({ team: "t1", issue: "ENG-42", labels: "l1" });
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,
