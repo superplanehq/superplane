@@ -178,6 +178,7 @@ export const AGENT_RESOURCES_COPY = {
   nameHelper: "Use lowercase letters, numbers, and dashes. The name superplane is reserved.",
   urlLabel: "URL",
   urlHelper: "Use an https URL. Private hosts are not allowed.",
+  urlChangeReconnectNote: "Saving a new URL disconnects this server. Sign in again after you save.",
   markdownLabel: "SKILL.md",
   markdownHelper: "Paste the skill markdown. Extra files are not included.",
   authLabel: "Authentication",

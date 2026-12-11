@@ -309,6 +309,86 @@ func Test__UpdateFactoryAgentResourceEmptyToolListSetsDefaultApplied(t *testing.
 	assert.Empty(t, saved.Config.Data().DisabledTools)
 }
 
+func Test__UpdateFactoryAgentResourceResetsToolsAndTrimsURLOnURLChange(t *testing.T) {
+	r := support.Setup(t)
+	enableWorkspaceSkills(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name string
+		auth string
+	}{
+		{name: "headers", auth: models.FactoryAgentResourceAuthHeaders},
+		{name: "oauth", auth: models.FactoryAgentResourceAuthOAuth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "docs-"+tc.name, true, models.FactoryAgentResourceConfig{
+				Transport:           "http",
+				URL:                 "https://mcp.example.com/" + tc.name,
+				Auth:                tc.auth,
+				DisabledTools:       []string{"create_issue"},
+				ToolsDefaultApplied: true,
+			})
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			nextURL := "  https://192.0.2.2/" + tc.name + "  "
+			response, err := UpdateFactoryAgentResource(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.UpdateFactoryAgentResourceRequest{
+				FactoryId:  factory.ID.String(),
+				ResourceId: resource.ID.String(),
+				Url:        &nextURL,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "https://192.0.2.2/"+tc.name, response.GetResource().GetUrl())
+			assert.Empty(t, response.GetResource().GetDisabledTools())
+
+			saved, err := factory.FindAgentResource(db, resource.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "https://192.0.2.2/"+tc.name, saved.Config.Data().URL)
+			assert.Empty(t, saved.Config.Data().DisabledTools)
+			assert.False(t, saved.Config.Data().ToolsDefaultApplied)
+		})
+	}
+}
+
+func Test__UpdateFactoryAgentResourcePreservesToolsWhenCanonicalURLUnchanged(t *testing.T) {
+	r := support.Setup(t)
+	enableWorkspaceSkills(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+
+	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "docs", true, models.FactoryAgentResourceConfig{
+		Transport:           "http",
+		URL:                 "https://mcp.example.com/mcp",
+		Auth:                models.FactoryAgentResourceAuthHeaders,
+		DisabledTools:       []string{"create_issue"},
+		ToolsDefaultApplied: true,
+	})
+	require.NoError(t, err)
+
+	nextName := "docs-renamed"
+	sameCanonicalURL := "  https://MCP.EXAMPLE.COM/mcp/  "
+	response, err := UpdateFactoryAgentResource(t.Context(), IntakeDependencies{}, r.Organization.ID.String(), &pb.UpdateFactoryAgentResourceRequest{
+		FactoryId:  factory.ID.String(),
+		ResourceId: resource.ID.String(),
+		Name:       &nextName,
+		Url:        &sameCanonicalURL,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "docs-renamed", response.GetResource().GetName())
+	assert.Equal(t, "https://MCP.EXAMPLE.COM/mcp/", response.GetResource().GetUrl())
+	assert.Equal(t, []string{"create_issue"}, response.GetResource().GetDisabledTools())
+
+	saved, err := factory.FindAgentResource(db, resource.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"create_issue"}, saved.Config.Data().DisabledTools)
+	assert.True(t, saved.Config.Data().ToolsDefaultApplied)
+}
+
 func Test__CreateFactoryAgentResourceDefaultsWriteToolsOff(t *testing.T) {
 	r := support.Setup(t)
 	enableWorkspaceSkills(t, r.Organization.ID)
