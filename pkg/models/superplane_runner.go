@@ -308,7 +308,11 @@ func IsScriptOnlyRunner(component string, configuration map[string]any) bool {
 	}
 	for _, raw := range steps {
 		step, _ := raw.(map[string]any)
-		if step["type"] != "bash" && step["type"] != "javascript" {
+		stepType, _ := step["type"].(string)
+		// Match the whitespace handling in runner.NormalizeAgentStepType.
+		switch strings.TrimSpace(stepType) {
+		case "bash", "javascript":
+		default:
 			return false
 		}
 	}

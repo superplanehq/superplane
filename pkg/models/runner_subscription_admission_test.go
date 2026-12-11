@@ -30,7 +30,7 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 		{name: "SuperPlane Hosted snapshot excluded", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true},
 		{name: "SuperPlane Hosted blank snapshot", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, blankSnapshot: true},
 		{name: "SuperPlane Hosted snapshot permitted", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, permitted: true},
-		{name: "SuperPlane scripts without a model", component: models.SuperPlaneRunnerComponent, source: "hosted", blankSnapshot: true, permitted: true, scriptOnly: true},
+		{name: "SuperPlane scripts with padded types and no model", component: models.SuperPlaneRunnerComponent, source: "hosted", blankSnapshot: true, permitted: true, scriptOnly: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			db, connection, task, previousRunner := newReadyCodexConnection(t)
@@ -72,7 +72,10 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 			}
 			configuration := map[string]any{"model": model, "credentials": map[string]any{"source": scenario.source}}
 			if scenario.scriptOnly {
-				configuration = map[string]any{"steps": []any{map[string]any{"type": "bash", "script": "echo ok"}}}
+				configuration = map[string]any{"steps": []any{
+					map[string]any{"name": "Bash", "type": " bash ", "command": "echo ok"},
+					map[string]any{"name": "JavaScript", "type": "\tjavascript\t", "command": "console.log('ok')"},
+				}}
 			}
 			if scenario.nativeSnapshot {
 				configuration["hostedProvider"] = models.UsageProviderOpenAI
