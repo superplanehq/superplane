@@ -127,8 +127,19 @@ line apps run on that worker. Do not install those CLIs on the host.
 Connect GitHub and Claude integrations in the organization before you
 dispatch a factory line. Factory nodes use those integrations, not `.env`
 `ANTHROPIC_API_KEY`. Check tools with `make doctor-local` after `make
-dev.server`. OpenCode must be on the runner `PATH` for Run OpenRouter Agent.
-SuperPlane does not download OpenCode in the prompt prepare step.
+dev.server`. OpenCode 2 (`@opencode/cli`) must be on the runner `PATH` for
+Run OpenRouter Agent. The runner Dockerfile and the Packer templates pin its
+version with `OPENCODE_VERSION`; change all of them together.
+SuperPlane does not download OpenCode in the prompt prepare step. Each prompt
+downloads the model catalog from `models.opencode.ai`, so runner egress must
+allow that host. Set `OPENCODE_MODELS_URL` on the runner to use a mirror.
+`run.js` ships with the server, but OpenCode ships in the runner image, so
+roll out a major OpenCode upgrade in this order. Build and publish the new
+Docker image and the AWS, GCE, and Azure images, but do not select them
+yet. Deploy the server, then point each fleet at the new images. Between
+those two steps, OpenRouter tasks on old images fail with a message that
+names the required OpenCode version. Keep the old images until the rollout
+ends. To roll back, revert the server and point fleets at the old images.
 Video and audio task files need ffmpeg, ffprobe, whisper-cli, and the baked
 Whisper model. Hosted video links also need the pinned yt-dlp. Missing media tools fail the setup step. Do not download
 models during a task.

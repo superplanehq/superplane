@@ -226,7 +226,7 @@ Each runner component already calls `ResolveEnvironment` and
 | --- | --- |
 | Claude Code | `mcp.runtime.json` with `{ type: "http", url, headers }`. Write this file on every run when workspace MCP exists. Planning allowlists include `mcp__<name>`. Pass disabled tools as `mcp__<server>__<tool>` on `--disallowedTools`. Skills load from `.claude/skills`. |
 | Codex | TOML `mcp_servers.<name>` url, headers, and `disabled_tools`. Skills load from `.agents/skills`. |
-| OpenCode | `config.mcp.<name>` as `type: "remote"`. Deny disabled tools with `permission.<server>_<tool>`. Skills load from `.agents/skills`. |
+| OpenCode | `config.mcp.servers.<name>` as `type: "remote"` with `oauth: false`. Deny disabled tools with a `permissions` rule `{ action: "<server>_<tool>", resource: "*", effect: "deny" }`; characters other than letters, digits, `_`, and `-` become `_`. Skills load from `.agents/skills`, listed in config `skills`. |
 
 Custom HTTP MCP tools can change external systems during refinement. The
 repo stays read-only. State that in helper text.

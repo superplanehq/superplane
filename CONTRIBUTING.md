@@ -108,8 +108,9 @@ host. Connect GitHub and Claude integrations in the organization before you
 dispatch a factory line. Factory nodes use those integrations, not `.env`
 `ANTHROPIC_API_KEY`. After you change `release/runner/Dockerfile`, run
 `make dev.up` again. Check tools with `make doctor-local` after
-`make dev.server`. OpenCode must be on the runner `PATH` for Run OpenRouter
-Agent.
+`make dev.server`. OpenCode 2 (`@opencode/cli`) must be on the runner `PATH`
+for Run OpenRouter Agent. Change `OPENCODE_VERSION` in the runner Dockerfile
+and in every Packer template together.
 
 Local hosted OpenRouter is optional. Set `SUPERPLANE_DEV_HOSTED_OPENROUTER`
 in `.env` only when you need the SuperPlane-hosted provider. See
