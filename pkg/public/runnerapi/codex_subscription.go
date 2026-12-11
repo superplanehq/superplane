@@ -24,10 +24,28 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 		return nil, models.ErrCodexConnectionStale
 	}
 	if lease == nil {
-		if isClaudeConnectionTask(spec) {
-			return payload, task.RequireClaudeLoginTaskAdmission(db)
+		claude, err := models.FindClaudeRunLease(db, task.ID)
+		if err != nil {
+			return nil, err
 		}
-		return payload, nil
+		if claude == nil {
+			if isClaudeConnectionTask(spec) {
+				return payload, task.RequireClaudeLoginTaskAdmission(db)
+			}
+			return payload, nil
+		}
+		if err := task.RequireSubscriptionLeaseAdmission(db); err != nil {
+			return nil, err
+		}
+		return refreshTaskCredential(payload, spec, runneraction.EnvClaudeSubscriptionToken, func(ttl time.Duration) (string, error) {
+			return runneraction.MintClaudeSubscriptionToken(s.signer, runneraction.ClaudeSubscriptionScope{
+				Purpose:        runneraction.ClaudeSubscriptionRunPurpose,
+				OrganizationID: task.OrganizationID,
+				ConnectionID:   claude.ConnectionID,
+				TaskID:         task.ID,
+				Generation:     claude.CredentialVersion,
+			}, ttl)
+		})
 	}
 	if lease.Login() {
 		return payload, nil
