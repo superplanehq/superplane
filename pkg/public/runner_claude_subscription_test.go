@@ -203,6 +203,48 @@ func TestClaudeRunnerProgressErrorEndsTheSignIn(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]string{"token": testClaudeToken}).Code)
 }
 
+func TestClaudeRunnerSignInDoesNotBlockMemberRemoval(t *testing.T) {
+	f := newClaudeRunnerFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := database.DB(ctx)
+	var member models.User
+	require.NoError(t, db.First(&member, "id = ?", f.r.User).Error)
+
+	removal := db.Begin()
+	require.NoError(t, removal.Error)
+	defer removal.Rollback()
+	_, err := models.LockOrganization(removal, f.r.Organization.ID)
+	require.NoError(t, err)
+	var removalPID int
+	require.NoError(t, removal.Raw("SELECT pg_backend_pid()").Scan(&removalPID).Error)
+
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/runner/claude-subscription/checkpoint", strings.NewReader(`{"token":"`+testClaudeToken+`"}`))
+	request.Header.Set("Authorization", "Bearer "+f.loginToken())
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.server.handleRunnerClaudeSubscriptionCheckpoint(response, request)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var waiting bool
+		assert.NoError(c, db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", removalPID).Scan(&waiting).Error)
+		assert.True(c, waiting, "the callback must overlap member removal")
+	}, 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, member.SoftDelete(removal, time.Now(), ""), "member removal must not deadlock with the sign-in callback")
+	require.NoError(t, removal.Commit().Error)
+	<-done
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	assert.Empty(t, f.reload().TokenCiphertext)
+}
+
 func TestClaudeRunnerReplacedSignInIsStale(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
 	oldToken := f.loginToken()

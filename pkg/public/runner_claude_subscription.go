@@ -242,6 +242,10 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 }
 
 func lockActiveClaudeLoginConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
+	// Member removal locks the organization before it revokes the connection.
+	if err := models.RequireClaudeConnectionAccess(tx, scope.OrganizationID); err != nil {
+		return nil, err
+	}
 	connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
 	if err != nil {
 		return nil, err
