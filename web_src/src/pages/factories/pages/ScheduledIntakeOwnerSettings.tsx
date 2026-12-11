@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -32,7 +32,7 @@ export function ScheduledIntakeOwnerSettings({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   if (!layout?.factory?.onboarding?.codexSubscription) return null;
-  if (usesCodexRoundRobin(layout.factory.onboarding)) {
+  if (usesSubscriptionRoundRobin(layout.factory.onboarding)) {
     return (
       <div className="p-6">
         <WorkspaceRotationAssignmentNotice />

@@ -1,5 +1,5 @@
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -94,7 +94,7 @@ export function IntakeSourceDefaultOwner({
     return null;
   }
 
-  if (usesCodexRoundRobin(layout.factory.onboarding)) return <WorkspaceRotationAssignmentNotice />;
+  if (usesSubscriptionRoundRobin(layout.factory.onboarding)) return <WorkspaceRotationAssignmentNotice />;
 
   return (
     <IntakeDefaultOwnerField
