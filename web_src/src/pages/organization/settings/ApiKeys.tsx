@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useOrganizationSettingsPaths } from "@/lib/organizationSettingsPaths";
+import { ORG_ROLE_OPTIONS, orgRoleDescription } from "@/lib/orgRoles";
 import { cn } from "@/lib/utils";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { settingsModalClassName, settingsTableCardClassName } from "./settingsPageStyles";
@@ -283,13 +284,15 @@ export function APIKeys({ organizationId }: APIKeysProps) {
                       <SelectValue placeholder="Select a role" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="org_operator">Operator</SelectItem>
-                      <SelectItem value="org_maintainer">Maintainer</SelectItem>
-                      <SelectItem value="org_admin">Admin</SelectItem>
+                      {ORG_ROLE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    Determines what this API key can do within its access scope.
+                    {orgRoleDescription(form.role) ?? "Determines what this API key can do within its access scope."}
                   </p>
                 </div>
                 <div>
