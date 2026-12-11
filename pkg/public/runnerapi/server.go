@@ -71,6 +71,7 @@ func (s *Server) registerRoutes() {
 	}).Methods(http.MethodGet)
 	s.router.HandleFunc("/runner/v1/register", s.registerRunner).Methods(http.MethodPost)
 	s.router.Handle("/runner/v1/tasks/{task_id}/access-token", s.authenticateRunner(http.HandlerFunc(s.issueTaskAccessToken))).Methods(http.MethodPost)
+	s.registerClaudeSubscriptionRoutes(http.DefaultTransport)
 	s.router.Handle(
 		"/runner/v1/connect",
 		s.authenticateRunner(http.HandlerFunc(s.connectRunner)),
