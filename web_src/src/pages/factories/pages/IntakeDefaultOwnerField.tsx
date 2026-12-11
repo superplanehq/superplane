@@ -48,7 +48,8 @@ export function IntakeDefaultOwnerField({
 }) {
   const layout = useOptionalFactoriesLayout();
   const provider = subscriptionProvider ?? workspaceSubscriptionProvider(layout?.factory?.onboarding);
-  const accessBlock = useClaudeSubscriptionBlock(required ? provider : undefined);
+  // The model switch dialog checks access before it offers prospective owners.
+  const accessBlock = useClaudeSubscriptionBlock(required && !prospectiveSubscription ? provider : undefined);
   const labelId = useId();
   const helpId = useId();
   return (
