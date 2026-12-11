@@ -496,6 +496,20 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, res.Code)
 	})
 
+	t.Run("refreshed cookie beyond absolute session lifetime is rejected", func(t *testing.T) {
+		now := time.Now()
+		token := mintTestAccountToken(t, signer, r.Account.ID.String(), now,
+			now.Add(-authentication.AccountSessionMaxAge()-time.Hour), time.Hour)
+
+		req := httptest.NewRequest(http.MethodGet, "/account", nil)
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+		res := httptest.NewRecorder()
+
+		handler.ServeHTTP(res, req)
+
+		assert.Equal(t, http.StatusUnauthorized, res.Code)
+	})
+
 	t.Run("cookie issued before password change is rejected", func(t *testing.T) {
 		oldToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
 		require.NoError(t, err)
