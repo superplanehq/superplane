@@ -24,9 +24,7 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 		return nil, models.ErrCodexConnectionStale
 	}
 	if lease == nil {
-		if slices.ContainsFunc(spec.Environment, func(v runnerpayload.EnvironmentVariable) bool {
-			return v.Name == runneraction.EnvClaudeSubscriptionToken
-		}) {
+		if isClaudeConnectionTask(spec) {
 			return payload, task.RequireClaudeLoginTaskAdmission(db)
 		}
 		return payload, nil
@@ -55,6 +53,12 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 			TaskID:         task.ID,
 			Generation:     lease.Generation,
 		}, ttl)
+	})
+}
+
+func isClaudeConnectionTask(spec runnerpayload.TaskPayload) bool {
+	return slices.ContainsFunc(spec.Environment, func(v runnerpayload.EnvironmentVariable) bool {
+		return v.Name == runneraction.EnvClaudeSubscriptionToken
 	})
 }
 
