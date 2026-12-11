@@ -13,10 +13,6 @@ import {
 const RECONNECT_DELAY_MS = 2000;
 const QUIET_ABORT_MS = 15_000;
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 type AgentActivityStreamResult = {
   activities: AgentActivity[];
   error?: string;
@@ -142,7 +138,7 @@ export function useAgentActivityStream({
               setConnection((current) => disconnectedConnection(current, executionId, message)),
           });
         } catch (streamError) {
-          if (!abortController.signal.aborted && !isAbortError(streamError)) {
+          if (!abortController.signal.aborted) {
             const message = streamError instanceof Error ? streamError.message : String(streamError);
             setConnection((current) => disconnectedConnection(current, executionId, message));
           }

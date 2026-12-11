@@ -403,18 +403,30 @@ export class LiveLogStream {
     this.abortController.abort();
   }
 
+  /** Returns true only after the archived logs have been consumed. */
   async pump(handlers: LiveLogStreamHandlers): Promise<boolean> {
-    const session = await fetchRunnerLiveLogSession(this.sessionUrl, this.organizationId, this.abortController.signal);
-    const required = requireLiveLogSession(session);
-    if (session.hosted_pricing) {
-      const pricing = session.hosted_pricing;
-      const onTurn = handlers.onTurn;
-      handlers = {
-        ...handlers,
-        onTurn: (turn, usage, message) => onTurn?.(turn, withHostedUsageCost(usage, pricing), message),
-      };
+    const { signal } = this.abortController;
+    try {
+      signal.throwIfAborted();
+      const session = await fetchRunnerLiveLogSession(this.sessionUrl, this.organizationId, signal);
+      const required = requireLiveLogSession(session);
+      if (session.hosted_pricing) {
+        const pricing = session.hosted_pricing;
+        const onTurn = handlers.onTurn;
+        handlers = {
+          ...handlers,
+          onTurn: (turn, usage, message) => onTurn?.(turn, withHostedUsageCost(usage, pricing), message),
+        };
+      }
+      return await this.pollLogs(required, handlers);
+    } catch (error) {
+      const isAbortError =
+        typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+      if (signal.aborted && (error === signal.reason || isAbortError)) {
+        return false;
+      }
+      throw error;
     }
-    return this.pollLogs(required, handlers);
   }
 
   private async pollLogs(session: RequiredLiveLogSession, handlers: LiveLogStreamHandlers): Promise<boolean> {
@@ -423,6 +435,7 @@ export class LiveLogStream {
 
     while (!this.abortController.signal.aborted) {
       const res = await fetchRunnerLiveLogResponse(session, this.organizationId, this.abortController.signal, cursor);
+      this.abortController.signal.throwIfAborted();
       if (res.status === 409 && res.headers.get(LOG_RESET_HEADER) === "true") {
         handlers.onReset?.();
         cursor = undefined;
