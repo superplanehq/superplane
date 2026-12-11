@@ -973,19 +973,25 @@ func (c *Client) GetIssueEvent(issueID, eventID string) (*IssueEventDetail, erro
 // GetPreferredIssueEvent returns the latest event, then recommended when latest
 // has no stack and recommended has a stack or more entries.
 func (c *Client) GetPreferredIssueEvent(issueID string) (*IssueEventDetail, error) {
+	event, _, err := c.preferredIssueEvent(issueID)
+	return event, err
+}
+
+// The boolean reports a failed fetch when the other event is available.
+func (c *Client) preferredIssueEvent(issueID string) (*IssueEventDetail, bool, error) {
 	latest, latestErr := c.GetIssueEvent(issueID, IssueEventLatest)
 	if latest.HasStack() {
-		return latest, nil
+		return latest, false, nil
 	}
 
 	recommended, err := c.GetIssueEvent(issueID, IssueEventRecommended)
 	if err != nil {
 		if latestErr != nil {
-			return nil, latestErr
+			return nil, false, latestErr
 		}
-		return latest, nil
+		return latest, true, nil
 	}
-	return preferredIssueEvent(latest, recommended), nil
+	return preferredIssueEvent(latest, recommended), latestErr != nil, nil
 }
 
 func (c *Client) ListSentryApps(orgSlug string) ([]SentryApp, error) {
@@ -1062,6 +1068,21 @@ func (c *Client) ListOrganizationIntegrations(providerKey string) ([]Organizatio
 	return integrations, nil
 }
 
+func (c *Client) updateSingleIssue(issueID string, patch map[string]any) (*Issue, error) {
+	body, err := c.doJSON(http.MethodPut, c.organizationPath()+"/issues/"+url.PathEscape(issueID)+"/", patch)
+	if err != nil {
+		return nil, err
+	}
+	var issue Issue
+	if err := json.Unmarshal(body, &issue); err != nil {
+		return nil, err
+	}
+	if issue.ID != issueID {
+		return nil, fmt.Errorf("Sentry did not return the updated issue")
+	}
+	return &issue, nil
+}
+
 func (c *Client) LinkExternalIssue(issueID, integrationID string, request LinkExternalIssueRequest) (*ExternalIssueLink, error) {
 	responseBody, err := c.doJSON(
 		http.MethodPut,
@@ -1087,27 +1108,24 @@ func (c *Client) LinkExternalIssue(issueID, integrationID string, request LinkEx
 
 func (c *Client) ListAlertRules() ([]MetricAlertRule, error) {
 	alertRules := []MetricAlertRule{}
-	path := fmt.Sprintf("/api/0/organizations/%s/alert-rules/", c.orgSlug)
+	path := c.organizationPath() + "/alert-rules/"
+	query := url.Values{}
+	seen := map[string]bool{}
 
 	for {
-		responseBody, headers, err := c.doJSONResponse(http.MethodGet, path, nil)
+		page, cursor, err := readPage[MetricAlertRule](c, path, query)
 		if err != nil {
 			return nil, err
 		}
-
-		page := []MetricAlertRule{}
-		if err := json.Unmarshal(responseBody, &page); err != nil {
-			return nil, err
-		}
-
 		alertRules = append(alertRules, page...)
-
-		nextPath := nextCursorPath(headers.Get("Link"))
-		if nextPath == "" {
+		if cursor == "" {
 			return alertRules, nil
 		}
-
-		path = nextPath
+		if seen[cursor] {
+			return nil, fmt.Errorf("Sentry repeated an alert page cursor")
+		}
+		seen[cursor] = true
+		query.Set("cursor", cursor)
 	}
 }
 
@@ -1148,6 +1166,10 @@ func (c *Client) CreateAlertRule(request CreateOrUpdateMetricAlertRuleRequest) (
 }
 
 func (c *Client) UpdateAlertRule(alertRuleID string, request CreateOrUpdateMetricAlertRuleRequest) (*MetricAlertRule, error) {
+	return c.updateAlertRule(alertRuleID, request)
+}
+
+func (c *Client) updateAlertRule(alertRuleID string, request any) (*MetricAlertRule, error) {
 	responseBody, err := c.doJSON(
 		http.MethodPut,
 		fmt.Sprintf("/api/0/organizations/%s/alert-rules/%s/", c.orgSlug, url.PathEscape(alertRuleID)),
@@ -1257,43 +1279,4 @@ func (c *Client) doJSONResponse(method, path string, payload any) ([]byte, http.
 	}
 
 	return responseBody, resp.Header, nil
-}
-
-func nextCursorPath(linkHeader string) string {
-	for _, section := range strings.Split(linkHeader, ",") {
-		section = strings.TrimSpace(section)
-		if section == "" || !strings.Contains(section, `rel="next"`) || !strings.Contains(section, `results="true"`) {
-			continue
-		}
-
-		start := strings.Index(section, "<")
-		end := strings.Index(section, ">")
-		if start == -1 || end == -1 || end <= start+1 {
-			continue
-		}
-
-		nextURL, err := url.Parse(section[start+1 : end])
-		if err != nil {
-			continue
-		}
-
-		if nextURL.RawPath != "" {
-			if nextURL.RawQuery == "" {
-				return nextURL.RawPath
-			}
-			return nextURL.RawPath + "?" + nextURL.RawQuery
-		}
-
-		if nextURL.Path == "" {
-			continue
-		}
-
-		if nextURL.RawQuery == "" {
-			return nextURL.Path
-		}
-
-		return nextURL.Path + "?" + nextURL.RawQuery
-	}
-
-	return ""
 }

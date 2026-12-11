@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
+	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -193,6 +194,14 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		}
 		return slackError.StatusCode, "provider_response_error"
 	default:
+		if status, ok := sentry.StatusCode(err); ok {
+			if status == http.StatusTooManyRequests {
+				return status, "provider_rate_limited"
+			}
+			if status >= 400 && status < 600 {
+				return status, "provider_response_error"
+			}
+		}
 		return http.StatusBadGateway, "action_call_failed"
 	}
 }

@@ -413,13 +413,86 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
 
+### Read and manage Sentry issues
+
+Select a ready Sentry connection in the automation settings or YAML:
+
+```yaml
+integrations:
+  sentry:
+    uses: engineering-sentry
+```
+
+```js
+import superplane from "@superplane/sdk";
+
+const { items } = await superplane.sentry.listIssues({ query: "is:unresolved", limit: 5 });
+if (items.length) {
+  const { description, warnings } = await superplane.sentry.enrichIssue({ issueId: items[0].id });
+  console.log(description, warnings);
+}
+```
+
+```bash
+superplane integrations describe sentry.listIssues
+superplane integrations call sentry.listIssues --json '{"query":"is:unresolved","limit":5}'
+```
+
+In MCP, use `tools/list` to discover `sentry_list_issues`. Call it with
+`{"query":"is:unresolved","limit":5}` and read the items in `result.items`.
+Call `sentry_get_issue_event` with an `issueId` and `eventId` to read stack frames.
+
+| Use | Sentry actions |
+| --- | --- |
+| Read alerts | `listAlerts`, `getAlert` |
+| Manage alerts | `createAlert`, `updateAlert`, `deleteAlert` |
+| Investigate issues | `listIssues`, `getIssue`, `enrichIssue`, `listIssueEvents`, `getIssueEvent` |
+| Triage issues | `updateIssue`, `linkGitHubIssue` |
+| Find projects and releases | `listProjects`, `listReleases` |
+| Record releases and deploys | `createRelease`, `createDeploy` |
+
+List actions return `items` and `nextCursor`. Pass a nonempty `nextCursor` as
+`cursor` with the same filters. `limit` accepts 1 to 100 and defaults to 25.
+For `listAlerts`, a project filter can return an empty page with a next cursor.
+
+Omit update fields to keep their values. Pass `assignedTo: ""` to unassign an
+issue, or use `user:<id>` or `team:<id>` from its project to assign it.
+Set `status` to `resolved`, `unresolved`, or `ignored` to change issue status.
+`updateAlert` accepts an empty query, environment, or event type list to clear it.
+The optional `project` on an alert update checks membership without changing its projects.
+`enrichIssue` returns the issue, available event, description, and warnings.
+
+All 16 calls are synchronous. `sentry.onIssue` remains a subscription. If a
+mutation fails without confirmation, check Sentry before calling it again.
+
+**Permissions:** Grant access to the required projects and issues in Sentry.
+Use `org:read`, `project:read`, and `event:read` for diagnostic reads.
+Grant `event:write` for issue updates and GitHub links. The selected Sentry
+GitHub integration must have access to the target repository. Use `team:read`
+and project access to validate assignees and notification targets. Grant
+organization write access (`org:write`) for metric alert changes.
+Use `project:releases` for release and deploy access. If scopes change, update
+the personal token or reauthorize the installed Sentry app with the required scopes.
+
+**Rollout:** Deploy public API support before enabling the updated catalog in
+automations. Update the canvas and dispatch workers with the same application
+version. Use a runner image with renewable-token support and deploy the updated editor assets.
+Keep `JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` in the existing server and worker configuration.
+For hosted Sentry connections, keep `SUPERPLANE_SENTRY_APP_SLUG`,
+`SUPERPLANE_SENTRY_APP_CLIENT_ID`, and `SUPERPLANE_SENTRY_APP_CLIENT_SECRET`
+on the API and workers. The optional `SUPERPLANE_SENTRY_APP_API_TOKEN` supports
+webhook verification. The runner does not need Sentry credentials.
+There are no new deployment keys. Production Launchpad already references the hosted
+Sentry app Secret. For staging, configure `sentryApp.secretName` before using hosted connections.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.
 Put provider logic in `Call` and retain the existing canvas output in `Execute`.
 For an action that only runners can use, declare it in the integration's
 `RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
-Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
+Configuration fields define the inputs. Use `CallDefinition.InputFields` if a
+standalone call needs different fields. Run `make runner.integrations.gen` after changes.
 
 The generator includes integrations with callable actions in the automation schema
 and editor. Development setup, CI setup, and release builds regenerate these files
