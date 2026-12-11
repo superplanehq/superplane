@@ -413,6 +413,74 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
 
+### Linear issue triage
+
+Select a ready Linear connection in the automation's integration settings, or
+add `integrations: {linear: {uses: engineering-linear}}` to the automation YAML.
+Use the name of a connection in your organization. The published automation pins
+the selected connection. The connected Linear account controls resource access.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const filters = { team: "TEAM_ID", query: "release notes", includeCompleted: true };
+const page = await superplane.linear.searchIssues(filters);
+if (page.pageInfo.hasNextPage) {
+  await superplane.linear.searchIssues({ ...filters, after: page.pageInfo.endCursor });
+}
+await superplane.linear.updateIssue({ team: "TEAM_ID", issue: "ENG-42", assignee: "", priority: "0" });
+```
+
+```bash
+superplane integrations describe linear.addIssueComment
+superplane integrations call linear.addIssueComment --json '{"issue":"ENG-42","body":"Ready for review."}'
+```
+
+In an MCP prompt, call `linear_get_issue` with `{"issue":"ENG-42"}`.
+Read the issue from `result`. To add a comment, call `linear_add_issue_comment`
+with the same input as the Bash example.
+
+| Use | Linear actions |
+| --- | --- |
+| Read or find issues | `getIssue`, `listIssues`, `searchIssues` |
+| Create, update, or retire issues | `createIssue`, `updateIssue`, `archiveIssue`, `deleteIssue` |
+| Find resources | `listTeams`, `listProjects`, `listCycles`, `listWorkflowStates`, `listAssignees`, `listLabels` |
+| Manage issue labels | `addIssueLabel`, `removeIssueLabel` |
+| Read or write comments | `listIssueComments`, `addIssueComment`, `updateIssueComment` |
+| Read or manage attachments | `listIssueAttachments`, `createAttachment`, `deleteAttachment` |
+| Add a reaction | `addReaction` |
+
+List and search actions return `nodes` and `pageInfo`. Pass `endCursor` as `after`
+when `hasNextPage` is true. Keep the same filters between pages. An issue search
+or list requires a team or project ID. `includeCompleted` includes completed and
+canceled issues. Pages default to 25 items and accept up to 100.
+
+`updateIssue` leaves omitted fields unchanged. Pass `""` for `description`,
+`assignee`, or `project` to clear that field. Pass `"0"` to clear priority and `[]`
+to replace all labels with an empty list. Use `removeIssueLabel` to remove only
+specified labels. Calls reject explicit `null` inputs. Results omit unavailable
+issue fields and empty issue label lists. A page with no matches returns `nodes: []`.
+
+`archiveIssue` also archives sub-issues. `deleteIssue` moves the issue and its
+accessible, unarchived sub-issues to the trash under Linear's 30-day grace period.
+Both calls check Linear's confirmation and can return `entity: null` on success.
+If a mutation fails, read the resource before trying again. A label action can
+apply some changes before it returns an error. SuperPlane does not retry mutations.
+
+**Rollout:** Deploy the public API with the new catalog first. Then deploy dispatch
+and canvas workers and the UI from the same release. Use runner images with
+execution-token renewal and keep the Runner API available for renewal. Keep
+`JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` on the services that already use them.
+Keep `RUNNER_API_BASE_URL` if dispatch workers use it to set a runner-reachable
+address. The public API reads the stored Linear token. Existing OAuth callbacks
+and integration sync workers still
+use `SUPERPLANE_LINEAR_OAUTH_CLIENT_ID` and `SUPERPLANE_LINEAR_OAUTH_CLIENT_SECRET`
+for hosted connections. `SUPERPLANE_LINEAR_OAUTH_WEBHOOK_SECRET` is for event
+delivery. No new environment variables, secrets, or OAuth scopes are required.
+Calls use Linear's existing `read` and `write` scopes and the connected account's
+resource permissions. The `admin` scope for webhook management is not required
+for agent calls.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.

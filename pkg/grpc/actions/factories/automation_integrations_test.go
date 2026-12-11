@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,14 +81,22 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
+	for _, provider := range []string{"slack", "linear"} {
+		t.Run(provider, func(t *testing.T) { testFactoryConfigurationIntegrationBindingReplacement(t, provider) })
+	}
+}
+
+func testFactoryConfigurationIntegrationBindingReplacement(t *testing.T, provider string) {
+	t.Helper()
 	f := newConfigurationLifecycleFixture(t)
 	db := database.DB(t.Context())
-	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	name := "engineering-" + provider
+	connection := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	connection.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(connection).Error)
 	bundle := f.export(t)
 	addConfigurationLifecycleAutomation(t, bundle, "sdk", "SDK integrations")
-	bundle.Files[1].Content += "integrations: {slack: {uses: engineering-slack}}\n"
+	bundle.Files[1].Content += fmt.Sprintf("integrations: {%s: {uses: %s}}\n", provider, name)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err := f.apply(bundle, plan.BaseStateToken)
@@ -100,7 +109,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		for _, node := range version.Nodes {
 			if isFactoryAgentHarness(node.ComponentName()) {
-				return runner.NodeIntegrationBindings(node.Metadata)["slack"].ID
+				return runner.NodeIntegrationBindings(node.Metadata)[provider].ID
 			}
 		}
 		t.Fatal("runner missing")
@@ -118,7 +127,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 		require.NoError(t, err)
 		if document.Name == "SDK integrations" {
 			found = true
-			require.Equal(t, "engineering-slack", document.Integrations["slack"].Uses)
+			require.Equal(t, name, document.Integrations[provider].Uses)
 			require.NotContains(t, file.Content, connection.ID.String())
 		}
 	}
@@ -131,7 +140,7 @@ func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
 	require.NoError(t, db.Model(connection).Update("installation_name", "retired").Error)
-	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, "slack", "engineering-slack", nil)
+	replacement := models.NewIntegration(uuid.New(), f.r.Organization.ID, provider, name, nil)
 	replacement.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(replacement).Error)
 	require.Equal(t, connection.ID, pinnedID())
