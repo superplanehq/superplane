@@ -24,6 +24,7 @@ const maxClaudeSubscriptionBodyBytes = 16 * 1024
 type claudeProgressRequest struct {
 	AuthorizeURL string `json:"authorizeUrl"`
 	Error        string `json:"error"`
+	Attempt      int32  `json:"attempt"`
 }
 
 type claudeCheckpointRequest struct {
@@ -46,7 +47,7 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 	}
 	authorizeURL := strings.TrimSpace(request.AuthorizeURL)
 	message := strings.TrimSpace(request.Error)
-	if (authorizeURL == "" && message == "") || (authorizeURL != "" && !runneraction.ValidClaudeAuthorizeURL(authorizeURL)) {
+	if (authorizeURL == "" && message == "") || (authorizeURL != "" && (request.Attempt < 1 || !runneraction.ValidClaudeAuthorizeURL(authorizeURL))) {
 		http.Error(w, "Invalid sign-in details", http.StatusBadRequest)
 		return
 	}
@@ -58,7 +59,7 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 		if authorizeURL == "" {
 			return connection.RecordLoginError(tx, scope.TaskID, scope.Generation, message, time.Now())
 		}
-		return connection.RecordAuthorizeURL(tx, scope.TaskID, scope.Generation, authorizeURL, message, time.Now())
+		return connection.RecordAuthorizeURL(tx, scope.TaskID, scope.Generation, request.Attempt, authorizeURL, message, time.Now())
 	})
 	if err != nil {
 		writeClaudeSubscriptionError(w, r, err)
@@ -68,11 +69,23 @@ func (s *Server) handleRunnerClaudeSubscriptionProgress(w http.ResponseWriter, r
 }
 
 // handleRunnerClaudeSubscriptionCode gives the sign-in task the code that its
-// member submitted. A code is returned once.
+// member submitted and accepts an acknowledgement once the runner has the code.
 func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.authenticateClaudeSubscriptionRunner(w, r, runneraction.ClaudeSubscriptionLoginPurpose)
 	if !ok {
 		return
+	}
+	var receipt struct {
+		Attempt int32 `json:"attempt"`
+	}
+	if r.Method == http.MethodPost {
+		if !readClaudeSubscriptionJSON(w, r, &receipt) {
+			return
+		}
+		if receipt.Attempt < 1 {
+			http.Error(w, "Invalid sign-in attempt", http.StatusBadRequest)
+			return
+		}
 	}
 	var code []byte
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -80,8 +93,11 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 		if err != nil {
 			return err
 		}
-		ciphertext, err := connection.ConsumeCode(tx, scope.TaskID, scope.Generation, time.Now())
-		if err != nil || ciphertext == nil {
+		if r.Method == http.MethodPost {
+			return connection.AcknowledgeCode(tx, scope.TaskID, scope.Generation, receipt.Attempt)
+		}
+		ciphertext, err := connection.ReadCode(tx, scope.TaskID, scope.Generation)
+		if err != nil || len(ciphertext) == 0 {
 			return err
 		}
 		code, err = s.encryptor.Decrypt(r.Context(), ciphertext, []byte(connection.ID.String()))
@@ -92,6 +108,10 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPost {
+		_ = writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
+		return
+	}
 	if code == nil {
 		_ = writeJSON(w, http.StatusOK, map[string]any{"pending": true})
 		return
