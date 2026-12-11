@@ -2423,6 +2423,9 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if !isAgentModelRunner(node.ComponentName()) {
 		return resolved, nil
 	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
 	credentials, _ := resolved["credentials"].(map[string]any)
 	if credentials["source"] != "subscription" && models.IsClaudeFamilyAlias(override) {
 		candidates, err := b.claudeAliasCandidates(resolved)
@@ -2497,6 +2500,9 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 		return nil, err
 	}
 	if !isAgentModelRunner(node.ComponentName()) {
+		return resolved, nil
+	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
