@@ -27,7 +27,7 @@ ENTRYPOINT ["/usr/local/bin/runner"]
 FROM node:22-trixie-slim AS local
 
 ARG CLAUDE_CODE_VERSION=2.1.282
-ARG OPENCODE_VERSION=1.18.31
+ARG OPENCODE_VERSION=2.5.1
 ARG CODEX_VERSION=0.171.0
 ARG PLAYWRIGHT_VERSION=1.63.0
 
@@ -52,7 +52,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends gh \
   && npm install -g \
     "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-    "opencode-ai@${OPENCODE_VERSION}" \
+    "@opencode/cli@${OPENCODE_VERSION}" \
     "@openai/codex@${CODEX_VERSION}" \
     "playwright@${PLAYWRIGHT_VERSION}" \
   && playwright install --with-deps chromium \

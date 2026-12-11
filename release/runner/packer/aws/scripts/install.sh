@@ -91,7 +91,7 @@ apt-get install -qy --no-install-recommends nodejs
 
 npm install --global \
   "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  "opencode-ai@${OPENCODE_VERSION}" \
+  "@opencode/cli@${OPENCODE_VERSION}" \
   "@openai/codex@${CODEX_VERSION}" \
   "playwright@${PLAYWRIGHT_VERSION}"
 
