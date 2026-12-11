@@ -103,6 +103,15 @@ export function subscriptionModelSourceSwitchCases({
     expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
   });
 
+  it("does not offer Claude as a new model source in a hosted workspace without opt-in", async () => {
+    setClaudeAccess(false);
+    renderPage("AGENT_HARNESS_SUPERPLANE", false);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Change model source" }));
+    const chooser = screen.getByRole("dialog", { name: "Change model source" });
+    expect(within(chooser).getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
+    expect(within(chooser).queryByRole("button", { name: "Select Claude subscriptions" })).not.toBeInTheDocument();
+  });
+
   subscriptionSignInCases({ setConnection, switchSource });
 
   it("warns about replacing intake owners and changes the default owner while Codex stays active", async () => {

@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func UpdateFactoryOnboarding(
@@ -38,48 +39,6 @@ func UpdateFactoryOnboarding(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
-	if !wasComplete {
-		defaultModel, err := models.GetInstallationDefaultHostedLLMModel(db)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		if defaultModel.IsSet() {
-			// Hosted onboarding keeps its rollout rules and clears stale choices.
-			if req.GetCodexSubscription() {
-				return nil, factoryErrorToStatus(invalidArgument("Choose hosted models or an API key during workspace setup"), "failed to update factory onboarding")
-			}
-			subscription := false
-			patch.CodexSubscription = &subscription
-			noProvider := ""
-			patch.MemberSubscriptionProvider = &noProvider
-			if factory.OnboardingConfigValue().CodexSubscription && patch.AgentHarness == nil {
-				unset := ""
-				patch.AgentHarness = &unset
-				patch.AgentIntegrationID = &unset
-			}
-		} else {
-			subscription := factory.OnboardingConfigValue().CodexSubscription
-			if patch.CodexSubscription != nil {
-				subscription = *patch.CodexSubscription
-			}
-			if subscription {
-				harness, integrationID := onboardingSubscriptionHarness(factory, patch), ""
-				patch.AgentHarness = &harness
-				patch.AgentIntegrationID = &integrationID
-				provider := ""
-				if harness == models.FactoryOnboardingAgentHarnessClaudeCode {
-					provider = string(models.SubscriptionProviderClaude)
-				}
-				patch.MemberSubscriptionProvider = &provider
-			} else if patch.CodexSubscription != nil {
-				noProvider := ""
-				patch.MemberSubscriptionProvider = &noProvider
-			}
-		}
-	} else {
-		patch.CodexSubscription = nil
-		patch.MemberSubscriptionProvider = nil
-	}
 	setOnboardingVCSProvider(db, orgID, &patch)
 	patch, err = verifiedOnboardingDefaultBranch(ctx, deps, db, orgID, organizationID, factory, patch)
 	if err != nil {
@@ -88,24 +47,6 @@ func UpdateFactoryOnboarding(
 
 	if err := rejectVCSProviderChange(factory, patch); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-	}
-
-	config, err := factory.OnboardingConfigAfter(patch)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-	}
-	if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
-		integration, err := findReadyOnboardingIntegration(db, orgID, config.AgentIntegrationID)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		provider := ""
-		if integration.AppName == models.CustomLLMAppName {
-			provider = models.UsageProviderCustom
-		}
-		if err := models.RequireOrganizationBYOKAccess(db, orgID, provider); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
 	}
 
 	if req.GetComplete() && !wasComplete && billing.Enabled() {
@@ -121,12 +62,21 @@ func UpdateFactoryOnboarding(
 		if err := factory.LockForUpdate(tx); err != nil {
 			return err
 		}
-		config, err = factory.OnboardingConfigAfter(patch)
+		wasComplete = factory.IsOnboardingComplete()
+		if err := setOnboardingSubscriptionChoice(tx, factory, &patch); err != nil {
+			return err
+		}
+		config, err := factory.OnboardingConfigAfter(patch)
 		if err != nil {
 			return err
 		}
+		if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
+			if err := requireOnboardingAgentBYOK(tx, orgID, config.AgentIntegrationID); err != nil {
+				return err
+			}
+		}
 		if !wasComplete || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
-			if err := requireSubscriptionFeature(tx, orgID, config.SubscriptionProvider()); err != nil {
+			if err := requireWorkspaceSubscriptionAccess(tx, orgID, config.SubscriptionProvider()); err != nil {
 				return err
 			}
 		}
@@ -202,6 +152,58 @@ func UpdateFactoryOnboarding(
 	return &pb.UpdateFactoryOnboardingResponse{
 		Factory: serialized,
 	}, nil
+}
+
+func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
+	if factory.IsOnboardingComplete() {
+		patch.CodexSubscription = nil
+		return nil
+	}
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	if err != nil {
+		return err
+	}
+	current := factory.OnboardingConfigValue()
+	unset := ""
+	patch.MemberSubscriptionProvider = &unset
+	if defaultModel.IsSet() {
+		if patch.CodexSubscription != nil && *patch.CodexSubscription {
+			return invalidArgument("Choose hosted models or an API key during workspace setup")
+		}
+		subscription := false
+		patch.CodexSubscription = &subscription
+		if current.CodexSubscription && patch.AgentHarness == nil {
+			patch.AgentHarness = &unset
+			patch.AgentIntegrationID = &unset
+		}
+		return nil
+	}
+	subscription := current.CodexSubscription
+	if patch.CodexSubscription != nil {
+		subscription = *patch.CodexSubscription
+	}
+	if subscription {
+		harness := onboardingSubscriptionHarness(factory, *patch)
+		patch.AgentHarness = &harness
+		patch.AgentIntegrationID = &unset
+		if harness == models.FactoryOnboardingAgentHarnessClaudeCode {
+			provider := string(models.SubscriptionProviderClaude)
+			patch.MemberSubscriptionProvider = &provider
+		}
+	}
+	return nil
+}
+
+func requireOnboardingAgentBYOK(tx *gorm.DB, orgID uuid.UUID, integrationID string) error {
+	integration, err := findReadyOnboardingIntegration(tx, orgID, integrationID)
+	if err != nil {
+		return err
+	}
+	provider := ""
+	if integration.AppName == models.CustomLLMAppName {
+		provider = models.UsageProviderCustom
+	}
+	return models.RequireOrganizationBYOKAccess(tx, orgID, provider)
 }
 
 // onboardingSubscriptionHarness keeps a Claude Code choice for a Claude

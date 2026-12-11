@@ -201,6 +201,7 @@ func Test__NewCanvasPublisher(t *testing.T) {
 
 func TestCanvasPublisherRejectsClaudeSubscriptionDraftAfterFeatureIsDisabled(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := t.Context()
 	db := database.DB(ctx)
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)

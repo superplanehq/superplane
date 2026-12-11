@@ -11,7 +11,7 @@ import {
   factoriesFixtureWithSetupAnswers,
   SETUP_ANSWERS,
 } from "../../__fixtures__/setupStoryFixtures";
-import { NO_GRANT_USAGE_REPORT } from "../../__fixtures__/usageReportFixtures";
+import { HOSTED_DEFAULT_USAGE_REPORT, NO_GRANT_USAGE_REPORT } from "../../__fixtures__/usageReportFixtures";
 import { OnboardingPage } from "./OnboardingPage";
 
 const installFactory = vi.hoisted(() => vi.fn().mockResolvedValue({ canvasId: "agent-app", canvasName: "agent-app" }));
@@ -37,11 +37,11 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function mountAgentStep(enabled = true) {
+function mountAgentStep(hosted = false) {
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
-    organizationWorkspaceUsage: NO_GRANT_USAGE_REPORT,
+    organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
-  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID ? { ...factory, lines: [] } : factory,
   );
@@ -50,7 +50,7 @@ function mountAgentStep(enabled = true) {
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={enabled ? ["claude_code_byos"] : []}
+      experimentalFeatures={hosted ? ["organization_byok", "claude_code_byos"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -107,10 +107,12 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
   );
 }, 20000);
 
-it("ignores a saved Claude subscription choice when the feature is off", async () => {
+it("offers hosted models and API keys without subscriptions when a hosted default exists", async () => {
   localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "claude-subscription");
-  mountAgentStep(false);
-  expect(await screen.findByRole("button", { name: /Codex subscription/ })).toBeInTheDocument();
+  mountAgentStep(true);
+  expect(await screen.findByRole("button", { name: /Use your own key/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Codex subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
 });

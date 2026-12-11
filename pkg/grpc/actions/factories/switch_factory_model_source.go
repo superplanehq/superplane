@@ -628,7 +628,12 @@ func switchFactoryModelSource(
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
 	provider := modelSourceSubscriptionProvider(source)
-	if err := requireSubscriptionFeature(tx, factory.OrganizationID, provider); err != nil {
+	if provider == models.SubscriptionProviderClaude && factory.SubscriptionProvider() != provider {
+		if err := models.RequireClaudeCodeBYOS(tx, factory.OrganizationID); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider); err != nil {
 		return nil, "", err
 	}
 	subscription := provider != ""

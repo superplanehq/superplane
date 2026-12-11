@@ -36,7 +36,7 @@ func memberContext(organizationID, userID uuid.UUID) context.Context {
 	))
 }
 
-func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOrganizationOptIn(t *testing.T) {
+func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOptIn(t *testing.T) {
 	r := claudeTestSetup(t)
 	support.SetHostedDefaultModel(t, "")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
@@ -51,14 +51,12 @@ func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOrganizationOptIn(t *te
 	require.NoError(t, err)
 	assert.Equal(t, r.Organization.ID, task.OrganizationID)
 	assert.False(t, task.IsTerminal())
+	require.NoError(t, task.RequireClaudeLoginTaskAdmission(db))
 
 	described, err := DescribeClaudeConnection(meContext(r), r.Encryptor)
 	require.NoError(t, err)
 	assert.Equal(t, models.ClaudeConnectionStatusPending, described.Connection.Status)
 	assert.True(t, described.Connection.Eligible)
-	enabled, err := models.OrganizationHasExperimentalFeatures(db, r.Organization.ID, features.FeatureClaudeCodeBYOS)
-	require.NoError(t, err)
-	assert.False(t, enabled)
 }
 
 func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *testing.T) {

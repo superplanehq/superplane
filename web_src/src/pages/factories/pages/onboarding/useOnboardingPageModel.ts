@@ -1,4 +1,3 @@
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import {
@@ -379,18 +378,14 @@ function useTrimmedIntegrationNames(organizationId: string) {
 }
 
 function useOnboardingCredentialChoice(
-  organizationId: string,
   factoryId: string,
   onboarding: FactoriesFactory["onboarding"],
   noHostedDefault: boolean,
 ) {
-  const { enabled } = useClaudeSubscriptionAccess(organizationId);
-  const claudeOffered = noHostedDefault && enabled === true;
   const [saved, setAgentCredentialChoice] = useOnboardingModelSource(factoryId);
   const choice = saved ?? savedSubscriptionChoice(onboarding);
-  const offered = choice === "claude-subscription" ? claudeOffered : noHostedDefault;
-  const agentCredentialChoice = subscriptionProviderForChoice(choice) && !offered ? null : choice;
-  return { agentCredentialChoice, setAgentCredentialChoice, claudeOffered };
+  const agentCredentialChoice = subscriptionProviderForChoice(choice) && !noHostedDefault ? null : choice;
+  return { agentCredentialChoice, setAgentCredentialChoice };
 }
 
 export function useOnboardingPageModel(args: {
@@ -406,8 +401,7 @@ export function useOnboardingPageModel(args: {
   const bringYourOwnKey = useBYOKAccess(args.organizationId);
   const customProvider = bringYourOwnKey.customProviderAllowed;
   const onboarding = args.factory?.onboarding;
-  const { agentCredentialChoice, setAgentCredentialChoice, claudeOffered } = useOnboardingCredentialChoice(
-    args.organizationId,
+  const { agentCredentialChoice, setAgentCredentialChoice } = useOnboardingCredentialChoice(
     args.factoryId,
     onboarding,
     bringYourOwnKey.noHostedDefault,
@@ -422,7 +416,6 @@ export function useOnboardingPageModel(args: {
       customProvider,
       agentCredentialChoice,
       subscriptionOffered: bringYourOwnKey.noHostedDefault,
-      claudeOffered,
       setSelections: integrations.setSelections,
       connectedIntegrations,
       agentIntegrationId: onboarding?.agentIntegrationId,
@@ -471,7 +464,6 @@ export function useOnboardingPageModel(args: {
   const dialogs = useOnboardingConnectionDialogs({
     ...args,
     bringYourOwnKey,
-    claudeOffered,
     connect,
     integrations,
     connectedIntegrations,
@@ -490,7 +482,7 @@ export function useOnboardingPageModel(args: {
       offered: bringYourOwnKey.noHostedDefault,
       ready: subscriptionReady,
       connect: dialogs.connectSubscription,
-      claude: claudeOffered
+      claude: bringYourOwnKey.noHostedDefault
         ? { ready: claudeSubscriptionReady, connect: dialogs.connectClaudeSubscription }
         : undefined,
     },

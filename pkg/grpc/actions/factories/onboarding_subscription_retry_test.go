@@ -91,6 +91,7 @@ func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testi
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	upsertHostedOnboardingProvider(t, db)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -104,7 +105,8 @@ func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testi
 		_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
 			Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &requestedHarness,
 		})
-		require.Error(t, err)
+		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+		require.ErrorContains(t, err, "Choose hosted models or an API key")
 	}
 	response, err := UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()})
 	require.NoError(t, err)

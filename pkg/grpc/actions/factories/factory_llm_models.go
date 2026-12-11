@@ -149,7 +149,7 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 			return nil, nil, err
 		}
 		if provider == models.UsageProviderAnthropic {
-			if err := models.RequireClaudeCodeBYOS(tx, factory.OrganizationID); err != nil {
+			if err := models.RequireClaudeSubscriptionAccess(tx, factory.OrganizationID); err != nil {
 				return nil, nil, err
 			}
 			connections, err := models.ListReadyClaudeConnections(tx, factory.OrganizationID, time.Now())
