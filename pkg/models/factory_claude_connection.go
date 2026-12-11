@@ -23,6 +23,8 @@ const (
 	// ClaudeTokenLifetime is the validity of a `claude setup-token` token.
 	ClaudeTokenLifetime = 365 * 24 * time.Hour
 
+	ClaudeCatalogLoadErrorMessage = "Claude Code could not load the available models. Reconnect Claude to try again."
+
 	maxClaudeLoginErrorLength = 512
 
 	// Window IDs of the Claude subscription usage limits.
@@ -85,9 +87,10 @@ type ClaudeUsageWindow struct {
 
 // ClaudeModel is a model that a Claude subscription can use.
 type ClaudeModel struct {
-	ID            string `json:"id"`
-	DisplayName   string `json:"displayName"`
-	ResolvedModel string `json:"resolvedModel,omitempty"`
+	ID                    string    `json:"id"`
+	DisplayName           string    `json:"displayName"`
+	ResolvedModel         string    `json:"resolvedModel,omitempty"`
+	SupportedEffortLevels *[]string `json:"supportedEffortLevels,omitempty"` // Nil means the CLI did not report effort support.
 }
 
 func NewClaudeConnection(organizationID, ownerUserID uuid.UUID, now time.Time) *FactoryClaudeConnection {
@@ -144,7 +147,7 @@ func (c *FactoryClaudeConnection) Expired(now time.Time) bool {
 func (c *FactoryClaudeConnection) FinishCatalog(tx *gorm.DB, available []ClaudeModel, now time.Time) error {
 	updates := map[string]any{"catalog_task_id": nil, "login_error": ""}
 	if available == nil {
-		updates["login_error"] = "Claude Code could not load the available models. Refresh models to try again."
+		updates["login_error"] = ClaudeCatalogLoadErrorMessage
 	} else {
 		updates["available_models"] = datatypes.NewJSONSlice(available)
 		updates["catalog_loaded_at"] = now
