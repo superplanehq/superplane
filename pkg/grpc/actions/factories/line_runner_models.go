@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -38,23 +39,64 @@ func ListFactoryLineRunnerModels(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to resolve model owner")
 	}
-	catalog, err := loadLineRunnerModelCatalog(db, orgID, factory.ID, req.GetLineName(), ownerID)
+	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), ownerID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
 
-	return &pb.ListFactoryLineRunnerModelsResponse{
+	response := &pb.ListFactoryLineRunnerModelsResponse{
 		Models:            serializeLineRunnerModels(catalog.ids(), catalog.names),
 		UsesHostedFunding: catalog.usesHostedFunding,
-	}, nil
+	}
+	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
+		return response, nil
+	}
+	steps, err := catalog.line.ExecutionPlan(db)
+	var stageErr *models.FactoryLineStageAutomationError
+	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+		return response, nil
+	}
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
+	}
+	runners, err := loadLineThinkingRunners(db, steps)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
+	}
+	if !runners.onlyClaudeSubscriptions() {
+		return response, nil
+	}
+	claudeCatalog, err := models.LoadClaudeSubscriptionModelCatalog(db, orgID, factory.ID, ownerID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
+	}
+	response.ThinkingByModel = make(map[string]*pb.FactoryLineRunnerThinking)
+	for _, model := range response.Models {
+		if levels := claudeModelEffortLevels(claudeCatalog.Models[model.Id]); levels != nil {
+			response.ThinkingByModel[model.Id] = &pb.FactoryLineRunnerThinking{SupportedEffortLevels: levels}
+		}
+	}
+	levels, err := runners.inheritedClaudeEffortLevels(db, claudeCatalog, ownerID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
+	}
+	if levels != nil {
+		response.DefaultThinking = &pb.FactoryLineRunnerThinking{SupportedEffortLevels: levels}
+	}
+	return response, nil
 }
 
 func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) ([]string, bool, error) {
-	catalog, err := loadLineRunnerModelCatalog(tx, orgID, factoryID, lineName, ownerIDs...)
+	factory, err := models.FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return nil, false, err
+	}
+	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, ownerIDs...)
 	return catalog.ids(), catalog.usesHostedFunding, err
 }
 
 type lineRunnerModelCatalog struct {
+	line              *models.FactoryLine
 	names             map[string]string
 	usesHostedFunding bool
 }
@@ -63,22 +105,18 @@ func (c lineRunnerModelCatalog) ids() []string {
 	return slices.Sorted(maps.Keys(c.names))
 }
 
-func loadLineRunnerModelCatalog(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) (lineRunnerModelCatalog, error) {
+func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, ownerIDs ...uuid.UUID) (lineRunnerModelCatalog, error) {
 	lineName = strings.TrimSpace(lineName)
 	if lineName == "" {
 		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
 	}
 
-	factory, err := models.FindFactory(tx, orgID, factoryID)
-	if err != nil {
-		return lineRunnerModelCatalog{}, err
-	}
 	line, err := factory.FindLineByName(tx, lineName)
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
 
-	catalog := lineRunnerModelCatalog{names: map[string]string{}}
+	catalog := lineRunnerModelCatalog{line: line, names: map[string]string{}}
 	for _, step := range line.Steps {
 		if step.AppID == uuid.Nil {
 			continue
@@ -91,7 +129,7 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, orgID, factoryID uuid.UUID, lineNam
 			if lineRunnerNodeUsesHostedFunding(node) {
 				catalog.usesHostedFunding = true
 			}
-			ids, names, err := lineRunnerModelsForNode(tx, orgID, factoryID, node, ownerIDs...)
+			ids, names, err := lineRunnerModelsForNode(tx, factory.OrganizationID, factory.ID, node, ownerIDs...)
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}

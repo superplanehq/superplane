@@ -232,5 +232,5 @@ func validateHandOffOverrides(tx *gorm.DB, f *models.Factory, o *models.FactoryW
 	if err != nil {
 		return err
 	}
-	return validateLineThinkingLevel(tx, steps, normalized)
+	return validateLineThinkingLevel(tx, f, o, steps, strings.TrimSpace(model), normalized)
 }
