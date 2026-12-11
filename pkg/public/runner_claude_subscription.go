@@ -170,6 +170,7 @@ func validClaudeCatalog(catalog []models.ClaudeModel) bool {
 	seen := make(map[string]bool, len(catalog))
 	for _, m := range catalog {
 		if len(m.ID) > 128 || !claudeCatalogID.MatchString(m.ID) || seen[m.ID] ||
+			(m.ResolvedModel != "" && !models.IsClaudeNativeModelID(m.ResolvedModel)) ||
 			strings.TrimSpace(m.DisplayName) == "" || len(m.DisplayName) > 256 ||
 			strings.IndexFunc(m.DisplayName, unicode.IsControl) >= 0 || strings.Contains(m.ID+m.DisplayName, "sk-ant-") {
 			return false
