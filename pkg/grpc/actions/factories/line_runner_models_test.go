@@ -309,7 +309,7 @@ func TestLineRunnerModelsKeepSubscriptionAndAPIKeyCatalogsSeparate(t *testing.T)
 	}
 }
 
-func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing.T) {
+func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
@@ -322,9 +322,12 @@ func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing
 	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
 	require.NoError(t, err)
 	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
-		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5"},
+		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5", SupportedEffortLevels: &[]string{"low", "high"}},
+		{ID: "opus", DisplayName: "Claude Opus 5.5", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
+		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
 	}, time.Now()))
-	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "")
+	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "sonnet[1m]")
 	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
@@ -334,9 +337,16 @@ func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing
 		FactoryId: factory.ID.String(), LineName: "ship",
 	})
 	require.NoError(t, err)
-	require.Len(t, response.Models, 1)
-	assert.Equal(t, "sonnet[1m]", response.Models[0].GetId())
-	assert.Equal(t, "Claude Sonnet 5 (1M context)", response.Models[0].GetName())
+	names := make(map[string]string, len(response.Models))
+	for _, model := range response.Models {
+		names[model.GetId()] = model.GetName()
+	}
+	assert.Equal(t, "Claude Sonnet 5 (1M context)", names["sonnet[1m]"])
+	assert.Equal(t, []string{"low", "high"}, response.GetDefaultThinking().GetSupportedEffortLevels())
+	assert.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, response.GetThinkingByModel()["opus"].GetSupportedEffortLevels())
+	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
+	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
+	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
