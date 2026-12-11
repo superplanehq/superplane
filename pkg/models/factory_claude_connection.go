@@ -85,8 +85,9 @@ type ClaudeUsageWindow struct {
 
 // ClaudeModel is a model that a Claude subscription can use.
 type ClaudeModel struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"displayName"`
+	ID            string `json:"id"`
+	DisplayName   string `json:"displayName"`
+	ResolvedModel string `json:"resolvedModel,omitempty"`
 }
 
 func NewClaudeConnection(organizationID, ownerUserID uuid.UUID, now time.Time) *FactoryClaudeConnection {
@@ -525,6 +526,29 @@ func MarkClaudeConnectionReconnectRequired(tx *gorm.DB, connectionID uuid.UUID, 
 			"updated_at": now,
 		})
 	return result.RowsAffected == 1, result.Error
+}
+
+// ClaudeSubscriptionOwnerConnection returns the run owner's usable Claude
+// connection. The owner is resolved like a ChatGPT subscription owner.
+func ClaudeSubscriptionOwnerConnection(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID, now time.Time) (*FactoryClaudeConnection, error) {
+	if err := requireClaudeFactoriesAccess(tx, organizationID); err != nil {
+		return nil, err
+	}
+	ownerID, err := RequireSubscriptionRunOwnerFor(tx, SubscriptionProviderClaude, organizationID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := LockClaudeConnection(tx, organizationID, ownerID)
+	if errors.Is(err, ErrClaudeConnectionNotFound) {
+		return nil, ErrClaudeConnectionNotReady
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !connection.HasUsableToken(now) {
+		return nil, ErrClaudeConnectionNotReady
+	}
+	return connection, nil
 }
 
 // ClaudeSubscriptionOwnerEligible reports an active member with a usable token.
