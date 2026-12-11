@@ -1,6 +1,7 @@
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { subscriptionName, workspaceSubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import {
@@ -65,6 +66,8 @@ function OwnerPickerOptions({
   disabled = false,
 }: WorkOrderAssigneePickerProps) {
   const { data: users = [], isLoading } = useOrganizationUsers(organizationId);
+  const layout = useOptionalFactoriesLayout();
+  const providerName = subscriptionName[workspaceSubscriptionProvider(layout?.factory?.onboarding)];
   const { currentUserId } = usePermissions();
 
   disabled = disabled || eligibility?.ownershipChangeAllowed === false;
@@ -147,10 +150,14 @@ function OwnerPickerOptions({
                     disabled={disabled}
                     unavailableReason={
                       ineligible && !isCurrentUser
-                        ? "This user must connect a ChatGPT subscription in this workspace to be eligible."
+                        ? `This user must connect a ${providerName} subscription in this workspace to be eligible.`
                         : undefined
                     }
-                    hint={ineligible && isCurrentUser ? member?.reason || "Connect a ChatGPT subscription." : undefined}
+                    hint={
+                      ineligible && isCurrentUser
+                        ? member?.reason || `Connect a ${providerName} subscription.`
+                        : undefined
+                    }
                     onSelect={selectUser}
                   />
                 );
