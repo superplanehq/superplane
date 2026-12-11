@@ -8,6 +8,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/registry"
 	_ "github.com/superplanehq/superplane/pkg/registryimports"
 )
@@ -23,6 +24,32 @@ func compileCallSchema(t *testing.T, value map[string]any) *jsonschema.Schema {
 	schema, err := compiler.Compile("urn:call")
 	require.NoError(t, err)
 	return schema
+}
+
+func TestGitLabCallCatalogIncludesCanvasAndRunnerActions(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	var discovered []string
+	for _, action := range catalog {
+		if action.Provider == "gitlab" {
+			discovered = append(discovered, action.Name)
+			_, err := r.GetCallableAction(action.Name)
+			require.NoError(t, err)
+		}
+	}
+	companions := []string{
+		"gitlab.getMergeRequest", "gitlab.listMergeRequests", "gitlab.getMergeRequestDiffs", "gitlab.listMergeRequestDiscussions",
+		"gitlab.listIssues", "gitlab.listPipelines", "gitlab.retryPipeline", "gitlab.cancelPipeline", "gitlab.getJob",
+		"gitlab.listPipelineJobs", "gitlab.getJobLogs", "gitlab.getJobArtifacts", "gitlab.retryJob", "gitlab.cancelJob", "gitlab.getDeployment",
+	}
+	baseline := (&gitlab.GitLab{}).Actions()
+	require.Len(t, baseline, 28)
+	for _, action := range baseline {
+		companions = append(companions, action.Name())
+	}
+	require.ElementsMatch(t, companions, discovered)
 }
 
 func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
@@ -49,6 +76,11 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"gitlab.runPipeline", `{"project":"42","ref":"refs/heads/main","inputs":[{"name":"env","value":"test"}]}`, true},
+		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","body":"","assignees":[]}`, true},
+		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","assignees":"3"}`, false},
+		{"gitlab.updateRelease", `{"project":"42","tagName":"v1","milestones":[]}`, true},
+		{"gitlab.updateRelease", `{"project":"42","milestones":[]}`, false},
 		{"sentry.createAlert", `{"project":"api","name":"Errors","critical":{"threshold":0,"notification":{"targetType":"team","targetIdentifier":"7"}}}`, true},
 		{"sentry.enrichIssue", `{"issueId":"42","project":"api"}`, true},
 		{"sentry.enrichIssue", `{"issue":{"id":"42"}}`, false},

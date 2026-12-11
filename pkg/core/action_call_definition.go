@@ -135,7 +135,7 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeDateTime:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeGitRef, configuration.FieldTypeDate, configuration.FieldTypeDateTime:
 		schema["type"] = "string"
 	case configuration.FieldTypeIntegrationResource:
 		schema["type"] = "string"
