@@ -24,8 +24,18 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 		return nil, models.ErrCodexConnectionStale
 	}
 	if lease == nil {
-		if isClaudeConnectionTask(spec) {
-			return payload, task.RequireClaudeLoginTaskAdmission(db)
+		claude, err := models.FindClaudeRunLease(db, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		if claude == nil {
+			if isClaudeConnectionTask(spec) {
+				return payload, task.RequireClaudeLoginTaskAdmission(db)
+			}
+			return payload, nil
+		}
+		if err := task.RequireSubscriptionLeaseAdmission(db); err != nil {
+			return nil, err
 		}
 		return payload, nil
 	}
