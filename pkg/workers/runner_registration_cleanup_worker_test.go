@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -11,7 +12,44 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
 )
+
+func TestRunnerCleanupContinuesAfterClaudeRevocationFails(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	otherMember := support.CreateUser(t, r, r.Organization.ID)
+	now := time.Now()
+	older := now.Add(-time.Minute)
+	blocked := models.NewClaudeConnection(r.Organization.ID, r.User, now)
+	blocked.RevocationPendingAt = &older
+	healthy := models.NewClaudeConnection(r.Organization.ID, otherMember.ID, now)
+	healthy.RevocationPendingAt = &now
+	require.NoError(t, db.Create([]*models.FactoryClaudeConnection{blocked, healthy}).Error)
+	codex := &models.FactoryCodexConnection{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, OwnerUserID: r.User,
+		Status: models.CodexConnectionStatusDisconnected, RevocationPendingAt: &now,
+	}
+	require.NoError(t, db.Create(codex).Error)
+
+	const callback = "test:fail_one_claude_revocation"
+	deletes := db.Callback().Delete()
+	require.NoError(t, deletes.Before("gorm:delete").Register(callback, func(tx *gorm.DB) {
+		if connection, ok := tx.Statement.Dest.(*models.FactoryClaudeConnection); ok && connection.ID == blocked.ID {
+			_ = tx.AddError(errors.New("Claude connection delete failed"))
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, deletes.Remove(callback)) })
+
+	assert.NoError(t, NewRunnerCleanupWorker(time.Minute).Process())
+	var remaining models.FactoryClaudeConnection
+	require.NoError(t, db.First(&remaining, "id = ?", blocked.ID).Error)
+	assert.NotNil(t, remaining.RevocationPendingAt)
+	assert.ErrorIs(t, db.First(&models.FactoryClaudeConnection{}, "id = ?", healthy.ID).Error, gorm.ErrRecordNotFound)
+	updatedCodex, err := models.FindFactoryCodexConnectionByID(db, codex.ID)
+	require.NoError(t, err)
+	assert.Nil(t, updatedCodex.RevocationPendingAt)
+}
 
 func TestRunnerCleanupRefreshesQueuedPlanningAfterCapacityRelease(t *testing.T) {
 	for _, state := range []string{models.RunnerStatePending, models.RunnerStateIdle, models.RunnerStateBusy} {
