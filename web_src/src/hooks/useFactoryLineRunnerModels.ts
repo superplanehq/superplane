@@ -1,13 +1,16 @@
 import { useTaskModelCatalogContext, type TaskModelCatalogContext } from "./useTaskModelCatalogContext";
 import { useQuery } from "@tanstack/react-query";
 
-import { factoriesListFactoryLineRunnerModels, type FactoriesFactoryLlmModel } from "@/api-client";
+import {
+  factoriesListFactoryLineRunnerModels,
+  type FactoriesFactoryLlmModel,
+  type FactoriesListFactoryLineRunnerModelsResponse,
+} from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 
-export interface FactoryLineRunnerModels {
+export type FactoryLineRunnerModels = FactoriesListFactoryLineRunnerModelsResponse & {
   models: FactoriesFactoryLlmModel[];
-  usesHostedFunding?: boolean;
-}
+};
 
 export function factoryLineRunnerModelsQueryKey(
   organizationId: string,
@@ -49,7 +52,7 @@ export function useFactoryLineRunnerModels(
           query: { lineName: line, ...(orderId ? { orderId } : {}) },
         }),
       );
-      return { models: response.data?.models ?? [], usesHostedFunding: response.data?.usesHostedFunding };
+      return { ...response.data, models: response.data?.models ?? [] };
     },
     enabled: Boolean(org && factory && line && enabled),
     staleTime: 30 * 1000,

@@ -13,12 +13,13 @@ import {
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 
 import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
-import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
 
 import {
-  draftStartDefaultLabels,
+  draftStartDefaultModelLabel,
   draftStartModelOptions,
+  draftStartThinkingOptions,
   resolveDraftStartSelection,
+  selectDraftStartModel,
   type DraftStartSelection,
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
@@ -37,12 +38,6 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
   labeled: "!rounded-none h-7 gap-1.5 border-0 bg-background text-xs shadow-none",
   ghost: "gap-1.5 text-muted-foreground hover:text-foreground",
 };
-
-const START_THINKING_LEVELS = [
-  { value: THINKING_LEVEL_LOW, label: "Low" },
-  { value: THINKING_LEVEL_MEDIUM, label: "Medium" },
-  { value: THINKING_LEVEL_HIGH, label: "High" },
-];
 
 /**
  * Picks the runner model and thinking for Start. Use the saved owner's
@@ -85,7 +80,8 @@ export function DraftStartModelSelect({
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
   );
   const showName = appearance !== "icon";
-  const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
+  const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
+  const savedThinking = defaults.values?.thinkingLevel;
 
   return (
     <DropdownMenu>
@@ -116,15 +112,19 @@ export function DraftStartModelSelect({
           testId="split-run-draft-model-list"
           value={model ?? ""}
           displayedValue={resolved.modelLabel}
-          options={[{ value: "", label: defaultLabels.model }, ...modelOptions]}
-          onValueChange={(nextModel) => onChange({ model: nextModel || undefined, thinkingLevel })}
+          options={[{ value: "", label: defaultModelLabel }, ...modelOptions]}
+          onValueChange={(nextModel) =>
+            onChange(
+              selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, savedThinking, models.data),
+            )
+          }
         />
         <DropdownMenuValueSub
           label="Thinking"
           testId="split-run-draft-thinking"
           value={thinkingLevel ?? ""}
           displayedValue={resolved.thinkingLabel}
-          options={[{ value: "", label: defaultLabels.thinking }, ...START_THINKING_LEVELS]}
+          options={draftStartThinkingOptions(model, savedThinking, models.data)}
           onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
         />
         {resolved.hasOverrides ? (

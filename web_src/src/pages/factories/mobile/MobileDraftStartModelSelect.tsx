@@ -3,7 +3,6 @@ import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
-import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,19 +13,15 @@ import {
 } from "@/ui/dropdownMenu";
 
 import {
-  draftStartDefaultLabels,
+  draftStartDefaultModelLabel,
   draftStartModelOptions,
+  draftStartThinkingOptions,
   resolveDraftStartSelection,
+  selectDraftStartModel,
   type DraftStartSelection,
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
-
-const THINKING_OPTIONS = [
-  { value: THINKING_LEVEL_LOW, label: "Low" },
-  { value: THINKING_LEVEL_MEDIUM, label: "Medium" },
-  { value: THINKING_LEVEL_HIGH, label: "High" },
-];
 
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
@@ -54,7 +49,8 @@ export function MobileDraftStartModelSelect({
   const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, Boolean(lineName), orderId);
   const catalog = models.data?.models;
   const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
-  const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
+  const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
+  const savedThinking = defaults.values?.thinkingLevel;
   const resolved = resolveDraftStartSelection(
     { model, thinkingLevel },
     defaults.values ?? {},
@@ -91,12 +87,20 @@ export function MobileDraftStartModelSelect({
           Model — {resolved.modelLabel}
         </DropdownMenuLabel>
         <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
-          {[{ value: "", label: defaultLabels.model }, ...(lineName ? modelOptions : [])].map((option) => (
+          {[{ value: "", label: defaultModelLabel }, ...(lineName ? modelOptions : [])].map((option) => (
             <ChoiceItem
               key={option.value}
               label={option.label}
               selected={option.value === (model ?? "")}
-              onSelect={() => onChange({ model: option.value || undefined, thinkingLevel })}
+              onSelect={() =>
+                onChange(
+                  selectDraftStartModel(
+                    { model: option.value || undefined, thinkingLevel },
+                    savedThinking,
+                    models.data,
+                  ),
+                )
+              }
             />
           ))}
         </div>
@@ -104,7 +108,7 @@ export function MobileDraftStartModelSelect({
         <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
           Thinking — {resolved.thinkingLabel}
         </DropdownMenuLabel>
-        {[{ value: "", label: defaultLabels.thinking }, ...THINKING_OPTIONS].map((option) => (
+        {draftStartThinkingOptions(model, savedThinking, models.data).map((option) => (
           <ChoiceItem
             key={option.value}
             label={option.label}
