@@ -19,10 +19,8 @@ function claudeConnected(connection: MeClaudeConnection | undefined): boolean {
   return claudeCanDisconnect(connection);
 }
 
-function ClaudeConnectionNotices({ claude, disabled }: { claude: ClaudeConnection; disabled: boolean }) {
+function ClaudeConnectionNotices({ claude }: { claude: ClaudeConnection }) {
   const connection = claude.query.data;
-  const refreshingModels = claude.refreshCatalog.isPending || Boolean(connection?.activeTaskId);
-  const showRefreshModels = connection?.status === "ready" && (Boolean(connection.error) || refreshingModels);
   return (
     <>
       {connection?.eligible === false ? (
@@ -34,19 +32,6 @@ function ClaudeConnectionNotices({ claude, disabled }: { claude: ClaudeConnectio
         <p role="alert" className="text-xs text-muted-foreground">
           {connection.error}
         </p>
-      ) : null}
-      {showRefreshModels ? (
-        <LoadingButton
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={disabled}
-          loading={refreshingModels}
-          loadingText="Refreshing models..."
-          onClick={() => claude.refreshCatalog.mutate()}
-        >
-          Refresh models
-        </LoadingButton>
       ) : null}
       {claude.query.isError ? (
         <p role="alert" className="text-xs text-muted-foreground">
@@ -141,8 +126,7 @@ export function FactorySettingsAccountClaudePage() {
     claude.query.isLoading ||
     claude.query.data?.eligible === false ||
     claude.start.isPending ||
-    claude.disconnect.isPending ||
-    claude.refreshCatalog.isPending;
+    claude.disconnect.isPending;
 
   return (
     <FactorySettingsPageFrame title="Claude Code">
@@ -162,10 +146,7 @@ export function FactorySettingsAccountClaudePage() {
               }
             }}
           />
-          <ClaudeConnectionNotices claude={claude} disabled={disabled} />
-          <p className="text-xs text-muted-foreground">
-            Claude Code nodes that use a subscription run with the task owner’s connection.
-          </p>
+          <ClaudeConnectionNotices claude={claude} />
         </div>
       </FactorySettingsCard>
       {claude.query.isPending ? <p role="status">Loading Claude usage…</p> : null}
