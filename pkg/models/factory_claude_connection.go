@@ -53,6 +53,7 @@ type FactoryClaudeConnection struct {
 	Status              string
 	ResumeStatus        string
 	LoginGeneration     int64
+	LoginAttempt        int32
 	LoginTaskID         *uuid.UUID
 	LoginStartedAt      *time.Time
 	AuthorizeURL        string
@@ -300,6 +301,7 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 		"status":            ClaudeConnectionStatusPending,
 		"resume_status":     resume,
 		"login_generation":  generation,
+		"login_attempt":     0,
 		"catalog_task_id":   nil,
 		"login_task_id":     taskID,
 		"login_started_at":  now,
@@ -315,6 +317,7 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 	c.Status = ClaudeConnectionStatusPending
 	c.ResumeStatus = resume
 	c.LoginGeneration = generation
+	c.LoginAttempt = 0
 	c.CatalogTaskID = nil
 	c.LoginTaskID = &taskID
 	c.LoginStartedAt = &now
@@ -336,15 +339,20 @@ func (c *FactoryClaudeConnection) RequireLogin(tx *gorm.DB, taskID uuid.UUID, ge
 
 // RecordAuthorizeURL shows a sign-in link to the member. After a rejected
 // code, the CLI shows a new link and loginError tells the member why.
-func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UUID, generation int64, url, loginError string, now time.Time) error {
+func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UUID, generation int64, attempt int32, url, loginError string, now time.Time) error {
 	if err := c.RequireLogin(tx, taskID, generation); err != nil {
 		return err
+	}
+	// A progress retry can arrive after the member has already submitted a code.
+	if attempt <= c.LoginAttempt {
+		return nil
 	}
 	loginError = strings.TrimSpace(loginError)
 	if loginError != "" {
 		loginError = sanitizeClaudeLoginError(loginError)
 	}
 	updates := map[string]any{
+		"login_attempt":     attempt,
 		"authorize_url":     url,
 		"login_error":       loginError,
 		"code_ciphertext":   nil,
@@ -354,6 +362,7 @@ func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UU
 	if err := tx.Model(c).Updates(updates).Error; err != nil {
 		return err
 	}
+	c.LoginAttempt = attempt
 	c.AuthorizeURL = url
 	c.LoginError = loginError
 	c.CodeCiphertext = nil
@@ -363,13 +372,16 @@ func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UU
 }
 
 // SubmitCode stores the encrypted authorization code for the sign-in task.
-// A new code replaces one that the task has not read yet.
+// Each attempt accepts one code so delivery retries return the same code.
 func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now time.Time) error {
 	if err := RequireClaudeCodeBYOS(tx, c.OrganizationID); err != nil {
 		return err
 	}
 	if !c.LoginActive() || c.AuthorizeURL == "" {
 		return ErrClaudeCodeNotExpected
+	}
+	if c.CodeSubmitted() {
+		return ErrClaudeConnectionBusy
 	}
 	updates := map[string]any{
 		"code_ciphertext":   ciphertext,
@@ -387,22 +399,26 @@ func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now
 	return nil
 }
 
-// ConsumeCode returns the submitted code ciphertext once and removes it.
-// It returns nil while the member has not submitted a code.
-func (c *FactoryClaudeConnection) ConsumeCode(tx *gorm.DB, taskID uuid.UUID, generation int64, now time.Time) ([]byte, error) {
+// ReadCode leaves the code available to the sign-in task until it acknowledges receipt.
+func (c *FactoryClaudeConnection) ReadCode(tx *gorm.DB, taskID uuid.UUID, generation int64) ([]byte, error) {
 	if err := c.RequireLogin(tx, taskID, generation); err != nil {
 		return nil, err
 	}
+	return c.CodeCiphertext, nil
+}
+
+// AcknowledgeCode removes the ciphertext but keeps the sign-in in verification.
+func (c *FactoryClaudeConnection) AcknowledgeCode(tx *gorm.DB, taskID uuid.UUID, generation int64, attempt int32) error {
+	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+		return err
+	}
+	if attempt != c.LoginAttempt || !c.CodeSubmitted() {
+		return ErrClaudeConnectionStale
+	}
 	if len(c.CodeCiphertext) == 0 {
-		return nil, nil
+		return nil
 	}
-	ciphertext := c.CodeCiphertext
-	if err := tx.Model(c).Updates(map[string]any{"code_ciphertext": nil, "updated_at": now}).Error; err != nil {
-		return nil, err
-	}
-	c.CodeCiphertext = nil
-	c.UpdatedAt = now
-	return ciphertext, nil
+	return tx.Model(c).Update("code_ciphertext", nil).Error
 }
 
 // RecordLoginError ends the sign-in and keeps the message for the member.
