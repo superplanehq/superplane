@@ -271,6 +271,7 @@ func TestRunnerGCPResizeWaitsForEachProviderOperation(t *testing.T) {
 	publishTestIntegrationBinding(t, execution, factory.ID, connection)
 	var mutations []string
 	stopStatus := "RUNNING"
+	resizeConflict := false
 	r.Registry.Integrations["gcp"] = sdkGCPIntegration{GCP: &gcp.GCP{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		var result string
 		switch {
@@ -288,6 +289,9 @@ func TestRunnerGCPResizeWaitsForEachProviderOperation(t *testing.T) {
 			var payload map[string]any
 			require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
 			require.Equal(t, "zones/us-central1-a/machineTypes/e2-medium", payload["machineType"])
+			if resizeConflict {
+				return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"private provider detail"}}`))}, nil
+			}
 			result = `{"name":"resize-1","status":"PENDING"}`
 		default:
 			return nil, fmt.Errorf("unexpected provider request: %s %s", req.Method, req.URL.Path)
@@ -300,6 +304,7 @@ func TestRunnerGCPResizeWaitsForEachProviderOperation(t *testing.T) {
 		t.Helper()
 		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/gcp/actions/"+action, input)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), "private provider detail")
 		var result map[string]any
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 		return result
@@ -316,6 +321,17 @@ func TestRunnerGCPResizeWaitsForEachProviderOperation(t *testing.T) {
 	require.Equal(t, "completed", call("compute.getWorkflow", ref)["state"])
 	require.Equal(t, "completed", call("compute.advanceWorkflow", ref)["state"])
 	require.Equal(t, []string{"stop", "resize"}, mutations)
+
+	resizeConflict = true
+	started = call("updateVMInstanceType", `{"instance":"zones/us-central1-a/instances/test-vm","machineType":"e2-medium","restartAfterUpdate":false}`)
+	ref = fmt.Sprintf(`{"workflowId":%q}`, started["workflowId"])
+	failed := call("compute.advanceWorkflow", ref)
+	require.Equal(t, "failed", failed["state"])
+	require.Equal(t, "http_409", failed["errorCode"])
+	require.Equal(t, float64(2), failed["failedStep"])
+	require.Equal(t, failed, call("compute.getWorkflow", ref))
+	require.Equal(t, failed, call("compute.advanceWorkflow", ref))
+	require.Equal(t, []string{"stop", "resize", "stop", "resize"}, mutations)
 }
 
 func publishTestIntegrationBinding(t *testing.T, execution core.ExecutionContext, factoryID uuid.UUID, installation *models.Integration, additional ...*models.Integration) (*models.CanvasVersion, *models.AutomationSource) {
@@ -352,7 +368,7 @@ type slackTestIntegration struct {
 func (i slackTestIntegration) Actions() []core.Action {
 	actions := i.Slack.Actions()
 	for index, action := range actions {
-		actions[index] = slackTestCanvasAction{action, slackTestAction{action.(core.CallableIntegrationAction), i.http}}
+		actions[index] = slackTestCanvasAction{action, testActionHTTP{action.(core.CallableIntegrationAction), i.http}}
 	}
 	return actions
 }
@@ -360,14 +376,14 @@ func (i slackTestIntegration) Actions() []core.Action {
 func (i slackTestIntegration) RunnerActions() []core.CallableIntegrationAction {
 	actions := i.Slack.RunnerActions()
 	for index, action := range actions {
-		actions[index] = slackTestAction{action, i.http}
+		actions[index] = testActionHTTP{action, i.http}
 	}
 	return actions
 }
 
 type slackTestCanvasAction struct {
 	core.Action
-	call slackTestAction
+	call testActionHTTP
 }
 
 func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
@@ -375,12 +391,12 @@ func (a slackTestCanvasAction) CallDefinition() core.ActionCallDefinition {
 }
 func (a slackTestCanvasAction) Call(ctx core.ActionCallContext) (any, error) { return a.call.Call(ctx) }
 
-type slackTestAction struct {
+type testActionHTTP struct {
 	core.CallableIntegrationAction
 	http core.HTTPContext
 }
 
-func (a slackTestAction) Call(ctx core.ActionCallContext) (any, error) {
+func (a testActionHTTP) Call(ctx core.ActionCallContext) (any, error) {
 	ctx.HTTP = a.http
 	return a.CallableIntegrationAction.Call(ctx)
 }

@@ -152,10 +152,17 @@ func (c *ExecuteCommand) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
+	response, err := executeCommand(core.ActionCallFromExecution(ctx), config)
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "aws.ecs.executeCommand", []any{map[string]any{"command": *response}})
+}
 
+func executeCommand(ctx core.ActionCallContext, config ExecuteCommandConfiguration) (*ExecuteCommandResponse, error) {
 	creds, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to get AWS credentials: %w", err)
+		return nil, fmt.Errorf("failed to get AWS credentials: %w", err)
 	}
 
 	client := NewClient(ctx.HTTP, creds, config.Region)
@@ -167,21 +174,12 @@ func (c *ExecuteCommand) Execute(ctx core.ExecutionContext) error {
 		Interactive: config.Interactive,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to execute ECS command: %w", err)
+		return nil, fmt.Errorf("failed to execute ECS command: %w", err)
 	}
 	if strings.TrimSpace(response.TaskArn) == "" {
-		return fmt.Errorf("failed to execute ECS command: response did not include a task")
+		return nil, fmt.Errorf("failed to execute ECS command: response did not include a task")
 	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"aws.ecs.executeCommand",
-		[]any{
-			map[string]any{
-				"command": *response,
-			},
-		},
-	)
+	return response, nil
 }
 
 func (c *ExecuteCommand) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

@@ -86,7 +86,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
-	for _, provider := range []string{"slack", "gcp"} {
+	for _, provider := range []string{"aws", "slack", "gcp"} {
 		t.Run(provider, func(t *testing.T) { testFactoryConfigurationIntegrationBindingReplacement(t, provider) })
 	}
 }

@@ -93,6 +93,46 @@ type gcpTestHTTP func(*http.Request) (*http.Response, error)
 
 func (f gcpTestHTTP) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestRunnerGCPReadsNestedPackagesAndWildcardRecords(t *testing.T) {
+	r := &registry.Registry{Integrations: map[string]core.Integration{"gcp": &GCP{}}}
+	for _, tc := range []struct {
+		action, field, valid, invalid, endpoint, response string
+		input                                             map[string]any
+	}{
+		{"gcp.artifactregistry.listVersions", "package", "team/service/image", "team/../image",
+			"https://artifactregistry.googleapis.com/v1/projects/sandbox/locations/us-central1/repositories/images/packages/team/service/image/versions", `{"versions":[]}`,
+			map[string]any{"location": "us-central1", "repository": "images"}},
+		{"gcp.clouddns.getRecord", "record", "*.example.com.", "*.example.com./other",
+			"https://dns.googleapis.com/dns/v1/projects/sandbox/managedZones/example/rrsets/%2A.example.com./A", `{"name":"*.example.com.","type":"A"}`,
+			map[string]any{"managedZone": "example", "recordType": "A"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			action, err := r.GetCallableAction(tc.action)
+			require.NoError(t, err)
+			calls := 0
+			ctx := core.ActionCallContext{Context: t.Context(), Integration: &contexts.IntegrationContext{
+				Metadata:       common.Metadata{ProjectID: "sandbox", AuthMethod: common.AuthMethodWIF},
+				CurrentSecrets: map[string]core.IntegrationSecret{common.SecretNameAccessToken: {Name: common.SecretNameAccessToken, Value: []byte("sandbox-token")}},
+			}, HTTP: gcpTestHTTP(func(req *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, tc.endpoint, req.URL.String())
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
+			})}
+			call := func(value string) error {
+				tc.input[tc.field] = value
+				ctx.Configuration = tc.input
+				prepared, err := ctx.Prepare(action, action.CallDefinition())
+				require.NoError(t, err)
+				_, err = action.Call(prepared)
+				return err
+			}
+			require.NoError(t, call(tc.valid))
+			require.ErrorAs(t, call(tc.invalid), new(*core.ActionInputError))
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestRunnerCloudBuildLifecycle(t *testing.T) {
 	r := &registry.Registry{Integrations: map[string]core.Integration{"gcp": &GCP{}}}
 	catalog, err := r.CallableActions()

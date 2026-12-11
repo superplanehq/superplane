@@ -1,9 +1,11 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/superplanehq/superplane/pkg/configuration"
 )
@@ -44,7 +46,12 @@ func prepareCallFields(fields []configuration.Field, values map[string]any, part
 	for _, field := range fields {
 		value, exists := values[field.Name]
 		if !exists && field.Default != nil && (!partial || field.Required) {
-			value, exists = field.Default, true
+			var err error
+			value, err = callFieldDefault(field)
+			if err != nil {
+				return nil, err
+			}
+			exists = true
 			result[field.Name] = value
 		}
 		if !exists {
@@ -103,23 +110,21 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 			alternatives := []any{}
 			for _, condition := range field.RequiredConditions {
 				defaultValue := ""
-				var dependencyType string
-				for _, dependency := range fields {
-					if dependency.Name == condition.Field {
-						dependencyType = dependency.Type
-						if dependency.Default != nil && (!partial || dependency.Required) {
-							defaultValue = fmt.Sprint(dependency.Default)
-						}
+				values := make([]any, 0, len(condition.Values))
+				dependency := slices.IndexFunc(fields, func(f configuration.Field) bool { return f.Name == condition.Field })
+				if dependency >= 0 {
+					selector := fields[dependency]
+					if selector.Default != nil && (!partial || selector.Required) {
+						defaultValue = fmt.Sprint(selector.Default)
 					}
-				}
-				values := []any{}
-				for _, value := range condition.Values {
-					if dependencyType == configuration.FieldTypeBool {
+					for _, value := range condition.Values {
+						if selector.Type != configuration.FieldTypeBool {
+							values = append(values, value)
+							continue
+						}
 						if value == "true" || value == "false" {
 							values = append(values, value == "true")
 						}
-					} else {
-						values = append(values, value)
 					}
 				}
 				if len(values) > 0 {
@@ -144,9 +149,11 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeIntegrationResource, configuration.FieldTypeGitRef:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeDateTime, configuration.FieldTypeXML, configuration.FieldTypeTimezone, configuration.FieldTypeGitRef:
 		schema["type"] = "string"
-		if field.Type == configuration.FieldTypeIntegrationResource && field.TypeOptions != nil && field.TypeOptions.Resource != nil && field.TypeOptions.Resource.Multi {
+	case configuration.FieldTypeIntegrationResource:
+		schema["type"] = "string"
+		if field.TypeOptions != nil && field.TypeOptions.Resource != nil && field.TypeOptions.Resource.Multi {
 			schema["type"] = "array"
 			schema["items"] = map[string]any{"type": "string"}
 		}
@@ -184,9 +191,7 @@ func callFieldSchema(field configuration.Field, partial bool) (map[string]any, e
 		}
 	case configuration.FieldTypeObject:
 		if field.TypeOptions == nil || field.TypeOptions.Object == nil {
-			// An unstructured object field already accepts arbitrary JSON keys in canvas.
 			schema["type"] = "object"
-			schema["additionalProperties"] = true
 			break
 		}
 		object, err := CallInputSchema(field.TypeOptions.Object.Schema, partial)
@@ -198,7 +203,11 @@ func callFieldSchema(field configuration.Field, partial bool) (map[string]any, e
 		return nil, fmt.Errorf("unsupported call field type %q", field.Type)
 	}
 	if field.Default != nil && (!partial || field.Required) {
-		schema["default"] = field.Default
+		value, err := callFieldDefault(field)
+		if err != nil {
+			return nil, err
+		}
+		schema["default"] = value
 	}
 	if field.TypeOptions != nil {
 		if limits := field.TypeOptions.String; limits != nil {
@@ -219,6 +228,26 @@ func callFieldSchema(field configuration.Field, partial bool) (map[string]any, e
 		}
 	}
 	return schema, nil
+}
+
+// Canvas editors also store defaults as text. Runner callers send typed JSON.
+func callFieldDefault(field configuration.Field) (any, error) {
+	text, ok := field.Default.(string)
+	if !ok {
+		return field.Default, nil
+	}
+	switch field.Type {
+	case configuration.FieldTypeNumber:
+		return strconv.ParseFloat(text, 64)
+	case configuration.FieldTypeBool:
+		return strconv.ParseBool(text)
+	case configuration.FieldTypeObject, configuration.FieldTypeList, configuration.FieldTypeMultiSelect:
+		var value any
+		err := json.Unmarshal([]byte(text), &value)
+		return value, err
+	default:
+		return text, nil
+	}
 }
 
 // ObjectCallSchema describes stable provider fields while allowing other response fields.

@@ -137,10 +137,11 @@ func cloudRead(name, description, template, collection, pageSizeParameter string
 			if field.Name == "projectId" && value == "" {
 				value = client.ProjectID()
 			}
-			if err := common.ValidateResourceSegments(value); err != nil {
+			escaped, err := escapeCloudReadPathValue(field.Name, value)
+			if err != nil {
 				return nil, err
 			}
-			endpoint = strings.ReplaceAll(endpoint, "{"+field.Name+"}", url.PathEscape(value))
+			endpoint = strings.ReplaceAll(endpoint, "{"+field.Name+"}", escaped)
 		}
 		destination, err := url.Parse(endpoint)
 		if err != nil {
@@ -171,4 +172,24 @@ func cloudRead(name, description, template, collection, pageSizeParameter string
 		}
 		return result, err
 	}}
+}
+
+func escapeCloudReadPathValue(field, value string) (string, error) {
+	segments := []string{value}
+	switch field {
+	case "package": // Artifact Registry package IDs can contain nested image paths.
+		segments = strings.Split(value, "/")
+	case "record": // Cloud DNS accepts a wildcard in the first label.
+		segments = []string{strings.TrimPrefix(value, "*.")}
+	}
+	if err := common.ValidateResourceSegments(segments...); err != nil {
+		return "", err
+	}
+	if field != "package" {
+		return url.PathEscape(value), nil
+	}
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/"), nil
 }

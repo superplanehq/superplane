@@ -252,6 +252,8 @@ integrations:
     uses: engineering-github
   jira:
     uses: engineering-jira
+  slack:
+    uses: engineering-slack
 ```
 
 Publication resolves each name within the organization and pins that connection.
@@ -340,10 +342,140 @@ superplane task pr merge --method squash --expected-head-sha "$HEAD_SHA"
 needed. Raw `github.mergePullRequest` is not callable. Use the guarded task merge
 method, CLI command, or MCP tool.
 
-Other providers and actions that require durable scheduling or canvas publication
-state remain outside the synchronous catalog. This includes workflow dispatch,
+Other providers and actions that require canvas publication
+state remain outside the catalog. This includes workflow dispatch,
 waiting for checks, and managed PR review/check publications. The SDK does not
 expose flow-specific planning, merge-confidence, or evidence-reporting methods.
+
+### Slack notifications and handoffs
+
+Select a ready Slack connection under `integrations.slack`. Use Slack channel IDs
+and keep Slack message timestamps as strings.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const sent = await superplane.slack.sendTextMessage({ channel: "C012345", text: "Checks passed." });
+const handoff = await superplane.slack.waitForButtonClick({
+  channel: sent.channel,
+  message: "Is the release ready?",
+  buttons: [{ name: "Approve", value: "approve" }, { name: "Decline", value: "decline" }],
+});
+const status = await superplane.slack.getInteraction({ operationId: handoff.operationId });
+console.log(status.state, status.value);
+```
+
+`waitForButtonClick` posts the message and returns its channel, timestamp, and
+operation ID. `getInteraction` returns immediately. If the state is `pending`,
+check again later in the same execution. Use `value` only if the state is
+`completed`. The default timeout is one hour and cannot exceed the execution deadline.
+`cancelInteraction` stops accepting clicks without deleting the Slack message.
+Other terminal states are `timed_out`, `failed`, and `canceled`.
+
+```bash
+superplane integrations describe slack.sendTextMessage
+superplane integrations call slack.sendTextMessage --json '{"channel":"C012345","text":"Checks passed."}'
+superplane integrations call slack.getInteraction --json "{\"operationId\":\"$OPERATION_ID\"}"
+```
+
+In an MCP prompt, call `slack_send_text_message` with `{"channel":"C012345","text":"Checks passed."}`.
+Use `slack_wait_for_button_click` to start a handoff. Pass its `result.operationId`
+to `slack_get_interaction` to check the result.
+
+| Use | Slack actions |
+| --- | --- |
+| Post or modify messages | `sendTextMessage`, `sendThreadReply`, `updateMessage`, `deleteMessage` |
+| Find or read conversations | `listConversations`, `getConversation`, `getConversationHistory`, `getThreadReplies` |
+| Find users | `getUser`, `lookupUserByEmail` |
+| Manage reactions | `getReactions`, `addReaction`, `removeReaction` |
+| Manage files | `getFile`, `uploadFile`, `completeFileUpload`, `getFileUpload`, `cancelFileUpload` |
+| Request a button click | `waitForButtonClick`, `getInteraction`, `cancelInteraction` |
+
+Conversation lists, history, and replies accept `cursor` and `limit`.
+Pass the returned `nextCursor` to fetch the next page. Slack may restrict thread
+reads on public and private channels for bot tokens. Omit `text` or `blocks` to
+keep that content. Pass `blocks: []` to clear the blocks. Text-only updates also
+require `reactions:read` so SuperPlane can preserve existing blocks.
+
+`uploadFile` accepts `filename`, `contentBase64`, and `length` in decoded bytes.
+The decoded limit is 128 KiB. Pass the pending operation ID to `completeFileUpload`
+to publish the file. Pass `channel` to share it, and `threadTs` to share it in a thread.
+`getFileUpload` returns the state and Slack file ID. Cancel a pending upload before
+completion starts to let Slack discard it. A completed upload cannot be canceled.
+If Slack does not confirm a mutation, check Slack before trying it again.
+
+**Rollout:** Update the public API and Slack callback handlers first. Update dispatch
+workers and the UI so the runner catalog and editor use the same contracts.
+Use runner images that support the existing renewable token protocol. Keep the existing
+server-side `botToken` and `signingSecret` connection fields. No new environment
+variables or deployment secrets are required. Add `files:read`, `files:write`,
+`users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
+Reauthorize the app and update the saved bot token if Slack issues a new one.
+Keep Slack interactivity enabled for button callbacks.
+
+### AWS resources and operations
+
+Select a ready AWS connection in the automation editor, or add it to the YAML:
+
+```yaml
+integrations:
+  aws:
+    uses: engineering-aws
+```
+
+The connection's AWS IAM role and SuperPlane capabilities control what calls can do.
+SuperPlane signs AWS requests on the server. The runner receives only the action result.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const instance = await superplane.aws.ec2.getInstance({ region: "us-east-1", instance: "i-0123456789abcdef0" });
+console.log(instance.state);
+
+const query = await superplane.aws.cloudwatch.queryLogs({
+  region: "us-east-1",
+  logGroups: ["/app"],
+  queryString: "fields @timestamp, @message | limit 20",
+});
+const result = await superplane.aws.cloudwatch.getQueryResults({ region: "us-east-1", queryId: query.queryId });
+if (result.status === "Complete") console.log(result.rows);
+```
+
+```bash
+superplane integrations describe aws.ec2.getInstance
+superplane integrations call aws.ec2.getInstance --json '{"region":"us-east-1","instance":"i-0123456789abcdef0"}'
+```
+
+In an MCP prompt, use `aws_ec2_get_instance` with the same inputs.
+Run `superplane integrations list` to see the actions enabled for the selected connection.
+
+| Service | Calls for discovery, status, or cancellation |
+| --- | --- |
+| CloudWatch | `listAlarms`, `listLogGroups`, `getQueryResults`, `stopQuery` |
+| CodeArtifact | `listDomains`, `listRepositories` |
+| CodePipeline | `listPipelines`, `listPipelineExecutions`, `getPipelineExecution`, `stopPipelineExecution` |
+| EC2 | `listInstances`, `describeInstanceStatus`, `getImage`, `listLoadBalancers`, `describeLoadBalancer` |
+| ECR | `listRepositories`, `getImageScanFindings` |
+| ECS | `listClusters`, `listServices`, `listTasks`, `describeService`, `describeTask`, `stopTask`, `getCommandSession`, `terminateCommandSession` |
+| Lambda | `listFunctions` |
+| Managed Prometheus | `listWorkspaces`, `getWorkspace`, `listRuleGroupNamespaces`, `getRuleGroupNamespace` |
+| Route 53 | `listHostedZones`, `getChange` |
+| SNS | `listTopics`, `listSubscriptions` |
+| SQS | `listQueues`, `getQueue` |
+
+An initiation result does not mean the AWS operation finished. Pass its reference
+to the applicable status call. Use the same region and connection. Use `stopQuery`
+if you no longer need a running Logs Insights query. ECS Exec returns a session
+ID. It does not return the stream URL, token, or command output to the runner.
+Pass `nextCursor` as `cursor` to fetch the next page from `sqs.listQueues`.
+To resize a running EC2 instance from the runner, stop it with `manageInstancePower`.
+Confirm it is stopped, call `updateInstance`, then start it if necessary.
+
+**Rollout:** Deploy the API and dispatch workers together, then deploy the editor
+with the generated catalog. The existing AWS connection and token renewal apply.
+No new environment variables or deployment secrets are required. Grant the IAM
+role the permissions for the actions you use. ECS Exec session status and
+termination require `ssm:DescribeSessions` and `ssm:TerminateSession`, respectively.
 
 ### Google Cloud
 
@@ -356,7 +488,7 @@ integrations:
     uses: sandbox-cloud
 ```
 
-JavaScript keeps both flat and service-qualified names. A build launch returns
+JavaScript supports flat and service-qualified names. A build launch returns
 a build reference. Read the build later to check its status and get the result.
 
 ```javascript
@@ -385,13 +517,15 @@ operation readers for Compute Engine, Cloud SQL, Cloud DNS, and function
 deployments. Check both the status and error fields before using the resource.
 Pass `nextPageToken` as `pageToken` to read the next page of a list.
 
-Compute resize, VM creation with firewall rules, image updates, load balancers, and static IP attachment can
-require multiple operations. Call `gcp.compute.getWorkflow` with the returned
-`workflowId`. If the state is `ready`, call `gcp.compute.advanceWorkflow`.
-Repeat until `completed` or `failed`. If the state is `unconfirmed`, inspect
-the provider before retrying. These workflows are available to the same run and
-connection until its deadline. A failed load balancer workflow can leave resources
-from earlier steps. Inspect them before starting another workflow.
+Compute resize, VM creation with firewall rules, image updates, load balancers,
+and static IP attachment can require multiple operations. Call
+`gcp.compute.getWorkflow` with the returned `workflowId`. If the state is `ready`,
+call `gcp.compute.advanceWorkflow`. Repeat until `completed` or `failed`.
+If the workflow fails, use `errorCode` and `failedStep` to diagnose the failure.
+The first step is `1`. If the state is `unconfirmed`, inspect the provider before
+retrying. These workflows are available to the same run and connection until the
+run deadline. A failed load balancer workflow can leave resources from earlier
+steps. Inspect them before starting another workflow.
 
 The following inventory uses canonical action IDs. Prefix each method with its
 namespace. Use `superplane integrations describe` to see inputs and result fields.
@@ -410,7 +544,7 @@ namespace. Use `superplane integrations describe` to see inputs and result field
 | `gcp.storage` | `createBucket`, `getBucket`, `deleteBucket` | `listBuckets` |
 | `gcp.prometheus` | `query`, `queryRange` | — |
 
-**Rollout.** Deploy the public API and dispatch workers together with matching
+**Rollout:** Deploy the public API and dispatch workers together with matching
 generated SDK, CLI, and MCP assets. The Runner API continues to issue and renew
 execution credentials. Runner images need no Google Cloud CLI or service account
 files. No new SuperPlane environment variables or deployment secrets are required.
@@ -429,36 +563,20 @@ service account key connection with `run.routes.invoke` for those calls.
 
 ### Add an action to the catalog
 
-Implement `core.CallableAction` on a registered integration action. Put provider
-logic in `Call` and retain the existing canvas output in `Execute`. Supply a result
-schema and read-only or partial-update semantics in `CallDefinition`. Configuration
-fields define the inputs. Declare runner-only actions in the integration's
-`RunnerActions` method.
+For an existing canvas action, implement `core.CallableAction` on the action.
+Put provider logic in `Call` and retain the existing canvas output in `Execute`.
+For an action that only runners can use, declare it in the integration's
+`RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
+Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
 
-Use a dotted action name for actions that belong to a service. Each segment
-starts with a lowercase letter and contains only ASCII letters and digits.
+Use a dotted action name for actions that belong to a service. Start each
+segment with a lowercase ASCII letter, followed by ASCII letters or digits.
 The catalog rejects reserved JavaScript properties and conflicting paths.
+JavaScript uses a nested namespace. Bash and HTTP keep the dotted name.
+MCP joins the snake case segments with underscores and rejects duplicate names.
 
-The following examples show the naming contract. AWS calls are not available in
-the runner catalog.
-
-| Interface | Example |
-| --- | --- |
-| JavaScript and editor completion | `superplane.aws.ec2.getInstance(input)` |
-| Bash discovery | `superplane integrations describe aws.ec2.getInstance` |
-| HTTP dispatch | `POST /api/v1/runner/integrations/aws/actions/ec2.getInstance` |
-| MCP tool | `aws_ec2_get_instance` |
-
-Keep the case of each segment in JavaScript, Bash, and HTTP. For MCP, convert
-each segment to snake case and join them with underscores. For example,
-`aws.codeArtifact.getPackageVersion` becomes `aws_code_artifact_get_package_version`.
-The catalog rejects duplicate MCP names.
-
-Run `make runner.integrations.gen` after changes.
-
-The generator produces ignored runner assets, editor declarations, and binding
-provider metadata for the automation schema and editor. Development
-setup, CI setup, and release builds regenerate them. Deploy the updated API and
-dispatch workers together so they use the same catalog and ship matching runner
-assets. There are no new environment variables, credentials, or IAM permissions.
-Existing GitHub and Jira permissions still apply.
+The generator includes integrations with callable actions in the automation schema
+and editor. Development setup, CI setup, and release builds regenerate these files
+and the runner assets. API and dispatch workers need
+the updated application binary. There are no new environment variables or service
+credentials. Existing GitHub and Jira permissions still apply.

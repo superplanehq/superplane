@@ -46,6 +46,7 @@ type listQueuesResponse struct {
 
 type listQueuesResult struct {
 	QueueURLs []string `xml:"QueueUrl"`
+	NextToken string   `xml:"NextToken"`
 }
 
 type getQueueAttributesResponse struct {
@@ -85,33 +86,38 @@ func (c *Client) endpoint() string {
 }
 
 func (c *Client) ListQueues(prefix string) ([]Queue, error) {
-	params := url.Values{}
-	params.Set("Action", "ListQueues")
-	params.Set("Version", "2012-11-05")
-	if strings.TrimSpace(prefix) != "" {
-		params.Set("QueueNamePrefix", strings.TrimSpace(prefix))
-	}
+	queues, _, err := c.listQueues(prefix, "", false)
+	return queues, err
+}
 
+func (c *Client) ListQueuePage(prefix, cursor string) ([]Queue, string, error) {
+	return c.listQueues(prefix, cursor, true)
+}
+
+func (c *Client) listQueues(prefix, cursor string, paginated bool) ([]Queue, string, error) {
+	params := url.Values{"Action": {"ListQueues"}, "Version": {"2012-11-05"}}
+	if paginated {
+		params.Set("MaxResults", "100")
+	}
+	if prefix = strings.TrimSpace(prefix); prefix != "" {
+		params.Set("QueueNamePrefix", prefix)
+	}
+	if cursor != "" {
+		params.Set("NextToken", cursor)
+	}
 	body, err := c.postForm(c.endpoint(), params)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-
-	var resp listQueuesResponse
-	if err := xml.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("failed to decode ListQueues response: %w", err)
+	var response listQueuesResponse
+	if err := xml.Unmarshal(body, &response); err != nil {
+		return nil, "", fmt.Errorf("failed to decode ListQueues response: %w", err)
 	}
-
-	queues := make([]Queue, 0, len(resp.Result.QueueURLs))
-	for _, queueURL := range resp.Result.QueueURLs {
-		name := queueNameFromURL(queueURL)
-		queues = append(queues, Queue{
-			URL:  queueURL,
-			Name: name,
-		})
+	queues := make([]Queue, 0, len(response.Result.QueueURLs))
+	for _, queueURL := range response.Result.QueueURLs {
+		queues = append(queues, Queue{URL: queueURL, Name: queueNameFromURL(queueURL)})
 	}
-
-	return queues, nil
+	return queues, response.Result.NextToken, nil
 }
 
 func (c *Client) GetQueueAttributes(queueURL string) (map[string]string, error) {

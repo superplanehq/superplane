@@ -113,6 +113,9 @@ func (c *Client) execAuthenticated(ctx context.Context, method, url string, body
 		return nil, fmt.Errorf("failed to build request: %w", err)
 	}
 	req.Header.Set(header, "Bearer "+token)
+	if header == "X-Serverless-Authorization" {
+		req = core.WithoutHTTPRedirects(req)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

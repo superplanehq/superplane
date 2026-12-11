@@ -219,6 +219,29 @@ func (c *ScanImage) Execute(ctx core.ExecutionContext) error {
 	)
 }
 
+func (c *ScanImage) RunnerAction() core.CallableIntegrationAction {
+	return common.RunnerAction{ID: c.Name(), Summary: "Start an ECR image scan. Use getImageScanFindings to check status and findings.", Fields: c.Configuration(),
+		Definition: core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("AWSScanStart", map[string]any{
+			"imageId":         map[string]any{"type": "object", "properties": map[string]any{"imageDigest": map[string]any{"type": "string"}, "imageTag": map[string]any{"type": "string"}}},
+			"imageScanStatus": map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"type": "string"}}},
+		}, "imageId", "imageScanStatus")},
+		Invoke: func(ctx core.ActionCallContext) (any, error) {
+			var config GetImageConfiguration
+			if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
+				return nil, &core.ActionInputError{Err: err}
+			}
+			if strings.TrimSpace(config.ImageDigest) == "" && strings.TrimSpace(config.ImageTag) == "" {
+				return nil, &core.ActionInputError{Err: fmt.Errorf("image digest or image tag is required")}
+			}
+			creds, err := common.CredentialsFromInstallation(ctx.Integration)
+			if err != nil {
+				return nil, err
+			}
+			return NewClient(ctx.HTTP, creds, config.Region).ScanImage(config.Repository, config.ImageDigest, config.ImageTag)
+		},
+	}
+}
+
 func (c *ScanImage) Hooks() []core.Hook {
 	return []core.Hook{
 		{

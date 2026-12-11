@@ -30,7 +30,11 @@ type integrationCallHTTP struct {
 }
 
 func (c integrationCallHTTP) Do(request *http.Request) (*http.Response, error) {
-	return c.underlying.Do(request.WithContext(c.ctx))
+	bounded := request.WithContext(c.ctx)
+	if core.HTTPRedirectsDisabled(request) {
+		bounded = core.WithoutHTTPRedirects(bounded)
+	}
+	return c.underlying.Do(bounded)
 }
 
 func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Request) {

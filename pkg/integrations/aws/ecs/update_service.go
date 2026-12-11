@@ -128,34 +128,33 @@ func (c *UpdateService) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
+	service, err := updateService(core.ActionCallFromExecution(ctx), config, nil)
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "aws.ecs.service", []any{map[string]any{"service": service}})
+}
 
+func updateService(ctx core.ActionCallContext, config UpdateServiceConfiguration, clearLists []string) (Service, error) {
 	creds, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to get AWS credentials: %w", err)
+		return Service{}, fmt.Errorf("failed to get AWS credentials: %w", err)
 	}
 
 	client := NewClient(ctx.HTTP, creds, config.Region)
-	response, err := client.UpdateService(UpdateServiceInput{
+	response, err := client.updateService(UpdateServiceInput{
 		Service:         config.Service,
 		ServiceMutation: config.ServiceMutationConfiguration.toInput(),
-	})
+	}, clearLists)
 	if err != nil {
-		return fmt.Errorf("failed to update ECS service: %w", err)
+		return Service{}, fmt.Errorf("failed to update ECS service: %w", err)
 	}
 
 	if strings.TrimSpace(response.Service.ServiceArn) == "" {
-		return fmt.Errorf("failed to update ECS service: response did not include a service")
+		return Service{}, fmt.Errorf("failed to update ECS service: response did not include a service")
 	}
 
-	output := map[string]any{
-		"service": response.Service,
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"aws.ecs.service",
-		[]any{output},
-	)
+	return response.Service, nil
 }
 
 func (c *UpdateService) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

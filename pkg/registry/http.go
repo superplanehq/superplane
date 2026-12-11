@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 )
 
@@ -150,7 +151,7 @@ func (c *HTTPContext) transport(tx *gorm.DB, disableKeepAlives bool) *http.Trans
 }
 
 func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *gorm.DB) error {
-	if len(via) > 0 && via[0].Header.Get("X-Serverless-Authorization") != "" {
+	if len(via) != 0 && core.HTTPRedirectsDisabled(via[0]) {
 		return http.ErrUseLastResponse
 	}
 	if len(via) >= 10 {

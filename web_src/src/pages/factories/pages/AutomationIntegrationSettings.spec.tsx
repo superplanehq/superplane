@@ -7,6 +7,7 @@ import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
 test.each([
+  ["aws", "AWS"],
   ["slack", "Slack"],
   ["gcp", "Google Cloud"],
 ] as const)("keeps an unavailable %s selection until the user selects a ready connection", async (provider, label) => {

@@ -259,7 +259,7 @@ func (w *typeWriter) conditionalRequirements(schema map[string]any, fields map[s
 			}
 			choices, _ := field["enum"].([]any)
 			if field["type"] == "boolean" {
-				choices = []any{true, false}
+				choices = []any{false, true}
 			}
 			if len(choices) == 0 {
 				// TypeScript cannot exclude individual values from an open string.

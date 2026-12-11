@@ -31,6 +31,7 @@ type computeWorkflow struct {
 	Operation string
 	Claimed   bool
 	Failed    bool
+	ErrorCode string `json:"errorCode,omitempty"`
 }
 
 func workflowDefinition(description string, readOnly bool) core.ActionCallDefinition {
@@ -38,6 +39,8 @@ func workflowDefinition(description string, readOnly bool) core.ActionCallDefini
 		"workflowId": map[string]any{"type": "string"},
 		"state":      map[string]any{"type": "string", "enum": []string{"pending", "ready", "completed", "failed", "unconfirmed"}},
 		"operation":  core.ObjectCallSchema("", map[string]any{"name": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}}),
+		"errorCode":  map[string]any{"type": "string"},
+		"failedStep": map[string]any{"type": "number", "description": "The one-based index of the failed step."},
 	}, "workflowId", "state")}
 }
 
@@ -144,6 +147,10 @@ func (w computeWorkflow) status(ctx core.ActionCallContext, client *common.Clien
 	result := map[string]any{"workflowId": w.ID, "state": "ready"}
 	if w.Failed {
 		result["state"] = "failed"
+		result["failedStep"] = w.Next + 1
+		if w.ErrorCode != "" {
+			result["errorCode"] = w.ErrorCode
+		}
 		return result, nil
 	}
 	if w.Claimed {
@@ -164,11 +171,14 @@ func (w computeWorkflow) status(ctx core.ActionCallContext, client *common.Clien
 	if err != nil {
 		return nil, err
 	}
-	result["operation"] = op
-	if op["status"] != "DONE" {
+	operationStatus, _ := op["status"].(string)
+	result["operation"] = map[string]any{"name": w.Operation, "status": operationStatus}
+	if operationStatus != "DONE" {
 		result["state"] = "pending"
 	} else if op["error"] != nil || op["httpErrorStatusCode"] != nil {
 		result["state"] = "failed"
+		result["failedStep"] = w.Next
+		result["errorCode"] = "operation_failed"
 	}
 	return result, nil
 }
@@ -185,7 +195,7 @@ func (w computeWorkflow) advance(ctx core.ActionCallContext, store core.Publicat
 		if err := json.Unmarshal(record.Payload, &current); err != nil {
 			return err
 		}
-		if current.Claimed || current.Next != w.Next || current.Operation != w.Operation {
+		if current.Claimed || current.Failed || current.Next != w.Next || current.Operation != w.Operation {
 			return &common.GCPAPIError{StatusCode: http.StatusConflict, Message: "workflow already advanced"}
 		}
 		w.Claimed = true
@@ -211,10 +221,11 @@ func (w computeWorkflow) advance(ctx core.ActionCallContext, store core.Publicat
 		var response *common.GCPAPIError
 		if errors.As(err, &response) && response.StatusCode >= 400 && response.StatusCode < 500 {
 			w.Claimed, w.Failed = false, true
+			w.ErrorCode = fmt.Sprintf("http_%d", response.StatusCode)
 			if err := store.Update(w.key(), w.save); err != nil {
 				return nil, err
 			}
-			return map[string]any{"workflowId": w.ID, "state": "failed"}, nil
+			return w.status(ctx, client)
 		}
 		return map[string]any{"workflowId": w.ID, "state": "unconfirmed"}, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
+	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/aws/common"
@@ -366,15 +367,25 @@ func (c *CreateLoadBalancer) Execute(ctx core.ExecutionContext) error {
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return fmt.Errorf("failed to decode configuration: %w", err)
 	}
-
-	region, err := requireRegion(config.Region)
+	_, output, err := startLoadBalancer(core.ActionCallFromExecution(ctx), config)
 	if err != nil {
 		return err
+	}
+	if err := ctx.Metadata.Set(CreateLoadBalancerExecutionMetadata{LoadBalancerARN: output.LoadBalancerARN}); err != nil {
+		return err
+	}
+	return ctx.Requests.ScheduleActionCall("poll", map[string]any{}, loadBalancerPollInterval)
+}
+
+func startLoadBalancer(ctx core.ActionCallContext, config CreateLoadBalancerConfiguration) (*Client, *CreateLoadBalancerOutput, error) {
+	region, err := requireRegion(config.Region)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	name, err := requireName(config.Name)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	lbType := strings.TrimSpace(config.Type)
@@ -389,7 +400,7 @@ func (c *CreateLoadBalancer) Execute(ctx core.ExecutionContext) error {
 
 	creds, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to get AWS credentials: %w", err)
+		return nil, nil, fmt.Errorf("failed to get AWS credentials: %w", err)
 	}
 
 	var securityGroups []string
@@ -407,16 +418,9 @@ func (c *CreateLoadBalancer) Execute(ctx core.ExecutionContext) error {
 		SecurityGroups: securityGroups,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create load balancer: %w", err)
+		return nil, nil, fmt.Errorf("failed to create load balancer: %w", err)
 	}
-
-	if err := ctx.Metadata.Set(CreateLoadBalancerExecutionMetadata{
-		LoadBalancerARN: output.LoadBalancerARN,
-	}); err != nil {
-		return err
-	}
-
-	return ctx.Requests.ScheduleActionCall("poll", map[string]any{}, loadBalancerPollInterval)
+	return client, output, nil
 }
 
 func (c *CreateLoadBalancer) Hooks() []core.Hook {
@@ -486,7 +490,7 @@ func (c *CreateLoadBalancer) poll(ctx core.ActionHookContext) error {
 	switch lb.State {
 	case LoadBalancerStateActive, LoadBalancerStateActiveImpaired:
 		if !metadata.ListenerCreated {
-			if err := c.maybeCreateListener(client, metadata.LoadBalancerARN, config, ctx); err != nil {
+			if err := c.maybeCreateListener(client, metadata.LoadBalancerARN, config, ctx.Logger); err != nil {
 				metadata.ListenerErrors++
 				ctx.Logger.Warnf("failed to create listener for load balancer %s (attempt %d/%d): %v",
 					metadata.LoadBalancerARN, metadata.ListenerErrors, maxLoadBalancerListenerErrors, err)
@@ -646,7 +650,7 @@ func validateProtocolForType(protocol, lbType string) error {
 	return nil
 }
 
-func (c *CreateLoadBalancer) maybeCreateListener(client *Client, lbARN string, config CreateLoadBalancerConfiguration, ctx core.ActionHookContext) error {
+func (c *CreateLoadBalancer) maybeCreateListener(client *Client, lbARN string, config CreateLoadBalancerConfiguration, logger *logrus.Entry) error {
 	protocol := strings.TrimSpace(config.ListenerProtocol)
 	targetGroup := strings.TrimSpace(config.ListenerTargetGroup)
 	if protocol == "" || targetGroup == "" {
@@ -664,6 +668,8 @@ func (c *CreateLoadBalancer) maybeCreateListener(client *Client, lbARN string, c
 		return fmt.Errorf("failed to create listener: %w", err)
 	}
 
-	ctx.Logger.Infof("created %s listener on port %d for load balancer %s", protocol, config.ListenerPort, lbARN)
+	if logger != nil {
+		logger.Infof("created %s listener on port %d for load balancer %s", protocol, config.ListenerPort, lbARN)
+	}
 	return nil
 }
