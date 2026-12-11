@@ -1,10 +1,21 @@
+import type { FactoriesListFactoryLineRunnerModelsResponse } from "@/api-client";
 import { concreteClaudeModelId, displayModelName } from "@/lib/hostedLLMModels";
-import { visibleThinkingLevelLabel } from "@/lib/thinkingLevel";
-import { parseSelectableLLMModelKey, selectableLLMModelLabelFromKey } from "@/lib/selectableLLMModels";
+import {
+  parseSelectableLLMModelKey,
+  selectableLLMModelLabelFromKey,
+  selectableThinkingLevels,
+} from "@/lib/selectableLLMModels";
+import { draftStartThinkingPayload, THINKING_LEVELS, visibleThinkingLevelLabel } from "@/lib/thinkingLevel";
 
 export const DRAFT_START_MODEL_AUTO = "auto";
+const DRAFT_START_THINKING_DEFAULT = "default";
+const LEGACY_DRAFT_THINKING_LEVELS = THINKING_LEVELS.slice(1).map(({ value }) => value);
 
 export type DraftStartSelection = { model?: string; thinkingLevel?: string };
+type DraftStartThinkingCatalog = Pick<
+  FactoriesListFactoryLineRunnerModelsResponse,
+  "thinkingByModel" | "defaultThinking"
+>;
 
 function hasDraftStartOverrides(selection: DraftStartSelection): boolean {
   return selection.model !== undefined || selection.thinkingLevel !== undefined;
@@ -53,18 +64,68 @@ function connectionLabel(id: string): string {
 }
 
 function draftStartDefaultLabel(value?: string): string {
-  return value ? `Default (${value})` : "Default";
+  return value && value !== "Default" ? `Default (${value})` : "Default";
 }
 
-export function draftStartDefaultLabels(
+export function draftStartDefaultModelLabel(
   defaults: DraftStartSelection | undefined,
   options: DraftStartModelOption[] = [],
 ) {
-  const resolved = defaults ? resolveDraftStartSelection({}, defaults, options) : undefined;
+  const label = defaults && draftStartModelLabels(defaults.model ?? DRAFT_START_MODEL_AUTO, options);
+  return draftStartDefaultLabel(label);
+}
+
+export function draftStartThinkingOptions(
+  model: string | undefined,
+  savedThinking: string | undefined,
+  catalog?: DraftStartThinkingCatalog,
+) {
+  const levels = draftStartThinkingLevels(model, catalog);
+  const inherit = supportsDraftStartThinking(savedThinking, levels);
+  return [
+    {
+      value: inherit ? "" : DRAFT_START_THINKING_DEFAULT,
+      label: inherit ? draftStartDefaultLabel(draftStartThinkingLabel(savedThinking)) : "Default",
+    },
+    ...(levels ?? LEGACY_DRAFT_THINKING_LEVELS).map((value) => ({
+      value,
+      label: visibleThinkingLevelLabel(value) ?? value,
+    })),
+  ];
+}
+
+export function selectDraftStartModel(
+  selection: DraftStartSelection,
+  savedThinking: string | undefined,
+  catalog?: DraftStartThinkingCatalog,
+): DraftStartSelection {
+  const levels = draftStartThinkingLevels(selection.model, catalog);
+  if (selection.thinkingLevel !== undefined && supportsDraftStartThinking(selection.thinkingLevel, levels)) {
+    return selection;
+  }
   return {
-    model: draftStartDefaultLabel(resolved?.modelLabel),
-    thinking: draftStartDefaultLabel(resolved?.thinkingLabel),
+    model: selection.model,
+    thinkingLevel: supportsDraftStartThinking(savedThinking, levels) ? undefined : DRAFT_START_THINKING_DEFAULT,
   };
+}
+
+function draftStartThinkingLevels(
+  model: string | undefined,
+  catalog?: DraftStartThinkingCatalog,
+): string[] | undefined {
+  const explicitModel = draftStartModelPayload(model);
+  const thinking = explicitModel ? catalog?.thinkingByModel?.[explicitModel] : catalog?.defaultThinking;
+  const hasReportedThinking = Boolean(catalog?.defaultThinking || Object.keys(catalog?.thinkingByModel ?? {}).length);
+  return selectableThinkingLevels(thinking) ?? (hasReportedThinking ? LEGACY_DRAFT_THINKING_LEVELS : undefined);
+}
+
+function supportsDraftStartThinking(value: string | undefined, levels: string[] | undefined): boolean {
+  const level = draftStartThinkingPayload(value ?? "");
+  return !levels || !level || level === DRAFT_START_THINKING_DEFAULT || levels.includes(level);
+}
+
+function draftStartThinkingLabel(value: string | undefined): string {
+  return visibleThinkingLevelLabel(value) ?? (value === "auto" ? "Auto" : "Default");
 }
 
 export function resolveDraftStartSelection(
@@ -78,10 +139,9 @@ export function resolveDraftStartSelection(
   const unresolvedModelStatus = selection.model === undefined ? defaultsStatus : undefined;
   const unresolvedThinkingStatus = selection.thinkingLevel === undefined ? defaultsStatus : undefined;
   const name = draftStartModelLabels(model, options, unresolvedModelStatus);
-  const thinkingLabel =
-    unresolvedThinkingStatus ?? visibleThinkingLevelLabel(thinking) ?? (thinking === "auto" ? "Auto" : "Default");
+  const thinkingLabel = unresolvedThinkingStatus ?? draftStartThinkingLabel(thinking);
   const modelSource = selection.model === undefined ? " (Default)" : "";
-  const thinkingSource = selection.thinkingLevel === undefined ? " (Default)" : "";
+  const thinkingSource = selection.thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
   const hasOnlyUnresolvedDefaults = Boolean(unresolvedModelStatus && unresolvedThinkingStatus);
   return {
     hasOnlyUnresolvedDefaults,
