@@ -1217,6 +1217,61 @@ func TestResetSubscriptionAgentsKeepSubscriptionWhenHostedModelsExist(t *testing
 	assert.EqualValues(t, 1, rotation.Cursor)
 }
 
+func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
+	for _, tc := range []struct{ saved, want string }{
+		{saved: "minimal", want: ""},
+		{saved: "high", want: "high"},
+	} {
+		t.Run(tc.saved, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			db := database.DB(t.Context())
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+			planner := support.CreateFactoryCanvas(t, r, factory.ID, "Planner")
+			doc := buildBacklogCanvas(backlogCanvasRequest{Agent: &intakeAgent{Component: "runnerCodex"}})
+			findYAMLNode(t, doc, backlogRefinementNodeID).Configuration["thinkingLevel"] = tc.saved
+			resetTestPublishCanvas(t, r, planner, doc)
+
+			enabled, provider := true, string(models.SubscriptionProviderClaude)
+			owner, repository := r.User.String(), "acme/app"
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+				CodexSubscription: &enabled, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner, AppRepository: &repository,
+			}))
+			connectClaudeForTest(t, db, r.Organization.ID, r.User)
+
+			require.NoError(t, resetTestOrganization(t, r))
+			node := findIntakeNode(resetTestLiveVersion(t, planner).Nodes, backlogRefinementNodeID)
+			require.NotNil(t, node)
+			assert.Equal(t, "runnerClaudeCode", node.ComponentName())
+			assert.Equal(t, tc.want, configString(node.Configuration, "thinkingLevel"))
+		})
+	}
+}
+
+func TestResetPreservesExplicitClaudeSubscriptionModel(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	db := database.DB(t.Context())
+	enabled, provider := true, string(models.SubscriptionProviderClaude)
+	owner, repository := r.User.String(), "acme/app"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &enabled, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner, AppRepository: &repository,
+	}))
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	scheduled := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, models.ProviderGitHub, func(doc *yaml.Canvas) {
+		agent := findYAMLNode(t, doc, "scheduled-agent")
+		agent.Component = "runnerClaudeCode"
+		agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
+		agent.Configuration[models.AutomationRequestedModelKey] = "opus"
+		findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = owner
+	})
+	require.NoError(t, resetTestOrganization(t, r))
+	node := findIntakeNode(resetTestLiveVersion(t, scheduled).Nodes, "scheduled-agent")
+	require.NotNil(t, node)
+	assert.Equal(t, "runnerClaudeCode", node.ComponentName())
+	assert.Equal(t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
+	assert.Equal(t, "opus", node.Configuration[models.AutomationRequestedModelKey])
+}
+
 func TestInstallationResetPreservesMergeConfidencePublishing(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
