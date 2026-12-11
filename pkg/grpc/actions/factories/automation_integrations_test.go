@@ -34,9 +34,14 @@ name: Integration SDK
 integrations:
   github:
     uses: engineering-github
+  gitlab:
+    uses: engineering-gitlab
 triggers: [{uses: manual}]
 steps: [{name: Read, javascript: 'console.log("ready")'}]
 `
+	gitlab := models.NewIntegration(uuid.New(), r.Organization.ID, "gitlab", "engineering-gitlab", nil)
+	gitlab.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(gitlab).Error)
 	created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}, r.User, source)
 	require.NoError(t, err)
 	readBindings := func() map[string]runner.PublishedIntegrationBinding {
@@ -52,6 +57,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 		return nil
 	}
 	require.Equal(t, uuid.MustParse(vcsID), readBindings()["github"].ID)
+	require.Equal(t, gitlab.ID, readBindings()["gitlab"].ID)
 	otherOrg := support.CreateOrganization(t, r, r.User)
 	foreign := models.NewIntegration(uuid.New(), otherOrg.ID, "github", "other-org-connection", nil)
 	foreign.State = models.IntegrationStateReady
@@ -75,13 +81,15 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.NoError(t, err)
 	require.Equal(t, replacement.ID, readBindings()["github"].ID)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(source, "integrations:\n  github:\n    uses: engineering-github\n", "", 1), nil)
+	require.Equal(t, gitlab.ID, readBindings()["gitlab"].ID)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(source, "  gitlab:\n    uses: engineering-gitlab\n", "", 1), nil)
 	require.NoError(t, err)
-	require.Empty(t, readBindings())
+	require.NotContains(t, readBindings(), "gitlab")
+	require.Equal(t, replacement.ID, readBindings()["github"].ID)
 }
 
 func TestFactoryConfigurationIntegrationBindingReplacement(t *testing.T) {
-	for _, provider := range []string{"slack", "linear", "sentry"} {
+	for _, provider := range []string{"slack", "gitlab", "linear", "sentry"} {
 		t.Run(provider, func(t *testing.T) { testFactoryConfigurationIntegrationBindingReplacement(t, provider) })
 	}
 }

@@ -254,6 +254,8 @@ integrations:
     uses: engineering-jira
   slack:
     uses: engineering-slack
+  gitlab:
+    uses: engineering-gitlab
 ```
 
 Publication resolves each name within the organization and pins that connection.
@@ -412,6 +414,70 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 `users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
+
+### GitLab merge requests and CI
+
+Select a ready GitLab connection under `integrations.gitlab`. Pass the GitLab
+project ID and resource IDs as strings. Only projects available to that
+connection can be used.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const { project, pipeline } = await superplane.gitlab.runPipeline({ project: "42", ref: "main" });
+const current = await superplane.gitlab.getPipeline({ project, pipeline });
+console.log(current.status);
+```
+
+```bash
+superplane integrations describe gitlab.runPipeline
+started=$(superplane integrations call gitlab.runPipeline --json '{"project":"42","ref":"main"}')
+status_input=$(jq -c '{project, pipeline}' <<< "$started")
+superplane integrations call gitlab.getPipeline --json "$status_input"
+```
+
+In an MCP prompt, call `gitlab_run_pipeline` with `{"project":"42","ref":"main"}`.
+Pass `result.project` and `result.pipeline` to `gitlab_get_pipeline`.
+The start result contains the pipeline URL and its current GitLab status.
+Check again if the pipeline is still running. Only `success` confirms success.
+Use `retryPipeline` or `cancelPipeline` to request a change, then read the state again.
+
+| Use | GitLab actions |
+| --- | --- |
+| Manage issues | `createIssue`, `getIssue`, `updateIssue`, `createIssueComment`, `updateIssueComment`, `addIssueLabel`, `listIssues` |
+| Manage merge requests | `createMergeRequest`, `getMergeRequest`, `listMergeRequests`, `updateMergeRequest`, `getMergeRequestDiffs`, `listMergeRequestDiscussions`, `createMergeComment`, `addReaction` |
+| Review and merge | `addMergeRequestReviewers`, `removeMergeRequestReviewers`, `markMergeRequestReadyForReview`, `approveMergeRequest`, `acceptMergeRequest` |
+| Run or inspect pipelines | `runPipeline`, `getPipeline`, `getLatestPipeline`, `listPipelines`, `getTestReportSummary`, `retryPipeline`, `cancelPipeline`, `getPipelineMinutesUsage` |
+| Inspect or control jobs | `getJob`, `listPipelineJobs`, `getJobLogs`, `getJobArtifacts`, `retryJob`, `cancelJob` |
+| Record deployments | `createDeployment`, `createDeploymentStatus`, `getDeployment` |
+| Manage releases | `createRelease`, `updateRelease`, `getRelease`, `deleteRelease` |
+| Read or publish commit status | `getCommitStatus`, `publishCommitStatus` |
+
+List actions accept `page` and `perPage`. The default page size is 20 and the
+maximum is 100. Pass `nextPage` when present. GitLab can omit large diffs.
+List responses that exceed 2 MiB fail; use a smaller page size.
+Job logs return the first 128 KiB and indicate `truncated`. Job artifacts return
+a base64 archive up to 512 KiB. Larger archives fail.
+
+Omit update fields to keep their values. Issue and merge request labels append.
+Pass an empty assignee list or release milestone list to clear that list.
+Use `getJob` with the job ID that retry returns. Use `getMergeRequest` to check
+merge state and `getDeployment` to check deployment state. If a mutation returns
+an unclear result, read the current state before trying it again.
+
+**Permissions and rollout:** Existing GitLab connections use the `api` scope
+for reads and writes. The new actions do not require additional token scopes.
+GitLab still checks project membership, visibility, protected branches and
+environments, approval rules, and access to job artifacts. Use a project role
+with permission to run CI jobs and manage releases, typically Developer or
+higher. Project settings can require a higher role for cancellation or restrict
+artifact access. Compute usage requires access to the configured namespace's
+usage data.
+
+Deploy the public API and Runner API with the updated catalog, then deploy
+compatible dispatch workers, runner images, and editor assets. No new server
+environment keys or secrets are required. See
+[Runner tool credentials](contributing/runner-tool-credentials.md) for token renewal.
 
 ### Read and manage Sentry issues
 
