@@ -198,12 +198,22 @@ services:
       - blob-data:/var/lib/superplane/blobs
       - runner-active-log-data:/var/lib/superplane/active-runner-logs
 
+    # On hosts with SELinux in enforcing mode, a labeled container cannot use
+    # the host bind mounts above. Turn off SELinux labeling for this container
+    # so the host files keep their labels. Docker ignores this on other hosts.
+    security_opt:
+      - label=disable
+
   otel:
     image: otel/opentelemetry-collector-contrib:0.110.0
     profiles: [dev]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./otel-collector-config.dev.yaml:/etc/otel-collector-config.yaml:ro
+    # Let the container read the bind-mounted config on SELinux hosts.
+    # See the app service.
+    security_opt:
+      - label=disable
     ports:
       - ${OTEL_GRPC_PORT:-4317}:${OTEL_GRPC_PORT:-4317}
       - ${OTEL_HTTP_PORT:-4318}:${OTEL_HTTP_PORT:-4318}
@@ -239,6 +249,10 @@ services:
     volumes:
       - ./scripts/docker/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
       - ./scripts/docker/rabbitmq-definitions.json:/etc/rabbitmq/definitions.json:ro
+    # Let the container read the bind-mounted config on SELinux hosts.
+    # See the app service.
+    security_opt:
+      - label=disable
     ports:
       - ${RABBITMQ_PORT:-5672}:${RABBITMQ_PORT:-5672}
       - ${RABBITMQ_MANAGEMENT_PORT:-15672}:${RABBITMQ_MANAGEMENT_PORT:-15672}
@@ -289,6 +303,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./config/fleet-manager.local.yaml:/etc/superplane/fleet-manager.yaml:ro
+    # Let the container use the Docker socket and read the bind-mounted
+    # config on SELinux hosts. See the app service.
+    security_opt:
+      - label=disable
     depends_on:
       app:
         condition: service_started
