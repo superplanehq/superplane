@@ -160,6 +160,38 @@ func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
 		assert.Equal(t, int32(1), dispatch.StepExecutions[0].StepIndex)
 	})
 
+	t.Run("script-only step does not restrict prompt effort", func(t *testing.T) {
+		scriptApp := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
+		version, err := models.FindLiveCanvasVersionInTransaction(db, scriptApp.ID)
+		require.NoError(t, err)
+		for _, node := range version.Nodes {
+			if node.ComponentName() == runnerClaudeCode {
+				node.Configuration["steps"] = []any{map[string]any{"type": "bash", "script": "true"}}
+			}
+		}
+		require.NoError(t, db.Save(version).Error)
+		mixedLine, err := factory.CreateLine(db, "scripts-and-prompts", []models.FactoryLineStep{
+			{Type: models.FactoryLineStepTypeRunApp, AppID: scriptApp.ID, Entrypoint: "start"},
+			{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+		})
+		require.NoError(t, err)
+		order, err := factory.CreateWorkOrder(db, "Run scripts and prompts", "", &r.User, []uuid.UUID{owner.ID}, nil)
+		require.NoError(t, err)
+
+		options, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+			FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: mixedLine.Name,
+		})
+		require.NoError(t, err)
+		assert.Contains(t, options.GetDefaultThinking().GetSupportedEffortLevels(), "max")
+
+		response, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+			FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: mixedLine.Name, ThinkingLevel: "max",
+		})
+		require.NoError(t, err)
+		require.Len(t, response.Order.LineDispatches, 1)
+		assert.Equal(t, "max", response.Order.LineDispatches[0].ThinkingLevel)
+	})
+
 	for _, scenario := range []struct {
 		name  string
 		model string
