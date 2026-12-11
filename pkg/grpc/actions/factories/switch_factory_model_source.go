@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -148,6 +149,14 @@ func isWorkspaceAgentComponent(name string) bool {
 	}
 }
 
+func supportsWorkspaceThinkingLevel(component, level string) bool {
+	if component != "runnerClaudeCode" {
+		return true
+	}
+	_, err := runner.NormalizeThinkingLevel(level)
+	return err == nil
+}
+
 func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite) bool {
 	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
 		return false
@@ -158,6 +167,9 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	node.Ref.Component.Name = rewrite.Component
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
+	}
+	if !supportsWorkspaceThinkingLevel(rewrite.Component, configString(node.Configuration, runner.ThinkingLevelKey)) {
+		delete(node.Configuration, runner.ThinkingLevelKey)
 	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent {
 		delete(node.Configuration, "credentials")
@@ -332,11 +344,14 @@ func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previou
 		// Preserve the revision check for edits made directly on the canvas.
 		return nil
 	}
-	agent, err := exportAutomationAgent(tx, source.OrganizationID, source.FactoryID, intakeAgentFromCanvasNodes(version.Nodes))
+	current := intakeAgentFromCanvasNodes(version.Nodes)
+	agent, err := exportAutomationAgent(tx, source.OrganizationID, source.FactoryID, current)
 	if err != nil {
 		return err
 	}
-	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent)
+	updated, err := automationspec.RewriteAgentSelection(source.Source, agent, func(level string) bool {
+		return supportsWorkspaceThinkingLevel(current.Component, level)
+	})
 	if err != nil {
 		return err
 	}
