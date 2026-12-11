@@ -28,6 +28,11 @@ func compileDefinitionSchema() *jsonschema.Schema {
 	if err != nil {
 		panic(err)
 	}
+	properties := schema.(map[string]any)["properties"].(map[string]any)
+	bindings := properties["integrations"].(map[string]any)["properties"].(map[string]any)
+	for _, provider := range integrationProviders {
+		bindings[provider] = map[string]any{"$ref": "#/$defs/integrationBinding"}
+	}
 	compiler := jsonschema.NewCompiler()
 	if err := compiler.AddResource(schemaName, schema); err != nil {
 		panic(err)

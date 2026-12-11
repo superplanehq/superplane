@@ -423,6 +423,7 @@ name: Read issues
 integrations:
   github: {uses: engineering-github}
   jira: {uses: engineering-jira}
+  slack: {uses: engineering-slack}
 triggers: [{uses: manual}]
 steps: [{name: Read, javascript: 'console.log("ready")'}]
 `;
@@ -431,8 +432,15 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
   expect(parseAutomationForCanvas(automationDefinitionYaml(edited), "verify").integrations).toEqual({
     github: { uses: "engineering-github" },
     jira: { uses: "engineering-jira" },
+    slack: { uses: "engineering-slack" },
   });
   expect(() =>
     parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),
+  ).toThrow();
+  expect(() =>
+    parseAutomationForCanvas(
+      source.replace("slack: {uses: engineering-slack}", "unknown: {uses: engineering-slack}"),
+      "verify",
+    ),
   ).toThrow();
 });

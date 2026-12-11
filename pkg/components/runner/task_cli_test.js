@@ -66,6 +66,53 @@ test("integration commands discover permissions and preserve JSON inputs and res
   assert.ok(errors);
 });
 
+test("Slack SDK, CLI, and MCP use the same action inputs and results", async (t) => {
+  const toolNames = ["slack_send_text_message", "slack_wait_for_button_click", "slack_get_interaction"];
+  const calls = [];
+  const resultForMethod = {
+    sendTextMessage: { channel: "C42", ts: "1700.000001", message: { text: "Ready" } },
+    waitForButtonClick: { operationId: "handoff", state: "pending", channel: "C42", ts: "1700.000002" },
+    getInteraction: { operationId: "handoff", state: "completed", value: "yes" },
+  };
+  const fetchImpl = async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer token");
+    if (url.endsWith("/tools")) return new Response(JSON.stringify({ tools: toolNames }));
+    calls.push({ url, body: JSON.parse(options.body) });
+    return new Response(JSON.stringify(resultForMethod[url.split("/").at(-1)]));
+  };
+  const { sdk } = require("./superplane_mcp/modules/integrations");
+  const { createHandler } = require("./superplane_mcp/server");
+  const client = createClient(env, fetchImpl);
+  const superplane = sdk(() => client);
+  const mcp = createHandler({ client });
+  const replies = [];
+  const transport = {
+    sendResult: (_id, result) => replies.push(result),
+    sendError: (_id, _code, message) => assert.fail(message),
+  };
+  await mcp({ id: 1, method: "tools/list" }, transport);
+  assert.deepEqual(replies.pop().tools.map(({ name }) => name).sort(), [...toolNames].sort());
+  for (const [method, name, input] of [
+    ["sendTextMessage", toolNames[0], { channel: "C42", text: "Ready" }],
+    ["waitForButtonClick", toolNames[1], { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }],
+    ["getInteraction", toolNames[2], { operationId: "handoff" }],
+  ]) {
+    let output = "";
+    const stdout = { write: (value) => { output += value; } };
+    const stderr = { write: (value) => assert.fail(value) };
+    assert.equal(await main(["integrations", "describe", `slack.${method}`], env, fetchImpl, stdout, stderr), 0);
+    assert.equal(JSON.parse(output).toolName, name);
+    output = "";
+    const sdkResult = await superplane.slack[method](input);
+    assert.equal(await main(["integrations", "call", `slack.${method}`, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
+    await mcp({ id: 2, method: "tools/call", params: { name, arguments: input } }, transport);
+    assert.deepEqual(sdkResult, resultForMethod[method]);
+    assert.deepEqual(JSON.parse(output), sdkResult);
+    assert.deepEqual(replies.pop().structuredContent, { result: sdkResult });
+    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/slack/actions/${method}`, body: input }));
+  }
+});
+
 test("task PR commands use guarded endpoints and keep reviewer identities", async (t) => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-pr-")), "reviewers.json");
   t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));

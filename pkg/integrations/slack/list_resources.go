@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -9,7 +10,7 @@ func (s *Slack) ListResources(resourceType string, ctx core.ListResourcesContext
 		return []core.IntegrationResource{}, nil
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return nil, err
 	}

@@ -158,6 +158,9 @@ func serializeLegacyCapabilities(integration core.Integration) []*pb.CapabilityD
 	capabilities := []*pb.CapabilityDefinition{}
 
 	for _, action := range integration.Actions() {
+		if registry.IsRunnerOnlyAction(action) {
+			continue
+		}
 		configFields := action.Configuration()
 		configuration := make([]*configpb.Field, len(configFields))
 		for j, field := range configFields {
