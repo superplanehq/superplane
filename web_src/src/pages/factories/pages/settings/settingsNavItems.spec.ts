@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
 
 import {
   FACTORY_SETTINGS_NAV_GROUPS,
@@ -13,9 +15,12 @@ describe("subscription settings icons", () => {
     const items = FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
     const codex = items.find((item) => item.id === "account-codex-usage");
     const claude = items.find((item) => item.id === "account-claude-code");
-    expect(codex?.Icon).toBeDefined();
-    expect(claude?.Icon).toBeDefined();
-    expect(claude?.Icon).not.toBe(codex?.Icon);
+    if (!codex || !claude) throw new Error("Missing subscription settings items");
+    const codexLogo = render(createElement(codex.Icon)).container.querySelector("img")?.getAttribute("src");
+    const claudeLogo = render(createElement(claude.Icon)).container.querySelector("img")?.getAttribute("src");
+    expect(codexLogo).toBeTruthy();
+    expect(claudeLogo).toBeTruthy();
+    expect(claudeLogo).not.toBe(codexLogo);
   });
 });
 
