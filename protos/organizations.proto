@@ -667,6 +667,7 @@ message DescribeOrganizationWorkspaceUsageResponse {
   string default_hosted_provider = 16;
   string default_hosted_model = 17;
   google.protobuf.Timestamp welcome_credit_expires_at = 18;
+  bool self_hosted = 19;
 }
 
 message DescribeOrganizationSpendingReportRequest {
