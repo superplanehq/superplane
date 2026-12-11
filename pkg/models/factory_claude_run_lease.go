@@ -247,8 +247,9 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 	return outcomes, tx.Delete(&current).Error
 }
 
-// Script-only tasks receive no grant. Any unknown step type defaults to a prompt.
-func claudeRunsOnlyScriptSteps(configuration map[string]any) bool {
+// ClaudeRunsOnlyScriptSteps reports whether the task can run without a grant.
+// Any unknown step type defaults to a prompt.
+func ClaudeRunsOnlyScriptSteps(configuration map[string]any) bool {
 	var spec struct {
 		Steps []struct {
 			Type string `mapstructure:"type"`
