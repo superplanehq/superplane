@@ -1,3 +1,4 @@
+import { useWorkspaceSubscription } from "./subscriptions/subscriptionActionContext";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -33,9 +34,10 @@ interface WorkOrderAssigneePickerProps {
 
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
-  if (factoryId && layout?.factory?.onboarding?.codexSubscription === true)
+  if (factoryId && subscription)
     return <ScopedWorkOrderAssigneePicker {...props} orderId={props.orderId ?? task.orderId} factoryId={factoryId} />;
   return <OwnerPickerOptions {...props} />;
 }

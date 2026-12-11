@@ -1,3 +1,4 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { ReviewRequestSettingsHost } from "./ReviewRequestSettingsPopup";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { REVIEW_REQUEST_TRIGGER_NODE_ID } from "./useReviewRequestSettingsDraft";
@@ -495,9 +496,10 @@ function useScheduledOwnerSettings({
   general?: ReactNode;
 }) {
   const layout = useOptionalFactoriesLayout();
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
   if (general) return general;
   const node = graph.specNodes?.find((node) => node.component === "createWorkOrder");
-  if (!layout?.factory?.onboarding?.codexSubscription) return undefined;
+  if (!subscription) return undefined;
   if (intakeSource !== "scheduled-intake" || !node) return undefined;
   return (
     <ScheduledIntakeOwnerSettings
