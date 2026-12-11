@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -29,7 +30,11 @@ type integrationCallHTTP struct {
 }
 
 func (c integrationCallHTTP) Do(request *http.Request) (*http.Response, error) {
-	return c.underlying.Do(request.WithContext(c.ctx))
+	ctx := c.ctx
+	if core.UsesCredentialRedirectPolicy(request.Context()) {
+		ctx = core.WithCredentialRedirectPolicy(ctx)
+	}
+	return c.underlying.Do(request.WithContext(ctx))
 }
 
 func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +171,7 @@ func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callE
 
 func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
+	var gitlabError *gitlab.APIError
 	var jiraError *jira.APIError
 	var slackError *slack.APIError
 	var rateLimit *github.RateLimitError
@@ -180,6 +186,8 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		return http.StatusTooManyRequests, "provider_rate_limited"
 	case errors.As(err, &githubError) && githubError.Response != nil:
 		return githubError.Response.StatusCode, "provider_response_error"
+	case errors.As(err, &gitlabError):
+		return gitlabError.StatusCode, "provider_response_error"
 	case errors.Is(err, jira.ErrMissingOAuthAppCredentials):
 		if errors.As(err, &jiraError) {
 			return jiraError.StatusCode, "jira_oauth_app_credentials_missing"

@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -124,25 +123,29 @@ func (c *GetPipelineMinutesUsage) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetPipelineMinutesUsage) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.pipelineMinutesUsage", c.perform)
+}
+
+func (c *GetPipelineMinutesUsage) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetPipelineMinutesUsageConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	namespaceGID, err := resolveNamespaceGID(client)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	date := time.Now().Format("2006-01") + "-01"
-	usage, projects, err := client.GetCiMinutesUsage(context.Background(), namespaceGID, date)
+	usage, projects, err := client.GetCiMinutesUsage(ctx.Context, namespaceGID, date)
 	if err != nil {
-		return fmt.Errorf("failed to get pipeline minutes usage: %w", err)
+		return nil, fmt.Errorf("failed to get pipeline minutes usage: %w", err)
 	}
 
 	if len(config.Projects) > 0 {
@@ -169,11 +172,7 @@ func (c *GetPipelineMinutesUsage) Execute(ctx core.ExecutionContext) error {
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.pipelineMinutesUsage",
-		[]any{result},
-	)
+	return result, nil
 }
 
 // resolveNamespaceGID turns the connected integration's configured group into a GraphQL namespace ID, or nil to use the current user's personal namespace.
