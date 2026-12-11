@@ -96,7 +96,7 @@ func defaultIntakeAgentModel(component string) string {
 
 func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
 	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
-		return models.CheckClaudeCodeBYOS(tx, factory.OrganizationID)
+		return models.CheckClaudeSubscriptionAccess(tx, factory.OrganizationID)
 	}
 	return nil
 }

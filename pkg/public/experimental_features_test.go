@@ -15,7 +15,7 @@ func TestListExperimentalFeatures(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 
-	t.Run("returns features to a non-admin account", func(t *testing.T) {
+	t.Run("lists the Claude opt-in without releasing it", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "GET",
 			path:       "/account/experimental-features",

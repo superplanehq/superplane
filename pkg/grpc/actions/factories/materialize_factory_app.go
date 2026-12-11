@@ -74,7 +74,7 @@ func MaterializeFactoryAppTemplate(
 		input.agent = factoryTemplateAgentFromIntake(resolveIntakeAgent(db, factory))
 	}
 	if input.agent != nil && input.agent.credentialSource == runner.CredentialsSourceSubscription && models.SubscriptionProviderForRunner(input.agent.component) == models.SubscriptionProviderClaude {
-		if err := models.CheckClaudeCodeBYOS(db, orgID); err != nil {
+		if err := models.CheckClaudeSubscriptionAccess(db, orgID); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to materialize factory app template")
 		}
 	}

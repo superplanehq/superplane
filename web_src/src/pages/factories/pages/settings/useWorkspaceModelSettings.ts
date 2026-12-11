@@ -1,4 +1,4 @@
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
+import { useClaudeSubscriptionAccess, useClaudeSubscriptionOptIn } from "@/hooks/useClaudeSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -95,13 +95,14 @@ export function useWorkspaceModelSettings() {
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
   const access = useClaudeSubscriptionAccess(organizationId);
-  const claudeEnabled = access.enabled === true;
-  const subscription = { offered: canRead, claudeEnabled };
+  const optIn = useClaudeSubscriptionOptIn(organizationId);
+  const usesClaude = selection.source === "claude-subscription";
+  const subscription = { offered: canRead, claudeEnabled: optIn.enabled === true };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
-    access.enabled,
+    usesClaude ? access.enabled : optIn.enabled,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
@@ -149,7 +150,7 @@ export function useWorkspaceModelSettings() {
     ...providers,
     ...selection,
     sourceStatus: selection.source === "claude-subscription" ? access.message : undefined,
-    switchFrom: switchFromSource(selection, claudeEnabled),
+    switchFrom: switchFromSource(selection, access.enabled === true),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
