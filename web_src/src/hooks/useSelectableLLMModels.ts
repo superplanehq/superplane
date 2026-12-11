@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { organizationsListSelectableLlmModels } from "@/api-client";
 import {
   selectableLLMModelsFromResponse,
-  type SelectableLLMModel,
+  selectableThinkingLevels,
   type SelectableLLMSourceID,
 } from "@/lib/selectableLLMModels";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
@@ -36,9 +36,9 @@ export function useSelectableLLMModels(
   const factoryId = options?.factoryId;
   const sources = options?.sources;
   const enabled = options?.enabled ?? true;
-  return useQuery({
+  const query = useQuery({
     queryKey: selectableLLMModelsQueryKey(organizationId ?? "", factoryId, sources?.join(",") ?? "", context),
-    queryFn: async (): Promise<SelectableLLMModel[]> => {
+    queryFn: async () => {
       const response = await organizationsListSelectableLlmModels(
         withOrganizationHeader({
           organizationId: organizationId!,
@@ -46,9 +46,13 @@ export function useSelectableLLMModels(
           query: { factoryId, ...(orderId ? { orderId } : {}) },
         }),
       );
-      return selectableLLMModelsFromResponse(response.data?.models ?? [], sources);
+      return {
+        models: selectableLLMModelsFromResponse(response.data?.models ?? [], sources),
+        defaultThinkingLevels: selectableThinkingLevels(response.data?.defaultThinking),
+      };
     },
     enabled: Boolean(organizationId && enabled),
     staleTime: 30 * 1000,
   });
+  return { ...query, data: query.data?.models, defaultThinkingLevels: query.data?.defaultThinkingLevels };
 }
