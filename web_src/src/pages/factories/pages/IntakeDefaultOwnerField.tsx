@@ -1,5 +1,13 @@
+import { useClaudeSubscriptionBlock } from "../subscriptions/subscriptionActionContext";
+import { ClaudeSubscriptionAccessNotice } from "../subscriptions/ClaudeSubscriptionAccessNotice";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
-import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
+import {
+  usesSubscriptionRoundRobin,
+  confirmedEligibleOwner,
+  subscriptionAgent,
+  workspaceSubscriptionProvider,
+  type SubscriptionProvider,
+} from "@/lib/subscriptionAssignment";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
@@ -8,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { buildOrgUserDisplayMap } from "@/lib/orgUserDisplay";
 import { usePermissions } from "@/contexts/usePermissions";
-import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
+import { SubscriptionConnectionSetupDialog } from "../subscriptions/SubscriptionConnectionSetupDialog";
 import { WorkOrderAssigneesPopover } from "../WorkOrderAssigneesPopover";
 import { intakeSourceSupportsDefaultOwner, type IntakeSourceSettings } from "./intakeSourceSettingsModel";
 
@@ -22,7 +30,8 @@ export function IntakeDefaultOwnerField({
   prospectiveSubscription = false,
   title = "Default task owner",
   description = "Assign this person when intake creates a task.",
-  onConnectCodex,
+  onConnectSubscription,
+  subscriptionProvider,
 }: {
   organizationId: string;
   value: string;
@@ -33,8 +42,13 @@ export function IntakeDefaultOwnerField({
   prospectiveSubscription?: boolean;
   title?: string;
   description?: string;
-  onConnectCodex?: () => void;
+  onConnectSubscription?: () => void;
+  /** The owner's subscription. Defaults to the workspace subscription. */
+  subscriptionProvider?: SubscriptionProvider;
 }) {
+  const layout = useOptionalFactoriesLayout();
+  const provider = subscriptionProvider ?? workspaceSubscriptionProvider(layout?.factory?.onboarding);
+  const accessBlock = useClaudeSubscriptionBlock(required ? provider : undefined);
   const labelId = useId();
   const helpId = useId();
   return (
@@ -46,7 +60,15 @@ export function IntakeDefaultOwnerField({
       <p className="text-sm text-muted-foreground" id={helpId}>
         {description}
       </p>
-      {required && factoryId ? (
+      {accessBlock ? (
+        <BlockedOwnerSelect
+          organizationId={organizationId}
+          value={value}
+          labelId={labelId}
+          helpId={helpId}
+          accessBlock={accessBlock}
+        />
+      ) : required && factoryId ? (
         <ConnectedOwnerSelect
           organizationId={organizationId}
           factoryId={factoryId}
@@ -54,9 +76,10 @@ export function IntakeDefaultOwnerField({
           onChange={onChange}
           disabled={disabled}
           prospectiveSubscription={prospectiveSubscription}
+          provider={provider}
           labelId={labelId}
           helpId={helpId}
-          onConnectCodex={onConnectCodex}
+          onConnectSubscription={onConnectSubscription}
         />
       ) : (
         <OptionalOwnerSelect
@@ -69,6 +92,31 @@ export function IntakeDefaultOwnerField({
         />
       )}
     </section>
+  );
+}
+
+function BlockedOwnerSelect({
+  organizationId,
+  value,
+  labelId,
+  helpId,
+  accessBlock,
+}: {
+  organizationId: string;
+  value: string;
+  labelId: string;
+  helpId: string;
+  accessBlock: NonNullable<ReturnType<typeof useClaudeSubscriptionBlock>>;
+}) {
+  const { data: users = [] } = useOrganizationUsers(organizationId);
+  const owner = buildOrgUserDisplayMap(users).get(value);
+  return (
+    <>
+      <Button type="button" variant="outline" aria-labelledby={labelId} aria-describedby={helpId} disabled>
+        {value ? (owner?.name ?? "Unavailable member") : "Select a connected member"}
+      </Button>
+      <ClaudeSubscriptionAccessNotice {...accessBlock} />
+    </>
   );
 }
 
@@ -115,9 +163,10 @@ function ConnectedOwnerSelect({
   onChange,
   disabled,
   prospectiveSubscription,
+  provider,
   labelId,
   helpId,
-  onConnectCodex,
+  onConnectSubscription,
 }: {
   organizationId: string;
   factoryId: string;
@@ -125,11 +174,19 @@ function ConnectedOwnerSelect({
   onChange: (value: string) => void;
   disabled: boolean;
   prospectiveSubscription: boolean;
+  provider: SubscriptionProvider;
   labelId: string;
   helpId: string;
-  onConnectCodex?: () => void;
+  onConnectSubscription?: () => void;
 }) {
-  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, prospectiveSubscription);
+  const eligibility = useFactoryOwnerEligibility(
+    organizationId,
+    factoryId,
+    undefined,
+    prospectiveSubscription,
+    provider,
+  );
+  const copy = SUBSCRIPTION_OWNER_COPY[provider];
   const { data: users = [] } = useOrganizationUsers(organizationId);
   const displays = buildOrgUserDisplayMap(users);
   const { currentUserId } = usePermissions();
@@ -169,18 +226,21 @@ function ConnectedOwnerSelect({
         value={value}
         selected={selected}
         onRetry={() => void eligibility.refetch()}
+        noMembersText={copy.noMembers}
+        reconnectText={copy.reconnect}
       />
       {!eligibility.isPending &&
       !eligibility.isError &&
       !members.some((member) => member.userId === currentUserId && member.eligible) ? (
-        <ConnectCodexPrompt
+        <ConnectSubscriptionPrompt
+          provider={provider}
           organizationId={organizationId}
           factoryId={factoryId}
           disabled={disabled}
-          onConnectCodex={onConnectCodex}
+          onConnectSubscription={onConnectSubscription}
           onConnected={async () => {
-            // Setup refreshes eligibility before invoking this continuation.
-            if (currentUserId) onChange(currentUserId);
+            const owner = confirmedEligibleOwner(await eligibility.refetch(), currentUserId);
+            if (owner) onChange(owner);
           }}
         />
       ) : null}
@@ -195,6 +255,8 @@ function ConnectedOwnerStatusNotices({
   value,
   selected,
   onRetry,
+  noMembersText,
+  reconnectText,
 }: {
   isPending: boolean;
   isError: boolean;
@@ -202,11 +264,13 @@ function ConnectedOwnerStatusNotices({
   value: string;
   selected: { eligible?: boolean } | undefined;
   onRetry: () => void;
+  noMembersText: string;
+  reconnectText: string;
 }) {
   return (
     <>
       {!isPending && !isError && !hasConnectedMembers ? (
-        <p className="text-sm text-muted-foreground">No members have ChatGPT connected.</p>
+        <p className="text-sm text-muted-foreground">{noMembersText}</p>
       ) : null}
       {isError ? (
         <p role="alert" className="text-sm text-destructive">
@@ -217,40 +281,43 @@ function ConnectedOwnerStatusNotices({
         </p>
       ) : null}
       {value && selected && !selected.eligible ? (
-        <p className="text-sm text-muted-foreground">This owner must reconnect Codex before tasks can run.</p>
+        <p className="text-sm text-muted-foreground">{reconnectText}</p>
       ) : null}
     </>
   );
 }
 
-function ConnectCodexPrompt({
+function ConnectSubscriptionPrompt({
+  provider,
   organizationId,
   factoryId,
   disabled,
   onConnected,
-  onConnectCodex,
+  onConnectSubscription,
 }: {
+  provider: SubscriptionProvider;
   organizationId: string;
   factoryId: string;
   disabled: boolean;
   onConnected: () => Promise<void>;
-  onConnectCodex?: () => void;
+  onConnectSubscription?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-      <p>Connect Codex before you select a default task owner.</p>
+      <p>Connect {subscriptionAgent[provider]} before you select a default task owner.</p>
       <Button
         type="button"
         size="sm"
         variant="outline"
         disabled={disabled}
-        onClick={onConnectCodex ?? (() => setOpen(true))}
+        onClick={onConnectSubscription ?? (() => setOpen(true))}
       >
-        Connect Codex
+        Connect {subscriptionAgent[provider]}
       </Button>
-      {!onConnectCodex && open ? (
-        <CodexConnectionSetupDialog
+      {!onConnectSubscription && open ? (
+        <SubscriptionConnectionSetupDialog
+          provider={provider}
           organizationId={organizationId}
           factoryId={factoryId}
           open
@@ -264,6 +331,17 @@ function ConnectCodexPrompt({
     </div>
   );
 }
+
+const SUBSCRIPTION_OWNER_COPY: Record<SubscriptionProvider, { noMembers: string; reconnect: string }> = {
+  codex: {
+    noMembers: "No members have ChatGPT connected.",
+    reconnect: "This owner must reconnect Codex before tasks can run.",
+  },
+  claude: {
+    noMembers: "No members have Claude connected.",
+    reconnect: "This owner must reconnect Claude before tasks can run.",
+  },
+};
 
 export function IntakeSetupDefaultOwner({ owner, disabled }: { owner: IntakeOwnerDraft; disabled?: boolean }) {
   if (owner.rotationEnabled) return <WorkspaceRotationAssignmentNotice />;
