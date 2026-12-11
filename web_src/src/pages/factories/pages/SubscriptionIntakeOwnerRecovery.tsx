@@ -1,5 +1,6 @@
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
-import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
+import { usesSubscriptionRoundRobin, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useQueries } from "@tanstack/react-query";
 import { canvasesDescribeCanvas, type CanvasesCanvas, type FactoriesFactoryIntake } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfiguration
 import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { CodexConnectionSetupDialog } from "../codex/CodexConnectionSetupDialog";
+import { SubscriptionConnectionSetupDialog } from "../subscriptions/SubscriptionConnectionSetupDialog";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { IntakeDefaultOwnerField } from "./IntakeDefaultOwnerField";
 import { ScheduledIntakeOwnerSettings } from "./ScheduledIntakeOwnerSettings";
@@ -21,13 +22,24 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  if (!layout?.factory?.onboarding?.codexSubscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
-  return <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} />;
+  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
+  if (!layout?.factory || !subscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
+  return (
+    <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} provider={subscription} />
+  );
 }
 
 type RepairTarget = { id: string; name: string; intake?: FactoriesFactoryIntake; canvas?: CanvasesCanvas };
 
-function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: string; factoryId: string }) {
+function IntakeOwnerRecovery({
+  organizationId,
+  factoryId,
+  provider,
+}: {
+  organizationId: string;
+  factoryId: string;
+  provider: SubscriptionProvider;
+}) {
   const { currentUserId, canAct } = usePermissions();
   const recovery = useIntakeOwnerRecoveryData(organizationId, factoryId);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -40,13 +52,15 @@ function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: st
   return (
     <>
       <IntakeOwnerRecoveryNotice
+        provider={provider}
         failed={failed}
         connectedMembers={connectedMembers}
         canUpdate={canAct("factories", "update")}
         onRetry={recovery.retry}
         onSetup={() => (connectedMembers ? setSetupOpen(true) : setConnectOpen(true))}
       />
-      <CodexConnectionSetupDialog
+      <SubscriptionConnectionSetupDialog
+        provider={provider}
         organizationId={organizationId}
         factoryId={factoryId}
         open={connectOpen}
@@ -62,7 +76,9 @@ function IntakeOwnerRecovery({ organizationId, factoryId }: { organizationId: st
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Set default owner</DialogTitle>
-            <DialogDescription>Select an owner with Codex connected for each intake.</DialogDescription>
+            <DialogDescription>
+              Select an owner with {subscriptionAgent[provider]} connected for each intake.
+            </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-2">
             {affected.map((item) => (
@@ -213,12 +229,14 @@ function useIntakeOwnerRecoveryData(organizationId: string, factoryId: string) {
 }
 
 function IntakeOwnerRecoveryNotice({
+  provider,
   failed,
   connectedMembers,
   canUpdate,
   onRetry,
   onSetup,
 }: {
+  provider: SubscriptionProvider;
   failed: boolean;
   connectedMembers: boolean;
   canUpdate: boolean;
@@ -243,7 +261,7 @@ function IntakeOwnerRecoveryNotice({
           </Button>
         ) : canUpdate ? (
           <Button size="sm" variant="outline" disabled={configurationReadOnly && connectedMembers} onClick={onSetup}>
-            {connectedMembers ? "Set default owner" : "Connect Codex"}
+            {connectedMembers ? "Set default owner" : `Connect ${subscriptionAgent[provider]}`}
           </Button>
         ) : (
           <p>Ask a workspace admin to set the default owner.</p>
