@@ -116,17 +116,6 @@ func ReserveClaudeRunLease(tx *gorm.DB, organizationID, factoryID, runID, taskID
 	return &lease, nil
 }
 
-func requireClaudeSnapshotModel(tx *gorm.DB, connection *FactoryClaudeConnection, factoryID uuid.UUID, model string) error {
-	resolved, err := ResolveFactorySubscriptionModel(tx, SubscriptionProviderClaude, connection.OrganizationID, factoryID, connection.OwnerUserID, model)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(model) == "" && resolved != "" {
-		return ErrSubscriptionModelUnavailable
-	}
-	return nil
-}
-
 // RequireConnection revalidates the persisted lease against the run's workspace and owner.
 // Continuations keep the model selected when the task was admitted.
 func (lease *FactoryClaudeRunLease) RequireConnection(tx *gorm.DB, task *RunnerTask, admission bool) (*FactoryClaudeConnection, error) {
@@ -278,6 +267,17 @@ func ClaudeRunsOnlyScriptSteps(configuration map[string]any) bool {
 		}
 	}
 	return true
+}
+
+func requireClaudeSnapshotModel(tx *gorm.DB, connection *FactoryClaudeConnection, factoryID uuid.UUID, model string) error {
+	resolved, err := ResolveFactorySubscriptionModel(tx, SubscriptionProviderClaude, connection.OrganizationID, factoryID, connection.OwnerUserID, model)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(model) == "" && resolved != "" {
+		return ErrSubscriptionModelUnavailable
+	}
+	return nil
 }
 
 // A canceled or lost task can still hold the provider credential until its VM is gone.
