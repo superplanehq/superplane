@@ -12,7 +12,7 @@ import {
 } from "@/ui/dropdownMenu";
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 
-import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 
 import {
   draftStartDefaultModelLabel,
@@ -48,10 +48,7 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
  * and the thinking word when one is chosen.
  */
 export function DraftStartModelSelect({
-  organizationId,
-  factoryId,
-  lineName,
-  orderId,
+  catalog,
   model,
   thinkingLevel,
   defaults,
@@ -59,10 +56,7 @@ export function DraftStartModelSelect({
   disabled = false,
   appearance = "icon",
 }: {
-  organizationId?: string;
-  factoryId?: string;
-  lineName?: string;
-  orderId?: string;
+  catalog?: FactoryLineRunnerModels;
   model?: string;
   thinkingLevel?: string;
   defaults: DraftStartDefaults;
@@ -70,14 +64,14 @@ export function DraftStartModelSelect({
   disabled?: boolean;
   appearance?: Appearance;
 }) {
-  const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, true, orderId);
-  const catalog = models.data?.models;
-  const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
+  const models = catalog?.models;
+  const modelOptions = useMemo(() => draftStartModelOptions(models), [models]);
   const resolved = resolveDraftStartSelection(
     { model, thinkingLevel },
     defaults.values ?? {},
     modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
+    catalog,
   );
   const showName = appearance !== "icon";
   const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
@@ -99,7 +93,7 @@ export function DraftStartModelSelect({
             "min-w-0 max-w-full",
           )}
         >
-          {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
+          {showName ? <DraftStartSelectionLabel resolved={resolved} /> : null}
           <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
@@ -114,17 +108,15 @@ export function DraftStartModelSelect({
           displayedValue={resolved.modelLabel}
           options={[{ value: "", label: defaultModelLabel }, ...modelOptions]}
           onValueChange={(nextModel) =>
-            onChange(
-              selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, savedThinking, models.data),
-            )
+            onChange(selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, catalog))
           }
         />
         <DropdownMenuValueSub
           label="Thinking"
           testId="split-run-draft-thinking"
-          value={thinkingLevel ?? ""}
+          value={resolved.thinkingOption}
           displayedValue={resolved.thinkingLabel}
-          options={draftStartThinkingOptions(model, savedThinking, models.data)}
+          options={draftStartThinkingOptions(model, savedThinking, catalog)}
           onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
         />
         {resolved.hasOverrides ? (
