@@ -73,7 +73,8 @@ function EmptyAutomationRow({ title, onAdd, testId }: { title: string; onAdd?: (
   if (!onAdd) {
     return (
       <p className={cn(ROW_CLASSNAME, "text-muted-foreground")} data-testid={`${testId}-empty`}>
-        {COLUMN_AUTOMATIONS_COPY.rowsEmpty}
+        <span className={ICON_SLOT_CLASSNAME} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{COLUMN_AUTOMATIONS_COPY.rowsEmpty}</span>
       </p>
     );
   }
