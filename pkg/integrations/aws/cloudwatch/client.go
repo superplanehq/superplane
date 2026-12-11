@@ -617,8 +617,8 @@ func NewLogsClient(httpCtx core.HTTPContext, credentials *aws.Credentials, regio
 }
 
 type LogGroup struct {
-	Name string
-	Arn  string
+	Name string `json:"name"`
+	Arn  string `json:"arn"`
 }
 
 type StartQueryInput struct {

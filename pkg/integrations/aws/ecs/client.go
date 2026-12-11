@@ -116,6 +116,14 @@ type Task struct {
 	Group             string           `json:"group"`
 	StartedBy         string           `json:"startedBy"`
 	CreatedAt         common.FloatTime `json:"createdAt,omitempty"`
+	Containers        []TaskContainer  `json:"containers,omitempty"`
+}
+
+type TaskContainer struct {
+	Name       string `json:"name"`
+	LastStatus string `json:"lastStatus"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type RunTaskInput struct {
@@ -381,11 +389,18 @@ func (c *Client) CreateService(input CreateServiceInput) (*CreateServiceResponse
 }
 
 func (c *Client) UpdateService(input UpdateServiceInput) (*UpdateServiceResponse, error) {
+	return c.updateService(input, nil)
+}
+
+func (c *Client) updateService(input UpdateServiceInput, clearLists []string) (*UpdateServiceResponse, error) {
 	payload := clonePayload(input.ServiceMutation.AdditionalCreateOrUpdateArguments)
 	payload["cluster"] = input.ServiceMutation.Cluster
 	payload["service"] = input.Service
 
 	appendServiceMutationPayload(payload, input.ServiceMutation)
+	for _, field := range clearLists {
+		payload[field] = []any{}
+	}
 
 	response := UpdateServiceResponse{}
 	if err := c.postJSON("UpdateService", payload, &response); err != nil {

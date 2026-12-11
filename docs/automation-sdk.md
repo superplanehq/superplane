@@ -413,6 +413,70 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
 
+### AWS resources and operations
+
+Select a ready AWS connection in the automation editor, or add it to the YAML:
+
+```yaml
+integrations:
+  aws:
+    uses: engineering-aws
+```
+
+The connection's AWS IAM role and SuperPlane capabilities control what calls can do.
+SuperPlane signs AWS requests on the server. The runner receives only the action result.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const instance = await superplane.aws.ec2.getInstance({ region: "us-east-1", instance: "i-0123456789abcdef0" });
+console.log(instance.state);
+
+const query = await superplane.aws.cloudwatch.queryLogs({
+  region: "us-east-1",
+  logGroups: ["/app"],
+  queryString: "fields @timestamp, @message | limit 20",
+});
+const result = await superplane.aws.cloudwatch.getQueryResults({ region: "us-east-1", queryId: query.queryId });
+if (result.status === "Complete") console.log(result.rows);
+```
+
+```bash
+superplane integrations describe aws.ec2.getInstance
+superplane integrations call aws.ec2.getInstance --json '{"region":"us-east-1","instance":"i-0123456789abcdef0"}'
+```
+
+In an MCP prompt, use `aws_ec2_get_instance` with the same inputs.
+Run `superplane integrations list` to see the actions enabled for the selected connection.
+
+| Service | Calls for discovery, status, or cancellation |
+| --- | --- |
+| CloudWatch | `listAlarms`, `listLogGroups`, `getQueryResults`, `stopQuery` |
+| CodeArtifact | `listDomains`, `listRepositories` |
+| CodePipeline | `listPipelines`, `listPipelineExecutions`, `getPipelineExecution`, `stopPipelineExecution` |
+| EC2 | `listInstances`, `describeInstanceStatus`, `getImage`, `listLoadBalancers`, `describeLoadBalancer` |
+| ECR | `listRepositories`, `getImageScanFindings` |
+| ECS | `listClusters`, `listServices`, `listTasks`, `describeService`, `describeTask`, `stopTask`, `getCommandSession`, `terminateCommandSession` |
+| Lambda | `listFunctions` |
+| Managed Prometheus | `listWorkspaces`, `getWorkspace`, `listRuleGroupNamespaces`, `getRuleGroupNamespace` |
+| Route 53 | `listHostedZones`, `getChange` |
+| SNS | `listTopics`, `listSubscriptions` |
+| SQS | `listQueues`, `getQueue` |
+
+An initiation result does not mean the AWS operation finished. Pass its reference
+to the applicable status call. Use the same region and connection. Use `stopQuery`
+if you no longer need a running Logs Insights query. ECS Exec returns a session
+ID. It does not return the stream URL, token, or command output to the runner.
+Pass `nextCursor` as `cursor` to fetch the next page from `sqs.listQueues`.
+To resize a running EC2 instance from the runner, stop it with `manageInstancePower`.
+Confirm it is stopped, call `updateInstance`, then start it if necessary.
+
+**Rollout:** Deploy the API and dispatch workers together, then deploy the editor
+with the generated catalog. The existing AWS connection and token renewal apply.
+No new environment variables or deployment secrets are required. Grant the IAM
+role the permissions for the actions you use. ECS Exec session status and
+termination require `ssm:DescribeSessions` and `ssm:TerminateSession`, respectively.
+
 ### Add an action to the catalog
 
 For an existing canvas action, implement `core.CallableAction` on the action.
@@ -420,6 +484,12 @@ Put provider logic in `Call` and retain the existing canvas output in `Execute`.
 For an action that only runners can use, declare it in the integration's
 `RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
 Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
+
+Use a dotted action name for actions that belong to a service. Start each
+segment with a lowercase ASCII letter, followed by ASCII letters or digits.
+The catalog rejects reserved JavaScript properties and conflicting paths.
+JavaScript uses a nested namespace. Bash and HTTP keep the dotted name.
+MCP joins the snake case segments with underscores and rejects duplicate names.
 
 The generator includes integrations with callable actions in the automation schema
 and editor. Development setup, CI setup, and release builds regenerate these files

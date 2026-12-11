@@ -326,19 +326,11 @@ func (r *RunPipeline) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("pipeline metadata not found - component may not be properly set up")
 	}
 
-	credentials, err := common.CredentialsFromInstallation(ctx.Integration)
+	executionID, err := startPipeline(core.ActionCallFromExecution(ctx), spec.Region, nodeMetadata.Pipeline.Name)
 	if err != nil {
-		return fmt.Errorf("failed to get AWS credentials: %w", err)
+		return err
 	}
 
-	client := NewClient(ctx.HTTP, credentials, spec.Region)
-
-	response, err := client.StartPipelineExecution(nodeMetadata.Pipeline.Name)
-	if err != nil {
-		return fmt.Errorf("failed to start pipeline execution: %w", err)
-	}
-
-	executionID := response.PipelineExecutionID
 	ctx.Logger.Infof("Started pipeline execution - pipeline=%s, execution=%s", nodeMetadata.Pipeline.Name, executionID)
 
 	err = ctx.Metadata.Set(RunPipelineExecutionMetadata{
@@ -359,6 +351,38 @@ func (r *RunPipeline) Execute(ctx core.ExecutionContext) error {
 	}
 
 	return ctx.Requests.ScheduleActionCall("poll", map[string]any{}, PollInterval)
+}
+
+func startPipeline(ctx core.ActionCallContext, region, pipeline string) (string, error) {
+	credentials, err := common.CredentialsFromInstallation(ctx.Integration)
+	if err != nil {
+		return "", fmt.Errorf("failed to get AWS credentials: %w", err)
+	}
+	response, err := NewClient(ctx.HTTP, credentials, region).StartPipelineExecution(pipeline)
+	if err != nil {
+		return "", fmt.Errorf("failed to start pipeline execution: %w", err)
+	}
+	return response.PipelineExecutionID, nil
+}
+
+func (r *RunPipeline) RunnerAction() core.CallableIntegrationAction {
+	return common.RunnerAction{ID: r.Name(), Summary: "Start a pipeline. Use getPipelineExecution to check its status.",
+		Fields: []configuration.Field{common.CallRegionField(), common.CallStringField("pipeline", "Pipeline name", true)},
+		Definition: core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("AWSPipelineStart", map[string]any{
+			"executionId": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"},
+		}, "executionId", "status")},
+		Invoke: func(ctx core.ActionCallContext) (any, error) {
+			values := ctx.Configuration.(map[string]any)
+			id, err := startPipeline(ctx, values["region"].(string), strings.TrimSpace(values["pipeline"].(string)))
+			if err != nil {
+				return nil, err
+			}
+			if id == "" {
+				return nil, fmt.Errorf("AWS did not return a pipeline execution ID")
+			}
+			return map[string]any{"executionId": id, "status": PipelineStatusInProgress}, nil
+		},
+	}
 }
 
 func (r *RunPipeline) Cancel(ctx core.ExecutionContext) error {

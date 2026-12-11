@@ -143,31 +143,37 @@ func (c *RunFunction) Execute(ctx core.ExecutionContext) error {
 	if err := mapstructure.Decode(ctx.NodeMetadata.Get(), &metadata); err != nil {
 		return fmt.Errorf("failed to decode metadata: %w", err)
 	}
-
-	creds, err := common.CredentialsFromInstallation(ctx.Integration)
+	output, err := c.invoke(core.ActionCallFromExecution(ctx), metadata.FunctionArn, common.RegionFromInstallation(ctx.Integration), config.Payload)
 	if err != nil {
 		return err
 	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "aws.lambda.run", []any{output})
+}
 
-	appRegion := common.RegionFromInstallation(ctx.Integration)
-	region, err := resolveLambdaRegion(appRegion, metadata.FunctionArn)
+func (c *RunFunction) invoke(ctx core.ActionCallContext, functionARN, region string, input any) (map[string]any, error) {
+	creds, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	region, err = resolveLambdaRegion(region, functionARN)
+	if err != nil {
+		return nil, err
 	}
 
 	client := NewClient(ctx.HTTP, creds, region)
-	payload, err := json.Marshal(config.Payload)
+	payload, err := json.Marshal(input)
 	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
+		return nil, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
-	result, err := client.Invoke(metadata.FunctionArn, payload)
+	result, err := client.Invoke(functionARN, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if result.FunctionError != "" {
-		return c.handleFunctionError(result)
+		return nil, c.handleFunctionError(result)
 	}
 
 	output := map[string]any{"requestId": result.RequestID}
@@ -182,7 +188,26 @@ func (c *RunFunction) Execute(ctx core.ExecutionContext) error {
 		output["payloadRaw"] = string(result.Payload)
 	}
 
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "aws.lambda.run", []any{output})
+	return output, nil
+}
+
+func (c *RunFunction) RunnerAction() core.CallableIntegrationAction {
+	fields := c.Configuration()
+	for i := range fields {
+		if fields[i].Name == "functionArn" {
+			fields[i].Required = true
+		}
+	}
+	return common.RunnerAction{ID: c.Name(), Summary: "Invoke a Lambda function and return its result", Fields: fields,
+		Definition: core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("AWSLambdaResult", map[string]any{
+			"requestId": map[string]any{"type": "string"}, "payload": map[string]any{}, "payloadRaw": map[string]any{"type": "string"},
+			"report": map[string]any{"type": "object"},
+		}, "requestId")},
+		Invoke: func(ctx core.ActionCallContext) (any, error) {
+			values := ctx.Configuration.(map[string]any)
+			return c.invoke(ctx, strings.TrimSpace(values["functionArn"].(string)), values["region"].(string), values["payload"])
+		},
+	}
 }
 
 func (c *RunFunction) handleFunctionError(result *InvokeResult) error {

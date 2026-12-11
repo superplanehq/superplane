@@ -1772,6 +1772,31 @@ func (c *Client) postIAMForm(action string, params url.Values, out any) error {
 	return c.postSignedFormToEndpoint(iamServiceName, "2010-05-08", action, params, "https://iam.amazonaws.com/", "us-east-1", out)
 }
 
+func (c *Client) GetECSSessionStatus(sessionID string) (string, error) {
+	for _, state := range []string{"Active", "History"} {
+		var response struct {
+			Sessions []struct {
+				SessionID string `json:"SessionId"`
+				Status    string `json:"Status"`
+			} `json:"Sessions"`
+		}
+		payload := map[string]any{"State": state, "Filters": []map[string]string{{"key": "SessionId", "value": sessionID}}}
+		if err := c.postSSMJSON("DescribeSessions", payload, &response); err != nil {
+			return "", err
+		}
+		for _, session := range response.Sessions {
+			if session.SessionID == sessionID {
+				return session.Status, nil
+			}
+		}
+	}
+	return "NotFound", nil
+}
+
+func (c *Client) TerminateECSSession(sessionID string) error {
+	return c.postSSMJSON("TerminateSession", map[string]string{"SessionId": sessionID}, nil)
+}
+
 func (c *Client) postSSMJSON(action string, payload any, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {

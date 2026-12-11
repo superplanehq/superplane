@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,8 @@ const (
 	endpoint    = "https://route53.amazonaws.com/2013-04-01"
 	xmlNS       = "https://route53.amazonaws.com/doc/2013-04-01/"
 )
+
+var hostedZoneIDPattern = regexp.MustCompile(`^[A-Z0-9]+$`)
 
 type Client struct {
 	http        core.HTTPContext
@@ -41,6 +44,10 @@ func NewClient(httpCtx core.HTTPContext, credentials *aws.Credentials) *Client {
 
 // ChangeResourceRecordSets creates, updates, or deletes DNS records in a hosted zone.
 func (c *Client) ChangeResourceRecordSets(hostedZoneID, action string, recordSet ResourceRecordSet) (*ChangeInfo, error) {
+	zone := normalizeHostedZoneID(hostedZoneID)
+	if !hostedZoneIDPattern.MatchString(zone) {
+		return nil, &core.ActionInputError{Err: fmt.Errorf("use a Route 53 hosted zone ID")}
+	}
 	records := make([]ResourceRecord, len(recordSet.Values))
 	for i, v := range recordSet.Values {
 		records[i] = ResourceRecord{Value: v}
@@ -69,7 +76,7 @@ func (c *Client) ChangeResourceRecordSets(hostedZoneID, action string, recordSet
 	}
 
 	body = append([]byte(xml.Header), body...)
-	url := fmt.Sprintf("%s/hostedzone/%s/rrset", endpoint, normalizeHostedZoneID(hostedZoneID))
+	url := fmt.Sprintf("%s/hostedzone/%s/rrset", endpoint, zone)
 
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {

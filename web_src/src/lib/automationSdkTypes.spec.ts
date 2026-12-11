@@ -3,9 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const directory = path.join(root, "pkg/components/runner/superplane_mcp");
+const consumer = path.join(directory, "consumer.ts");
+
 test("SDK types enforce conditional action inputs and keep default strategies optional", () => {
-  const directory = fileURLToPath(new URL("../../../pkg/components/runner/superplane_mcp/", import.meta.url));
-  const consumer = path.join(directory, "consumer.ts");
   const source = `import superplane from "@superplane/sdk";
 await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "APPROVE" });
 await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "COMMENT", body: "Ready" });
@@ -35,6 +37,45 @@ const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
 `;
+  const service = sdkLanguageService(source);
+  try {
+    expect(diagnostics(service)).toEqual([]);
+  } finally {
+    service.dispose();
+  }
+});
+
+test("AWS service namespaces support typed calls and completion", () => {
+  const source = `import superplane from "@superplane/sdk";
+const instance = await superplane.aws.ec2.getInstance({ instance: "i-123" });
+const state: string | undefined = instance.state;
+// @ts-expect-error Instance IDs are strings.
+await superplane.aws.ec2.getInstance({ instance: 123 });
+// @ts-expect-error The instance input is required.
+await superplane.aws.ec2.getInstance();
+const query = await superplane.aws.cloudwatch.queryLogs({ logGroups: ["/app"], queryString: "fields @message" });
+await superplane.aws.cloudwatch.getQueryResults({ region: "us-east-1", queryId: query.queryId });
+// @ts-expect-error The list of log groups cannot be a string.
+await superplane.aws.cloudwatch.queryLogs({ logGroups: "/app", queryString: "fields @message" });
+`;
+  const service = sdkLanguageService(source);
+  try {
+    expect(diagnostics(service)).toEqual([]);
+    for (const [prefix, name] of [
+      ["superplane.aws.", "ec2"],
+      ["superplane.aws.ec2.", "getInstance"],
+    ]) {
+      const position = source.indexOf(prefix) + prefix.length;
+      expect(service.getCompletionsAtPosition(consumer, position, {})?.entries.map((entry) => entry.name)).toContain(
+        name,
+      );
+    }
+  } finally {
+    service.dispose();
+  }
+});
+
+function sdkLanguageService(source: string) {
   const options: ts.CompilerOptions = {
     noEmit: true,
     strict: true,
@@ -42,20 +83,28 @@ await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,
   };
-  const host = ts.createCompilerHost(options);
-  const getSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) =>
-    fileName === consumer
-      ? ts.createSourceFile(fileName, source, ts.ScriptTarget.ESNext, true)
-      : getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
-  const program = ts.createProgram(
-    [consumer, path.join(directory, "sdk.d.ts"), path.join(directory, "generated/integrations.d.ts")],
-    options,
-    host,
-  );
-  expect(
-    ts
-      .getPreEmitDiagnostics(program)
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")),
-  ).toEqual([]);
-});
+  return ts.createLanguageService({
+    ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+    getCompilationSettings: () => options,
+    getScriptFileNames: () => [
+      consumer,
+      path.join(directory, "sdk.d.ts"),
+      path.join(directory, "generated/integrations.d.ts"),
+    ],
+    getScriptVersion: () => "0",
+    getScriptSnapshot(fileName) {
+      const text = fileName === consumer ? source : ts.sys.readFile(fileName);
+      return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+    },
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+  });
+}
+
+function diagnostics(service: ts.LanguageService) {
+  const program = service.getProgram();
+  if (!program) throw new Error("The SDK consumer did not compile.");
+  return ts
+    .getPreEmitDiagnostics(program)
+    .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+}

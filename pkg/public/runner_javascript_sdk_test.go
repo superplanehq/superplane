@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,15 +18,32 @@ import (
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/aws"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 )
+
+type awsTestIntegration struct {
+	*aws.AWS
+	http core.HTTPContext
+}
+
+func (i awsTestIntegration) RunnerActions() []core.CallableIntegrationAction {
+	actions := i.AWS.RunnerActions()
+	for index, action := range actions {
+		actions[index] = testActionHTTP{action, i.http}
+	}
+	return actions
+}
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	r := support.Setup(t)
@@ -42,7 +60,27 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	require.NoError(t, db.Create(installation).Error)
 	const botToken = "sdk-slack-bot-token"
 	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
-	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection)
+	awsConnection := models.NewIntegration(uuid.New(), r.Organization.ID, "aws", "sdk-aws", nil)
+	awsConnection.State = models.IntegrationStateReady
+	awsConnection.Capabilities = datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "aws.ec2.getInstance", State: core.IntegrationCapabilityStateEnabled},
+		{Name: "aws.ec2.deleteInstance", State: core.IntegrationCapabilityStateDisabled},
+	})
+	require.NoError(t, db.Create(awsConnection).Error)
+	awsContext := contexts.NewIntegrationContext(db, nil, awsConnection, r.Encryptor, r.Registry, nil)
+	for key, value := range map[string]string{"accessKeyId": "sdk-aws-access", "secretAccessKey": "sdk-aws-key", "sessionToken": "sdk-aws-session"} {
+		require.NoError(t, awsContext.SetSecret(key, []byte(value)))
+	}
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, awsConnection)
+	r.Registry.Integrations["aws"] = awsTestIntegration{AWS: &aws.AWS{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		if req.URL.Host != "ec2.us-east-1.amazonaws.com" || req.Header.Get("X-Amz-Security-Token") != "sdk-aws-session" || req.Form.Get("Action") != "DescribeInstances" || req.Form.Get("InstanceId.1") != "i-123" {
+			return nil, fmt.Errorf("unexpected AWS request")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-123</instanceId><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`))}, nil
+	})}
 	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
 			t.Error("unexpected Slack request")
@@ -80,18 +118,32 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 assert.equal(await readFile("order.txt", "utf8"), "before");
 assert.equal((await superplane.github.getIssue({repository:"acme/api",issueNumber:"42"})).number,42);
-const cli = spawnSync("node", [process.env.SUPERPLANE_TASK_DIR+"/task_cli.js", "integrations", "call", "github.getIssue", "--file", "-"], {input: JSON.stringify({repository:"acme/api",issueNumber:"42"}), encoding:"utf8"});
-assert.equal(cli.status,0,cli.stderr);
-assert.equal(JSON.parse(cli.stdout).number,42);
+const input = {region:"us-east-1",instance:"i-123"};
+const actionName = "aws.ec2.getInstance";
+const result = await superplane.aws.ec2.getInstance(input);
+assert.equal(result.instanceId,"i-123");
+assert.equal(result.state,"running");
+function integrations(...args) {
+  const cli = spawnSync(process.env.SUPERPLANE_TASK_DIR+"/bin/superplane", ["integrations", ...args], {input: JSON.stringify(input), encoding:"utf8"});
+  assert.equal(cli.status, 0, cli.stderr);
+  return JSON.parse(cli.stdout);
+}
+assert.ok(integrations("list").some(action => action.name === actionName));
+assert.ok(!integrations("list").some(action => action.name === "aws.ec2.deleteInstance"));
+assert.equal(integrations("describe", actionName).name, actionName);
+assert.deepEqual(integrations("call", actionName, "--file", "-"), result);
 const require = createRequire(process.env.SUPERPLANE_TASK_DIR+"/runner-check.cjs");
 const handle = require("./superplane_mcp/server").createHandler();
 const replies = [];
 const transport = {sendResult: (id,result) => replies.push({id,result}), sendError: (_id,_code,message) => {throw new Error(message)}};
 await handle({id:1,method:"tools/list"},transport);
-assert.ok(replies[0].result.tools.some(tool => tool.name === "github_get_issue"));
+assert.ok(replies[0].result.tools.some(tool => tool.name === "aws_ec2_get_instance"));
+assert.ok(!replies[0].result.tools.some(tool => tool.name === "aws_ec2_delete_instance"));
 assert.ok(!replies[0].result.tools.some(tool => tool.name === "jira_get_issue"));
-await handle({id:2,method:"tools/call",params:{name:"github_get_issue",arguments:{repository:"acme/api",issueNumber:"42"}}},transport);
-assert.equal(replies[1].result.structuredContent.result.number,42);
+await handle({id:2,method:"tools/call",params:{name:"aws_ec2_get_instance",arguments:input}},transport);
+assert.deepEqual(replies[1].result.structuredContent.result, result);
+await assert.rejects(superplane.aws.ec2.deleteInstance(input), error => error instanceof SuperPlaneError && error.code === "forbidden");
+assert.ok(!JSON.stringify(result).includes("sdk-aws-session"));
 assert.ok(replies[0].result.tools.some(tool => tool.name === "slack_send_text_message"));
 const slackInput = { channel: "C42", text: "Ready" };
 const sent = await superplane.slack.sendTextMessage(slackInput);
@@ -147,7 +199,6 @@ console.log(task.key);
 				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
 			}, &live, filepath.Join(work, "result.json"))
 			require.NoError(t, err, output)
-			require.Equal(t, installation.ID, providerAction.connection)
 			require.Zero(t, exit, output)
 			require.FileExists(t, filepath.Join(work, "after.txt"))
 			require.Contains(t, live.String(), `"kind":"javascript"`)
@@ -159,6 +210,15 @@ console.log(task.key);
 			require.Equal(t, execution.RunID, *order.SourceRunID)
 		})
 	}
+	require.NoError(t, db.Model(awsConnection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{
+		Name: "aws.ec2.getInstance", State: core.IntegrationCapabilityStateDisabled,
+	}})).Error)
+	token := runnerTokenFrom(environment)
+	response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/integrations/aws/actions/ec2.getInstance", `{"region":"us-east-1","instance":"i-123"}`)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	discovery := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "")
+	require.Equal(t, http.StatusOK, discovery.Code, discovery.Body.String())
+	require.NotContains(t, discovery.Body.String(), "aws_ec2_get_instance")
 }
 
 func TestJavaScriptExceptionStopsDispatchedTask(t *testing.T) {
