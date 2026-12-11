@@ -15,6 +15,31 @@ func (c *Client) organizationPath() string {
 	return "/api/0/organizations/" + url.PathEscape(c.orgSlug)
 }
 
+func (c *Client) projectPath(slug string) string {
+	return "/api/0/projects/" + url.PathEscape(c.orgSlug) + "/" + url.PathEscape(slug)
+}
+
+func readAllPages[T any](c *Client, path string) ([]T, error) {
+	items := []T{}
+	query := url.Values{}
+	seen := map[string]bool{}
+	for {
+		page, next, err := readPage[T](c, path, query)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, page...)
+		if next == "" {
+			return items, nil
+		}
+		if seen[next] {
+			return nil, fmt.Errorf("Sentry returned a repeated pagination cursor")
+		}
+		seen[next] = true
+		query.Set("cursor", next)
+	}
+}
+
 func readPage[T any](c *Client, path string, query url.Values) ([]T, string, error) {
 	if len(query) > 0 {
 		path += "?" + query.Encode()
@@ -62,7 +87,7 @@ func nextPageCursor(link string) string {
 
 func (c *Client) getProject(slug string) (*Project, error) {
 	project := &Project{}
-	err := c.getResource("/api/0/projects/"+url.PathEscape(c.orgSlug)+"/"+url.PathEscape(slug)+"/", project)
+	err := c.getResource(c.projectPath(slug)+"/", project)
 	return project, err
 }
 

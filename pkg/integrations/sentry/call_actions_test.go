@@ -2,8 +2,10 @@ package sentry
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
@@ -205,6 +207,50 @@ func TestCallableIssueUpdateSendsOnlySuppliedFields(t *testing.T) {
 	require.Equal(t, map[string]any{"assignedTo": "", "isSubscribed": false}, body)
 }
 
+func TestCallableIssueUpdateAcceptsAssigneesOnLaterPages(t *testing.T) {
+	const issue = `{"id":"42","project":{"slug":"api","id":"9"}}`
+	for _, tc := range []struct {
+		assignee string
+		resource string
+		matches  string
+	}{
+		{"user:7", "members", `[{"user":{"id":"7","name":"Developer"}}]`},
+		{"team:7", "teams", `[{"id":"7","name":"API"}]`},
+	} {
+		t.Run(tc.assignee, func(t *testing.T) {
+			firstPage := sentryMockResponse(200, `[]`)
+			firstPage.Header.Set("Link", `<https://other.example/unrelated/?cursor=1:2:0>; rel="next"; results="true"; cursor="1:2:0"`)
+			lastPage := sentryMockResponse(200, tc.matches)
+			lastPage.Header.Set("Link", `<https://other.example/unrelated/?cursor=1:3:0>; rel="next"; results="false"; cursor="1:3:0"`)
+			httpContext := &contexts.HTTPContext{Responses: []*http.Response{sentryMockResponse(200, issue)}}
+			for _, resource := range []string{"members", "teams"} {
+				if resource == tc.resource {
+					httpContext.Responses = append(httpContext.Responses, firstPage, lastPage)
+				} else {
+					httpContext.Responses = append(httpContext.Responses, sentryMockResponse(200, `[]`))
+				}
+			}
+			httpContext.Responses = append(httpContext.Responses, sentryMockResponse(200, issue))
+
+			_, err := callTestAction(t, &UpdateIssue{}, map[string]any{"issueId": "42", "assignedTo": tc.assignee}, httpContext)
+			require.NoError(t, err)
+			require.Len(t, httpContext.Requests, 5)
+			var pageURLs []string
+			for _, request := range httpContext.Requests {
+				if request.URL.Query().Get("cursor") != "" {
+					pageURLs = append(pageURLs, request.URL.String())
+				}
+			}
+			require.Equal(t, []string{"https://sentry.io/api/0/projects/example/api/" + tc.resource + "/?cursor=1%3A2%3A0"}, pageURLs)
+			write := httpContext.Requests[4]
+			require.Equal(t, http.MethodPut, write.Method)
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(write.Body).Decode(&body))
+			require.Equal(t, tc.assignee, body["assignedTo"])
+		})
+	}
+}
+
 func TestCallableSentryMutationBoundaries(t *testing.T) {
 	const issue = `{"id":"42","project":{"slug":"api","id":"9"}}`
 	const rule = `{"id":"24","name":"Errors","projects":["api"]}`
@@ -254,6 +300,9 @@ func TestCallableSentryWrites(t *testing.T) {
 	const project = `{"id":"9","slug":"api","name":"API"}`
 	const issue = `{"id":"42","project":{"id":"9","slug":"api"}}`
 	const release = `{"id":8,"version":"api@v1","projects":[{"slug":"api"}]}`
+	start := time.Now().UTC().Truncate(time.Second).Add(123 * time.Millisecond)
+	started := start.Format(time.RFC3339Nano)
+	finished := start.Add(time.Minute).In(time.FixedZone("UTC-05", -5*60*60)).Format(time.RFC3339)
 	for _, tc := range []struct {
 		action    core.CallableIntegrationAction
 		input     map[string]any
@@ -266,10 +315,10 @@ func TestCallableSentryWrites(t *testing.T) {
 			"threshold": 0, "notification": map[string]any{"targetType": "team", "targetIdentifier": "7"},
 		}}, []string{project, `[]`, `[{"id":"7","name":"API"}]`, `{"id":"24","name":"Errors","projects":["api"]}`},
 			http.MethodPost, "/api/0/organizations/example/alert-rules/", `{"name":"Errors","aggregate":"count()","timeWindow":60,"projects":["api"],"query":"","thresholdType":0,"triggers":[{"label":"critical","alertThreshold":0,"actions":[{"type":"email","targetType":"team","targetIdentifier":"7"}]}],"dataset":"events","queryType":0,"eventTypes":["default","error"]}`},
-		{&CreateRelease{}, map[string]any{"project": "api", "version": "api@v1"}, []string{project, release},
-			http.MethodPost, "/api/0/organizations/example/releases/", `{"version":"api@v1","projects":["api"]}`},
-		{&CreateDeploy{}, map[string]any{"project": "api", "releaseVersion": "api@v1", "environment": "test"}, []string{project, release, `{"id":"11","environment":"test"}`},
-			http.MethodPost, "/api/0/organizations/example/releases/api@v1/deploys/", `{"projects":["api"],"environment":"test"}`},
+		{&CreateRelease{}, map[string]any{"project": "api", "version": "api@v1", "commits": []any{map[string]any{"id": "abc123", "timestamp": started}}}, []string{project, release},
+			http.MethodPost, "/api/0/organizations/example/releases/", fmt.Sprintf(`{"version":"api@v1","projects":["api"],"commits":[{"id":"abc123","timestamp":%q}]}`, started)},
+		{&CreateDeploy{}, map[string]any{"project": "api", "releaseVersion": "api@v1", "environment": "test", "dateStarted": started, "dateFinished": finished}, []string{project, release, `{"id":"11","environment":"test"}`},
+			http.MethodPost, "/api/0/organizations/example/releases/api@v1/deploys/", fmt.Sprintf(`{"projects":["api"],"environment":"test","dateStarted":%q,"dateFinished":%q}`, started, finished)},
 		{&LinkGitHubIssue{}, map[string]any{"issueId": "42", "githubIntegrationId": "8", "repo": "acme/api", "externalIssue": "2"},
 			[]string{issue, `{"id":"8","status":"active","provider":{"key":"github"}}`, `{"repos":[{"identifier":"acme/api"}]}`, `{"key":"2","url":"https://github.com/acme/api/issues/2"}`},
 			http.MethodPut, "/api/0/organizations/example/issues/42/integrations/8/", `{"repo":"acme/api","externalIssue":2}`},

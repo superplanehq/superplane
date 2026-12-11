@@ -687,39 +687,11 @@ func (c *Client) ListTeams() ([]TeamSummary, error) {
 }
 
 func (c *Client) ListProjectMembers(projectSlug string) ([]ProjectMember, error) {
-	responseBody, err := c.doJSON(
-		http.MethodGet,
-		fmt.Sprintf("/api/0/projects/%s/%s/members/", c.orgSlug, projectSlug),
-		nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	members := []ProjectMember{}
-	if err := json.Unmarshal(responseBody, &members); err != nil {
-		return nil, err
-	}
-
-	return members, nil
+	return readAllPages[ProjectMember](c, c.projectPath(projectSlug)+"/members/")
 }
 
 func (c *Client) ListProjectTeams(projectSlug string) ([]Team, error) {
-	responseBody, err := c.doJSON(
-		http.MethodGet,
-		fmt.Sprintf("/api/0/projects/%s/%s/teams/", c.orgSlug, projectSlug),
-		nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	teams := []Team{}
-	if err := json.Unmarshal(responseBody, &teams); err != nil {
-		return nil, err
-	}
-
-	return teams, nil
+	return readAllPages[Team](c, c.projectPath(projectSlug)+"/teams/")
 }
 
 func (c *Client) ListProjectAssignees(projectSlug string) ([]AssigneeResource, error) {

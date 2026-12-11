@@ -1,6 +1,8 @@
 package sentry
 
 import (
+	"time"
+
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 )
@@ -109,15 +111,41 @@ func (*EnrichIssue) CallDefinition() core.ActionCallDefinition {
 		}, "issue", "event", "description", "warnings")}
 }
 
-func (*CreateRelease) CallDefinition() core.ActionCallDefinition {
-	return core.ActionCallDefinition{OutputSchema: releaseSchema}
+func (a *CreateRelease) CallDefinition() core.ActionCallDefinition {
+	fields := a.Configuration()
+	for _, field := range fields {
+		if field.Name != "commits" {
+			continue
+		}
+		for i, commitField := range field.TypeOptions.List.ItemDefinition.Schema {
+			if commitField.Name == "timestamp" {
+				field.TypeOptions.List.ItemDefinition.Schema[i] = callTimestampField(commitField, "Commit timestamp in RFC3339 format.")
+			}
+		}
+	}
+	return core.ActionCallDefinition{InputFields: fields, OutputSchema: releaseSchema}
 }
 
-func (*CreateDeploy) CallDefinition() core.ActionCallDefinition {
-	return core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("SentryDeploy", map[string]any{
+func (a *CreateDeploy) CallDefinition() core.ActionCallDefinition {
+	fields := a.Configuration()
+	for i, field := range fields {
+		switch field.Name {
+		case "dateStarted":
+			fields[i] = callTimestampField(field, "Deployment start time in RFC3339 format.")
+		case "dateFinished":
+			fields[i] = callTimestampField(field, "Deployment finish time in RFC3339 format.")
+		}
+	}
+	return core.ActionCallDefinition{InputFields: fields, OutputSchema: core.ObjectCallSchema("SentryDeploy", map[string]any{
 		"id": callString, "environment": callString, "name": callString, "url": callString, "releaseVersion": callString,
 		"dateStarted": callString, "dateFinished": callString, "projects": callArray(callString),
 	}, "id", "environment", "releaseVersion")}
+}
+
+func callTimestampField(field configuration.Field, description string) configuration.Field {
+	field.Description = description
+	field.TypeOptions = &configuration.TypeOptions{DateTime: &configuration.DateTimeTypeOptions{Format: time.RFC3339}}
+	return field
 }
 
 func (a *UpdateIssue) CallDefinition() core.ActionCallDefinition {
