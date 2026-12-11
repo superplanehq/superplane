@@ -66,6 +66,7 @@ import { clearBacklogAnalysisPending, markBacklogAnalysisPending } from "../lib/
 import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
+import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
 import {
   canvasQuery,
@@ -582,6 +583,22 @@ describe("LinesPage board", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
       "/org-1/workspaces/team-k7m2xqab/settings/workspace/models",
     );
+  });
+
+  it("names Claude in the subscription badge of a Claude subscription workspace", () => {
+    render(
+      <ClaudeSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <LinesBoardSpecHarness
+          factory={{
+            ...REFUND_FACTORY,
+            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: "claude" },
+          }}
+        />
+      </ClaudeSubscriptionAccessContext.Provider>,
+    );
+
+    expect(screen.getByRole("link", { name: "Claude Subscription" })).toBeInTheDocument();
+    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
   });
 
   it("hides the subscription badge when subscription mode is disabled", () => {

@@ -1,15 +1,10 @@
-import { useContext, useState } from "react";
+import { useState } from "react";
 
 import { agentToolDisplayText, isCommandTool } from "@/lib/agentToolLabels";
-import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
 import { ChevronRight } from "lucide-react";
-import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
-import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
-import { CodexActionContext } from "../../codex/codexActionContext";
-import { Button } from "@/components/ui/button";
-import { Link } from "@/components/Link/link";
+import { SubscriptionErrorNotice } from "./SubscriptionErrorNotice";
 
 import type {
   AgentActivity,
@@ -99,8 +94,10 @@ function CompletedActivity({
 }) {
   const [open, setOpen] = useState(false);
   const label = completedActivitySummaryLabel(tools);
-  const errors = entries.filter((item): item is AgentNoticeItem => item.type === "notice" && isCodexErrorNotice(item));
-  const details = entries.filter((item) => !isCodexErrorNotice(item));
+  const errors = entries.filter(
+    (item): item is AgentNoticeItem => item.type === "notice" && isSubscriptionErrorNotice(item),
+  );
+  const details = entries.filter((item) => !isSubscriptionErrorNotice(item));
 
   return (
     <div className="space-y-0 px-2" data-testid={`agent-activity-${activity.id}`}>
@@ -122,7 +119,7 @@ function CompletedActivity({
         </div>
       ) : null}
       {errors.map((error) => (
-        <CodexErrorNotice key={error.id} notice={error} />
+        <SubscriptionErrorNotice key={error.id} notice={error} />
       ))}
     </div>
   );
@@ -162,8 +159,8 @@ function ActivityEntries({
           }
           return <ReasoningContent key={item.id} item={item} collapseReasoning={collapseReasoning} live={live} />;
         }
-        if (item.type === "notice" && isCodexErrorNotice(item)) {
-          return <CodexErrorNotice key={item.id} notice={item} />;
+        if (item.type === "notice" && isSubscriptionErrorNotice(item)) {
+          return <SubscriptionErrorNotice key={item.id} notice={item} />;
         }
         return (
           <p
@@ -185,45 +182,11 @@ function ActivityEntries({
   );
 }
 
-function isCodexErrorNotice(item: AgentActivityItem): boolean {
+function isSubscriptionErrorNotice(item: AgentActivityItem): boolean {
   return (
     item.type === "notice" &&
-    (item.code === "codex_error" || item.code.startsWith("chatgpt_")) &&
+    (item.code === "codex_error" || item.code === "claude_reconnect_required" || item.code.startsWith("chatgpt_")) &&
     item.code !== "chatgpt_refreshing"
-  );
-}
-
-function CodexErrorNotice({ notice }: { notice: AgentNoticeItem }) {
-  const layout = useOptionalFactoriesLayout();
-  const connect = useContext(CodexActionContext);
-  const accountPath = window.location.pathname.match(/^\/([^/]+)\/workspaces\/([^/]+)/);
-  const connectionHref = accountPath
-    ? factorySettingsSectionPath(accountPath[1], accountPath[2], "account", "codex-usage")
-    : undefined;
-  return (
-    <Alert variant="destructive" className="my-2">
-      <AlertTitle>{notice.code === "codex_error" ? "Codex error" : "ChatGPT connection error"}</AlertTitle>
-      <AlertDescription className="whitespace-pre-wrap break-words">
-        {notice.text}
-        {notice.code === "chatgpt_reconnect_required" && connect && layout ? (
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={() => void connect(layout.organizationId, layout.factoryId, "setup")}
-            >
-              Reconnect ChatGPT
-            </Button>
-          </div>
-        ) : notice.code === "chatgpt_reconnect_required" && connectionHref ? (
-          <Link className="ml-1 underline" href={connectionHref}>
-            Reconnect ChatGPT
-          </Link>
-        ) : null}
-      </AlertDescription>
-    </Alert>
   );
 }
 

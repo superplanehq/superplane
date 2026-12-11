@@ -273,13 +273,19 @@ describe("FirstRunSetup chrome", () => {
       pageModel({
         hostedModelsAvailable: true,
         bringYourOwnKey: result.current.allowed,
-        subscription: { offered: result.current.noHostedDefault, ready: false, connect: vi.fn() },
+        subscription: {
+          offered: result.current.noHostedDefault,
+          ready: false,
+          connect: vi.fn(),
+          claude: { ready: false, connect: vi.fn() },
+        },
       }),
       "/org-1/workspaces/PAY/setup?step=agent",
     );
 
     expect(screen.queryByRole("button", { name: "Use a ChatGPT subscription" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect ChatGPT" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
     const source = screen.getByTestId("first-run-model-source");
     const buttons = within(source).getAllByRole("button");
     expect(buttons[0]).toHaveAccessibleName(new RegExp(FIRST_RUN_COPY.agent.hostedModels));
