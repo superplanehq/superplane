@@ -42,7 +42,19 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	require.NoError(t, db.Create(installation).Error)
 	const botToken = "sdk-slack-bot-token"
 	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
-	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection)
+	const sentryToken = "sdk-sentry-provider-token"
+	sentryProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+sentryToken || req.Method != http.MethodGet ||
+			req.URL.Path != "/api/0/organizations/engineering/issues/" || req.URL.Query().Get("query") != "is:unresolved" || req.URL.Query().Get("per_page") != "2" {
+			t.Error("Unexpected Sentry issue search request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"id":"42","title":"Unexpected failure","status":"unresolved","project":{"id":"9","slug":"api","name":"API"}}]`)
+	}))
+	t.Cleanup(sentryProvider.Close)
+	sentryConnection := createSentryTestConnection(t, r, sentryProvider.URL, sentryToken)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, sentryConnection)
 	r.Registry.Integrations["slack"] = slackTestIntegration{Slack: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
 			t.Error("unexpected Slack request")
@@ -105,6 +117,20 @@ assert.equal(handoff.state,"pending");
 await handle({id:4,method:"tools/call",params:{name:"slack_get_interaction",arguments:{operationId:handoff.operationId}}},transport);
 assert.deepEqual(replies[3].result.structuredContent.result,handoff);
 assert.ok(!JSON.stringify(replies).includes("sdk-slack-bot-token"));
+const sentryInput = {query:"is:unresolved",limit:2};
+const sentryBin = process.env.SUPERPLANE_TASK_DIR+"/bin/superplane";
+const describe = spawnSync(sentryBin,["integrations","describe","sentry.listIssues"],{encoding:"utf8"});
+assert.equal(describe.status,0,describe.stderr || String(describe.error));
+assert.equal(JSON.parse(describe.stdout).toolName,"sentry_list_issues");
+assert.ok(replies[0].result.tools.some(tool => tool.name === "sentry_list_issues"));
+const sentryIssues = await superplane.sentry.listIssues(sentryInput);
+assert.equal(sentryIssues.items[0].project.slug,"api");
+const sentryCli = spawnSync(sentryBin,["integrations","call","sentry.listIssues","--json",JSON.stringify(sentryInput)],{encoding:"utf8"});
+assert.equal(sentryCli.status,0,sentryCli.stderr || String(sentryCli.error));
+assert.deepEqual(JSON.parse(sentryCli.stdout),sentryIssues);
+await handle({id:5,method:"tools/call",params:{name:"sentry_list_issues",arguments:sentryInput}},transport);
+assert.deepEqual(replies[4].result.structuredContent,{result:sentryIssues});
+assert.ok(!JSON.stringify(replies).includes("sdk-sentry-provider-token"));
 await assert.rejects(superplane.jira.getIssue({project:"ENG",issueKey:"ENG-1"}), error => error instanceof SuperPlaneError && error.code === "forbidden");
 assert.equal(process.env.REPORT_TOKEN, "selected-secret");
 assert.equal((await superplane.tasks.getCurrent()).id, process.env.EXPECTED_CURRENT_TASK_ID);
