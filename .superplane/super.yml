@@ -33,6 +33,7 @@ stages:
               Before assigning, compare the strongest candidates. Record a concise reason naming the selection step and supporting evidence, such as a commit or pull request. If you use workload alone, explain why CODEOWNERS and commit history provided no suitable member.
 
               Call assign_task_owner with only_if_unassigned set to true.
+            model: gpt-6.2-sol
             thinking_level: high
       - id: ci-failure-intake
         name: Fix main CI failures
@@ -128,6 +129,8 @@ stages:
         name: Review request
         uses: '@superplane/review-request'
         with:
+          agent:
+            model: gpt-6.2-sol
           template:
             fallback_reviewer: lucaspin
             merge_confidence:
