@@ -7,6 +7,7 @@ export const THINKING_LEVEL_MINIMAL = "minimal";
 export const THINKING_LEVEL_XHIGH = "xhigh";
 const OMITTED_DRAFT_START_THINKING = "auto";
 const STORED_THINKING_DEFAULT = "default";
+const THINKING_LEVEL_MAX = "max";
 
 export const THINKING_LEVELS = [
   { value: "", label: "Default" },
@@ -53,6 +54,9 @@ export function visibleThinkingLevelLabel(value: string | undefined): string | u
   }
   if (key === STORED_THINKING_DEFAULT) {
     return "Default";
+  }
+  if (key === THINKING_LEVEL_MAX) {
+    return "Max";
   }
   return CODEX_THINKING_LEVELS.find((level) => level.value === key)?.label;
 }
