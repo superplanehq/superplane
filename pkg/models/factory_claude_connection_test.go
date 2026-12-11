@@ -295,6 +295,7 @@ func TestClaudeAdmissionOnlyRequiresLeaseForPromptSteps(t *testing.T) {
 
 func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {
 	f := newClaudeFixture(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	connection := f.connect(t)
 	now := time.Now()
 	runID := f.ownedRun(t, f.owner)
@@ -323,6 +324,7 @@ func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {
 
 func TestClaudeCanvasCanSwitchToAnAPIKeyAfterRollback(t *testing.T) {
 	f := newClaudeFixture(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, nil, nil)
 	node := models.Node{ID: "agent", Ref: models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}}}
 	publish := func(source string) error {
