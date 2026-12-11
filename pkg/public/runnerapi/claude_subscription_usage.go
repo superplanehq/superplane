@@ -44,7 +44,7 @@ func (s *Server) handleRunnerClaudeSubscriptionUsage(w http.ResponseWriter, r *h
 		return
 	}
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		connection, err := requireClaudeRunConnection(tx, scope)
+		connection, err := requireClaudeRunConnection(tx, scope, "")
 		if err != nil {
 			return err
 		}

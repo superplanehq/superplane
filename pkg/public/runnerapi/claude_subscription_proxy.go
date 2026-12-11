@@ -1,6 +1,9 @@
 package runnerapi
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -34,17 +37,25 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 		if !ok {
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		model, ok := readClaudeRequestModel(w, r)
+		if !ok {
+			return
+		}
 		var token []byte
 		err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-			connection, err := requireClaudeRunConnection(tx, scope)
+			connection, err := requireClaudeRunConnection(tx, scope, model)
 			if err != nil {
 				return err
 			}
 			token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
 			return err
 		})
-		w.Header().Set("Cache-Control", "no-store")
 		if err != nil {
+			if errors.Is(err, models.ErrSubscriptionModelUnavailable) {
+				http.Error(w, "The workspace does not allow this Claude model", http.StatusForbidden)
+				return
+			}
 			writeClaudeRunError(w, err)
 			return
 		}
@@ -52,11 +63,6 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 			http.Error(w, "The Claude subscription token is unavailable", http.StatusConflict)
 			return
 		}
-		if r.ContentLength > claudeMessagesMaxBodyBytes {
-			http.Error(w, "Claude request body is too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, claudeMessagesMaxBodyBytes)
 		proxy := httputil.ReverseProxy{
 			Transport: transport,
 			Rewrite: func(request *httputil.ProxyRequest) {
@@ -111,6 +117,43 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 	}
 }
 
+func readClaudeRequestModel(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if r.ContentLength > claudeMessagesMaxBodyBytes {
+		http.Error(w, "Claude request body is too large", http.StatusRequestEntityTooLarge)
+		return "", false
+	}
+	reader := http.MaxBytesReader(w, r.Body, claudeMessagesMaxBodyBytes)
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		if errors.As(err, new(*http.MaxBytesError)) {
+			http.Error(w, "Claude request body is too large", http.StatusRequestEntityTooLarge)
+			return "", false
+		}
+		http.Error(w, "Invalid Claude request body", http.StatusBadRequest)
+		return "", false
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(body, &fields); err != nil {
+		http.Error(w, "Invalid Claude request body", http.StatusBadRequest)
+		return "", false
+	}
+	for key := range fields {
+		if key != "model" && strings.EqualFold(key, "model") {
+			http.Error(w, "Invalid Claude request model", http.StatusBadRequest)
+			return "", false
+		}
+	}
+	var model string
+	if err := json.Unmarshal(fields["model"], &model); err != nil || !models.IsClaudeNativeModelID(model) {
+		http.Error(w, "Invalid Claude request model", http.StatusBadRequest)
+		return "", false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	return model, true
+}
+
 func (s *Server) authenticateClaudeProxy(w http.ResponseWriter, r *http.Request) (*runneraction.ClaudeSubscriptionScope, bool) {
 	token, _ := bearerToken(r)
 	scope, err := runneraction.ParseClaudeSubscriptionToken(s.signer, token, runneraction.ClaudeSubscriptionRunPurpose)
@@ -122,7 +165,7 @@ func (s *Server) authenticateClaudeProxy(w http.ResponseWriter, r *http.Request)
 }
 
 // requireClaudeRunConnection accepts callbacks only from the running task that owns the lease.
-func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
+func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope, requestedModel string) (*models.FactoryClaudeConnection, error) {
 	task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
 	if errors.Is(err, models.ErrRunnerTaskNotFound) {
 		return nil, models.ErrClaudeConnectionStale
@@ -140,7 +183,17 @@ func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscript
 	if lease == nil || lease.ConnectionID != scope.ConnectionID || lease.CredentialVersion != scope.Generation {
 		return nil, models.ErrClaudeConnectionStale
 	}
-	return lease.RequireConnection(tx, task, false)
+	connection, err := lease.RequireConnection(tx, task, false)
+	if err != nil {
+		return nil, err
+	}
+	// Usage and authentication failure callbacks do not send model requests.
+	if requestedModel != "" {
+		if err := connection.RequireClaudeRequestModel(tx, lease.FactoryID, requestedModel); err != nil {
+			return nil, err
+		}
+	}
+	return connection, nil
 }
 
 // Only an upstream authentication failure can mark this credential version rejected.
@@ -148,7 +201,7 @@ func markClaudeSubscriptionAuthFailure(r *http.Request, scope *runneraction.Clau
 	db := database.DB(r.Context())
 	var marked bool
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if _, err := requireClaudeRunConnection(tx, scope); err != nil {
+		if _, err := requireClaudeRunConnection(tx, scope, ""); err != nil {
 			return err
 		}
 		var err error

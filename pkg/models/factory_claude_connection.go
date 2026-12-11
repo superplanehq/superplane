@@ -85,8 +85,9 @@ type ClaudeUsageWindow struct {
 
 // ClaudeModel is a model that a Claude subscription can use.
 type ClaudeModel struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"displayName"`
+	ID            string `json:"id"`
+	DisplayName   string `json:"displayName"`
+	ResolvedModel string `json:"resolvedModel,omitempty"`
 }
 
 func NewClaudeConnection(organizationID, ownerUserID uuid.UUID, now time.Time) *FactoryClaudeConnection {

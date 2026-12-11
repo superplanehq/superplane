@@ -11,6 +11,40 @@ import (
 	"gorm.io/gorm"
 )
 
+// IsClaudeNativeModelID accepts model IDs that Claude Code sends to Anthropic.
+func IsClaudeNativeModelID(model string) bool {
+	return len(model) <= 128 && strings.HasPrefix(model, "claude-") && claudeSubscriptionModelPattern.MatchString(model)
+}
+
+// RequireClaudeRequestModel checks the concrete ID against the workspace policy.
+func (c *FactoryClaudeConnection) RequireClaudeRequestModel(tx *gorm.DB, factoryID uuid.UUID, model string) error {
+	policy, err := FindFactoryLLMModelAllowlist(tx, factoryID, UsageProviderAnthropic, UsageFundingSourceSubscription)
+	if err != nil {
+		return err
+	}
+	if policy.InheritsParent() {
+		// With no workspace restriction, Anthropic determines what the seat can use.
+		return nil
+	}
+	for _, id := range IntersectModelIDs(c.AvailableSubscriptionModels(), policy.AllowedModels) {
+		native := strings.TrimSuffix(id, "[1m]")
+		if !IsClaudeNativeModelID(native) {
+			// Older catalogs stored only the alias. Use fixed versions for known aliases.
+			native = ConcreteClaudeModelID(native, nil)
+			for _, entry := range c.AvailableModels {
+				if entry.ID == id && entry.ResolvedModel != "" {
+					native = strings.TrimSuffix(entry.ResolvedModel, "[1m]")
+					break
+				}
+			}
+		}
+		if native == model {
+			return nil
+		}
+	}
+	return ErrSubscriptionModelUnavailable
+}
+
 // Connections created before model discovery keep their previous choices until refreshed.
 func (c *FactoryClaudeConnection) AvailableSubscriptionModels() []string {
 	if !c.HasUsableToken(time.Now()) {

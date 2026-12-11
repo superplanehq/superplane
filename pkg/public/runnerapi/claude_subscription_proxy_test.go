@@ -65,9 +65,10 @@ func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 	token := mint(runneraction.ClaudeSubscriptionRunPurpose, task.ID, connection.CredentialVersion)
 	upstreamStatus := http.StatusOK
 	upstreamCalls := 0
+	upstreamURL := "https://api.anthropic.com/v1/messages?beta=true"
 	server.registerClaudeSubscriptionRoutes(claudeProviderTransport(func(r *http.Request) (*http.Response, error) {
 		upstreamCalls++
-		assert.Equal(t, "https://api.anthropic.com/v1/messages?beta=true", r.URL.String())
+		assert.Equal(t, upstreamURL, r.URL.String())
 		assert.Equal(t, "Bearer "+providerToken, r.Header.Get("Authorization"))
 		assert.Empty(t, r.Header.Get("X-Api-Key"))
 		body := "event: message_stop\ndata: {}\n\n"
@@ -137,6 +138,33 @@ func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 	require.Len(t, after.AvailableModels, 2)
 	assert.Equal(t, recorded.UsageObservedAt, after.UsageObservedAt)
 	assert.Equal(t, recorded.UsageWindows, after.UsageWindows)
+
+	t.Run("workspace policy applies to messages and token counts", func(t *testing.T) {
+		_, err := models.UpsertFactoryLLMModelAllowlist(db, orgID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, []string{"sonnet"})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, proxy(token).Code)
+		before := upstreamCalls
+		for _, path := range []string{"/v1/messages?beta=true", "/v1/messages/count_tokens"} {
+			response := request(path, token, `{"model":"claude-opus-4-6"}`)
+			assert.Equal(t, http.StatusForbidden, response.Code, path)
+		}
+		for _, body := range []string{`{}`, `{"model":7}`, `{"model":"claude-sonnet-4-6","model":"claude-sonnet-4-6"}`} {
+			assert.Equal(t, http.StatusBadRequest, request("/v1/messages?beta=true", token, body).Code)
+		}
+		require.Equal(t, before, upstreamCalls)
+		upstreamURL = "https://api.anthropic.com/v1/messages/count_tokens"
+		response := request("/v1/messages/count_tokens", token, `{"model":"claude-sonnet-4-6"}`)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Equal(t, before+1, upstreamCalls)
+		upstreamURL = "https://api.anthropic.com/v1/messages?beta=true"
+	})
+	t.Run("use the concrete model reported by the CLI catalog", func(t *testing.T) {
+		require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{{ID: "sonnet", DisplayName: "Claude Sonnet 5", ResolvedModel: "claude-sonnet-5"}}, now))
+		response := request("/v1/messages?beta=true", token, `{"model":"claude-sonnet-5"}`)
+		assert.Equal(t, http.StatusOK, response.Code)
+		assert.Equal(t, http.StatusForbidden, proxy(token).Code)
+		require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{{ID: "sonnet", DisplayName: "Claude Sonnet 4.6", ResolvedModel: "claude-sonnet-4-6"}}, now))
+	})
 
 	upstreamStatus = http.StatusUnauthorized
 	require.Equal(t, http.StatusConflict, proxy(stale).Code)
