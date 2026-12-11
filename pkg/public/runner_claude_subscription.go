@@ -265,11 +265,16 @@ func (s *Server) handleRunnerClaudeSubscriptionCredentials(w http.ResponseWriter
 		token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
 		return err
 	})
+	w.Header().Set("Cache-Control", "no-store")
+	var busy *models.CodexConnectionBusyError
+	if errors.As(err, &busy) {
+		http.Error(w, "The Claude subscription connection is busy", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		writeClaudeSubscriptionError(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	_ = writeJSON(w, http.StatusOK, map[string]string{"token": string(token)})
 }
 

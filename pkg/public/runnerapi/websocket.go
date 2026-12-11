@@ -474,7 +474,7 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
-	if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
+	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
 		if err != nil {
