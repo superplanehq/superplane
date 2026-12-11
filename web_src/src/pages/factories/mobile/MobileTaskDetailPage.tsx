@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryBacklogAnalysis } from "@/hooks/useBacklogAnalysisRuns";
 import { useFactoryAutomations, useWorkOrder, useWorkOrderArtifacts } from "@/hooks/useFactoryData";
+import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { useFactoryPRFeedbackHandlers } from "@/hooks/useFactoryPRFeedbackData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -26,6 +27,7 @@ import {
 import { getWorkOrderDisplayStatus, getWorkOrderDisplayStatusMeta } from "../lib/workOrderProgress";
 import { formatWorkOrderIdentifier } from "../lib/workspaceKey";
 import { OwnerTimeCostRow } from "../pages/work-order-popup-redesign/popupShared";
+import { effectiveDraftStartThinking } from "../pages/work-order-split-run/draftStartModel";
 import { SPLIT_RUN_ANALYZING_NOTE } from "../pages/work-order-split-run/splitRunFooter";
 import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysisPlanningSession";
 import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
@@ -345,18 +347,23 @@ function useMobileDraftStart(model: MobileTaskModel, startLineKey: string) {
   const { model: draftModel, thinkingLevel: draftThinking } = selection;
   const defaults = useDraftStartDefaults(organizationId, factoryId, model.lineName);
   const { fixture } = model;
+  const showModelSelect = showsPhoneDraftModelSelect(model.planningEnabled, fixture.footer);
+  const { data: catalog } = useFactoryLineRunnerModels(
+    organizationId,
+    factoryId,
+    model.lineName,
+    showModelSelect,
+    fixture.assigneeIds?.length ? model.orderId : undefined,
+  );
   const onStart = draftStartAction(
     fixture.footer.kind,
     model.dispatchDraft,
     draftModel,
-    model.planningEnabled ? draftThinking : undefined,
+    showModelSelect ? effectiveDraftStartThinking(selection, defaults.values?.thinkingLevel, catalog) : undefined,
   );
-  const modelSelect = showsPhoneDraftModelSelect(model.planningEnabled, fixture.footer) ? (
+  const modelSelect = showModelSelect ? (
     <MobileDraftStartModelSelect
-      organizationId={organizationId}
-      factoryId={factoryId}
-      lineName={model.lineName}
-      orderId={fixture.assigneeIds?.length ? model.orderId : undefined}
+      catalog={catalog}
       model={draftModel}
       thinkingLevel={draftThinking}
       defaults={defaults}
