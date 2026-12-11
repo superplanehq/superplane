@@ -69,7 +69,8 @@ export function useModelSourceSwitch(
   };
 
   return {
-    dialog: requiresClaude && !claudeEnabled ? null : requestedDialog,
+    dialog: requiresClaude && claudeEnabled === false ? null : requestedDialog,
+    requiresClaude,
     setDialog,
     openDialog: (step: "choose" | SubscriptionSwitchTarget = "choose", ownerId?: string) => {
       setDefaultOwnerId(ownerId ?? savedDefaultOwnerId);
