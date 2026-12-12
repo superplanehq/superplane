@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -28,7 +28,7 @@ FROM node:22-trixie-slim AS local
 
 ARG CLAUDE_CODE_VERSION=2.1.282
 ARG OPENCODE_VERSION=1.18.31
-ARG CODEX_VERSION=0.171.0
+ARG CODEX_VERSION=0.177.1
 ARG PLAYWRIGHT_VERSION=1.63.0
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright

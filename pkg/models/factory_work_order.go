@@ -691,7 +691,7 @@ func (o *FactoryWorkOrder) TransitionOnDispatch(tx *gorm.DB, actor *uuid.UUID) e
 // assigned. Used when someone takes part in refining a draft: a reply in the
 // chat makes them an owner.
 func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid.UUID) (bool, error) {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return false, err
 	}
@@ -711,7 +711,7 @@ func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid
 }
 
 func (o *FactoryWorkOrder) assignStarterIfUnassigned(tx *gorm.DB, actor uuid.UUID) error {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return err
 	}

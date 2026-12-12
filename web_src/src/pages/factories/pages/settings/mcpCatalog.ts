@@ -2,7 +2,7 @@ import type { FactoriesFactoryAgentResource, FactoryAgentResourceAuth } from "@/
 
 import { AGENT_RESOURCES_COPY, type AgentResourceInstruction } from "./agentResourceCopy";
 import { DATADOG_MCP_DEFAULT_SITE_ID, DATADOG_MCP_SITES, datadogMCPURL, isDatadogMCPURL } from "./datadogMcpSites";
-import { connectedMCPResourceForURL } from "./mcpServerMatch";
+import { canonicalMCPServerURL, connectedMCPResourceForURL } from "./mcpServerMatch";
 
 export type MCPCatalogCategory =
   | "code"
@@ -26,7 +26,25 @@ export type MCPCatalogEntry = {
   auth: FactoryAgentResourceAuth;
   headerName?: string;
   instruction: AgentResourceInstruction;
+  regions?: readonly MCPCatalogRegion[];
 };
+
+type MCPCatalogRegion = { id: string; label: string; url: string };
+
+const BRONTO_MCP_REGIONS = [
+  { id: "eu", label: "EU", url: "https://mcp.eu.bronto.io/mcp" },
+  { id: "us", label: "US", url: "https://mcp.us.bronto.io/mcp" },
+] as const;
+
+export function catalogEntryForRegion(entry: MCPCatalogEntry, region: MCPCatalogRegion): MCPCatalogEntry {
+  return {
+    ...entry,
+    name: `${entry.name}-${region.id}`,
+    label: `${entry.label} (${region.label})`,
+    url: region.url,
+    regions: undefined,
+  };
+}
 
 export type MCPCatalogGroup = {
   id: MCPCatalogCategory;
@@ -66,6 +84,12 @@ export function catalogEntryForResource(resource?: {
   if (!url) {
     return undefined;
   }
+  const canonicalURL = canonicalMCPServerURL(url);
+  for (const entry of MCP_CATALOG) {
+    if (entry.auth !== resource.auth) continue;
+    const region = entry.regions?.find((region) => canonicalMCPServerURL(region.url) === canonicalURL);
+    if (region) return catalogEntryForRegion(entry, region);
+  }
   const exact = MCP_CATALOG.find((entry) => entry.url === url && entry.auth === resource.auth);
   if (exact) {
     return exact;
@@ -80,6 +104,9 @@ export function catalogEntryIsConnected(
   resources: Array<Pick<FactoriesFactoryAgentResource, "id" | "url" | "auth" | "oauthStatus">>,
   entry: MCPCatalogEntry,
 ): boolean {
+  if (entry.regions) {
+    return entry.regions.every((region) => connectedMCPResourceForURL(resources, region.url) !== undefined);
+  }
   const urls = entry.id === "datadog" ? datadogMCPSiteURLs() : [entry.url];
   return urls.some((url) => connectedMCPResourceForURL(resources, url) !== undefined);
 }
@@ -301,6 +328,17 @@ export const MCP_CATALOG: MCPCatalogEntry[] = [
     url: "https://mcp.railway.com",
     auth: "AUTH_OAUTH",
     instruction: AGENT_RESOURCES_COPY.railwayInstruction,
+  },
+  {
+    id: "bronto",
+    name: "bronto",
+    label: "Bronto",
+    icon: "bronto",
+    category: "observability",
+    url: BRONTO_MCP_REGIONS[0].url,
+    regions: BRONTO_MCP_REGIONS,
+    auth: "AUTH_OAUTH",
+    instruction: AGENT_RESOURCES_COPY.brontoInstruction,
   },
   {
     id: "sentry",

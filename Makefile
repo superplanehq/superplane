@@ -44,7 +44,7 @@ endif
 
 COMPOSE=docker compose $(COMPOSE_FILES)
 COMPOSE_RUNNER=$(COMPOSE) --profile local-runner --profile local-runner-image
-GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
+GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/automationspec/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
 OPENAPI_GENERATOR_IMAGE := openapitools/openapi-generator-cli:v7.13.0
 
 #

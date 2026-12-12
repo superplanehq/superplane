@@ -194,16 +194,7 @@ func (r *RunPipeline) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to decode node metadata: %w", err)
 	}
 
-	client, err := NewClient(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		return err
-	}
-
-	pipeline, err := client.CreatePipeline(context.Background(), spec.Project, &CreatePipelineRequest{
-		Ref:    normalizePipelineRef(spec.Ref),
-		Inputs: r.buildInputs(spec.Inputs),
-	})
-
+	pipeline, err := r.start(core.ActionCallFromExecution(ctx), spec)
 	if err != nil {
 		return fmt.Errorf("failed to create pipeline: %w", err)
 	}
@@ -225,6 +216,16 @@ func (r *RunPipeline) Execute(ctx core.ExecutionContext) error {
 
 	ctx.Logger.Infof("Started GitLab pipeline %d on project %s (ref=%s)", pipeline.ID, spec.Project, spec.Ref)
 	return ctx.Requests.ScheduleActionCall(RunPipelinePollAction, map[string]any{}, RunPipelinePollInterval)
+}
+
+func (r *RunPipeline) start(ctx core.ActionCallContext, spec RunPipelineSpec) (*Pipeline, error) {
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
+	if err != nil {
+		return nil, err
+	}
+	return client.CreatePipeline(ctx.Context, spec.Project, &CreatePipelineRequest{
+		Ref: normalizePipelineRef(spec.Ref), Inputs: r.buildInputs(spec.Inputs),
+	})
 }
 
 func (r *RunPipeline) Cancel(ctx core.ExecutionContext) error {
