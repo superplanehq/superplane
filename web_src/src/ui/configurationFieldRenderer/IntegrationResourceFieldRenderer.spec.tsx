@@ -75,6 +75,53 @@ beforeEach(() => {
 });
 
 describe("IntegrationResourceFieldRenderer", () => {
+  it("passes formatted query parameters to the integration resource hook", () => {
+    render(
+      <IntegrationResourceFieldRenderer
+        field={{
+          ...resourceField(),
+          typeOptions: {
+            resource: {
+              type: "channel",
+              parameters: [
+                { name: " scope ", value: " literal ", valueFrom: { field: "scope" } },
+                { name: "labels", value: "", valueFrom: { field: "labels" } },
+                { name: "limit", valueFrom: { field: "limit" } },
+                { name: "archived", valueFrom: { field: "archived" } },
+                { name: "emptyText", valueFrom: { field: "emptyText" } },
+                { name: "emptyList", valueFrom: { field: "emptyList" } },
+                { name: "unset", valueFrom: { field: "unset" } },
+                { name: "missing", valueFrom: { field: "missing" } },
+                { name: "unsupported", valueFrom: { field: "unsupported" } },
+              ],
+            },
+          },
+        }}
+        allValues={{
+          scope: "fallback",
+          labels: ["alpha", "", 2, "beta"],
+          limit: 0,
+          archived: false,
+          emptyText: "",
+          emptyList: [""],
+          unset: null,
+          unsupported: {},
+        }}
+        value={undefined}
+        onChange={vi.fn()}
+        organizationId="org-1"
+        integrationId="int-1"
+      />,
+    );
+
+    expect(mockUseIntegrationResources).toHaveBeenLastCalledWith("org-1", "int-1", "channel", {
+      scope: " literal ",
+      labels: "alpha,2,beta",
+      limit: "0",
+      archived: "false",
+    });
+  });
+
   it("preserves a fixed value when toggling to Expression and back", async () => {
     const user = userEvent.setup();
     render(<ControlledRenderer initialValue="resource-1" />);

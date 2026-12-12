@@ -43,6 +43,17 @@ function isExpressionValue(value: string | string[] | undefined): boolean {
   return /\{\{[\s\S]*?\}\}/.test(trimmed);
 }
 
+function formatQueryParameter(rawValue: unknown): string | undefined {
+  if (Array.isArray(rawValue)) {
+    const entries = rawValue.map(String).filter((entry) => entry.length > 0);
+    return entries.length > 0 ? entries.join(",") : undefined;
+  }
+
+  if (typeof rawValue === "string") return rawValue || undefined;
+  if (typeof rawValue === "number" || typeof rawValue === "boolean") return String(rawValue);
+  return undefined;
+}
+
 export const IntegrationResourceFieldRenderer = ({
   field,
   value,
@@ -81,23 +92,9 @@ export const IntegrationResourceFieldRenderer = ({
         continue;
       }
 
-      if (rawValue === undefined || rawValue === null) continue;
-
-      if (Array.isArray(rawValue)) {
-        const normalized = rawValue.map((entry) => String(entry)).filter((entry) => entry.length > 0);
-        if (normalized.length === 0) continue;
-        parameters[name] = normalized.join(",");
-        continue;
-      }
-
-      if (typeof rawValue === "string") {
-        if (!rawValue.length) continue;
-        parameters[name] = rawValue;
-        continue;
-      }
-
-      if (typeof rawValue === "number" || typeof rawValue === "boolean") {
-        parameters[name] = String(rawValue);
+      const formattedValue = formatQueryParameter(rawValue);
+      if (formattedValue !== undefined) {
+        parameters[name] = formattedValue;
       }
     }
 
