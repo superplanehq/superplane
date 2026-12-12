@@ -108,8 +108,9 @@ func TestCreateCanvasOnFreshOrganization(t *testing.T) {
 	require.Empty(t, liveVersion.Edges)
 }
 
-func TestCreateCanvasRejectsClaudeSubscriptionWithoutOrganizationFeature(t *testing.T) {
+func TestCreateCanvasRequiresClaudeOptInWithHostedDefault(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	factory, err := models.CreateFactory(database.DB(ctx), r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
