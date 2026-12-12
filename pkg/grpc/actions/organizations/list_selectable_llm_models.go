@@ -3,6 +3,7 @@ package organizations
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -62,12 +63,24 @@ func ListSelectableLLMModels(
 			if err != nil {
 				return nil, grpcerrors.InvalidArgument(err, err.Error())
 			}
-			ids, err := models.FactorySubscriptionModels(tx, subscription, organization.ID, f.ID, ownerID)
+			var ids []string
+			var claudeCatalog models.ClaudeSubscriptionModelCatalog
+			if subscription == models.SubscriptionProviderClaude {
+				claudeCatalog, err = models.LoadClaudeSubscriptionModelCatalog(tx, organization.ID, f.ID, ownerID)
+				ids = claudeCatalog.IDs
+			} else {
+				ids, err = models.FactorySubscriptionModels(tx, subscription, organization.ID, f.ID, ownerID)
+			}
 			if err != nil {
 				return nil, grpcerrors.Internal(err, "failed to load subscription models")
 			}
-			out := &pb.ListSelectableLLMModelsResponse{}
+			out := &pb.ListSelectableLLMModelsResponse{DefaultThinking: serializeClaudeThinking(claudeCatalog.DefaultModel())}
 			for _, id := range ids {
+				name := id
+				model := claudeCatalog.Models[id]
+				if model != nil && strings.TrimSpace(model.DisplayName) != "" {
+					name = strings.TrimSpace(model.DisplayName)
+				}
 				portableID, err := models.PortableAutomationModelID(id, providerID)
 				if err != nil {
 					return nil, grpcerrors.Internal(err, "failed to identify subscription model")
@@ -75,8 +88,9 @@ func ListSelectableLLMModels(
 				out.Models = append(out.Models, &pb.SelectableLLMModel{
 					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: sourceName},
 					Provider: &pb.SelectableLLMNamedID{Id: providerID, Name: providerName},
-					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
+					Model:    &pb.SelectableLLMNamedID{Id: id, Name: name}, Key: id, Label: name,
 					PortableId: portableID,
+					Thinking:   serializeClaudeThinking(model),
 				})
 			}
 			return out, nil
@@ -100,6 +114,13 @@ func ListSelectableLLMModels(
 		return nil, grpcerrors.Internal(err, "failed to identify selectable models")
 	}
 	return &pb.ListSelectableLLMModelsResponse{Models: serialized}, nil
+}
+
+func serializeClaudeThinking(model *models.ClaudeModel) *pb.SelectableLLMThinking {
+	if model == nil || model.SupportedEffortLevels == nil {
+		return nil
+	}
+	return &pb.SelectableLLMThinking{SupportedEffortLevels: *model.SupportedEffortLevels}
 }
 
 func serializeSelectableLLMModels(listed []models.SelectableLLMModel) ([]*pb.SelectableLLMModel, error) {

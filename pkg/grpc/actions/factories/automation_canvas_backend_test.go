@@ -1009,6 +1009,8 @@ func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
 
 	ctx := onboardingContext(r)
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
@@ -1069,6 +1071,37 @@ func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T)
 			require.Equal(t, edited, saved.YAML)
 		})
 	}
+
+	// Set a Claude subscription effort on the explicit agent that kept high.
+	id := cases[2].id
+	saved, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	edited := strings.Replace(saved.YAML, "thinking_level: high", "thinking_level: max", 1)
+	saved, err = service.Update(ctx, r.Organization.ID, id, r.User, edited, nil)
+	require.NoError(t, err)
+	require.Equal(t, edited, saved.YAML)
+
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceClaudeSubscription, "", "", "", r.User.String())
+	require.NoError(t, err)
+	saved, err = service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	require.Equal(t, edited, saved.YAML)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Equal(t, "max", configString(selectCustomAutomationAgent(live.Nodes).Configuration, runner.ThinkingLevelKey))
+
+	stubProviderModels(r.Registry, "claude", []string{"claude-opus-5-5"})
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "", "", "")
+	require.NoError(t, err)
+	saved, err = service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	doc, err := automationspec.Parse(saved.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Empty(t, doc.Agent.ThinkingLevel)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Empty(t, configString(selectCustomAutomationAgent(live.Nodes).Configuration, runner.ThinkingLevelKey))
 }
 
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
