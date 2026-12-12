@@ -7,6 +7,7 @@ import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsN
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
 let claudeEnabled = false;
+let hosted = true;
 let modelStatusEnabled = false;
 let cursorEnabled = false;
 let canReadFactories = true;
@@ -19,6 +20,12 @@ vi.mock("@/contexts/usePermissions", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
+  useOrganizationWorkspaceUsage: () => ({
+    isSuccess: true,
+    data: hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  }),
+}));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
@@ -28,6 +35,7 @@ vi.mock("@/hooks/useExperimentalFeature", () => ({
       return true;
     },
     isLoading: false,
+    organizationReady: true,
   }),
 }));
 vi.mock("@/hooks/useBillingProductEnabled", () => ({ useBillingProductEnabled: () => true }));
@@ -69,15 +77,22 @@ describe("Codex navigation", () => {
   });
 });
 
-it.each([true, false])("gates Claude account navigation and search when enabled is %s", (enabled) => {
-  claudeEnabled = enabled;
+it.each([
+  { hosted: true, optIn: true, visible: true },
+  { hosted: true, optIn: false, visible: false },
+  { hosted: false, optIn: false, visible: true },
+])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", (scenario) => {
+  hosted = scenario.hosted;
+  claudeEnabled = scenario.optIn;
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SettingsNavigation query="Claude Code" />
     </QueryClientProvider>,
   );
-  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(enabled);
-  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(enabled);
+  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible);
+  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(
+    scenario.visible,
+  );
   expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
 });
 

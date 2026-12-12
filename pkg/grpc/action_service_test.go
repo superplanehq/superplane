@@ -15,6 +15,7 @@ import (
 
 func TestActionCatalogShowsClaudeSubscriptionsOnlyForEnabledOrganizations(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "sonnet")
 	service := NewActionService(r.Registry)
 	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", r.Organization.ID.String()))
 	check := func(want []string) {

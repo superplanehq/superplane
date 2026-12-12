@@ -188,7 +188,7 @@
             }
           },
           "then": {
-            "properties": { "harness": { "const": "codex" } }
+            "properties": { "harness": { "enum": ["claude-code", "codex"] } }
           }
         }
       ]
