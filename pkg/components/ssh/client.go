@@ -3,6 +3,7 @@ package ssh
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -112,24 +113,14 @@ func (c *Client) getSigner() (ssh.Signer, error) {
 	}
 
 	if looksLikeBase64(string(keyBytes)) && !looksLikePrivateKeyBlock(string(keyBytes)) {
-		if decoded, decErr := decodeBase64(string(keyBytes)); decErr == nil {
-			decoded = normalizePrivateKey(decoded)
-			signer2, parseErr := parseSigner(decoded, c.Passphrase)
-			if parseErr == nil {
-				return signer2, nil
+		if decoded, err := decodeBase64(string(keyBytes)); err == nil {
+			if signer, err := parseSigner(normalizePrivateKey(decoded), c.Passphrase); err == nil {
+				return signer, nil
 			}
-			return nil, parseErr
 		}
 	}
 
-	keyPreview := string(keyBytes)
-	if len(keyPreview) > 50 {
-		keyPreview = keyPreview[:50] + "..."
-	}
-	return nil, fmt.Errorf(
-		"invalid private key format (expected PEM/OpenSSH block). Key length: %d, starts with: %q",
-		len(keyBytes), keyPreview,
-	)
+	return nil, errors.New("invalid SSH private key; use a private key in PEM or OpenSSH format")
 }
 
 func parseSigner(keyBytes []byte, passphrase []byte) (ssh.Signer, error) {
