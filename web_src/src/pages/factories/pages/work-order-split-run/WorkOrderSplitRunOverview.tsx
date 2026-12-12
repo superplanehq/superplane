@@ -8,12 +8,43 @@ import type { WorkOrderCheckPresentation } from "../../lib/workOrderChecks";
 import { getWorkOrderRunHref } from "../../lib/workOrderExecutions";
 import { WorkOrderCheckComment } from "../../WorkOrderCheckComment";
 import { WorkOrderIntentDocument, type IntentAnalysisChat } from "./WorkOrderIntentDocument";
+import type { RenderConversation } from "./WorkOrderIntentRequest";
 import type { SplitRunSource } from "./splitRunSource";
 import { WorkOrderSplitRunDescription } from "./WorkOrderSplitRunDescription";
 import { WorkOrderSplitRunOverviewSidebar } from "./WorkOrderSplitRunOverviewSidebar";
 
 const SOURCE_ONLY_PANE_CLASS =
   "flex min-h-0 min-w-0 w-full flex-1 flex-col border-b border-border lg:w-[40%] lg:min-w-[14rem] lg:flex-none lg:border-r lg:border-b-0";
+
+type WorkOrderSplitRunOverviewProps = {
+  title: string;
+  description: string;
+  artifacts: FactoriesWorkOrderArtifact[];
+  artifactsLoading?: boolean;
+  pullRequests?: FactoriesFactoryPullRequest[];
+  pullRequestsLoading?: boolean;
+  pullRequestsError?: Error | null;
+  checks: WorkOrderCheckPresentation[];
+  isAnalyzing?: boolean;
+  organizationId?: string;
+  factoryId?: string;
+  factoryKey?: string;
+  orderId?: string;
+  orderNumber?: string;
+  expandFirstCheck?: boolean;
+  files?: FilesFile[];
+  resultFooter?: ReactNode;
+  analysis?: IntentAnalysisChat;
+  source?: SplitRunSource;
+  showContextSidebar?: boolean;
+  sourceOnly?: boolean;
+  canEditDescription?: boolean;
+  descriptionBusy?: boolean;
+  onDescriptionSave?: (next: string) => void | Promise<void>;
+  sidebarNote?: ReactNode;
+  automationRuns?: ReactNode;
+  renderConversation?: RenderConversation;
+};
 
 /**
  * Description tab. Drafts keep analysis chat on the left. After Start,
@@ -47,34 +78,8 @@ export function WorkOrderSplitRunOverview({
   onDescriptionSave,
   sidebarNote,
   automationRuns,
-}: {
-  title: string;
-  description: string;
-  artifacts: FactoriesWorkOrderArtifact[];
-  artifactsLoading?: boolean;
-  pullRequests?: FactoriesFactoryPullRequest[];
-  pullRequestsLoading?: boolean;
-  pullRequestsError?: Error | null;
-  checks: WorkOrderCheckPresentation[];
-  isAnalyzing?: boolean;
-  organizationId?: string;
-  factoryId?: string;
-  factoryKey?: string;
-  orderId?: string;
-  orderNumber?: string;
-  expandFirstCheck?: boolean;
-  files?: FilesFile[];
-  resultFooter?: ReactNode;
-  analysis?: IntentAnalysisChat;
-  source?: SplitRunSource;
-  showContextSidebar?: boolean;
-  sourceOnly?: boolean;
-  canEditDescription?: boolean;
-  descriptionBusy?: boolean;
-  onDescriptionSave?: (next: string) => void | Promise<void>;
-  sidebarNote?: ReactNode;
-  automationRuns?: ReactNode;
-}) {
+  renderConversation,
+}: WorkOrderSplitRunOverviewProps) {
   if (sourceOnly) {
     return (
       <SourceOnlyOverview
@@ -123,6 +128,7 @@ export function WorkOrderSplitRunOverview({
         resultFooter={resultFooter}
         analysis={analysisWithWorkspace(analysis, organizationId, factoryId)}
         source={source}
+        renderConversation={renderConversation}
         contextSidebar={overviewContextSidebar({
           showContextSidebar,
           source,

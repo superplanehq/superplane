@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/factories/vcs"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -46,7 +47,18 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, stageAutomationErr.Error())
 	}
 
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01") {
+		return grpcerrors.Conflict(err, "The task is busy. Try again.")
+	}
+
 	switch {
+	case errors.Is(err, models.ErrTaskChatActionClosed),
+		errors.Is(err, models.ErrTaskChatActionExpired),
+		errors.Is(err, models.ErrTaskChatQuestionClosed):
+		return grpcerrors.FailedPrecondition(err, err.Error())
+	case errors.Is(err, models.ErrTaskChatChoiceRequired):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, models.ErrFactoryCodexAssignmentModeInvalid), errors.Is(err, models.ErrFactoryCodexAssignmentMembersInvalid):
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):

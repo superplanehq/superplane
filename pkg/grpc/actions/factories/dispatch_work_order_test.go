@@ -70,6 +70,32 @@ func Test__DispatchWorkOrder__CreatesLineDispatchWithSnapshot(t *testing.T) {
 	assert.Equal(t, dispatch.Id, active.ID.String())
 }
 
+func TestDispatchNamesTheUserWhoPressedStartOnTheFirstRun(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+	db := database.DB(t.Context())
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Ship it", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "step-one", "start-one")
+	line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint},
+	})
+	require.NoError(t, err)
+
+	_, err = DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), LineName: line.Name,
+	})
+	require.NoError(t, err)
+
+	var run models.CanvasRun
+	require.NoError(t, db.Where("factory_context->>'workOrderId' = ?", order.ID.String()).First(&run).Error)
+	require.NotNil(t, run.FactoryContext)
+	assert.Equal(t, r.User.String(), run.FactoryContext.Data().InitiatorID)
+	assert.Equal(t, "Manual", run.FactoryContext.Data().Trigger)
+}
+
 func TestDispatchThinkingLevelsRequireCompatibleLineRunners(t *testing.T) {
 	for _, components := range [][]string{
 		{runnerCodex}, {runnerClaudeCode}, {models.SuperPlaneRunnerComponent}, {runnerOpenRouter}, {runnerCodex, runnerClaudeCode},

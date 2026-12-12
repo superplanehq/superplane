@@ -13,6 +13,7 @@ const (
 	RunnerFlowTask            RunnerFlow = "task"
 	RunnerFlowMergeConfidence RunnerFlow = "merge_confidence"
 	RunnerFlowSchedule        RunnerFlow = "schedule"
+	RunnerFlowAssistant       RunnerFlow = "assistant"
 
 	ScopeMembersRead        RunnerToolScope = "members:read"
 	ScopeOwnerRead          RunnerToolScope = "owner:read"
@@ -26,7 +27,6 @@ const (
 	ScopeChecksWrite        RunnerToolScope = "checks:write"
 	ScopeArtifactsRead      RunnerToolScope = "artifacts:read"
 	ScopeArtifactsWrite     RunnerToolScope = "artifacts:write"
-	ScopePlanWrite          RunnerToolScope = "plan:write"
 	ScopeEvidenceWrite      RunnerToolScope = "evidence:write"
 	ScopeMergeChecksWrite   RunnerToolScope = "merge_checks:write"
 	ScopePullRequestsRead   RunnerToolScope = "pull_requests:read"
@@ -36,6 +36,9 @@ const (
 	ScopeCommentPullRequest RunnerToolScope = "pull_requests:comment"
 	ScopeClosePullRequest   RunnerToolScope = "pull_requests:close"
 	ScopeMergePullRequest   RunnerToolScope = "pull_requests:merge"
+	ScopeChatAsk            RunnerToolScope = "chat:ask"
+	ScopeChatPost           RunnerToolScope = "chat:post"
+	ScopeChatAct            RunnerToolScope = "chat:act"
 )
 
 // RunnerTool is one tool of the global runner MCP server and the scope that
@@ -62,7 +65,6 @@ var runnerTools = []RunnerTool{
 	{Name: "get_artifact", Scope: ScopeArtifactsRead},
 	{Name: "add_artifact", Scope: ScopeArtifactsWrite},
 	{Name: "remove_artifact", Scope: ScopeArtifactsWrite},
-	{Name: "propose_plan", Scope: ScopePlanWrite},
 	{Name: "report_visual_evidence_unavailable", Scope: ScopeEvidenceWrite},
 	{Name: "report_merge_check", Scope: ScopeMergeChecksWrite},
 	{Name: "open_pull_request", Scope: ScopePullRequestsWrite},
@@ -74,6 +76,20 @@ var runnerTools = []RunnerTool{
 	{Name: "merge_pull_request", Scope: ScopeMergePullRequest},
 	{Name: "move_task", Scope: ScopeTasksMove},
 	{Name: "attach_task", Scope: ScopeTasksAttach},
+	{Name: "ask_user", Scope: ScopeChatAsk},
+	{Name: "post_message", Scope: ScopeChatPost},
+	// Task runs, including Planning, need the catalog to name a real automation.
+	// A schedule run has no task, so it does not receive this tool.
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowTask},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowPlanning},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowMergeConfidence},
+	{Name: "list_automations", Scope: ScopeTasksRead, Flow: RunnerFlowAssistant},
+	{Name: "list_runs", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "get_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "start_automation", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "stop_run", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "move_task", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
+	{Name: "search_chat_history", Scope: ScopeChatAct, Flow: RunnerFlowAssistant},
 }
 
 func IsGitHubPullRequestScope(scope RunnerToolScope) bool {
@@ -97,18 +113,33 @@ var sharedRunnerScopes = []RunnerToolScope{
 	ScopeChecksWrite,
 	ScopeArtifactsRead,
 	ScopeArtifactsWrite,
+	ScopeChatAsk,
+	ScopeChatPost,
 }
 
 // Flow tools work only in their flow. Task runs get the evidence scope from
 // the run settings, see TaskCapabilityScopes.
 var runnerFlowScopes = map[RunnerFlow][]RunnerToolScope{
-	RunnerFlowPlanning:        withScopes(ScopePlanWrite),
+	// Planning is a finite task run. It writes the plan with add_artifact.
+	// It does not receive propose_plan.
+	RunnerFlowPlanning:        withScopes(),
 	RunnerFlowTask:            withScopes(ScopeTasksMove),
 	RunnerFlowMergeConfidence: withScopes(ScopeMergeChecksWrite, ScopeTasksMove),
 	// A schedule run has no task. It can find and create tasks, and move
 	// tasks that wait in its own stage. It can attach its run to those
 	// tasks, so the task timeline shows the run.
 	RunnerFlowSchedule: {ScopeTasksRead, ScopeTasksCreate, ScopeTasksMove, ScopeTasksAttach},
+	// The assistant explains and directs work. It does not write artifacts,
+	// checks, or pull requests. Automations do that work.
+	RunnerFlowAssistant: {
+		ScopeTasksRead,
+		ScopeChecksRead,
+		ScopeArtifactsRead,
+		ScopePullRequestsRead,
+		ScopeChatAsk,
+		ScopeChatPost,
+		ScopeChatAct,
+	},
 }
 
 func withScopes(extra ...RunnerToolScope) []RunnerToolScope {

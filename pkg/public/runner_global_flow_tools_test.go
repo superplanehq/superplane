@@ -37,58 +37,16 @@ type mergeRunnerStartup struct {
 func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
-	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
-	db := database.DB(t.Context())
-	token := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
-	// Planning credentials keep priority when the owner also prepares assessment access.
-	planningScope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
-	require.NoError(t, err)
-	require.NotNil(t, session.DraftWorkOrderID)
-	mixed := core.ExecutionContext{
-		ID: planningScope.NodeExecutionID, RunID: planningScope.CanvasRunID,
-		WorkflowID: planningScope.CanvasID.String(), OrganizationID: planningScope.OrganizationID.String(),
-		NodeID: planningScope.NodeID, BaseURL: "http://app.test",
-		Configuration: map[string]any{"environment": []map[string]any{{
-			"name": runner.EnvSuperplaneMergeConfidenceOrderID, "value": session.DraftWorkOrderID.String(), "valueSource": "literal",
-		}}},
-	}
-	require.NoError(t, mergeconfidence.PrepareRunner(db, &mixed))
-	require.NotEmpty(t, mixed.RunnerEnvironment[runner.EnvSuperplaneRunnerAuthorization])
-	token = runnerTokenFrom(runner.AttachRunnerEnv(mixed, []runner.TaskEnvironmentVariable{
-		{Name: runner.EnvSuperplanePlanningID, Value: session.ID.String()},
-		{Name: runner.EnvSuperplaneRunToken, Value: planningToken},
-	}, 60))
-
-	assert.ElementsMatch(t, globalRunnerToolsWith("propose_plan"), listRunnerTools(t, server, token))
-
-	rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{
-		"scores": {
-			"clarity": {"score": 3, "summary": "Outcome, scope, and done are defined."},
-			"complexity": {"score": 2, "summary": "One agent can finish this in one run."},
-			"verifiability": {"score": 3, "summary": "Existing tests cover the change."}
-		},
-		"spec": "# Retry refunds\n\nStop double charges.\n"
-	}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"status":"shown"}`, rec.Body.String())
-
-	require.NotNil(t, session.DraftWorkOrderID)
-	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
-	require.NoError(t, err)
-	checks, err := order.ListChecks(db)
-	require.NoError(t, err)
-	assert.Len(t, checks, 3)
-	artifacts, err := order.ListArtifacts(db)
-	require.NoError(t, err)
-	require.NotEmpty(t, artifacts)
-	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
-
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
 	taskToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
-	rec = runnerRequest(t, server, http.MethodPut, taskToken, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	rec = runnerRequest(t, server, http.MethodPut, planningToken, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, listRunnerTools(t, server, taskToken), "propose_plan")
+
+	for _, token := range []string{taskToken, "not-a-token"} {
+		rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
+		assert.Equal(t, http.StatusGone, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Task chat replaced planning sessions.")
+	}
 }
 
 func TestRunnerGlobalMergeCheck(t *testing.T) {

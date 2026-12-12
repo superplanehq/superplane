@@ -459,6 +459,36 @@ test("runLoop writes wait continuation before the follow-up prompt", async () =>
   );
 });
 
+test("runLoop puts each turn context in the follow-up prompt", async () => {
+  const prompts = [];
+  const results = [
+    {
+      status: "message",
+      text: "First",
+      continuation: "Use origin_message_id origin-1 for actions in this turn.",
+    },
+    {
+      status: "message",
+      text: "Start the build",
+      continuation: "Use origin_message_id origin-2 for actions in this turn.",
+    },
+    { status: "ended" },
+  ];
+  await runLoop({
+    waitOnce: async () => results.shift(),
+    taskDir: fs.mkdtempSync(path.join(os.tmpdir(), "follow-up-origin-")),
+    runPrompt: async (text) => {
+      prompts.push(text);
+      return 0;
+    },
+    sleep: async () => {},
+    writeLiveLogRecord: () => {},
+  });
+  assert.match(prompts[0], /origin-1/);
+  assert.match(prompts[1], /origin-2/);
+  assert.match(prompts[1], /Start the build/);
+});
+
 test("interpretWaitResponse treats a Cloudflare 502 as idle pending", () => {
   const got = interpretWaitResponse(502, CLOUDFLARE_502);
   assert.deepEqual(got, { status: "pending" });
@@ -497,6 +527,27 @@ test("interpretWaitResponse ends on revocation and retries transient routing fai
 test("interpretWaitResponse ends when the planning session is gone", () => {
   assert.deepEqual(interpretWaitResponse(404, { message: "planning session not found" }), { status: "ended" });
   assert.deepEqual(interpretWaitResponse(404, {}, "planning session not found\n"), { status: "ended" });
+});
+
+test("interpretWaitResponse ends when the task chat is gone", () => {
+  assert.deepEqual(interpretWaitResponse(404, { message: "Task chat not found" }), { status: "ended" });
+});
+
+test("runLoop posts one notice when a follow-up prompt fails", async () => {
+  const notices = [];
+  const results = [{ status: "message", text: "Continue" }, { status: "ended" }];
+  const code = await runLoop({
+    waitOnce: async () => results.shift(),
+    runPrompt: async () => 1,
+    postNotice: async (text) => {
+      notices.push(text);
+    },
+    sleep: async () => {},
+    writeLiveLogRecord: () => {},
+    log: () => {},
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(notices, ["The assistant did not finish this reply."]);
 });
 
 test("interpretWaitResponse throws on 400", () => {

@@ -265,6 +265,21 @@ test("keeps the first and last output when a tool exceeds its limit", () => {
   assert.equal(tool.output.endsWith("mnopqrstuv"), true);
 });
 
+test("emits activity records for a task chat run", () => {
+  const records = [];
+  const stream = createActivityStream({
+    provider: "codex",
+    env: { SUPERPLANE_TASK_CHAT_ID: "chat-1" },
+    writeRecord: (record) => records.push(record),
+  });
+
+  stream.start();
+  stream.end("passed");
+
+  assert.equal(records.length > 0, true);
+  assert.equal(records[0].activity_id.length > 0, true);
+});
+
 test("does not emit activity records outside analysis sessions", () => {
   const records = [];
   const stream = createActivityStream({ provider: "codex", env: {}, writeRecord: (record) => records.push(record) });

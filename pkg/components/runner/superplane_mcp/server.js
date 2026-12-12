@@ -16,6 +16,27 @@ const SERVER_NAME = "superplane_global";
 // much longer. Every tool call must return before the shortest agent limit.
 const TOOL_CALL_TIMEOUT_MS = 270000;
 
+// The task move and the assistant move share a name. A task run keeps the
+// task tool. An assistant run keeps the tool that asks for intent.
+// start_automation exists only on the assistant flow. list_automations is
+// also on task runs, so it cannot select the assistant tool.
+function asksIntent(tool) {
+  const properties = tool.definition.inputSchema && tool.definition.inputSchema.properties;
+  return Boolean(properties && properties.intent);
+}
+
+function chooseNamedTools(tools, names) {
+  const assistant = names.has("start_automation");
+  const byName = new Map();
+  for (const tool of tools) {
+    const name = tool.definition.name;
+    if (!names.has(name)) continue;
+    const current = byName.get(name);
+    if (!current || assistant === asksIntent(tool)) byName.set(name, tool);
+  }
+  return [...byName.values()];
+}
+
 function createHandler({
   client = createClient(),
   tools = registry.allTools(),
@@ -50,7 +71,7 @@ function createHandler({
   async function allowedTools(refresh = false) {
     if (refresh) allowed = undefined;
     const names = await allowedNames();
-    return tools.filter((tool) => names.has(tool.definition.name));
+    return chooseNamedTools(tools, names);
   }
 
   async function callTool(id, params, transport) {

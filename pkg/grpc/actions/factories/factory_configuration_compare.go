@@ -100,6 +100,9 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 	if manifest.Name != target.factory.Name {
 		changes = append(changes, configurationChange("workspace", "name", target.factory.Name, manifest.Name))
 	}
+	if factoryAssistantChanged(target.factory, manifest.Assistant) {
+		changes = append(changes, configurationChange("assistant", "assistant", loadFactoryAssistant(target.factory), normalizedAssistantBlock(manifest.Assistant)))
+	}
 	byKey := configurationStagesByKey(target)
 	previousOrder, requestedOrder := []string{}, []string{}
 	for _, stage := range target.stages {
