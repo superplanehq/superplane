@@ -188,6 +188,32 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "502", events[0].Tags["status"])
 }
 
+func TestLoggingMiddleware_RedactsPublicArtifactIDFromPanicEvent(t *testing.T) {
+	const publicID = "c7c76733-b09f-485b-a079-72fe99a7e779"
+	const route = "/api/v1/public/artifacts/"
+	const panicValue = "artifact handler panicked"
+	transport := bindMiddlewareSentryHub(t)
+	logger, _ := newJSONLogger()
+	handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic(panicValue)
+	}))
+	request := httptest.NewRequest(http.MethodGet, route+publicID+"/%73creen.png", nil)
+
+	require.PanicsWithValue(t, panicValue, func() {
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	})
+
+	events := transport.Events()
+	require.Len(t, events, 1)
+	event := events[0]
+	require.NotNil(t, event.Request)
+	encoded, err := json.Marshal(event)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(encoded, []byte(publicID)), "serialized event contains the public artifact ID")
+	assert.Equal(t, "http://example.com"+route+"[redacted]/screen.png", event.Request.URL)
+	assert.Equal(t, "500", event.Tags["status"])
+}
+
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {
 	t.Helper()
 	transport := &memorySentryTransport{}

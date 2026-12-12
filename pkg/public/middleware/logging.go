@@ -207,7 +207,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(r)
+		scope.SetRequest(requestForTelemetry(r))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -236,19 +236,32 @@ func captureHTTPError(r *http.Request, status int) {
 			request = requestWithoutBody(r)
 			scope.SetRequestBody(nil)
 		}
+		request = requestForTelemetry(request)
 		scope.SetRequest(request)
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, r.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
 			return
 		}
 
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func requestForTelemetry(r *http.Request) *http.Request {
+	path := requestLogPath(r)
+	if path == r.URL.Path {
+		return r
+	}
+
+	clone := r.Clone(r.Context())
+	clone.URL.Path = path
+	clone.URL.RawPath = ""
+	return clone
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
