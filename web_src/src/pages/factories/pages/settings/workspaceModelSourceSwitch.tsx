@@ -18,6 +18,7 @@ import { useClaudeConnectionSetup } from "../../claude/useClaudeConnectionSetup"
 import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
+import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { IntakeDefaultOwnerField } from "../IntakeDefaultOwnerField";
 import {
   type LLMModelsSwitchDialog,
@@ -60,6 +61,9 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
         {renderSourceDialogHeader(settings, setup)}
         {!isSubscriptionTarget(dialog?.step ?? "") && dialog?.step !== "connect" && (
           <SourceDialogBackButton settings={settings} setup={setup} />
+        )}
+        {((choosing && settings.subscription.offered) || switcher.requiresClaude) && settings.claudeAccess.message && (
+          <ClaudeSubscriptionAccessNotice message={settings.claudeAccess.message} retry={settings.claudeAccess.retry} />
         )}
         {renderSourceDialogBody(settings, setup)}
       </DialogContent>
@@ -249,6 +253,7 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
   const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, copy.provider);
   const connect = () => switcher.setDialog({ step: "connect", source: target });
   const changingOwner = settings.source === target;
+  const canSave = target !== "claude-subscription" || settings.subscription.claudeEnabled;
   const selectedEligible =
     eligibility.data?.members?.some((member) => member.userId === switcher.defaultOwnerId && member.eligible) === true;
   const noConnectedMembers =
@@ -292,7 +297,7 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
         </Button>
         <Button
           type="button"
-          disabled={!selectedEligible || switcher.saving || eligibility.isFetching}
+          disabled={!canSave || !selectedEligible || switcher.saving || eligibility.isFetching}
           onClick={() => void switcher.saveSwitch(target)}
         >
           {changingOwner ? "Save default owner" : copy.switchAction}
