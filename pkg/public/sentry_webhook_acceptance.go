@@ -19,6 +19,22 @@ import (
 	"gorm.io/gorm"
 )
 
+func readSentryWebhookBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxEventSize))
+	if err == nil {
+		return body, true
+	}
+
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+
+	http.Error(w, "invalid webhook payload", http.StatusBadRequest)
+	return nil, false
+}
+
 // acceptSentryWebhook commits the receipt and all matching workflow events
 // before answering Sentry. RabbitMQ only speeds up routing; the event router
 // also polls pending events from the database.
@@ -110,14 +126,13 @@ func notifySentryWorkflowEvents(events []models.CanvasEvent) {
 // admits events from that connection.
 func (s *Server) acceptSentryIntegrationWebhook(w http.ResponseWriter, r *http.Request, integration *models.Integration) {
 	started := time.Now()
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "invalid webhook payload", http.StatusBadRequest)
+	body, ok := readSentryWebhookBody(w, r)
+	if !ok {
 		return
 	}
 
 	integrationCtx := contexts.NewIntegrationContext(database.DB(r.Context()), nil, integration, s.encryptor, s.registry, nil)
-	err = sentryintegration.AuthenticateIntegrationWebhook(integrationCtx, r.Header.Get("Sentry-Hook-Signature"), body)
+	err := sentryintegration.AuthenticateIntegrationWebhook(integrationCtx, r.Header.Get("Sentry-Hook-Signature"), body)
 	if err != nil {
 		status := http.StatusForbidden
 		if !errors.Is(err, sentryintegration.ErrWebhookNotAuthenticated) {

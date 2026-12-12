@@ -92,6 +92,52 @@ func sentryNodeEvents(t *testing.T, node models.CanvasNode) []models.CanvasEvent
 	return events
 }
 
+func paddedSentryIssueBody(size int) []byte {
+	return append([]byte(issueWebhookBody), bytes.Repeat([]byte(" "), size-len(issueWebhookBody))...)
+}
+
+func TestSentryWebhooksRejectOversizedBodies(t *testing.T) {
+	resources, server := sentryAdmissionServer(t)
+	_, hostedNode := sentryAdmissionConnection(t, resources, map[string]any{"hostedApp": true, "installationUUID": "install-1"})
+	direct, directNode := sentryAdmissionConnection(t, resources, map[string]any{})
+	integrationCtx := contexts.NewIntegrationContext(database.Conn(), nil, direct, resources.Encryptor, resources.Registry, nil)
+	require.NoError(t, integrationCtx.SetSecret("clientSecret", []byte("direct-secret")))
+
+	body := paddedSentryIssueBody(MaxEventSize + 1)
+	receipts := database.Conn().Model(&models.SentryWebhookReceipt{})
+	var receiptsBefore int64
+	require.NoError(t, receipts.Count(&receiptsBefore).Error)
+
+	for _, route := range []struct {
+		name    string
+		handler http.HandlerFunc
+		request func() *http.Request
+		node    models.CanvasNode
+	}{
+		{"hosted", server.HandleSentryAppWebhook, func() *http.Request {
+			return signedSentryRequest("/api/v1/sentry/app/webhook", body, "wrong")
+		}, hostedNode},
+		{"direct", server.HandleIntegrationRequest, func() *http.Request {
+			return sentryConnectionRequest(direct, body, "wrong")
+		}, directNode},
+	} {
+		for name, length := range map[string]int64{"declared length": int64(len(body)), "unknown length": -1} {
+			t.Run(route.name+"/"+name, func(t *testing.T) {
+				request := route.request()
+				request.ContentLength = length
+				recorder := httptest.NewRecorder()
+				route.handler(recorder, request)
+
+				assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code)
+				assert.Empty(t, sentryNodeEvents(t, route.node))
+				var receiptsAfter int64
+				require.NoError(t, receipts.Count(&receiptsAfter).Error)
+				assert.Equal(t, receiptsBefore, receiptsAfter)
+			})
+		}
+	}
+}
+
 func TestSentryHostedWebhookAdmitsWorkflowEvents(t *testing.T) {
 	resources, server := sentryAdmissionServer(t)
 	_, node := sentryAdmissionConnection(t, resources, map[string]any{"hostedApp": true, "installationUUID": "install-1"})
@@ -101,7 +147,8 @@ func TestSentryHostedWebhookAdmitsWorkflowEvents(t *testing.T) {
 
 	started := time.Now()
 	recorder := httptest.NewRecorder()
-	server.HandleSentryAppWebhook(recorder, signedSentryRequest("/api/v1/sentry/app/webhook", []byte(issueWebhookBody), "csecret"))
+	body := paddedSentryIssueBody(MaxEventSize)
+	server.HandleSentryAppWebhook(recorder, signedSentryRequest("/api/v1/sentry/app/webhook", body, "csecret"))
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	assert.Less(t, time.Since(started), 2*time.Second)
@@ -187,12 +234,17 @@ func TestSentryDirectWebhookAdmitsOnlyVerifiedEvents(t *testing.T) {
 	assert.Empty(t, sentryNodeEvents(t, node))
 
 	good := httptest.NewRecorder()
-	server.HandleIntegrationRequest(good, sentryConnectionRequest(integration, []byte(issueWebhookBody), "direct-secret"))
+	body := paddedSentryIssueBody(MaxEventSize)
+	server.HandleIntegrationRequest(good, sentryConnectionRequest(integration, body, "direct-secret"))
 	require.Equal(t, http.StatusOK, good.Code)
 	events := sentryNodeEvents(t, node)
 	require.Len(t, events, 1)
-	_, ok := sentryintegration.ReceiptIDFromEventData(events[0].Data.Data())
-	assert.True(t, ok)
+	receiptID, ok := sentryintegration.ReceiptIDFromEventData(events[0].Data.Data())
+	require.True(t, ok)
+	assert.Equal(t, receiptID.String(), good.Header().Get(sentryintegration.HeaderWebhookReceipt))
+	var receipt models.SentryWebhookReceipt
+	require.NoError(t, database.Conn().First(&receipt, receiptID).Error)
+	assert.Equal(t, models.SentryWebhookOutcomeAccepted, receipt.Outcome)
 }
 
 func TestSentryDirectWebhookDoesNotWaitForIssueAPI(t *testing.T) {
