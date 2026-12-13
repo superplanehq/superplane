@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -134,28 +133,23 @@ func (c *ApproveMergeRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *ApproveMergeRequest) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequestApproval", c.perform)
+}
+
+func (c *ApproveMergeRequest) perform(ctx core.ActionCallContext) (any, error) {
 	var config ApproveMergeRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	approval, err := client.ApproveMergeRequest(context.Background(), config.Project, config.MergeRequestIID, &ApproveMergeRequestRequest{
+	return client.ApproveMergeRequest(ctx.Context, config.Project, config.MergeRequestIID, &ApproveMergeRequestRequest{
 		SHA: config.SHA,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to approve merge request: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequestApproval",
-		[]any{approval},
-	)
 }
 
 func (c *ApproveMergeRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

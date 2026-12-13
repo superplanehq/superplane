@@ -3,7 +3,7 @@ import { Label } from "@/components/ui/label";
 import { useConnectedIntegrations } from "@/hooks/useIntegrations";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useId } from "react";
-import type { AutomationIntegrationBindings } from "../lib/customAutomationDefinition";
+import { integrationProviders, type AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
 type Connection = { id: string; name: string };
 
@@ -70,8 +70,8 @@ export function AutomationIntegrationSettings({
       <div>
         <h3 className="font-medium">Integrations</h3>
         <p className="text-sm text-muted-foreground">
-          Select connections for JavaScript steps. Each connection enables all supported SDK actions permitted by its
-          permissions.
+          Select connections for JavaScript, Bash, and MCP. Each connection enables the actions that its permissions
+          allow.
         </p>
       </div>
       {connections.isError && (
@@ -79,7 +79,7 @@ export function AutomationIntegrationSettings({
           SuperPlane could not load the organization connections.
         </p>
       )}
-      {(["github", "jira"] as const).map((provider) => {
+      {integrationProviders.map(({ id: provider, label }) => {
         const available = (connections.data ?? [])
           .filter(
             (connection) => connection.metadata?.integrationName === provider && connection.status?.state === "ready",
@@ -88,7 +88,7 @@ export function AutomationIntegrationSettings({
         return (
           <IntegrationConnectionSelect
             key={provider}
-            label={provider === "github" ? "GitHub" : "Jira"}
+            label={label}
             connections={available}
             selected={value?.[provider]?.uses}
             disabled={readOnly || connections.isPending || connections.isError}

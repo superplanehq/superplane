@@ -534,7 +534,7 @@ func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
 }
 
 func TestIntegrationBindingsRoundTrip(t *testing.T) {
-	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n" + manualTrigger + bashStep
+	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n  slack:\n    uses: engineering-slack\n  gitlab:\n    uses: engineering-gitlab\n" + manualTrigger + bashStep
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		t.Fatal(err)
@@ -547,7 +547,7 @@ func TestIntegrationBindingsRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(document.Definition, again.Definition) {
 		t.Fatalf("bindings changed: %s (%v)", encoded, err)
 	}
-	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {github: {id: connection}}\n"} {
+	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {discord: {uses: connection}}\n", "integrations: {slack: {id: connection}}\n", "integrations:\n  slack: {uses: first}\n  slack: {uses: second}\n"} {
 		if _, err := automationspec.Parse(definitionHeader + invalid + manualTrigger + bashStep); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}
