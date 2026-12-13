@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -123,26 +122,21 @@ func (c *GetIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetIssue) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.getIssue", c.perform)
+}
+
+func (c *GetIssue) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetIssueConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	issue, err := client.GetIssue(context.Background(), config.Project, config.IssueIID)
-	if err != nil {
-		return fmt.Errorf("failed to get issue: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.getIssue",
-		[]any{issue},
-	)
+	return client.GetIssue(ctx.Context, config.Project, config.IssueIID)
 }
 
 func (c *GetIssue) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

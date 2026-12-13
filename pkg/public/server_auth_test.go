@@ -48,7 +48,29 @@ func Test__Logout(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 
-	req := httptest.NewRequest("GET", "/logout", nil)
+	for _, tc := range []struct {
+		name   string
+		method string
+		site   string
+		status int
+	}{
+		{"GET cannot sign out", http.MethodGet, "same-origin", http.StatusMethodNotAllowed},
+		{"a different origin cannot sign out", http.MethodPost, "same-site", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/logout", nil)
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+			w := httptest.NewRecorder()
+			server.Router.ServeHTTP(w, req)
+
+			assert.Equal(t, tc.status, w.Code)
+			assert.Empty(t, w.Result().Cookies())
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/logout?redirect=%2Fsetup", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.AddCookie(&http.Cookie{
 		Name:  "account_token",
 		Value: token,
@@ -57,7 +79,8 @@ func Test__Logout(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.Router.ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusTemporaryRedirect, w.Code)
+	assert.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, "/login?redirect=%2Fsetup", w.Header().Get("Location"))
 
 	// Check that auth cookie was cleared
 	cookies := w.Result().Cookies()

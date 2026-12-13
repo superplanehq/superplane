@@ -311,6 +311,8 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected})
 	require.NoError(t, err)
+	// Closing the created task also ends its source run. A fresh run can create a replacement.
+	token = noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, "a closed task does not block a new one: %s", rec.Body.String())
 	second := decodeRunnerTask(t, rec.Body.Bytes())

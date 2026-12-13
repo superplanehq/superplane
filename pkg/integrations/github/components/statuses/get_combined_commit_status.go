@@ -99,34 +99,38 @@ func (c *GetCombinedCommitStatus) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetCombinedCommitStatus) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.combinedCommitStatus", []any{result})
+}
+
+func (c *GetCombinedCommitStatus) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetCombinedCommitStatusConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if config.Repository == "" {
-		return fmt.Errorf("repository is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("repository is required")}
 	}
 
 	if config.Ref == "" {
-		return fmt.Errorf("ref is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("ref is required")}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	status, err := getCombinedStatus(context.Background(), client, config.Repository, config.Ref)
+	status, err := getCombinedStatus(ctx.Context, client, config.Repository, config.Ref)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.combinedCommitStatus",
-		[]any{status},
-	)
+	return status, nil
 }
 
 func getCombinedStatus(ctx context.Context, client *common.Client, repository string, ref string) (*github.CombinedStatus, error) {

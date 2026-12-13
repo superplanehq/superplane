@@ -236,7 +236,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 	if err != nil {
 		return err
 	}
-	ownerID, err := requireSubscriptionRunOwner(tx, connection.OrganizationID, *lease.FactoryID, execution.RunID, connection.OwnerUserID)
+	ownerID, err := requireSubscriptionRunOwner(tx, SubscriptionProviderCodex, connection.OrganizationID, *lease.FactoryID, execution.RunID, connection.OwnerUserID)
 	if err != nil {
 		return err
 	}

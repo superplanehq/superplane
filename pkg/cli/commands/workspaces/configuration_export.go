@@ -19,8 +19,9 @@ import (
 
 type configurationExportCommand struct {
 	configurationTarget
-	outputDir string
-	overwrite bool
+	outputDir  string
+	outputFile string
+	overwrite  bool
 }
 
 func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
@@ -30,7 +31,8 @@ func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
 		Long: "Export the workspace name, stages, and automations. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
-	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for the .superplane folder")
+	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for exported files")
+	cmd.Flags().StringVar(&command.outputFile, "output-file", configurationManifestPath, "manifest path (.yml or .yaml) relative to --output-dir; custom files stay relative to the manifest")
 	cmd.Flags().BoolVar(&command.overwrite, "overwrite", false, "replace existing exported configuration files")
 	core.Bind(cmd, command, options)
 	return cmd
@@ -43,6 +45,13 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 	if strings.TrimSpace(c.outputDir) == "" {
 		return fmt.Errorf("pass --output-dir with a destination directory")
 	}
+	if strings.TrimSpace(c.outputFile) == "" {
+		return fmt.Errorf("invalid --output-file: use a relative YAML path")
+	}
+	outputFile, err := workspaceconfig.NormalizePath(c.outputFile)
+	if err != nil {
+		return fmt.Errorf("invalid --output-file: %w", err)
+	}
 	response, _, err := ctx.API.FactoryAPI.
 		FactoriesExportFactoryConfiguration(ctx.Context, strings.TrimSpace(c.workspace)).Execute()
 	if err != nil {
@@ -52,10 +61,13 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
+	if err := mapConfigurationExportPaths(files, outputFile); err != nil {
+		return err
+	}
 	if err := c.writeFiles(files); err != nil {
 		return err
 	}
-	manifestPath := filepath.Join(c.outputDir, filepath.FromSlash(configurationManifestPath))
+	manifestPath := filepath.Join(c.outputDir, filepath.FromSlash(outputFile))
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(map[string]string{"coverage": response.GetCoverage(), "manifest_path": manifestPath})
 	}
@@ -109,6 +121,32 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 	}
 	// Publish the manifest after every referenced file is ready.
 	return append(files, manifest), nil
+}
+
+func mapConfigurationExportPaths(files []openapi_client.FactoriesFactoryConfigurationFile, manifestPath string) error {
+	manifestDir := path.Dir(manifestPath)
+	canonicalPrefix := path.Dir(configurationManifestPath) + "/"
+	destinations := make(map[string]bool, len(files))
+	for i := range files {
+		source := files[i].GetPath()
+		destination := manifestPath
+		if source != configurationManifestPath {
+			destination = path.Join(manifestDir, strings.TrimPrefix(source, canonicalPrefix))
+		}
+		if destinations[destination] {
+			return fmt.Errorf("conflicting export paths: multiple files map to %q", destination)
+		}
+		files[i].SetPath(destination)
+		destinations[destination] = true
+	}
+	for _, file := range files {
+		for parent := path.Dir(file.GetPath()); parent != "."; parent = path.Dir(parent) {
+			if destinations[parent] {
+				return fmt.Errorf("conflicting export paths: %q must be both a file and a directory", parent)
+			}
+		}
+	}
+	return nil
 }
 
 type stagedConfigurationFile struct {

@@ -1,4 +1,4 @@
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
@@ -682,13 +682,13 @@ export function LinesPage() {
       showErrorToast("This intake template is not available yet.");
       return;
     }
-    if (factory?.onboarding?.codexSubscription && !usesCodexRoundRobin(factory.onboarding)) {
+    if (factory?.onboarding?.codexSubscription && !usesSubscriptionRoundRobin(factory.onboarding)) {
       setOwnerIntakeTemplate(template);
       return;
     }
     void createDefaultIntake(
       template.id,
-      usesCodexRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
+      usesSubscriptionRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
     ).catch((error) => {
       showErrorToast(getApiErrorMessage(error, "Failed to create intake automation"));
     });

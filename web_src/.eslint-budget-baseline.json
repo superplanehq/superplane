@@ -1,14 +1,14 @@
 {
-  "maxAllowedTotalIssues": 246,
+  "maxAllowedTotalIssues": 239,
   "maxAllowedByRule": {
-    "complexity": 109,
-    "max-lines-per-function": 65,
-    "max-statements": 47,
+    "complexity": 104,
+    "max-lines-per-function": 64,
+    "max-statements": 46,
     "max-lines": 25
   },
   "maxAllowedMetricMaximumByRule": {
     "max-lines": 3370,
     "complexity": 192
   },
-  "updatedAt": "2026-11-24T09:15:13.368Z"
+  "updatedAt": "2026-12-09T14:39:05.574Z"
 }

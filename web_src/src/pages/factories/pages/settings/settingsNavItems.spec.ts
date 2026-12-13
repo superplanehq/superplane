@@ -51,6 +51,7 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Account",
       "Notifications",
       "Codex",
+      "Cursor",
       "General",
       "Models",
       "MCP Server",

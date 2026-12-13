@@ -7,6 +7,7 @@ import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsN
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
 let modelStatusEnabled = false;
+let cursorEnabled = false;
 let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
@@ -21,6 +22,7 @@ vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
       if (id === "model_status") return modelStatusEnabled;
+      if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
@@ -96,6 +98,23 @@ describe("Workspace webhook discovery", () => {
       expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
       view.unmount();
       canReadFactories = true;
+    });
+  }
+});
+
+describe("Cursor discovery", () => {
+  for (const enabled of [false, true]) {
+    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+      cursorEnabled = enabled;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation query="personal connection" />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      view.unmount();
+      cursorEnabled = false;
     });
   }
 });

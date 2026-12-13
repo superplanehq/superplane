@@ -40,6 +40,20 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	}
 	setScript("sdk.")
 	suggest("artifacts")
+	setScript("sdk.github.")
+	suggest("createIssueComment")
+	setScript("sdk.github.")
+	suggest("createDeploymentStatus")
+	setScript("sdk.jira.")
+	suggest("transitionIssue")
+	setScript("sdk.jira.updateIssue({ ")
+	suggest("notifyUsers")
+	setScript("const workflow = await sdk.jira.getWorkflow({ project: \"ENG\", issueKey: \"ENG-1\" });\nworkflow.")
+	suggest("availableTransitions")
+	setScript("const labels = await sdk.github.addIssueLabel({ repository: \"acme/api\", issueNumber: \"42\", labels: [\"ready\"] });\nlabels[0].")
+	suggest("color")
+	setScript("sdk.jira.createIssue({ ")
+	suggest("summary")
 	setScript("sdk.tasks.")
 	suggest("getCurrent")
 	setScript("const { removed } = await sdk.checks.remove({ keys: [\"sdk-check\"] });\nremoved.fil")
@@ -61,4 +75,25 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	require.NoError(t, editor.Focus())
 	require.NoError(t, editor.Press("ControlOrMeta+End"))
 	suggest("tasks")
+	// Connection choices must survive switching editors and unrelated edits.
+	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Edit YAML", Exact: pw.Bool(true)}).Click())
+	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Open visual editor", Exact: pw.Bool(true)}).Click())
+	for _, provider := range []string{"GitHub", "Jira"} {
+		require.NoError(t, page.GetByRole("combobox", pw.PageGetByRoleOptions{Name: provider + " connection", Exact: pw.Bool(true)}).Click())
+		name := "engineering-" + map[string]string{"GitHub": "github", "Jira": "jira"}[provider]
+		require.NoError(t, page.GetByRole("option", pw.PageGetByRoleOptions{Name: name, Exact: pw.Bool(true)}).Click())
+	}
+	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Edit YAML", Exact: pw.Bool(true)}).Click())
+	yaml := page.GetByRole("textbox", pw.PageGetByRoleOptions{Name: "Automation YAML", Exact: pw.Bool(true)})
+	value, err := yaml.InputValue()
+	require.NoError(t, err)
+	require.Contains(t, value, "uses: engineering-github")
+	require.Contains(t, value, "uses: engineering-jira")
+	require.NoError(t, yaml.Fill(value+"\n# Keep these connections.\n"))
+	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Open visual editor", Exact: pw.Bool(true)}).Click())
+	for _, provider := range []string{"GitHub", "Jira"} {
+		text, err := page.GetByRole("combobox", pw.PageGetByRoleOptions{Name: provider + " connection", Exact: pw.Bool(true)}).TextContent()
+		require.NoError(t, err)
+		require.Contains(t, text, "engineering-")
+	}
 }

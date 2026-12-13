@@ -910,11 +910,60 @@ const customStageFactory = (name = "QA"): FactoriesFactory => ({
   ),
 });
 
+it.each(["implement", "custom-qa"])("starts a board run without a task in %s", async (columnKey) => {
+  await resetLinesBoardMocks();
+  const board = { id: "app-board", name: "Workspace check", columnKey, templateId: "custom-verification" };
+  const task = { ...board, id: "app-task", name: "Task check" };
+  useFactoryAutomations.mockReturnValue({ data: [board, task] });
+  const describeAutomation = vi
+    .spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation")
+    .mockImplementation(async ({ path }) => {
+      const automation = path.automationId === board.id ? board : task;
+      return {
+        data: {
+          customAutomation: {
+            automation,
+            settings: {
+              triggers: [
+                { startMode: "START_MODE_MANUAL", runContext: automation === board ? ["workspace"] : ["task"] },
+              ],
+            },
+          },
+        },
+        request: new Request("http://localhost/automation"),
+        response: new Response(),
+      };
+    });
+  const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+    data: { runId: `board-run-${columnKey}` },
+    request: new Request("http://localhost/automation/run"),
+    response: new Response(),
+  });
+  try {
+    renderLinesBoard(undefined, vi.fn(), customStageFactory());
+    const stage = within(screen.getByTestId(`lines-stage-shell-${columnKey === "implement" ? "phase-0" : columnKey}`));
+    const expand = stage.queryByRole("button", { name: /Expand automations/ });
+    if (expand) await userEvent.click(expand);
+    await userEvent.click(await stage.findByRole("button", { name: "Run Workspace check" }));
+    expect(stage.queryByRole("button", { name: "Run Task check" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(runAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.objectContaining({ automationId: board.id }),
+          body: {},
+        }),
+      ),
+    );
+  } finally {
+    describeAutomation.mockRestore();
+    runAutomation.mockRestore();
+  }
+});
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
   });
-
   it("moves a task that passed a custom last stage to Verify", () => {
     const factory = {
       ...REFUND_FACTORY,
@@ -1951,7 +2000,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=backlog");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeEnabled();
-    expect(screen.queryByRole("menuitem", { name: /Every pull request commit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Every pull request commit/ })).toBeEnabled();
   });
 
   it("opens the created scheduled intake in the board automation view", async () => {
@@ -2845,13 +2894,20 @@ describe("LinesPage board editing", () => {
     });
   });
 
-  it("hydrates a persisted column color on mount", async () => {
-    renderLinesBoard();
+  it.each([
+    ["Teal", "teal"],
+    ["Purple", "purple"],
+  ])("shows persisted %s as selected on mount", async (label, color) => {
+    const user = userEvent.setup();
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      lines: REFUND_FACTORY.lines?.map((line) =>
+        line.id === REFUND_LINE_PLAN_ID ? { ...line, columnColors: { backlog: color } } : line,
+      ),
+    });
 
-    const backlogLane = screen.getByTestId("lines-backlog-column");
-    for (const className of lineBoardColumnLaneProps("lime").surfaceClassName!.split(" ")) {
-      expect(backlogLane).toHaveClass(className);
-    }
+    await user.click(screen.getByRole("button", { name: "Backlog menu" }));
+    expect(screen.getByRole("option", { name: label, selected: true })).toBeInTheDocument();
   });
 
   it("picking a color saves it on the line and updates the lane immediately", async () => {

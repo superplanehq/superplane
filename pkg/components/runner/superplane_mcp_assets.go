@@ -10,13 +10,13 @@ import (
 // flow servers keep the name "superplane".
 const GlobalMCPServerName = "superplane_global"
 
-//go:embed superplane_mcp
+//go:embed superplane_mcp runner_credentials.js
 var globalMCPAssets embed.FS
 
 // GlobalMCPFiles returns the global runner MCP server. The runner writes the
 // files under SUPERPLANE_TASK_DIR/superplane_mcp.
 func GlobalMCPFiles() []TaskFile {
-	files := []TaskFile{}
+	files := []TaskFile{RunnerCredentialFile()}
 	err := fs.WalkDir(globalMCPAssets, "superplane_mcp", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".js") || strings.HasSuffix(path, "_test.js") {
 			return err
@@ -32,6 +32,14 @@ func GlobalMCPFiles() []TaskFile {
 		panic("read embedded global runner MCP files: " + err.Error())
 	}
 	return files
+}
+
+func RunnerCredentialFile() TaskFile {
+	content, err := globalMCPAssets.ReadFile("runner_credentials.js")
+	if err != nil {
+		panic(err)
+	}
+	return TaskFile{Path: "runner_credentials.js", Content: string(content), Mode: "0644"}
 }
 
 // AppendGlobalMCP ships the global runner MCP server and the task CLI to runs

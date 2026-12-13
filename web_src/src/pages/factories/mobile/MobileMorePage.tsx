@@ -13,6 +13,7 @@ import { useFactoryAutomations } from "@/hooks/useFactoryData";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { submitSignOut } from "@/lib/signOut";
 import { isThemePreference } from "@/lib/themePreference";
 import type { FeedbackCategory } from "@/lib/submitFeedback";
 import { posthog } from "@/posthog";
@@ -165,7 +166,7 @@ export function MobileMorePage() {
         className={`${ROW_BUTTON_CLASS} rounded-lg border border-border bg-card`}
         onClick={() => {
           posthog.reset();
-          window.location.href = "/logout";
+          submitSignOut();
         }}
       >
         <LogOut className="size-5 text-muted-foreground" aria-hidden />

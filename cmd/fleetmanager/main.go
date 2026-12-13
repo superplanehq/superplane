@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/fleets/provider"
 	awsprovider "github.com/superplanehq/superplane/pkg/fleets/provider/aws"
 	azureprovider "github.com/superplanehq/superplane/pkg/fleets/provider/azure"
+	daytonaprovider "github.com/superplanehq/superplane/pkg/fleets/provider/daytona"
 	dockerprovider "github.com/superplanehq/superplane/pkg/fleets/provider/docker"
 	gcpprovider "github.com/superplanehq/superplane/pkg/fleets/provider/gcp"
 	"github.com/superplanehq/superplane/pkg/fleets/reconcile"
@@ -313,6 +314,17 @@ func buildProvider(
 			Labels:              fleet.GCP.Labels,
 		}, log)
 		return resourceProvider, releaseArtifactResolver, fleet.GCP.Architecture, err
+	case fleetconfig.ProviderDaytona:
+		resourceProvider, err := daytonaprovider.New(daytonaprovider.Config{
+			APIURL:          os.Getenv("DAYTONA_V2_API_URL"),
+			APIKey:          os.Getenv("DAYTONA_API_KEY"),
+			FleetManagerID:  fleetManagerID,
+			ImageID:         fleet.Daytona.ImageID,
+			Architecture:    fleet.Daytona.Architecture,
+			Region:          fleet.Daytona.Region,
+			LifetimeSeconds: fleet.Daytona.LifetimeSeconds,
+		}, &http.Client{Timeout: manager.RequestTimeout()})
+		return resourceProvider, emptyArtifactResolver{}, fleet.Daytona.Architecture, err
 	case fleetconfig.ProviderDocker:
 		resourceProvider, err := dockerprovider.New(dockerprovider.Config{
 			FleetManagerID: fleetManagerID,

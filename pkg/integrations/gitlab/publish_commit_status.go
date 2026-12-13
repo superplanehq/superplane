@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -232,22 +231,26 @@ func (c *PublishCommitStatus) Setup(ctx core.SetupContext) error {
 }
 
 func (c *PublishCommitStatus) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, CommitStatusPayloadType, c.perform)
+}
+
+func (c *PublishCommitStatus) perform(ctx core.ActionCallContext) (any, error) {
 	var config PublishCommitStatusConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if strings.TrimSpace(config.SHA) == "" {
-		return errors.New("commit SHA is required")
+		return nil, invalidGitLabInput("commit SHA is required")
 	}
 
 	if !slices.Contains(commitStatusStates, config.State) {
-		return fmt.Errorf("invalid state %q: must be one of pending, running, success, failed, canceled, skipped", config.State)
+		return nil, invalidGitLabInput("Select a valid commit status.")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	// Optional fields are omitted when empty (the request struct uses omitempty).
@@ -266,21 +269,13 @@ func (c *PublishCommitStatus) Execute(ctx core.ExecutionContext) error {
 	if pipelineID := strings.TrimSpace(config.PipelineID); pipelineID != "" {
 		id, err := parseWholeNumberID(pipelineID, "pipeline ID")
 		if err != nil {
-			return err
+			return nil, &core.ActionInputError{Err: err}
 		}
 		req.PipelineID = &id
 	}
 
-	status, err := client.CreateCommitStatus(context.Background(), config.Project, strings.TrimSpace(config.SHA), req)
-	if err != nil {
-		return fmt.Errorf("failed to publish commit status: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		CommitStatusPayloadType,
-		[]any{status},
-	)
+	status, err := client.CreateCommitStatus(ctx.Context, config.Project, strings.TrimSpace(config.SHA), req)
+	return describeGitLabResult(status, err, "publish commit status")
 }
 
 func (c *PublishCommitStatus) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

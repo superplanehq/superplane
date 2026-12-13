@@ -31,10 +31,11 @@ const (
 	installationTokenEnvironment  = "INSTALLATION_ADMIN_TOKEN"
 	fleetManagerTokenEnvironment  = "FLEET_MANAGER_API_TOKEN"
 
-	ProviderAWS    = "aws"
-	ProviderAzure  = "azure"
-	ProviderDocker = "docker"
-	ProviderGCP    = "gcp"
+	ProviderAWS     = "aws"
+	ProviderAzure   = "azure"
+	ProviderDaytona = "daytona"
+	ProviderDocker  = "docker"
+	ProviderGCP     = "gcp"
 )
 
 // GCP stores the Fleet Manager and fleet IDs as instance labels.
@@ -95,6 +96,7 @@ type Fleet struct {
 	Azure         Azure     `json:"azure"`
 	GCP           GCP       `json:"gcp"`
 	Docker        Docker    `json:"docker"`
+	Daytona       Daytona   `json:"daytona"`
 }
 
 type FleetSpec struct {
@@ -168,6 +170,13 @@ type Docker struct {
 	Init         bool     `json:"init"`
 	User         string   `json:"user"`
 	Entrypoint   []string `json:"entrypoint"`
+}
+
+type Daytona struct {
+	ImageID         string `json:"imageId"`
+	Architecture    string `json:"architecture"`
+	Region          string `json:"region"`
+	LifetimeSeconds int    `json:"lifetimeSeconds"`
 }
 
 func Load(path string) (*Config, error) {
@@ -305,6 +314,9 @@ func (c *Config) applyDefaults() {
 		fleet.Azure.IdentityID = strings.TrimSpace(fleet.Azure.IdentityID)
 		fleet.Azure.Zones = nonEmpty(fleet.Azure.Zones)
 		fleet.GCP.applyDefaults()
+		fleet.Daytona.ImageID = strings.TrimSpace(fleet.Daytona.ImageID)
+		fleet.Daytona.Architecture = strings.ToLower(strings.TrimSpace(fleet.Daytona.Architecture))
+		fleet.Daytona.Region = strings.TrimSpace(fleet.Daytona.Region)
 		fleet.Docker.Image = strings.TrimSpace(fleet.Docker.Image)
 		fleet.Docker.Architecture = strings.ToLower(
 			strings.TrimSpace(fleet.Docker.Architecture),
@@ -401,9 +413,21 @@ func (c *Config) validate() error {
 			)
 		case fleet.Provider != ProviderAWS &&
 			fleet.Provider != ProviderAzure &&
+			fleet.Provider != ProviderDaytona &&
 			fleet.Provider != ProviderGCP &&
 			fleet.Provider != ProviderDocker:
 			return fmt.Errorf("%s.provider is invalid", prefix)
+		case fleet.Provider == ProviderDaytona:
+			switch {
+			case !strings.HasPrefix(fleet.Daytona.ImageID, "img_") || len(fleet.Daytona.ImageID) == len("img_"):
+				return fmt.Errorf("%s.daytona.imageId must be a Daytona image ID", prefix)
+			case fleet.Daytona.Architecture != "amd64" && fleet.Daytona.Architecture != "arm64":
+				return fmt.Errorf("%s.daytona.architecture must be amd64 or arm64", prefix)
+			case fleet.Daytona.Region == "":
+				return fmt.Errorf("%s.daytona.region is required", prefix)
+			case fleet.Daytona.LifetimeSeconds < 1 || fleet.Daytona.LifetimeSeconds > 86400:
+				return fmt.Errorf("%s.daytona.lifetimeSeconds must be between 1 and 86400", prefix)
+			}
 		case fleet.Provider == ProviderGCP:
 			if err := fleet.validateGCP(prefix); err != nil {
 				return err

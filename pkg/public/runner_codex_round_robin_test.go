@@ -29,6 +29,7 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 	require.NoError(t, err)
 	execution, err := task.FindExecution(db)
 	require.NoError(t, err)
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	memberIDs := []string{r.User.String()}
 	for _, name := range []string{"Ben", "Chen"} {
 		user := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: name}

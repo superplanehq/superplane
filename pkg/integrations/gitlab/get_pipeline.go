@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -105,27 +104,26 @@ func (c *GetPipeline) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetPipeline) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.pipeline", c.perform)
+}
+
+func (c *GetPipeline) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetPipelineConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
-	p, err := strconv.ParseFloat(config.Pipeline, 64)
+	id, err := parseWholeNumberID(config.Pipeline, "pipeline ID")
 	if err != nil {
-		return fmt.Errorf("pipeline ID must be a number: %v", err)
+		return nil, invalidGitLabInput("Enter a valid pipeline ID.")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	pipeline, err := client.GetPipeline(config.Project, int(p))
-	if err != nil {
-		return fmt.Errorf("failed to get pipeline: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gitlab.pipeline", []any{pipeline})
+	return client.GetPipeline(config.Project, id)
 }
 
 func (c *GetPipeline) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

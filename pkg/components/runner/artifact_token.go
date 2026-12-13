@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -397,7 +396,7 @@ func ParseArtifactUploadToken(signer *jwt.Signer, token string) (*ArtifactUpload
 
 func HasArtifactUploadToken(environment []TaskEnvironmentVariable) bool {
 	value, ok := environmentValue(environment, EnvSuperplaneArtifactToken)
-	return ok && value != ""
+	return (ok && value != "") || HasVisualEvidence(environment) || HasPublishLinks(environment)
 }
 
 func HasVisualEvidence(environment []TaskEnvironmentVariable) bool {
@@ -439,36 +438,10 @@ func AttachArtifactUploadEnv(ctx core.ExecutionContext, environment []TaskEnviro
 		return environment
 	}
 	baseURL := RunnerSuperplaneBaseURL(ctx.BaseURL)
-	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if baseURL == "" || secret == "" {
-		if ctx.Logger != nil {
-			ctx.Logger.Warn("skip artifact upload token: SuperPlane URL or JWT secret is missing")
-		}
+	if baseURL == "" {
 		return environment
 	}
-	ttl := time.Duration(0)
-	if timeoutSeconds > 0 {
-		ttl = time.Duration(timeoutSeconds)*time.Second + artifactTokenGracePeriod
-	}
-	token, err := MintArtifactUploadToken(jwt.NewSigner(secret), ArtifactUploadScope{
-		OrganizationID:  runContext.OrganizationID,
-		FactoryID:       runContext.FactoryID,
-		WorkOrderID:     runContext.WorkOrderID,
-		CanvasID:        canvasID,
-		CanvasRunID:     ctx.RunID,
-		NodeExecutionID: ctx.ID,
-		NodeID:          ctx.NodeID,
-	}, ttl)
-	if err != nil {
-		if ctx.Logger != nil {
-			ctx.Logger.WithError(err).Warn("skip artifact upload token: failed to mint token")
-		}
-		return environment
-	}
-	environment = append(environment,
-		TaskEnvironmentVariable{Name: EnvSuperplaneBaseURL, Value: strings.TrimRight(baseURL, "/")},
-		TaskEnvironmentVariable{Name: EnvSuperplaneArtifactToken, Value: token},
-	)
+	environment = append(environment, TaskEnvironmentVariable{Name: EnvSuperplaneBaseURL, Value: strings.TrimRight(baseURL, "/")})
 	if enabled {
 		environment = append(environment,
 			TaskEnvironmentVariable{Name: EnvSuperplaneVisualEvidence, Value: "yes"},

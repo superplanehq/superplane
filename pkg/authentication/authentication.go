@@ -133,15 +133,16 @@ func (a *Handler) InitializeProviders(providers map[string]ProviderConfig) {
 }
 
 func (a *Handler) RegisterRoutes(router *mux.Router) {
-	router.HandleFunc("/logout", a.handleLogout).Methods("GET")
+	protectOrigin := http.NewCrossOriginProtection().Handler
+	router.Handle("/logout", protectOrigin(http.HandlerFunc(a.handleLogout)))
 	router.HandleFunc("/auth/config", a.handleAuthConfig).Methods("GET")
 	if a.passwordLoginEnabled {
-		router.HandleFunc("/login", a.handlePasswordLogin).Methods("POST")
-		router.HandleFunc("/signup", a.handlePasswordSignup).Methods("POST")
+		router.Handle("/login", protectOrigin(http.HandlerFunc(a.handlePasswordLogin))).Methods("POST")
+		router.Handle("/signup", protectOrigin(http.HandlerFunc(a.handlePasswordSignup))).Methods("POST")
 	}
 	if a.magicCodeEnabled {
-		router.HandleFunc("/auth/magic-code/request", a.handleMagicCodeRequest).Methods("POST")
-		router.HandleFunc("/auth/magic-code/verify", a.handleMagicCodeVerify).Methods("POST")
+		router.Handle("/auth/magic-code/request", protectOrigin(http.HandlerFunc(a.handleMagicCodeRequest))).Methods("POST")
+		router.Handle("/auth/magic-code/verify", protectOrigin(http.HandlerFunc(a.handleMagicCodeVerify))).Methods("POST")
 		router.HandleFunc("/auth/magic-code/verify", a.handleMagicLinkRedirect).Methods("GET")
 	}
 
@@ -486,6 +487,12 @@ func (a *Handler) handleSuccessfulAuth(w http.ResponseWriter, r *http.Request, a
 }
 
 func (a *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
+
 	logging.AddRequestLogFields(r.Context(), log.Fields{
 		"action": "logout",
 		"object": "account",
@@ -514,10 +521,10 @@ func (a *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	supportsession.ClearCookie(w, r)
 
 	if endSessionURL != "" {
-		http.Redirect(w, r, endSessionURL, http.StatusTemporaryRedirect) // #nosec G710 -- the URL comes from the identity provider discovery document.
+		http.Redirect(w, r, endSessionURL, http.StatusSeeOther) // #nosec G710 -- the URL comes from the identity provider discovery document.
 		return
 	}
-	http.Redirect(w, r, getPostLogoutRedirectURL(r), http.StatusTemporaryRedirect) // #nosec G710 -- getPostLogoutRedirectURL returns a validated internal path.
+	http.Redirect(w, r, getPostLogoutRedirectURL(r), http.StatusSeeOther) // #nosec G710 -- getPostLogoutRedirectURL returns a validated internal path.
 }
 
 func getPostLogoutRedirectURL(r *http.Request) string {

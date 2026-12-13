@@ -63,6 +63,38 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestLoadDaytonaFleetWithImageAndExplicitLifetime(t *testing.T) {
+	body := `{
+		"id": "manager",
+		"superplaneUrl": "https://superplane.example",
+		"installationAdminToken": "token",
+		"fleets": [{
+			"id": "sandbox",
+			"provider": "daytona",
+			"daytona": {
+				"imageId": "img_runner",
+				"architecture": "amd64",
+				"region": "us-east",
+				"lifetimeSeconds": 7200
+			}
+		}]
+	}`
+	config, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Fleets[0].Daytona; got != (Daytona{
+		ImageID: "img_runner", Architecture: "amd64", Region: "us-east", LifetimeSeconds: 7200,
+	}) {
+		t.Fatalf("Daytona config = %+v", got)
+	}
+
+	noLifetime := strings.Replace(body, "7200", "0", 1)
+	if _, err := Load(writeConfig(t, noLifetime)); err == nil || !strings.Contains(err.Error(), "daytona.lifetimeSeconds") {
+		t.Fatalf("expected invalid Daytona lifetime, got %v", err)
+	}
+}
+
 func TestLoadRejectsSnakeCaseFields(t *testing.T) {
 	_, err := Load(writeConfig(t, `{"superplane_url":"https://superplane.example"}`))
 	if err == nil || !strings.Contains(err.Error(), `unknown field "superplane_url"`) {

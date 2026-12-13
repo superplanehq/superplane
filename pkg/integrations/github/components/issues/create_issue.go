@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/google/go-github/v84/github"
@@ -140,14 +139,22 @@ func (c *CreateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issue", []any{result})
+}
+
+func (c *CreateIssue) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateIssueConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
@@ -169,16 +176,12 @@ func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
 		issueRequest.Labels = &config.Labels
 	}
 
-	issue, _, err := client.CreateIssue(context.Background(), config.Repository, issueRequest)
+	issue, _, err := client.CreateIssue(ctx.Context, config.Repository, issueRequest)
 	if err != nil {
-		return fmt.Errorf("failed to create issue: %w", err)
+		return nil, fmt.Errorf("failed to create issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issue",
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *CreateIssue) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
