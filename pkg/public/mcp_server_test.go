@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/ee/sso"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -509,6 +511,98 @@ func TestMCPAuthorizeWithoutMatchingWorkspacesForDoesNotCreateCode(t *testing.T)
 	assert.NotEqual(t, http.StatusFound, postRec.Code)
 	assert.Contains(t, postRec.Body.String(), `name="workspaces_for" value="`+r.Organization.ID.String()+`"`)
 	assert.Empty(t, postRec.Header().Get("Location"))
+}
+
+func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
+	r := support.Setup(t)
+	server, _, _ := setupTestServer(r, t)
+	server.sso = sso.New(sso.Config{})
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	member := support.CreateUser(t, r, orgID)
+	require.False(t, member.IsOwner)
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+	factory, err := models.CreateFactory(db, orgID, "Consent fixture", "", "CNS")
+	require.NoError(t, err)
+	otherOrg, err := models.CreateOrganization(support.RandomName("org"), "Other")
+	require.NoError(t, err)
+	otherMember, err := models.CreateUser(otherOrg.ID, *member.AccountID, member.Name, *member.Email)
+	require.NoError(t, err)
+
+	createConnection := func(user *models.User) uuid.UUID {
+		connection := &models.SSOConnection{
+			OrganizationID: user.OrganizationID, Protocol: models.SSOProtocolOIDC,
+			Preset: models.SSOPresetGeneric, DisplayName: "Test SSO", Status: models.SSOStatusActive,
+			Enforcement: models.SSOEnforcementRequired, AllowOwnerBypass: false,
+			DefaultRole: models.RoleOrgOperator, MaxSessionAgeSeconds: models.SSODefaultSessionAge,
+			Config: datatypes.JSON(`{}`),
+		}
+		require.NoError(t, connection.Save(db))
+		subject := user.ID.String()
+		require.NoError(t, db.Create(&models.SSOIdentity{
+			ConnectionID: connection.ID, OrganizationID: user.OrganizationID, AccountID: *user.AccountID,
+			UserID: &user.ID, Subject: &subject, Email: *user.Email, Active: true, ProvisionedBy: models.SSOProvisionedByJIT,
+		}).Error)
+		return connection.ID
+	}
+	connectionID := createConnection(member)
+	otherConnectionID := createConnection(otherMember)
+	redirectURI := mcpserver.CursorRedirectURIs[0]
+	consent, err := mcpserver.MintConsentToken(server.jwt, mcpserver.ConsentClaims{
+		ClientID: mcpserver.LocalClientID, RedirectURI: redirectURI, Resource: "http://localhost:8000/mcp",
+		CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code",
+	})
+	require.NoError(t, err)
+	form := url.Values{
+		"consent": {consent}, "organization_id": {orgID.String()},
+		"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
+	}
+
+	for _, tc := range []struct {
+		name         string
+		connectionID uuid.UUID
+		allowed      bool
+	}{
+		{name: "requires SSO for a non-SSO session"},
+		{name: "requires SSO for a session from another organization", connectionID: otherConnectionID},
+		{name: "accepts SSO for the selected organization", connectionID: connectionID, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			claims := map[string]string{}
+			if tc.connectionID != uuid.Nil {
+				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", tc.connectionID, now.Unix())
+			}
+			token, err := authentication.GenerateAccountToken(server.jwt, member.AccountID.String(), now, time.Hour, claims)
+			require.NoError(t, err)
+			req := mcpRequest(http.MethodPost, "/oauth/authorize", form.Encode())
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Organization-ID", otherOrg.ID.String())
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+			res := httptest.NewRecorder()
+			server.Router.ServeHTTP(res, req)
+
+			if !tc.allowed {
+				assert.Equal(t, http.StatusUnauthorized, res.Code)
+				assert.Equal(t, "/auth/sso/"+connectionID.String()+"/start", res.Header().Get("X-SuperPlane-SSO-Start"))
+				assert.Contains(t, res.Body.String(), "try again")
+				assert.Empty(t, res.Header().Get("Location"))
+				var count int64
+				require.NoError(t, db.Model(&models.MCPOAuthCode{}).
+					Where("client_id = ? AND organization_id = ? AND user_id = ?", mcpserver.LocalClientID, orgID, member.ID).
+					Count(&count).Error)
+				assert.Zero(t, count)
+				return
+			}
+			require.Equal(t, http.StatusFound, res.Code, res.Body.String())
+			location, err := url.Parse(res.Header().Get("Location"))
+			require.NoError(t, err)
+			require.NotEmpty(t, location.Query().Get("code"))
+			location.RawQuery = ""
+			assert.Equal(t, redirectURI, location.String())
+		})
+	}
 }
 
 func TestMCPAuthorizeConsentDoesNotShowCodexMetadataURL(t *testing.T) {
