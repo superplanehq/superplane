@@ -106,6 +106,39 @@ describe("timingsForConsoleColumns", () => {
     expect(timings.implement?.durationMs).toBe(NOW - Date.parse(IMPLEMENT_AT));
   });
 
+  it.each([
+    { status: "waiting" as const, verifyRuns: [] },
+    { status: "running" as const, verifyRuns: [phase("verify", "Verify", DONE_AT, "running")] },
+  ])("starts Verify dwell at the last configured phase's finish when the line is $status", ({ status, verifyRuns }) => {
+    const timings = timingsForConsoleColumns(
+      {
+        ...SPLIT_RUN_RUNNING,
+        lineStatus: status,
+        currentStepIndex: 1,
+        stageColumns: [
+          { id: "backlog", title: "Backlog" },
+          { id: "phase-0", title: "Plan" },
+          { id: "phase-1", title: "Build" },
+          { id: "custom-empty", title: "QA" },
+          { id: "verify", title: "Review" },
+          { id: "done", title: "Done" },
+        ],
+        phases: [
+          { ...phase("plan", "Plan", INTAKE_AT), columnKey: "phase-0", endedAt: IMPLEMENT_AT },
+          { ...phase("build", "Build", IMPLEMENT_AT), columnKey: "phase-1", endedAt: VERIFY_AT },
+          ...verifyRuns,
+        ],
+      },
+      NOW,
+    );
+
+    expect(timings["phase-1"]).toEqual({
+      enteredAt: IMPLEMENT_AT,
+      durationMs: Date.parse(VERIFY_AT) - Date.parse(IMPLEMENT_AT),
+    });
+    expect(timings.verify).toEqual({ enteredAt: VERIFY_AT, durationMs: NOW - Date.parse(VERIFY_AT) });
+  });
+
   it("stops dwell at the last ended time when the line is closed", () => {
     const implement = { ...phase("implement", "Implement", IMPLEMENT_AT, "failed"), endedAt: VERIFY_AT };
     const timings = timingsForConsoleColumns(

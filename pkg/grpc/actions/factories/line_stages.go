@@ -35,13 +35,16 @@ func parseFactoryLineStages(
 			return nil, err
 		}
 		nameKey := strings.ToLower(parsed.Name)
-		if seenNames[nameKey] {
+		// App-derived stage names can already collide when a line is created.
+		nameUnchanged := parsed.Name == strings.TrimSpace(existingByID[parsed.ID].Name)
+		previousNameUnchanged, duplicateName := seenNames[nameKey]
+		if duplicateName && (!nameUnchanged || !previousNameUnchanged) {
 			return nil, invalidArgument(fmt.Sprintf("stage name %q is duplicated", parsed.Name))
 		}
 		if seenIDs[parsed.ID] {
 			return nil, invalidArgument("stage id is duplicated")
 		}
-		seenNames[nameKey] = true
+		seenNames[nameKey] = nameUnchanged
 		seenIDs[parsed.ID] = true
 		result = append(result, parsed)
 	}

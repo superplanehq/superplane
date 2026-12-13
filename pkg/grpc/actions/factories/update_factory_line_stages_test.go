@@ -3,6 +3,7 @@ package factories
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -153,6 +154,39 @@ func TestUpdateFactoryLineStages(t *testing.T) {
 			updated.Line.Stages[2].Id,
 			updated.Line.Stages[3].Id,
 		})
+	})
+
+	t.Run("keeps existing duplicate names when editing stages", func(t *testing.T) {
+		factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+		require.NoError(t, err)
+		app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify", "start")
+		require.NoError(t, db.Model(app).Update("name", "Verify").Error)
+		step := models.FactoryLineStep{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint}
+		line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{step, step})
+		require.NoError(t, err)
+		stages := factoryLineStageRequests(line.StagesValue())
+		review := &pb.FactoryLine_Stage{Name: "Review", Kind: pb.FactoryLine_STAGE_KIND_CUSTOM}
+		request := &pb.UpdateFactoryLineRequest{
+			FactoryId: factory.ID.String(),
+			LineId:    line.ID.String(),
+			StageConfiguration: &pb.FactoryLine_StageConfiguration{
+				Stages: []*pb.FactoryLine_Stage{stages[0], review, stages[2], stages[1], stages[3], stages[4]},
+			},
+		}
+
+		updated, err := UpdateFactoryLine(t.Context(), r.Organization.ID.String(), request)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Backlog", "Review", "Verify", "Verify", "Verify", "Done"}, stageNames(updated.Line.Stages))
+		assert.Equal(t, stages[2].Id, updated.Line.Stages[2].Id)
+
+		for _, index := range []int{1, 4} {
+			duplicate := &pb.FactoryLine_Stage{Name: "verify", Kind: pb.FactoryLine_STAGE_KIND_CUSTOM}
+			request.StageConfiguration.Stages = slices.Insert(slices.Clone(updated.Line.Stages), index, duplicate)
+			_, err = UpdateFactoryLine(t.Context(), r.Organization.ID.String(), request)
+			code, _, ok := grpcerrors.HandlerStatus(err)
+			assert.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, code)
+		}
 	})
 
 	t.Run("detaches automations when their stage is removed", func(t *testing.T) {
