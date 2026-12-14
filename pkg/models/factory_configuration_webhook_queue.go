@@ -18,6 +18,16 @@ type FactoryConfigurationWebhookDelivery struct {
 	CreatedAt time.Time
 }
 
+func ListFactoryIDsForConfigurationWebhook(db *gorm.DB, webhook *Webhook) ([]uuid.UUID, error) {
+	selection, err := configurationWebhookSources(db, webhook)
+	if err != nil {
+		return nil, err
+	}
+	var factoryIDs []uuid.UUID
+	err = selection.Pluck("factory_id", &factoryIDs).Error
+	return factoryIDs, err
+}
+
 func EnqueueFactoryConfigurationSyncForWebhook(tx *gorm.DB, webhook *Webhook) error {
 	selection, err := configurationWebhookSources(tx, webhook)
 	if err != nil {

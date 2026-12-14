@@ -54,13 +54,16 @@ function preserveSyncFailure(
 }
 
 function refreshAppliedConfiguration(client: QueryClient, organizationId: string, factoryId: string) {
-  void client.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) }).then(() => {
-    const factory = client.getQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId));
-    if (!factory) return;
-    client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
-      factories?.map((current) => (current.id === factoryId ? { ...current, ...factory } : current)),
-    );
-  });
+  void client
+    .invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId), exact: true })
+    .then(() => {
+      const factory = client.getQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId));
+      if (!factory) return;
+      client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
+        factories?.map((current) => (current.id === factoryId ? { ...current, ...factory } : current)),
+      );
+    });
+  void client.invalidateQueries({ queryKey: factoryQueryKeys.apps(organizationId, factoryId) });
   void client.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
   void client.invalidateQueries({ queryKey: ["automation-source", organizationId, factoryId] });
   const apps = client.getQueryData<{ id?: string }[]>(factoryQueryKeys.apps(organizationId, factoryId)) ?? [];
@@ -91,12 +94,8 @@ export function useFactoryConfigurationSource(organizationId: string, factoryId:
       return storeSource(client, organizationId, factoryId, source);
     },
     enabled: enabled && Boolean(organizationId && factoryId),
-    refetchInterval: (query) => {
-      const source =
-        query.state.data ??
-        client.getQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId))?.configurationSource;
-      return source?.enabled ? 5_000 : false;
-    },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
 }
@@ -109,6 +108,8 @@ function useSourceMutationOptions(organizationId: string, factoryId: string) {
     onSuccess: async (source: FactoriesFactoryConfigurationSource) => {
       await client.cancelQueries({ queryKey: factoryQueryKeys.configurationSource(organizationId, factoryId) });
       storeSource(client, organizationId, factoryId, source);
+      // The worker can commit another update before the mutation response arrives.
+      void client.invalidateQueries({ queryKey: factoryQueryKeys.configurationSource(organizationId, factoryId) });
     },
     onError: () => {
       void client.invalidateQueries({ queryKey: factoryQueryKeys.configurationSource(organizationId, factoryId) });

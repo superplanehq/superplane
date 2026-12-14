@@ -7,6 +7,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/datatypes"
@@ -64,6 +65,7 @@ func ApplyFactoryConfigurationSync(ctx context.Context, deps IntakeDependencies,
 	if err != nil {
 		return nil, err
 	}
+	messages.PublishFactoryConfigurationSourceUpdated(claim.Source.FactoryID)
 	publishFactoryConfigurationNotifications(notifications)
 	return response, nil
 }
