@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/public/ws"
 	"google.golang.org/protobuf/proto"
@@ -60,7 +61,9 @@ func BroadcastFactoryWorkOrderUpdated(wsHub *ws.Hub, msg *pb.FactoryWorkOrderUpd
 	topic := FactoryWebsocketTopic(msg.FactoryId)
 	wsHub.BroadcastToWorkflow(topic, payload)
 	log.Debugf("Broadcasted work_order_updated to factory %s (order %s, reason %s)", msg.FactoryId, msg.OrderId, msg.Reason)
-	NotifyPublicBoard(msg.FactoryId)
+	if msg.Reason != messages.FactoryConfigurationSourceReason {
+		NotifyPublicBoard(msg.FactoryId)
+	}
 	return nil
 }
 

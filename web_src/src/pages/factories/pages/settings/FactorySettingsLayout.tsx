@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
 import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
+import { useWorkspaceWebsocket } from "@/hooks/useWorkspaceWebsocket";
 import { FactoryConfigurationSyncError } from "../../components/FactoryConfigurationSyncError";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { IntegrationsBasePathProvider } from "@/lib/integrationSettingsPaths";
@@ -114,6 +115,7 @@ function FactorySettingsLayoutContent({
   const { pathname } = useLocation();
   const { data: describedFactory, isLoading, error } = useFactory(organizationId, factoryId);
   const describedWorkspace = describedFactory ?? factories.find((item) => item.id === factoryId);
+  useWorkspaceWebsocket(organizationId, factoryId);
   const configurationSource = useWorkspaceConfigurationStatus(organizationId, factoryId, describedWorkspace);
   const factory = useMemo(
     () =>

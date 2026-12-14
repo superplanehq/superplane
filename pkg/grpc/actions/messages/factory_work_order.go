@@ -12,6 +12,7 @@ import (
 const (
 	// FactoryWorkOrderUpdatedRoutingKey: factory mutations / run fan-out -> EventDistributer -> websocket clients.
 	FactoryWorkOrderUpdatedRoutingKey = "factory-work-order-updated"
+	FactoryConfigurationSourceReason  = "configuration_source"
 )
 
 type FactoryWorkOrderUpdatedMessage struct {
@@ -35,6 +36,13 @@ func (m FactoryWorkOrderUpdatedMessage) Publish() error {
 
 func PublishFactoryWorkOrderUpdated(factoryID, orderID, reason string) error {
 	return NewFactoryWorkOrderUpdatedMessage(factoryID, orderID, reason).Publish()
+}
+
+// PublishFactoryConfigurationSourceUpdated tells workspace clients to read committed status.
+func PublishFactoryConfigurationSourceUpdated(factoryID uuid.UUID) {
+	if err := PublishFactoryWorkOrderUpdated(factoryID.String(), "", FactoryConfigurationSourceReason); err != nil {
+		log.WithError(err).WithField("factory_id", factoryID).Warn("Failed to publish configuration source update")
+	}
 }
 
 // PublishCodexConnectionChanges runs after commit. Login completion can change

@@ -215,11 +215,14 @@ func (w *WebhookProvisioner) handleIntegrationWebhook(logger *log.Entry, webhook
 		if err != nil {
 			logger.Errorf("Error handling provisioning error for webhook: %v", err)
 			reason = executorReasonInternal
-		} else if terminal && instance != nil {
-			publishWebhookSetupChanged(logger, instance)
+			return err
 		}
 
-		return err
+		publishConfigurationWebhookStatus(logger, lockedWebhook)
+		if terminal {
+			publishWebhookSetupChanged(logger, instance)
+		}
+		return nil
 	}
 
 	if err := w.markReady(lockedWebhook, metadata); err != nil {
@@ -228,6 +231,7 @@ func (w *WebhookProvisioner) handleIntegrationWebhook(logger *log.Entry, webhook
 		reason = executorReasonInternal
 		return err
 	}
+	publishConfigurationWebhookStatus(logger, lockedWebhook)
 	publishWebhookSetupChanged(logger, instance)
 
 	return nil
@@ -310,6 +314,20 @@ func (w *WebhookProvisioner) runIntegrationSetup(logger *log.Entry, webhook *mod
 	}
 
 	return metadata, instance, err
+}
+
+func publishConfigurationWebhookStatus(logger *log.Entry, webhook *models.Webhook) {
+	if !webhook.IsConfigurationSync() {
+		return
+	}
+	factoryIDs, err := models.ListFactoryIDsForConfigurationWebhook(database.DB(context.Background()), webhook)
+	if err != nil {
+		logger.WithError(err).Warn("Could not load workspaces for configuration webhook update")
+		return
+	}
+	for _, factoryID := range factoryIDs {
+		messages.PublishFactoryConfigurationSourceUpdated(factoryID)
+	}
 }
 
 func publishWebhookSetupChanged(logger *log.Entry, instance *models.Integration) {
