@@ -29,9 +29,13 @@ const (
 	spendingFundingSourceBYOKLabel         = "Bring your own key"
 	spendingFundingSourceSubscriptionLabel = "ChatGPT subscription"
 
+	// spendingFundingSourceCursorSubscription is a report group key, not a stored funding source.
+	spendingFundingSourceCursorSubscription      = "cursor_subscription"
+	spendingFundingSourceCursorSubscriptionLabel = "Cursor subscription"
+
 	// Blank or unknown funding_source values count as bring your own key.
 	// Subscription stays in its own group so it is not hosted spend or an API key.
-	spendingFundingSourceGroupExpr = "CASE WHEN workspace_usage_events.funding_source = '" + coremodels.UsageFundingSourceHosted + "' THEN '" + coremodels.UsageFundingSourceHosted + "' WHEN workspace_usage_events.funding_source = '" + coremodels.UsageFundingSourceSubscription + "' THEN '" + coremodels.UsageFundingSourceSubscription + "' ELSE '" + coremodels.UsageFundingSourceBYOK + "' END"
+	spendingFundingSourceGroupExpr = "CASE WHEN workspace_usage_events.funding_source = '" + coremodels.UsageFundingSourceHosted + "' THEN '" + coremodels.UsageFundingSourceHosted + "' WHEN workspace_usage_events.funding_source = '" + coremodels.UsageFundingSourceSubscription + "' AND workspace_usage_events.provider = '" + coremodels.UsageProviderCursor + "' THEN '" + spendingFundingSourceCursorSubscription + "' WHEN workspace_usage_events.funding_source = '" + coremodels.UsageFundingSourceSubscription + "' THEN '" + coremodels.UsageFundingSourceSubscription + "' ELSE '" + coremodels.UsageFundingSourceBYOK + "' END"
 )
 
 const spendingReportMaxSpan = 366 * 24 * time.Hour
@@ -604,6 +608,7 @@ func spendingLabelMap(catalogs SpendingCatalogs, groupBy string) map[string]stri
 			coremodels.UsageFundingSourceHosted:       spendingFundingSourceHostedLabel,
 			coremodels.UsageFundingSourceBYOK:         spendingFundingSourceBYOKLabel,
 			coremodels.UsageFundingSourceSubscription: spendingFundingSourceSubscriptionLabel,
+			spendingFundingSourceCursorSubscription:   spendingFundingSourceCursorSubscriptionLabel,
 		}
 	}
 	items := catalogs.Workspaces

@@ -182,6 +182,30 @@ func TestRecordRunnerLLMUsageFromFinishedEvent(t *testing.T) {
 	assert.Equal(t, models.UsageIdempotencyKeyRunner, recorder.records[0].IdempotencyKey)
 }
 
+func TestRecordRunnerLLMUsageFromCursorFinishedEvent(t *testing.T) {
+	t.Parallel()
+
+	recorder := &recordingUsage{}
+	RecordRunnerLLMUsage(
+		recorder,
+		nil,
+		"runnerCursor.finished",
+		map[string]any{"model": "composer-2"},
+		json.RawMessage(`{"usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20,"reasoning_tokens":5},"model":"composer-2"}`),
+	)
+	require.Len(t, recorder.records, 1)
+	record := recorder.records[0]
+	assert.Equal(t, models.UsageProviderCursor, record.Provider)
+	assert.Equal(t, "composer-2", record.Model)
+	assert.Equal(t, models.UsageFundingSourceSubscription, record.FundingSource)
+	assert.Equal(t, int64(100), record.InputTokens)
+	assert.Equal(t, int64(40), record.CacheReadTokens)
+	assert.Equal(t, int64(20), record.OutputTokens)
+	assert.Equal(t, int64(5), record.ReasoningTokens)
+	assert.Equal(t, int64(165), record.TotalTokens)
+	assert.Equal(t, models.UsageIdempotencyKeyRunner, record.IdempotencyKey)
+}
+
 func TestRecordRunnerLLMUsageFromCustomProvider(t *testing.T) {
 	t.Parallel()
 
