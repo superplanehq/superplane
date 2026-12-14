@@ -115,6 +115,42 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 	}
 }
 
+func TestResetBuiltInAutomationKeepsThinkingLevelFromModelSourceSwitch(t *testing.T) {
+	for _, destination := range []string{modelSourceHosted, modelSourceOpenRouter} {
+		t.Run(destination, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			enableInstanceSuperPlaneDefault(t)
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			stubProviderModels(r.Registry, "openrouter", []string{"anthropic/claude-sonnet-4-6"})
+			canvases := map[string]*models.Canvas{}
+			for _, level := range []string{"xhigh", "low"} {
+				canvases[level] = resetTestTemplate(t, r, factory, "line-implementation", models.ProviderGitHub, func(doc *yaml.Canvas) {
+					agent := findYAMLNode(t, doc, implementationAgentNodeID)
+					agent.Component = "runnerCodex"
+					agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
+					agent.Configuration[models.AutomationRequestedModelKey] = ""
+					agent.Configuration[runner.ThinkingLevelKey] = level
+				})
+			}
+			_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, r.Organization.ID.String(), factory.ID.String(), destination, "sk-test", "", "")
+			require.NoError(t, err)
+			switched := resetTestLiveVersion(t, canvases["xhigh"])
+			require.NoError(t, resetTestOrganization(t, r))
+			for _, level := range []string{"xhigh", "low"} {
+				live := resetTestLiveVersion(t, canvases[level])
+				agent := findIntakeNode(live.Nodes, implementationAgentNodeID)
+				require.NotNil(t, agent)
+				if level == "xhigh" {
+					assert.NotEqual(t, switched.ID, live.ID)
+					assert.NotContains(t, agent.Configuration, runner.ThinkingLevelKey)
+				} else {
+					assert.Equal(t, level, agent.Configuration[runner.ThinkingLevelKey])
+				}
+			}
+		})
+	}
+}
+
 // setResetTestDraftPullRequests sets the "Create draft pull requests" setting.
 // Legacy templates hold it on the pull request node. Current templates hold
 // it in the agent environment.

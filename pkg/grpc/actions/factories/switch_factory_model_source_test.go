@@ -10,9 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -305,6 +307,121 @@ func TestSwitchFactoryModelSourcePreservesExplicitModelAndInheritance(t *testing
 		}
 		assert.Equal(t, test.want, agent["model"])
 	}
+}
+
+func TestSwitchFactoryModelSourceUpdatesSavedThinkingLevels(t *testing.T) {
+	for _, destination := range []struct {
+		source, component, harness, app, model string
+	}{
+		{source: modelSourceHosted, component: models.SuperPlaneRunnerComponent, harness: "superplane"},
+		{modelSourceOpenRouter, "runnerOpenRouter", "openrouter", "openrouter", "anthropic/claude-sonnet-4-6"},
+		{modelSourceCustom, "runnerOpenRouter", "openrouter", models.CustomLLMAppName, "local-model"},
+		{modelSourceOpenAI, "runnerCodex", "codex", "openai", "gpt-5"},
+	} {
+		t.Run(destination.source, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			db := database.DB(t.Context())
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			baseURL, apiType := "", ""
+			if destination.source == modelSourceCustom {
+				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOKCustomProvider))
+				baseURL, apiType = "https://models.example/v1", "openai-compatible"
+			}
+			if destination.app != "" {
+				stubProviderModels(r.Registry, destination.app, []string{destination.model})
+			}
+			cases := []struct {
+				name, effort string
+				explicit     bool
+				canvas       *models.Canvas
+			}{
+				{name: "explicit xhigh", effort: "xhigh", explicit: true},
+				{name: "inherited minimal", effort: "minimal"},
+				{name: "supported high", effort: "high"},
+				{name: "omitted"},
+			}
+			for i := range cases {
+				tc := &cases[i]
+				canvas := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "subscription", "")
+				tc.canvas = canvas
+				require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", models.FactoryAppTemplateCustomAutomationID, 1))
+				live := resetTestLiveVersion(t, canvas)
+				agent := findIntakeNode(live.Nodes, "agent")
+				agent.Configuration["machineType"] = "team-builds"
+				agent.Configuration["steps"] = []any{map[string]any{"name": "Inspect", "type": "prompt", "prompt": "Inspect the task."}}
+				source := "apiVersion: v2\nkind: Automation\nname: Inspect a task\ntriggers: [{uses: manual}]\nsteps: [{name: Inspect, prompt: Inspect the task.}]\nagent:\n  skip_setup_commands: false\n"
+				if tc.explicit {
+					source += "  harness: codex\n  credentials: {source: subscription}\n"
+				}
+				if tc.effort != "" {
+					agent.Configuration[runner.ThinkingLevelKey] = tc.effort
+					source += "  thinking_level: " + tc.effort + "\n"
+				}
+				require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+				require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, "agent").
+					Update("configuration", datatypes.NewJSONType(agent.Configuration)).Error)
+				stored := &models.AutomationSource{
+					ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, Name: canvas.Name,
+					ArtifactID: canvas.ID.String(), ArtifactRevision: live.ID.String(), Revision: 1, Source: source,
+				}
+				require.NoError(t, stored.Save(db))
+			}
+
+			_, _, err := SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), destination.source, "sk-test", baseURL, apiType)
+			require.NoError(t, err)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					want := tc.effort
+					if destination.source != modelSourceOpenAI && (want == "xhigh" || want == "minimal") {
+						want = ""
+					}
+					live := resetTestLiveVersion(t, tc.canvas)
+					assert.NotEqual(t, *tc.canvas.LiveVersionID, live.ID)
+					agent := findIntakeNode(live.Nodes, "agent")
+					require.NotNil(t, agent)
+					assert.Equal(t, destination.component, agent.ComponentName())
+					runtime, err := models.FindCanvasNode(db, tc.canvas.ID, "agent")
+					require.NoError(t, err)
+					assert.Equal(t, agent.Configuration, runtime.Configuration.Data())
+					assertSwitchedEffort(t, agent.Configuration, runner.ThinkingLevelKey, want)
+					action, err := r.Registry.GetAction(destination.component)
+					require.NoError(t, err)
+					assert.NoError(t, action.(core.NodeConfigurationValidator).ValidateNodeConfiguration(runtime.Configuration.Data()))
+
+					stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, tc.canvas.ID.String())
+					require.NoError(t, err)
+					assert.Equal(t, live.ID.String(), stored.ArtifactRevision)
+					if tc.explicit || tc.effort != want {
+						assert.EqualValues(t, 2, stored.Revision)
+					} else {
+						assert.EqualValues(t, 1, stored.Revision)
+					}
+					var document struct {
+						Agent map[string]any `yaml:"agent"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(stored.Source), &document))
+					assertSwitchedEffort(t, document.Agent, "thinking_level", want)
+					assert.Equal(t, false, document.Agent["skip_setup_commands"])
+					if tc.explicit {
+						assert.Equal(t, destination.harness, document.Agent["harness"])
+					} else {
+						assert.NotContains(t, document.Agent, "harness")
+					}
+					assert.NotContains(t, document.Agent, "model")
+					assert.NotContains(t, document.Agent, "credentials")
+				})
+			}
+		})
+	}
+}
+
+func assertSwitchedEffort(t *testing.T, config map[string]any, key, want string) {
+	t.Helper()
+	if want == "" {
+		assert.NotContains(t, config, key)
+		return
+	}
+	assert.Equal(t, want, config[key])
 }
 
 func TestSwitchFactoryModelSourceChecksProposedSubscriptionOwnerModels(t *testing.T) {
