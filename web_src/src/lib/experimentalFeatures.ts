@@ -5,7 +5,6 @@ export const FEATURE_CURSOR = "cursor";
 export const FEATURE_FACTORIES = "factories";
 
 /** Organization-owned fleets and directly managed runners. */
-export const FEATURE_ORGANIZATION_RUNNERS = "organization_runners";
 
 /** Personal Claude subscriptions for workspace tasks. */
 export const FEATURE_CLAUDE_CODE_BYOS = "claude_code_byos";

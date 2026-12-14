@@ -66,7 +66,7 @@ export function OrganizationFleets({
       ) : !catalog.data ? (
         <p>Loading fleets…</p>
       ) : catalog.data.length === 0 ? (
-        <p>No organization fleets. An administrator can create a fleet when organization runners are enabled.</p>
+        <p>No organization fleets.</p>
       ) : (
         <div className={tableClass}>
           <table className="w-full text-[13px]">
@@ -123,7 +123,7 @@ function AccessNotice({ organizationId }: { organizationId: string }) {
   if (!access.enabled)
     return (
       <p role="status">
-        Organization runners are disabled. Existing fleets remain available for inspection and runner termination.
+        Self-hosted runners require plan access or an organization grant. You can inspect existing fleets.
       </p>
     );
   return null;

@@ -6,7 +6,6 @@ import {
   PRIMARY_FACTORY_KEY,
   type FactoriesFixture,
 } from "@/pages/factories/__fixtures__/factoryPageResponses";
-import { FEATURE_ORGANIZATION_RUNNERS } from "@/lib/experimentalFeatures";
 
 const fleet = {
   id: "self-hosted",
@@ -46,8 +45,11 @@ function FleetStory({
   return (
     <FactoriesHarness
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets${suffix}`}
-      experimentalFeatures={featureEnabled ? [FEATURE_ORGANIZATION_RUNNERS] : []}
-      factoriesFixture={{ ...defaultFactoriesFixture, organizationFleetManagement: management }}
+      factoriesFixture={{
+        ...defaultFactoriesFixture,
+        organizationBilling: { productFeatures: { organization_runners: featureEnabled } },
+        organizationFleetManagement: management,
+      }}
     />
   );
 }
