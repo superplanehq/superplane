@@ -12,19 +12,24 @@ import (
 
 // A new template line uses the first and last stages for Backlog and Done.
 // Its declared phase runners determine step indices in manifest order.
-func reviewedTemplateStages(manifest *factoryConfigurationManifest) ([]models.FactoryLineStage, error) {
+func reviewedTemplateStages(manifest *factoryConfigurationManifest, workspaceID uuid.UUID) ([]models.FactoryLineStage, error) {
 	if len(manifest.Stages) < 2 || len(manifest.Stages) > factoryLineStageMaxCount {
 		return nil, invalidArgument("The workspace requires Backlog and Done stages and supports up to 64 stages.")
 	}
 	stages := make([]models.FactoryLineStage, 0, len(manifest.Stages))
 	names := map[string]bool{}
+	ids := map[string]bool{}
 	nextStep := 0
 	for index, stage := range manifest.Stages {
+		if stage.ID == "" || stage.ID != strings.TrimSpace(stage.ID) || ids[stage.ID] {
+			return nil, invalidArgument("Use a unique nonempty stage ID without surrounding spaces.")
+		}
+		ids[stage.ID] = true
 		if stage.Name == "" || stage.Name != strings.TrimSpace(stage.Name) || utf8.RuneCountInString(stage.Name) > factoryLineStageNameMaxLength || names[strings.ToLower(stage.Name)] {
 			return nil, invalidArgument("Use a unique stage name of 1 through 64 characters without surrounding spaces.")
 		}
 		names[strings.ToLower(stage.Name)] = true
-		id := uuid.New()
+		id := uuid.NewSHA1(workspaceID, []byte("configuration-stage\x00"+stage.ID))
 		dest := models.FactoryLineStage{ID: id, Key: "custom-" + id.String(), Kind: models.FactoryLineStagePhase, ConfigurationID: stage.ID, Name: stage.Name, AutoAdvance: stage.AutoAdvance}
 		switch {
 		case index == 0:

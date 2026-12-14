@@ -1875,7 +1875,8 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL,
+    workspace_setup_bootstrapped boolean DEFAULT false NOT NULL
 );
 
 
@@ -2744,17 +2745,6 @@ CREATE TABLE public.workflows (
 
 
 --
--- Name: workspace_setup_paths; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.workspace_setup_paths (
-    repository_id bigint NOT NULL,
-    path text NOT NULL,
-    setup_id uuid NOT NULL
-);
-
-
---
 -- Name: workspace_setups; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2765,8 +2755,7 @@ CREATE TABLE public.workspace_setups (
     repository_id bigint NOT NULL,
     installation_id bigint NOT NULL,
     plan jsonb NOT NULL,
-    factory_id uuid,
-    pr_finished boolean DEFAULT false NOT NULL
+    factory_id uuid
 );
 
 
@@ -4260,14 +4249,6 @@ ALTER TABLE ONLY public.workflow_versions
 
 ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_pkey PRIMARY KEY (id);
-
-
---
--- Name: workspace_setup_paths workspace_setup_paths_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setup_paths
-    ADD CONSTRAINT workspace_setup_paths_pkey PRIMARY KEY (repository_id, path);
 
 
 --
@@ -7842,14 +7823,6 @@ ALTER TABLE ONLY public.workflows
 
 
 --
--- Name: workspace_setup_paths workspace_setup_paths_setup_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setup_paths
-    ADD CONSTRAINT workspace_setup_paths_setup_id_fkey FOREIGN KEY (setup_id) REFERENCES public.workspace_setups(id) ON DELETE CASCADE;
-
-
---
 -- Name: workspace_setups workspace_setups_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7905,7 +7878,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261214133001	f
+20261214181952	f
 \.
 
 

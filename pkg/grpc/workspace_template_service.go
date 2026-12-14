@@ -195,5 +195,5 @@ func serializeWorkspaceTemplates(templates []models.WorkspaceTemplate) *pb.ListW
 }
 
 func serializeWorkspaceTemplate(template *models.WorkspaceTemplate) *pb.WorkspaceTemplate {
-	return &pb.WorkspaceTemplate{Handle: template.Handle, Description: template.Description, Repository: template.Repository, Sha: template.SHA, ManifestPath: template.ManifestPath}
+	return &pb.WorkspaceTemplate{Handle: template.Handle, Description: template.Description, Repository: template.Repository, Sha: template.SHA, ManifestPath: template.ManifestPath, Name: factories.WorkspaceTemplateName(template)}
 }

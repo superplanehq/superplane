@@ -49,6 +49,7 @@ var factoryOnboardingRepositoryPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
 // FactoryOnboardingConfig stores durable wizard choices and provisioned
 // resource IDs. Empty strings mean the field has not been saved yet.
 type FactoryOnboardingConfig struct {
+	AwaitingFirstApply         bool   `json:"awaiting_first_apply,omitempty"`
 	BacklogAutomationRemoved   bool   `json:"backlog_automation_removed,omitempty"`
 	InitialOnboardingAttemptID string `json:"initial_onboarding_attempt_id,omitempty"`
 	VCSIntegrationID           string `json:"vcs_integration_id,omitempty"`
@@ -84,6 +85,7 @@ type FactoryOnboardingConfig struct {
 // (including clearing when the pointed string is empty, or when an enum is
 // cleared to the empty string).
 type FactoryOnboardingPatch struct {
+	AwaitingFirstApply      *bool
 	VCSIntegrationID        *string
 	VCSProvider             *string
 	AgentIntegrationID      *string
@@ -220,6 +222,10 @@ func (f *Factory) IsOnboardingComplete() bool {
 	return f.OnboardingCompletedAt != nil
 }
 
+func (f *Factory) IsAwaitingFirstApply() bool {
+	return f.OnboardingConfigValue().AwaitingFirstApply
+}
+
 func (c FactoryOnboardingConfig) ReadyForCompletion() error {
 	return validateFactoryOnboardingReady(c)
 }
@@ -300,12 +306,17 @@ func (f *Factory) SetBacklogAutomationRemoved(tx *gorm.DB, removed bool) error {
 // onboarding_completed_at. When already complete, the existing timestamp is
 // preserved (idempotent).
 func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	if f.IsAwaitingFirstApply() {
+		return ErrFactoryOnboardingNotComplete
+	}
 	return f.completeOnboarding(tx, patch, true)
 }
 
 // Template workspaces may contain only script automations. A phase runner is
 // required by the interactive agent onboarding flow.
 func (f *Factory) CompleteTemplateOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	awaiting := false
+	patch.AwaitingFirstApply = &awaiting
 	return f.completeOnboarding(tx, patch, false)
 }
 
@@ -368,6 +379,9 @@ func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig,
 
 func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch FactoryOnboardingPatch) (FactoryOnboardingConfig, error) {
 	next := current
+	if patch.AwaitingFirstApply != nil {
+		next.AwaitingFirstApply = *patch.AwaitingFirstApply
+	}
 
 	if patch.VCSIntegrationID != nil {
 		value := strings.TrimSpace(*patch.VCSIntegrationID)

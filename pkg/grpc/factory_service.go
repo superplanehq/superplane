@@ -82,17 +82,22 @@ func (s *FactoryService) ApplyFactoryConfiguration(ctx context.Context, req *pb.
 }
 
 func (s *FactoryService) ListWorkspaceSetupRepositories(ctx context.Context, _ *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
-	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListWorkspaceSetupRepositories(ctx, organizationID)
 }
 
+func (s *FactoryService) SelectWorkspaceSetupRepository(ctx context.Context, req *pb.SelectWorkspaceSetupRepositoryRequest) (*pb.SelectWorkspaceSetupRepositoryResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.SelectWorkspaceSetupRepository(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) PreviewWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
-	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.PreviewWorkspaceSetup(ctx, s.intakeDeps, organizationID, req)
 }
 
 func (s *FactoryService) CreateWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
-	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.CreateWorkspaceSetup(ctx, s.intakeDeps, organizationID, req)
 }
 

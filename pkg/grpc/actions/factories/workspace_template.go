@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -20,8 +21,8 @@ func WorkspaceTemplateBundle(template *models.WorkspaceTemplate) *pb.FactoryConf
 	return bundle
 }
 
-// ReviewWorkspaceTemplate validates the portable parts of the bundle. Setup also
-// validates connections and settings against the destination workspace.
+// ReviewWorkspaceTemplate validates the portable parts of the bundle. Plan and
+// apply validate connections and settings against the destination workspace.
 func ReviewWorkspaceTemplate(repository, sha string, entry workspaceconfig.CatalogTemplate) (*models.WorkspaceTemplate, error) {
 	owner, _, _ := strings.Cut(repository, "/")
 	template := &models.WorkspaceTemplate{
@@ -38,7 +39,7 @@ func ReviewWorkspaceTemplate(repository, sha string, entry workspaceconfig.Catal
 	if template.Description == "" {
 		template.Description = strings.TrimSpace(manifest.Name)
 	}
-	stages, err := reviewedTemplateStages(manifest)
+	stages, err := reviewedTemplateStages(manifest, uuid.Nil)
 	if err != nil {
 		return nil, err
 	}

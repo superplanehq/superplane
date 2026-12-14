@@ -1,13 +1,15 @@
 package workspaces
 
 import (
-	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,26 +20,24 @@ import (
 )
 
 type initCommand struct {
-	template   string
-	repository string
-	pr         bool
-	sync       bool
-	key        string
+	template    string
+	repository  string
+	key         string
+	saveContext func(string, string, string, string) error
 }
 
 func newInitCommand(options core.BindOptions) *cobra.Command {
-	c := &initCommand{}
+	c := &initCommand{saveContext: options.SaveWorkspaceInitContext}
 	cmd := &cobra.Command{
-		Use: "init", Short: "Create a workspace from a reviewed template",
-		Long: "Create a workspace from a reviewed template. Run interactively to choose a template and repository. To resume an interrupted setup, pass its ID with --idempotency-key.",
-		Args: cobra.NoArgs,
+		Use:   "init",
+		Short: "Create an empty workspace and download its template",
+		Long:  "Create an empty workspace and download its template to .superplane/. Run with --repo and --template to skip the wizard. To recover an interrupted download, pass its setup ID with --idempotency-key.",
+		Args:  cobra.NoArgs,
 	}
 	f := cmd.Flags()
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
-	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name, defaults to the only connected repository)")
-	f.BoolVar(&c.pr, "pr", false, "open a pull request for the template files")
-	f.BoolVar(&c.sync, "sync", false, "sync the workspace from the default branch")
-	f.StringVar(&c.key, "idempotency-key", "", "setup ID (UUID) to use or resume")
+	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name)")
+	f.StringVar(&c.key, "idempotency-key", "", "setup ID (UUID) to use or recover")
 	core.Bind(cmd, c, options)
 	return cmd
 }
@@ -52,215 +52,212 @@ func (c *initCommand) Execute(ctx core.CommandContext) error {
 	return err
 }
 
-func (c *initCommand) run(ctx core.CommandContext) error {
-	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
-	key := c.key
-	if ctx.Cmd.Flags().Changed("idempotency-key") {
-		if _, err := uuid.Parse(key); err != nil {
-			return fmt.Errorf("--idempotency-key must be a UUID")
-		}
-	} else {
-		key = uuid.NewString()
-	}
-	request.SetIdempotencyKey(key)
-	resume := c.key != "" && !slices.ContainsFunc([]string{"template", "repo", "pr", "sync"}, ctx.Cmd.Flags().Changed)
-	if !resume {
-		if err := c.collectOptions(ctx, request); err != nil {
-			return err
-		}
-	}
-	progress := ctx.Cmd.ErrOrStderr()
-	if _, err := fmt.Fprintf(progress, "Setup ID: %s\nResume with: superplane workspace init --idempotency-key %s\n", key, key); err != nil {
-		return err
-	}
-	previewRequest := func() (*openapi_client.FactoriesWorkspaceSetupResult, *http.Response, error) {
-		return ctx.API.FactoriesAPI.FactoriesPreviewWorkspaceSetup(ctx.Context).Body(*request).Execute()
-	}
-	preview, response, err := previewRequest()
-	if resume && response != nil && response.StatusCode == http.StatusNotFound {
-		fmt.Fprintln(progress, "No saved setup has this ID.")
-		if err := c.collectOptions(ctx, request); err != nil {
-			return err
-		}
-		preview, _, err = previewRequest()
-	}
-	if err != nil {
-		return err
-	}
-	if preview.GetSourceSha() == "" || preview.GetBaseSha() == "" {
-		return fmt.Errorf("workspace setup preview is missing a commit SHA")
-	}
-	fmt.Fprintf(progress, "Template %s at %s\nDestination %s on %s at %s\n", preview.GetTemplate(), preview.GetSourceSha(), preview.GetRepository(), preview.GetBranch(), preview.GetBaseSha())
-	for _, file := range preview.GetFiles() {
-		printSetupDiff(progress, file)
-	}
-	request.SetSourceSha(preview.GetSourceSha())
-	request.SetBaseSha(preview.GetBaseSha())
-	result, _, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
-	if err != nil {
-		return err
-	}
-	if result.GetFactoryId() == "" || result.GetWorkspaceKey() == "" {
-		return fmt.Errorf("workspace setup response is missing the workspace ID or key")
-	}
-	if !ctx.Renderer.IsText() {
-		return ctx.Renderer.Render(result)
-	}
-	return ctx.Renderer.RenderText(func(out io.Writer) error {
-		fmt.Fprintf(out, "Workspace %s is ready (%s).\n", result.GetWorkspaceKey(), result.GetFactoryId())
-		if result.GetPullRequestUrl() != "" {
-			fmt.Fprintln(out, result.GetPullRequestUrl())
-		} else if result.GetPr() {
-			fmt.Fprintln(out, "The template files already match.")
-		}
-		if result.GetSync() {
-			fmt.Fprintf(out, "Sync %s on %s: %s\n", result.GetManifestPath(), result.GetBranch(), result.GetSyncState())
-		}
-		if result.GetSyncError() != "" {
-			fmt.Fprintln(out, result.GetSyncError())
-		}
-		return nil
-	})
+type workspaceSetupPreview struct {
+	result *openapi_client.FactoriesWorkspaceSetupResult
+	files  []openapi_client.FactoriesFactoryConfigurationFile
 }
 
-func (c *initCommand) collectOptions(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest) error {
-	flags := ctx.Cmd.Flags()
-	interactive := ctx.IsInteractive()
-	repositorySpecified := flags.Changed("repo")
-	repository := strings.TrimSpace(c.repository)
-	var repositories []string
-	if !repositorySpecified {
-		result, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceSetupRepositories(ctx.Context).Execute()
+func (c *initCommand) run(ctx core.CommandContext) error {
+	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
+	request.SetIdempotencyKey(uuid.NewString())
+	if ctx.Cmd.Flags().Changed("idempotency-key") {
+		key, err := uuid.Parse(c.key)
+		if err != nil {
+			return fmt.Errorf("--idempotency-key must be a UUID")
+		}
+		request.SetIdempotencyKey(key.String())
+	}
+	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)
+	if repository != "" {
+		repository = githubRepository(repository)
+		if repository == "" {
+			return fmt.Errorf("use --repo with a GitHub repository in owner/name format")
+		}
+		request.SetRepository(repository)
+	}
+	if template != "" {
+		request.SetTemplate(template)
+	}
+	recoverByID := c.key != "" && repository == "" && template == ""
+	if recoverByID {
+		preview, response, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
+		if err == nil {
+			return finishWorkspaceSetup(ctx, request, preview)
+		}
+		if response == nil || (response.StatusCode != http.StatusNotFound && (!ctx.IsInteractive() || response.StatusCode != http.StatusUnauthorized)) {
+			return err
+		}
+	}
+	if repository != "" && template != "" {
+		preview, _, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
 		if err != nil {
 			return err
 		}
-		repositories = result.GetRepositories()
-		if len(repositories) == 1 {
-			repository = repositories[0]
-		}
+		return finishWorkspaceSetup(ctx, request, preview)
 	}
-	template := strings.TrimSpace(c.template)
-	if !interactive {
+	if !ctx.IsInteractive() {
 		var missing []string
-		if template == "" {
-			missing = append(missing, "--template")
-		}
 		if repository == "" {
 			missing = append(missing, "--repo")
 		}
-		if !flags.Changed("pr") {
-			missing = append(missing, "--pr")
+		if template == "" {
+			missing = append(missing, "--template")
 		}
-		if !flags.Changed("sync") {
-			missing = append(missing, "--sync")
-		}
-		if len(missing) != 0 {
-			return fmt.Errorf("stdin is not a terminal. Supply %s", strings.Join(missing, ", "))
-		}
+		return fmt.Errorf("supply %s for unattended workspace setup", strings.Join(missing, " and "))
 	}
-	reader := bufio.NewReader(ctx.Cmd.InOrStdin())
-	progress := ctx.Cmd.ErrOrStderr()
-	if interactive && !flags.Changed("template") {
-		catalog, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(ctx.Context).Execute()
+
+	preview, err := runWorkspaceInitWizard(ctx, request, recoverByID, c.saveContext)
+	if err != nil || preview.result == nil {
+		return err
+	}
+	request.SetRepository(preview.result.GetRepository())
+	request.SetTemplate(preview.result.GetTemplate())
+	return finishWorkspaceSetup(ctx, request, preview)
+}
+
+func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, request *openapi_client.FactoriesWorkspaceSetupRequest) (workspaceSetupPreview, *http.Response, error) {
+	result, response, err := api.FactoriesAPI.FactoriesPreviewWorkspaceSetup(ctx).Body(*request).Execute()
+	if err != nil {
+		return workspaceSetupPreview{}, response, err
+	}
+	if result.GetId() != request.GetIdempotencyKey() || result.GetSourceSha() == "" || result.GetWorkspaceName() == "" {
+		return workspaceSetupPreview{}, response, fmt.Errorf("workspace setup preview is missing its setup ID, template revision, or workspace name")
+	}
+	files, err := validateSetupBundle(result)
+	if err != nil {
+		return workspaceSetupPreview{}, response, err
+	}
+	return workspaceSetupPreview{result: result, files: files}, response, nil
+}
+
+func validateSetupBundle(result *openapi_client.FactoriesWorkspaceSetupResult) ([]openapi_client.FactoriesFactoryConfigurationFile, error) {
+	files := make([]openapi_client.FactoriesFactoryConfigurationFile, 0, len(result.GetFiles()))
+	for _, source := range result.GetFiles() {
+		file := openapi_client.NewFactoriesFactoryConfigurationFileWithDefaults()
+		file.SetPath(source.GetPath())
+		file.SetContent(source.GetContent())
+		files = append(files, *file)
+	}
+	ordered, err := validateConfigurationBundle(result.GetManifestPath(), files)
+	if err != nil {
+		return nil, err
+	}
+	if err := mapConfigurationExportPaths(ordered, configurationManifestPath); err != nil {
+		return nil, err
+	}
+	return ordered, nil
+}
+
+func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, preview workspaceSetupPreview) error {
+	result := preview.result
+	if !result.GetRecovered() {
+		if err := checkWorkspaceSetupDestinations(preview.files); err != nil {
+			return err
+		}
+		key := request.GetIdempotencyKey()
+		if _, err := fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Setup ID: %s\nRecover with: superplane workspace init --idempotency-key %s\n", key, key); err != nil {
+			return err
+		}
+		request.SetSourceSha(result.GetSourceSha())
+		request.SetWorkspaceName(result.GetWorkspaceName())
+		created, _, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
 		if err != nil {
 			return err
 		}
-		templates := catalog.GetTemplates()
-		if len(templates) == 0 {
-			return fmt.Errorf("no workspace templates are registered")
-		}
-		for i, t := range templates {
-			fmt.Fprintf(progress, "%d. %s  %s\n", i+1, t.GetHandle(), t.GetDescription())
-		}
-		answer, err := setupPrompt(reader, progress, "Template number or handle", "")
+		createdFiles, err := validateSetupBundle(created)
 		if err != nil {
 			return err
 		}
-		template = answer
-		if i, err := strconv.Atoi(answer); err == nil && i > 0 && i <= len(templates) {
-			template = templates[i-1].GetHandle()
+		if !matchesWorkspaceSetup(preview, created, createdFiles) {
+			return fmt.Errorf("the created workspace does not match the preview. Recover with --idempotency-key %s", key)
 		}
+		result = created
 	}
-	if interactive && !repositorySpecified {
-		question := "GitHub repository (owner/name)"
-		if len(repositories) > 0 {
-			for i, repo := range repositories {
-				fmt.Fprintf(progress, "%d. %s\n", i+1, repo)
+	if result.GetFactoryId() == "" || result.GetWorkspaceKey() == "" || result.GetWorkspaceUrl() == "" {
+		return fmt.Errorf("workspace setup response is missing the workspace ID, key, or URL")
+	}
+	conflicts := rejectConfigurationConflicts
+	if result.GetRecovered() {
+		conflicts = preserveConfigurationFiles
+	}
+	if err := writeConfigurationFiles(".", preview.files, conflicts); err != nil {
+		return fmt.Errorf("could not download the template. Recover with --idempotency-key %s: %w", result.GetId(), err)
+	}
+	return renderWorkspaceSetup(ctx, result)
+}
+
+func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client.FactoriesWorkspaceSetupResult, files []openapi_client.FactoriesFactoryConfigurationFile) bool {
+	return preview.result.GetId() == result.GetId() &&
+		preview.result.GetSourceSha() == result.GetSourceSha() &&
+		strings.EqualFold(preview.result.GetRepository(), result.GetRepository()) &&
+		preview.result.GetWorkspaceName() == result.GetWorkspaceName() &&
+		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
+			return a.GetPath() == b.GetPath() && a.GetContent() == b.GetContent()
+		})
+}
+
+func checkWorkspaceSetupDestinations(files []openapi_client.FactoriesFactoryConfigurationFile) error {
+	directory, err := openConfigurationInputDirectory(".")
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	for _, file := range files {
+		filename := file.GetPath()
+		for parent := path.Dir(filename); parent != "."; parent = path.Dir(parent) {
+			info, err := directory.Lstat(parent)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
-			question = "GitHub repository number or owner/name"
+			if err != nil {
+				return fmt.Errorf("check %s: %w", filename, err)
+			}
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("unsafe template directory: %s must be a directory without symbolic links", parent)
+			}
 		}
-		defaultAnswer := ""
-		if len(repositories) == 1 {
-			defaultAnswer = "1"
-		}
-		answer, err := setupPrompt(reader, progress, question, defaultAnswer)
-		if err != nil {
-			return err
-		}
-		repository = answer
-		if i, err := strconv.Atoi(answer); err == nil && i > 0 && i <= len(repositories) {
-			repository = repositories[i-1]
+		if _, err := checkConfigurationFile(directory, filename, filename, rejectConfigurationConflicts); err != nil {
+			return fmt.Errorf("check template destination: %w", err)
 		}
 	}
-	if template == "" {
-		return fmt.Errorf("enter a template handle")
-	}
-	repository = githubRepository(repository)
-	if repository == "" {
-		return fmt.Errorf("enter a GitHub repository as owner/name or a GitHub remote URL")
-	}
-	request.SetTemplate(template)
-	request.SetRepository(repository)
-	pr, sync := c.pr, c.sync
-	if !flags.Changed("pr") {
-		var err error
-		pr, err = setupBool(reader, progress, "Open a pull request?")
-		if err != nil {
-			return err
-		}
-	}
-	if !flags.Changed("sync") {
-		var err error
-		sync, err = setupBool(reader, progress, "Enable GitHub sync?")
-		if err != nil {
-			return err
-		}
-	}
-	request.SetPr(pr)
-	request.SetSync(sync)
 	return nil
 }
 
-func setupPrompt(reader *bufio.Reader, out io.Writer, question, fallback string) (string, error) {
-	fmt.Fprint(out, question)
-	if fallback != "" {
-		fmt.Fprintf(out, " [%s]", fallback)
-	}
-	fmt.Fprint(out, ": ")
-	answer, err := reader.ReadString('\n')
-	if err != nil {
-		return "", fmt.Errorf("read setup answer: %w", err)
-	}
-	if answer = strings.TrimSpace(answer); answer == "" {
-		return fallback, nil
-	}
-	return answer, nil
+type workspaceSetupOutput struct {
+	WorkspaceKey     string   `json:"workspace_key" yaml:"workspace_key"`
+	WorkspaceURL     string   `json:"workspace_url" yaml:"workspace_url"`
+	Repository       string   `json:"repository" yaml:"repository"`
+	TemplateRevision string   `json:"template_revision" yaml:"template_revision"`
+	ManifestPath     string   `json:"manifest_path" yaml:"manifest_path"`
+	SetupID          string   `json:"setup_id" yaml:"setup_id"`
+	NextCommands     []string `json:"next_commands" yaml:"next_commands"`
 }
 
-func setupBool(reader *bufio.Reader, out io.Writer, question string) (bool, error) {
-	for {
-		answer, err := setupPrompt(reader, out, question+" [y/N]", "")
-		if err != nil {
-			return false, err
-		}
-		switch strings.ToLower(answer) {
-		case "y", "yes", "true":
-			return true, nil
-		case "", "n", "no", "false":
-			return false, nil
-		}
-		fmt.Fprintln(out, "Enter yes or no.")
+func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult) error {
+	output := workspaceSetupOutput{
+		WorkspaceKey:     result.GetWorkspaceKey(),
+		WorkspaceURL:     result.GetWorkspaceUrl(),
+		Repository:       result.GetRepository(),
+		TemplateRevision: result.GetSourceSha(),
+		ManifestPath:     result.GetManifestPath(),
+		SetupID:          result.GetId(),
+		NextCommands: []string{
+			"superplane workspace plan --workspace " + result.GetWorkspaceKey(),
+			"superplane workspace apply --workspace " + result.GetWorkspaceKey(),
+		},
 	}
+	if !ctx.Renderer.IsText() {
+		return ctx.Renderer.Render(output)
+	}
+	return ctx.Renderer.RenderText(func(out io.Writer) error {
+		action := "Created"
+		if result.GetRecovered() {
+			action = "Recovered"
+		}
+		_, err := fmt.Fprintf(out, "✓ %s workspace %s\n  Workspace key: %s\n  Repository:    %s\n  Template:      %s\n\nEdit the files in .superplane/ if needed.\n\nPreview your changes:\n  %s\n\nApply your changes:\n  %s\n",
+			action, terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
+		return err
+	})
 }
 
 func githubRepository(remote string) string {
@@ -280,35 +277,4 @@ func githubRepository(remote string) string {
 		return ""
 	}
 	return name
-}
-
-func printSetupDiff(out io.Writer, file openapi_client.FactoriesWorkspaceSetupFile) {
-	path, before, after := file.GetPath(), file.GetBefore(), file.GetAfter()
-	if file.GetExists() && before == after {
-		fmt.Fprintf(out, "%s (already matches)\n", path)
-		return
-	}
-	base := "/dev/null"
-	if file.GetExists() {
-		base = "a/" + path
-	}
-	fmt.Fprintf(out, "--- %s\n+++ b/%s\n@@ -%s +%s @@\n", base, path, setupDiffRange(before), setupDiffRange(after))
-	for _, side := range []struct{ prefix, content string }{{"-", before}, {"+", after}} {
-		for line := range strings.SplitAfterSeq(side.content, "\n") {
-			if line == "" {
-				continue
-			}
-			fmt.Fprint(out, side.prefix, line)
-			if !strings.HasSuffix(line, "\n") {
-				fmt.Fprintln(out, "\n\\ No newline at end of file")
-			}
-		}
-	}
-}
-
-func setupDiffRange(content string) string {
-	if content == "" {
-		return "0,0"
-	}
-	return fmt.Sprintf("1,%d", 1+strings.Count(strings.TrimSuffix(content, "\n"), "\n"))
 }

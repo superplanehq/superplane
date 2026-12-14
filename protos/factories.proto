@@ -116,6 +116,10 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
   }
 
+  rpc SelectWorkspaceSetupRepository(SelectWorkspaceSetupRepositoryRequest) returns (SelectWorkspaceSetupRepositoryResponse) {
+    option (google.api.http) = { post: "/api/v1/workspace-setups/repositories:select" body: "*" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -1462,6 +1466,7 @@ message Factory {
   string url_id = 13;
   FactoryVCSCapabilities vcs_capabilities = 14;
   FactoryConfigurationSource configuration_source = 15;
+  bool awaiting_first_apply = 16;
 }
 
 // Workspace Backlog Planning: chat refine plus optional Clarity and Confidence.
@@ -4221,6 +4226,7 @@ message WorkspaceTemplate {
   string repository = 3;
   string sha = 4;
   string manifest_path = 5;
+  string name = 6;
 }
 
 message ListWorkspaceTemplatesRequest {}
@@ -4239,23 +4245,33 @@ message ResolveWorkspaceTemplateResponse {
 message ListWorkspaceSetupRepositoriesRequest {}
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
+  string organization_name = 2;
+  string connect_url = 3;
+  bool bootstrap_organization = 4;
+  string empty_reason = 5;
+}
+
+message SelectWorkspaceSetupRepositoryRequest {
+  string repository = 1;
+}
+
+message SelectWorkspaceSetupRepositoryResponse {
+  string organization_id = 1;
+  string organization_name = 2;
+  string cli_token = 3;
 }
 
 message WorkspaceSetupRequest {
   string idempotency_key = 1;
   string template = 2;
   string repository = 3;
-  optional bool pr = 4;
-  optional bool sync = 5;
-  string source_sha = 6;
-  string base_sha = 7;
+  string source_sha = 4;
+  string workspace_name = 5;
 }
 
 message WorkspaceSetupFile {
   string path = 1;
-  string before = 2;
-  string after = 3;
-  bool exists = 4;
+  string content = 2;
 }
 
 message WorkspaceSetupResult {
@@ -4264,15 +4280,13 @@ message WorkspaceSetupResult {
   string source_sha = 3;
   string repository = 4;
   string branch = 5;
-  string base_sha = 6;
-  string manifest_path = 7;
-  repeated WorkspaceSetupFile files = 8;
-  string factory_id = 9;
-  string workspace_key = 10;
-  string pull_request_url = 11;
-  string sync_state = 12;
-  string sync_error = 13;
-  bool pr = 14;
-  bool sync = 15;
-  string workspace_name = 16;
+  string manifest_path = 6;
+  repeated WorkspaceSetupFile files = 7;
+  string factory_id = 8;
+  string workspace_key = 9;
+  string workspace_name = 10;
+  string workspace_url = 11;
+  string organization_name = 12;
+  string organization_id = 13;
+  bool recovered = 14;
 }

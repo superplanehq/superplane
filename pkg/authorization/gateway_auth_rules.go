@@ -309,12 +309,14 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Action:                       "read",
 			DomainType:                   models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			AllowWorkspaceInitSession:    true,
 		},
 		{Method: "GET", Pattern: "/api/v1/workspace-templates"}: {
 			Resource:                     "factories",
 			Action:                       "read",
 			DomainType:                   models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			AllowWorkspaceInitSession:    true,
 		},
 		{Method: "GET", Pattern: "/api/v1/workspace-templates/resolve"}: {
 			Resource:                     "factories",
@@ -877,10 +879,17 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		{Method: "POST", Pattern: "/api/v1/workspace-setups:preview"}: {
 			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			AllowWorkspaceInitSession:    true,
 		},
 		{Method: "POST", Pattern: "/api/v1/workspace-setups"}: {
 			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			AllowWorkspaceInitSession:    true,
+		},
+		{Method: "POST", Pattern: "/api/v1/workspace-setups/repositories:select"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			AllowWorkspaceInitSession:    true,
 		},
 		{Method: "POST", Pattern: "/api/v1/factories"}: {
 			Resource:                     "factories",

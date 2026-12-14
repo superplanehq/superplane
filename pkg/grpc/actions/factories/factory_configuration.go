@@ -174,7 +174,6 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	orgID := target.factory.OrganizationID
 	response := &pb.ApplyFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage}
 	var notifications []func()
-	var err error
 	tx = withFactoryAutomationReadInputs(tx, target.reads)
 	response.Changes = compareFactoryConfiguration(target, manifest)
 	if len(response.Changes) == 0 {
@@ -183,11 +182,18 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
 		return nil, nil, err
 	}
-	stageNotifications, err := applyFactoryConfigurationStages(tx, target, manifest)
-	if err != nil {
-		return nil, nil, err
+	firstApply := target.factory.IsAwaitingFirstApply()
+	if firstApply {
+		if err := writeFirstApplyLine(tx, target); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		stageNotifications, err := applyFactoryConfigurationStages(tx, target, manifest)
+		if err != nil {
+			return nil, nil, err
+		}
+		notifications = append(notifications, stageNotifications...)
 	}
-	notifications = append(notifications, stageNotifications...)
 	tx = withFactoryConfigurationStageInputs(tx, target, manifest)
 	seen := map[uuid.UUID]bool{}
 	byKey := factoryConfigurationStagesByKey(manifest)
@@ -228,12 +234,15 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if err != nil {
 					return nil, nil, err
 				}
-				canvas, err := models.FindCanvasInTransaction(tx, orgID, id)
-				if err != nil {
-					return nil, nil, err
-				}
-				if err := canvas.SetColumnKey(tx, configurationStagePlacement(live)); err != nil {
-					return nil, nil, err
+				// Phase runners belong to line steps and need no column attachment.
+				if !firstApply || stage.Run != automation.ID {
+					canvas, err := models.FindCanvasInTransaction(tx, orgID, id)
+					if err != nil {
+						return nil, nil, err
+					}
+					if err := canvas.SetColumnKey(tx, configurationStagePlacement(live)); err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 			// Save identities before resolving automation dependencies.
@@ -243,6 +252,11 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				}
 			}
 			references[configurationManifestReference(stage.Key, automation.ID)] = id.String()
+		}
+	}
+	if firstApply {
+		if err := bindFirstApplyLineStages(tx, target, manifest, references); err != nil {
+			return nil, nil, err
 		}
 	}
 	type pendingReview struct {
@@ -326,6 +340,11 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 			return nil, nil, err
 		}
 		notifications = append(notifications, notify)
+	}
+	if firstApply {
+		if err := completeFirstApplyConfiguration(ctx, tx, deps, target); err != nil {
+			return nil, nil, err
+		}
 	}
 	response.Changed = true
 	return response, notifications, nil
