@@ -555,8 +555,9 @@ func (w *NodeExecutor) executeActionNode(
 			w.encryptor,
 			workflow.OrganizationID,
 		),
-		CodexSubscription: contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
-		Logger:            logger,
+		CodexSubscription:  contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
+		ClaudeSubscription: contexts.NewClaudeSubscriptionContext(tx, workflow, execution.RunID),
+		Logger:             logger,
 	}
 	if node.AppInstallationID != nil {
 		instance, err := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)
@@ -612,12 +613,19 @@ func (w *NodeExecutor) executeActionNode(
 	}
 	executeErr := contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
 	if executeErr == nil {
-		executeErr = action.Execute(ctx)
+		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
+		if componentName == "runnerClaudeCode" && credentials["source"] == "subscription" {
+			// Roll back the lease and its task together if setup fails before
+			// recording the execution. The outer transaction records the failure.
+			executeErr = tx.Transaction(func(_ *gorm.DB) error { return action.Execute(ctx) })
+		} else {
+			executeErr = action.Execute(ctx)
+		}
 	}
 	if err := executeErr; err != nil {
 		var busy *models.CodexConnectionBusyError
 		if errors.As(err, &busy) {
-			// Keep the execution pending while ChatGPT sign-in holds the subscription.
+			// Keep the execution pending while sign-in holds the subscription.
 			return err
 		}
 		logger = withFactoryOrder(logger, tx, execution.RunID)

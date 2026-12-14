@@ -75,22 +75,23 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 	if out.Status != CursorCatalogReady {
 		return out, nil
 	}
-	var subset *FactoryLLMModelAllowlist
+	var allowed map[string]struct{}
 	if factory != nil {
-		subset, err = FindFactoryLLMModelAllowlist(tx, factory.ID, UsageProviderCursor, UsageFundingSourceSubscription)
+		ids := make([]string, 0, len(snapshot.CatalogModels))
+		for _, model := range snapshot.CatalogModels {
+			ids = append(ids, model.ID)
+		}
+		permitted, err := ApplyFactoryLLMModelPolicy(tx, factory.ID, UsageProviderCursor, UsageFundingSourceSubscription, ids)
 		if err != nil {
 			return out, err
 		}
-	}
-	restricted := !subset.InheritsParent()
-	allowed := map[string]struct{}{}
-	if restricted {
-		for _, id := range subset.AllowedModels {
+		allowed = make(map[string]struct{}, len(permitted))
+		for _, id := range permitted {
 			allowed[id] = struct{}{}
 		}
 	}
 	for _, model := range snapshot.CatalogModels {
-		if _, permitted := allowed[model.ID]; restricted && !permitted {
+		if _, permitted := allowed[model.ID]; allowed != nil && !permitted {
 			continue
 		}
 		selectable := newSelectableLLMModel(UsageFundingSourceSubscription, UsageProviderCursor, model.ID)

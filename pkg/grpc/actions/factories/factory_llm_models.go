@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -100,7 +101,7 @@ func UpdateFactoryLLMModels(
 			if err != nil {
 				return err
 			}
-			if err := validateSubscriptionPolicyAdditions(provider, req.GetAllowedModels(), parent, previous); err != nil {
+			if err := validateSubscriptionPolicyAdditions(req.GetAllowedModels(), parent, previous); err != nil {
 				return err
 			}
 		}
@@ -150,6 +151,27 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 			return nil, nil, err
 		}
+		if provider == models.UsageProviderAnthropic {
+			if err := models.RequireClaudeSubscriptionAccess(tx, factory.OrganizationID); err != nil {
+				return nil, nil, err
+			}
+			connections, err := models.ListReadyClaudeConnections(tx, factory.OrganizationID, time.Now())
+			if err != nil {
+				return nil, nil, err
+			}
+			var available []string
+			names := map[string]string{}
+			for i := range connections {
+				for _, model := range connections[i].CatalogModelChoices() {
+					if connections[i].CatalogLoadedAt == nil && !strings.HasPrefix(model.ID, "claude-") {
+						continue
+					}
+					available = append(available, model.ID)
+					names[model.ID] = model.DisplayName
+				}
+			}
+			return models.CompactModelIDs(available), names, nil
+		}
 		connections, err := models.ListEligibleCodexConnections(tx, factory.OrganizationID)
 		if err != nil {
 			return nil, nil, err
@@ -174,7 +196,7 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 	return parent, nil, err
 }
 
-func validateSubscriptionPolicyAdditions(provider string, requested, available []string, previous *models.FactoryLLMModelAllowlist) error {
+func validateSubscriptionPolicyAdditions(requested, available []string, previous *models.FactoryLLMModelAllowlist) error {
 	var configured []string
 	if previous != nil {
 		configured = models.CompactModelIDs(previous.AllowedModels)
@@ -183,10 +205,7 @@ func validateSubscriptionPolicyAdditions(provider string, requested, available [
 		if slices.Contains(available, id) || slices.Contains(configured, id) {
 			continue
 		}
-		if provider == models.UsageProviderCursor {
-			return grpcerrors.InvalidArgument(nil, "The selected model is not available to any connected Cursor member: "+id)
-		}
-		return grpcerrors.InvalidArgument(nil, "The selected model is not available in your ChatGPT subscription: "+id)
+		return grpcerrors.InvalidArgument(nil, "The selected model is unavailable for connected members: "+id)
 	}
 	return nil
 }
@@ -203,12 +222,15 @@ func serializeFactoryLLMModels(ids []string, names map[string]string) []*pb.Fact
 	return out
 }
 
-func serializeLineRunnerModels(ids []string) []*pb.FactoryLLMModel {
+func serializeLineRunnerModels(ids []string, names map[string]string) []*pb.FactoryLLMModel {
 	out := make([]*pb.FactoryLLMModel, 0, len(ids))
 	for _, id := range models.CompactModelIDs(ids) {
-		name := id
-		if parsed, err := models.ParseSelectableLLMModelKey(id); err == nil {
-			name = parsed.Label
+		name := names[id]
+		if name == "" {
+			name = id
+			if parsed, err := models.ParseSelectableLLMModelKey(id); err == nil {
+				name = parsed.Label
+			}
 		}
 		out = append(out, &pb.FactoryLLMModel{Id: id, Name: name})
 	}

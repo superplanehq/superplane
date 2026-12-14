@@ -84,8 +84,8 @@ func NormalizeFactoryLLMPolicyScope(provider, fundingSource string) (string, str
 	if err != nil {
 		return "", "", err
 	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI {
-		return "", "", errors.New("subscription model policies require provider openai or cursor")
+	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
+		return "", "", errors.New("subscription model policies require provider openai, anthropic, or cursor")
 	}
 	return normalized, source, nil
 }

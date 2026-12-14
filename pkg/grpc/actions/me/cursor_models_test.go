@@ -160,7 +160,7 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connection := connectCursorCatalogMember(t, r, r.User)
 	var calls int
-	var mode string
+	mode := "outage"
 	entered := make(chan struct{}, 1)
 	client := &http.Client{Transport: cursorCatalogTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -179,6 +179,14 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	})}
 	service := NewCursorCatalogs(client, r.Encryptor)
 	_, err := service.Refresh(ctx)
+	require.Equal(t, codes.Unavailable, grpcerrors.Code(err))
+	selection, err := models.SelectableCursorModels(db, orgID, nil, r.User, "")
+	require.NoError(t, err)
+	require.Equal(t, models.CursorCatalogRetryLater, selection.Status)
+	require.Empty(t, selection.Models)
+	require.NoError(t, db.Model(connection).UpdateColumn("catalog_retry_at", time.Now().Add(-time.Second)).Error)
+	mode = ""
+	_, err = service.Refresh(ctx)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).UpdateColumn("catalog_observed_at", time.Now().Add(-16*time.Minute)).Error)
 	previous, err := models.FindCursorConnection(db, orgID, r.User)
@@ -187,7 +195,7 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	_, err = service.Refresh(ctx)
 	require.Equal(t, codes.Unavailable, grpcerrors.Code(err))
 	require.NotContains(t, err.Error(), "private-provider-error")
-	selection, err := models.SelectableCursorModels(db, orgID, nil, r.User, "")
+	selection, err = models.SelectableCursorModels(db, orgID, nil, r.User, "")
 	require.NoError(t, err)
 	require.Equal(t, models.CursorCatalogReady, selection.Status)
 	require.Equal(t, "cursor-model", selection.DefaultModelID)
@@ -201,13 +209,13 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 		require.Equal(t, wantCalls, calls)
 		require.NoError(t, db.Model(connection).UpdateColumn("catalog_retry_at", time.Now().Add(-time.Second)).Error)
 	}
-	checkCooldown(2)
+	checkCooldown(3)
 	mode = "wait"
 	client.Timeout = 200 * time.Millisecond
 	_, err = service.Refresh(ctx)
 	require.Equal(t, codes.Unavailable, grpcerrors.Code(err))
 	<-entered
-	checkCooldown(3)
+	checkCooldown(4)
 	client.Timeout = 0
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -220,7 +228,7 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	}
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
-	checkCooldown(4)
+	checkCooldown(5)
 	mode = "unauthorized"
 	_, err = service.Refresh(ctx)
 	require.Equal(t, codes.Unavailable, grpcerrors.Code(err))
@@ -234,7 +242,7 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	require.Empty(t, selection.Models)
 	_, err = service.Refresh(authentication.SetSupportSessionInMetadata(ctx))
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	require.Equal(t, 5, calls)
+	require.Equal(t, 6, calls)
 }
 
 func TestCursorCatalogRefreshLimitsProviderConcurrencyAcrossServices(t *testing.T) {

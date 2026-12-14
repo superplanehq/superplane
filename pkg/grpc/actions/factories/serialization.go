@@ -145,6 +145,7 @@ func serializeFactoryOnboarding(factory *models.Factory) *pb.FactoryOnboarding {
 		CodexDefaultOwnerId:      config.CodexDefaultOwnerID,
 		CodexAssignmentMode:      config.CodexAssignmentMode,
 		CodexAssignmentMemberIds: config.CodexAssignmentMemberIDs,
+		SubscriptionProvider:     string(config.SubscriptionProvider()),
 	}
 
 	if factory.OnboardingCompletedAt != nil {

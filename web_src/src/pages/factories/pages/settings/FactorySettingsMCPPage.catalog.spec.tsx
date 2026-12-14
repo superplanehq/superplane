@@ -282,6 +282,62 @@ describe("FactorySettingsMCPPage catalog", () => {
     expect(await screen.findByTestId("mcp-catalog-setup-site")).toHaveTextContent("US5 (us5.datadoghq.com)");
   }, 10000);
 
+  it.each([
+    { region: "EU", endpoint: "https://mcp.eu.bronto.io/mcp", connectedRegion: "us" },
+    { region: "US", endpoint: "https://mcp.us.bronto.io/mcp", connectedRegion: "eu" },
+  ])(
+    "starts Bronto $region sign-in when the other region is connected",
+    async ({ region, endpoint, connectedRegion }) => {
+      const assign = vi.fn();
+      stubLocationAssign(assign);
+      const user = userEvent.setup();
+      const connectedResource = {
+        ...OAUTH_CONNECTED_RESOURCE,
+        id: "resource-bronto-connected",
+        name: `bronto-${connectedRegion}`,
+        url: `https://mcp.${connectedRegion}.bronto.io/mcp`,
+      };
+      render(
+        <FactoriesHarness
+          pathSuffix={`${agentPath}?dialog=add`}
+          factoriesFixture={{
+            ...defaultFactoriesFixture,
+            agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [connectedResource] },
+          }}
+          experimentalFeatures={agentPageFeatures}
+        />,
+      );
+
+      const brontoEntries = await screen.findAllByRole("button", { name: /^Bronto/ }, { timeout: 8000 });
+      expect(brontoEntries).toHaveLength(1);
+      const [bronto] = brontoEntries;
+      expect(bronto).toHaveAccessibleName("Bronto");
+      await user.click(bronto);
+
+      const selector = await screen.findByRole("combobox", { name: "Region" });
+      const signIn = screen.getByRole("button", { name: "Sign in" });
+      expect(signIn).toBeDisabled();
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: connectedRegion.toUpperCase() }));
+      await user.click(signIn);
+      expect(assign).not.toHaveBeenCalled();
+
+      await user.click(selector);
+      await user.click(screen.getByRole("option", { name: region }));
+      await user.click(signIn);
+
+      await waitFor(() => {
+        expect(assign).toHaveBeenCalledWith("https://auth.example.com/authorize?client_id=storybook");
+      });
+      expect(screen.getByTestId(`agent-resource-edit-${connectedResource.id}`)).toBeInTheDocument();
+      await user.click(screen.getByTestId("agent-resource-edit-resource-2"));
+      expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(endpoint);
+      await user.click(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.edit }));
+      expect(await screen.findByRole("dialog", { name: `Bronto (${region})` })).toBeInTheDocument();
+    },
+    10000,
+  );
+
   it("opens Sentry from the catalog with Sign in", async () => {
     const user = userEvent.setup();
     render(
