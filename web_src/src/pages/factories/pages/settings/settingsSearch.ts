@@ -68,6 +68,13 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "comments",
   ]),
 
+  entry("account", "claude-code", "Claude Code", undefined, [
+    "personal connection",
+    "subscription",
+    "sign-in",
+    "usage",
+  ]),
+
   // Account · Cursor
   entry("account", "cursor", "Cursor", undefined, ["personal connection", "subscription", "sign-in"]),
 

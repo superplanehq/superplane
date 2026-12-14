@@ -3,9 +3,10 @@ package organizations
 import (
 	"context"
 	"errors"
+	"strings"
+
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
-
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -42,7 +43,17 @@ func ListSelectableLLMModels(
 		if err != nil {
 			return nil, grpcerrors.Internal(err, "failed to load workspace")
 		}
-		if f.OnboardingConfigValue().CodexSubscription {
+		if subscription := f.SubscriptionProvider(); subscription != "" {
+			providerID, providerName, sourceName := models.UsageProviderOpenAI, "OpenAI", "ChatGPT subscription"
+			if subscription == models.SubscriptionProviderClaude {
+				if err := models.CheckClaudeSubscriptionAccess(tx, organization.ID); err != nil {
+					if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
+						return nil, grpcerrors.PermissionDenied(err, err.Error())
+					}
+					return nil, grpcerrors.Internal(err, "failed to load Claude subscription access")
+				}
+				providerID, providerName, sourceName = models.UsageProviderAnthropic, "Anthropic", "Claude subscription"
+			}
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
 			callerID, err := uuid.Parse(rawCaller)
 			if err != nil {
@@ -52,21 +63,34 @@ func ListSelectableLLMModels(
 			if err != nil {
 				return nil, grpcerrors.InvalidArgument(err, err.Error())
 			}
-			ids, err := models.FactoryCodexSubscriptionModels(tx, organization.ID, f.ID, ownerID)
+			var ids []string
+			var claudeCatalog models.ClaudeSubscriptionModelCatalog
+			if subscription == models.SubscriptionProviderClaude {
+				claudeCatalog, err = models.LoadClaudeSubscriptionModelCatalog(tx, organization.ID, f.ID, ownerID)
+				ids = claudeCatalog.IDs
+			} else {
+				ids, err = models.FactorySubscriptionModels(tx, subscription, organization.ID, f.ID, ownerID)
+			}
 			if err != nil {
 				return nil, grpcerrors.Internal(err, "failed to load subscription models")
 			}
-			out := &pb.ListSelectableLLMModelsResponse{}
+			out := &pb.ListSelectableLLMModelsResponse{DefaultThinking: serializeClaudeThinking(claudeCatalog.DefaultModel())}
 			for _, id := range ids {
-				portableID, err := models.PortableAutomationModelID(id, models.UsageProviderOpenAI)
+				name := id
+				model := claudeCatalog.Models[id]
+				if model != nil && strings.TrimSpace(model.DisplayName) != "" {
+					name = strings.TrimSpace(model.DisplayName)
+				}
+				portableID, err := models.PortableAutomationModelID(id, providerID)
 				if err != nil {
 					return nil, grpcerrors.Internal(err, "failed to identify subscription model")
 				}
 				out.Models = append(out.Models, &pb.SelectableLLMModel{
-					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: "ChatGPT subscription"},
-					Provider: &pb.SelectableLLMNamedID{Id: "openai", Name: "OpenAI"},
-					Model:    &pb.SelectableLLMNamedID{Id: id, Name: id}, Key: id, Label: id,
+					Source:   &pb.SelectableLLMNamedID{Id: "subscription", Name: sourceName},
+					Provider: &pb.SelectableLLMNamedID{Id: providerID, Name: providerName},
+					Model:    &pb.SelectableLLMNamedID{Id: id, Name: name}, Key: id, Label: name,
 					PortableId: portableID,
+					Thinking:   serializeClaudeThinking(model),
 				})
 			}
 			return out, nil
@@ -90,6 +114,13 @@ func ListSelectableLLMModels(
 		return nil, grpcerrors.Internal(err, "failed to identify selectable models")
 	}
 	return &pb.ListSelectableLLMModelsResponse{Models: serialized}, nil
+}
+
+func serializeClaudeThinking(model *models.ClaudeModel) *pb.SelectableLLMThinking {
+	if model == nil || model.SupportedEffortLevels == nil {
+		return nil
+	}
+	return &pb.SelectableLLMThinking{SupportedEffortLevels: *model.SupportedEffortLevels}
 }
 
 func serializeSelectableLLMModels(listed []models.SelectableLLMModel) ([]*pb.SelectableLLMModel, error) {

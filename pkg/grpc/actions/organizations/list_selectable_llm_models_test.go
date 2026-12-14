@@ -2,8 +2,8 @@ package organizations
 
 import (
 	"context"
-	"github.com/superplanehq/superplane/pkg/features"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,8 +11,10 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
@@ -114,4 +116,59 @@ func saveEmptyHostedModelSelections(t *testing.T, db *gorm.DB, orgID uuid.UUID) 
 		_, err := models.UpsertOrganizationHostedModelAllowlist(db, orgID, provider, datatypes.JSONSlice[string]{})
 		require.NoError(t, err)
 	}
+}
+
+func Test__ListSelectableLLMModels__UsesClaudeSubscriptionCatalog(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+
+	now := time.Now()
+	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, now)
+	require.NoError(t, err)
+	taskID := uuid.New()
+	_, err = connection.BeginLogin(db, taskID, now)
+	require.NoError(t, err)
+	require.NoError(t, connection.StoreToken(db, taskID, connection.LoginGeneration, []byte("token-ciphertext"), "", now))
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+		{ID: "default", DisplayName: "Claude Sonnet 5 (default)", ResolvedModel: "claude-sonnet-5", SupportedEffortLevels: &[]string{"low", "medium"}},
+		{ID: "fable", DisplayName: "Claude Fable 5.2", ResolvedModel: "claude-fable-5-2", SupportedEffortLevels: &[]string{"high", "xhigh", "max"}},
+		{ID: "sonnet", DisplayName: "Claude Sonnet 5", ResolvedModel: "claude-sonnet-5"},
+		{ID: "haiku", DisplayName: "Claude Haiku 5", ResolvedModel: "claude-haiku-5", SupportedEffortLevels: &[]string{}},
+	}, now))
+	request := &pb.ListSelectableLLMModelsRequest{FactoryId: factory.ID.String()}
+	response, err := ListSelectableLLMModels(ctx, r.Registry, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"low", "medium"}, response.GetDefaultThinking().GetSupportedEffortLevels())
+	listed := map[string]*pb.SelectableLLMModel{}
+	for _, model := range response.Models {
+		listed[model.GetKey()] = model
+	}
+	assert.NotContains(t, listed, "default")
+	assert.Nil(t, listed["sonnet"].GetThinking())
+	require.NotNil(t, listed["haiku"].GetThinking())
+	assert.Empty(t, listed["haiku"].GetThinking().GetSupportedEffortLevels())
+
+	inherit := false
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID,
+		models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, []string{"fable"}, &inherit)
+	require.NoError(t, err)
+
+	response, err = ListSelectableLLMModels(ctx, r.Registry, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	require.Len(t, response.Models, 1)
+	model := response.Models[0]
+	assert.Equal(t, "fable", model.GetKey())
+	assert.Equal(t, "fable", model.GetModel().GetId())
+	assert.Equal(t, "Claude Fable 5.2", model.GetModel().GetName())
+	assert.Equal(t, "Claude Fable 5.2", model.GetLabel())
+	assert.Equal(t, []string{"high", "xhigh", "max"}, model.GetThinking().GetSupportedEffortLevels())
+	assert.Equal(t, []string{"high", "xhigh", "max"}, response.GetDefaultThinking().GetSupportedEffortLevels())
 }

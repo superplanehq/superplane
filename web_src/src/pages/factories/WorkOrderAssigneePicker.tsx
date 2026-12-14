@@ -1,7 +1,13 @@
+import { useClaudeSubscriptionBlock } from "./subscriptions/subscriptionActionContext";
+import { ClaudeSubscriptionAccessNotice } from "./subscriptions/ClaudeSubscriptionAccessNotice";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { subscriptionName, workspaceSubscriptionProvider } from "@/lib/subscriptionAssignment";
+import {
+  configuredWorkspaceSubscription,
+  subscriptionName,
+  workspaceSubscriptionProvider,
+} from "@/lib/subscriptionAssignment";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import {
@@ -33,29 +39,36 @@ interface WorkOrderAssigneePickerProps {
 
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
+  const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
+  const accessBlock = useClaudeSubscriptionBlock(subscription);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
-  if (factoryId && layout?.factory?.onboarding?.codexSubscription === true)
+  if (accessBlock)
+    return (
+      <div className="p-3">
+        <ClaudeSubscriptionAccessNotice {...accessBlock} />
+      </div>
+    );
+  if (factoryId && subscription)
     return <ScopedWorkOrderAssigneePicker {...props} orderId={props.orderId ?? task.orderId} factoryId={factoryId} />;
   return <OwnerPickerOptions {...props} />;
 }
 
 function ScopedWorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps & { factoryId: string }) {
   const eligibility = useFactoryOwnerEligibility(props.organizationId, props.factoryId, props.orderId);
-  return (
-    <>
-      {eligibility.isError ? (
-        <p role="alert" className="p-3 text-sm">
-          Could not load eligible owners. Close and reopen the picker.
-        </p>
-      ) : null}
-      <OwnerPickerOptions
-        {...props}
-        eligibility={eligibility.data}
-        disabled={props.disabled || eligibility.isPending || eligibility.isError}
-      />
-    </>
-  );
+  if (eligibility.isError)
+    return (
+      <p role="alert" className="p-3 text-sm">
+        Could not load eligible owners. Close and reopen the picker.
+      </p>
+    );
+  if (!eligibility.data)
+    return (
+      <p role="status" className="p-3 text-sm">
+        Loading eligible owners…
+      </p>
+    );
+  return <OwnerPickerOptions {...props} eligibility={eligibility.data} />;
 }
 
 function OwnerPickerOptions({

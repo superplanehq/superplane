@@ -569,6 +569,55 @@ CREATE TABLE public.factory_assignment_rotations (
 
 
 --
+-- Name: factory_claude_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_claude_connections (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    status character varying(32) NOT NULL,
+    resume_status character varying(32) DEFAULT ''::character varying NOT NULL,
+    login_generation bigint DEFAULT 0 NOT NULL,
+    login_task_id uuid,
+    login_started_at timestamp with time zone,
+    authorize_url text DEFAULT ''::text NOT NULL,
+    login_error text DEFAULT ''::text NOT NULL,
+    code_ciphertext bytea,
+    code_submitted_at timestamp with time zone,
+    token_ciphertext bytea,
+    credential_version bigint DEFAULT 0 NOT NULL,
+    account_label text DEFAULT ''::text NOT NULL,
+    connected_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    usage_windows jsonb DEFAULT '[]'::jsonb NOT NULL,
+    usage_observed_at timestamp with time zone,
+    available_models jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    revocation_pending_at timestamp with time zone,
+    catalog_task_id uuid,
+    catalog_loaded_at timestamp with time zone,
+    login_attempt integer DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_claude_connections_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'ready'::character varying, 'reconnect_required'::character varying, 'disconnected'::character varying])::text[]))),
+    CONSTRAINT factory_claude_connections_version_check CHECK (((login_generation >= 0) AND (credential_version >= 0)))
+);
+
+
+--
+-- Name: factory_claude_run_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_claude_run_leases (
+    task_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    credential_version bigint NOT NULL,
+    CONSTRAINT factory_claude_run_leases_credential_version_check CHECK ((credential_version > 0))
+);
+
+
+--
 -- Name: factory_codex_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -756,7 +805,7 @@ CREATE TABLE public.factory_llm_model_allowlists (
     inherit_parent boolean,
     CONSTRAINT factory_llm_model_allowlists_funding CHECK ((funding_source = ANY (ARRAY['hosted'::text, 'byok'::text, 'subscription'::text]))),
     CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = 'openai'::text)))
+    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = ANY (ARRAY['openai'::text, 'anthropic'::text]))))
 );
 
 
@@ -3069,6 +3118,30 @@ ALTER TABLE ONLY public.factory_assignment_rotations
 
 
 --
+-- Name: factory_claude_connections factory_claude_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_organization_owner_key UNIQUE (organization_id, owner_user_id);
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4211,6 +4284,20 @@ CREATE UNIQUE INDEX factories_organization_id_key_active_key ON public.factories
 --
 
 CREATE UNIQUE INDEX factories_url_id_key ON public.factories USING btree (url_id);
+
+
+--
+-- Name: factory_claude_connections_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_claude_connections_owner_idx ON public.factory_claude_connections USING btree (owner_user_id);
+
+
+--
+-- Name: factory_claude_run_leases_connection_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_claude_run_leases_connection_idx ON public.factory_claude_run_leases USING btree (connection_id);
 
 
 --
@@ -6195,6 +6282,46 @@ ALTER TABLE ONLY public.factory_assignment_rotations
 
 
 --
+-- Name: factory_claude_connections factory_claude_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.factory_claude_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7674,7 +7801,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261207191316	f
+20261211012521	f
 \.
 
 

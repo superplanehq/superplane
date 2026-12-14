@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -38,6 +39,7 @@ func TestScheduledSubscriptionReservationUsesPersistedVersionBeforeTaskExists(t 
 	require.NoError(t, models.PromoteToLiveInTransaction(db, version, nodes, live.Edges))
 	// Changing the workspace source cannot change the owner of an earlier Codex run.
 	claude := string(models.SubscriptionProviderClaude)
+	require.NoError(t, models.EnableExperimentalFeature(connection.OrganizationID, features.FeatureClaudeCodeBYOS))
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &claude}))
 	require.NoError(t, db.Model(run).Update("input", models.NewJSONValue(map[string]any{"defaultOwnerId": uuid.NewString()})).Error)
 	reserved, err := models.ReserveFactoryCodexConnection(db, connection.OrganizationID, factory.ID, run.ID, uuid.New(), time.Now(), crypto.NewNoOpEncryptor())
@@ -127,6 +129,7 @@ func TestScheduledSubscriptionOwnerFollowsTheWorkspaceProvider(t *testing.T) {
 			require.NoError(t, err)
 			enabled := true
 			claude := string(models.SubscriptionProviderClaude)
+			require.NoError(t, models.EnableExperimentalFeature(connection.OrganizationID, features.FeatureClaudeCodeBYOS))
 			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled, MemberSubscriptionProvider: &claude}))
 			nodes := scheduledSubscriptionNodes(connection.OwnerUserID)
 			nodes[1].Ref = datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: scenario.component}})

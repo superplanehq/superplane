@@ -255,6 +255,15 @@ func PromoteToLiveInTransaction(tx *gorm.DB, version *CanvasVersion, nodes []Nod
 	if err != nil {
 		return err
 	}
+	if slices.ContainsFunc(nodes, usesClaudeCodeBYOS) {
+		live, err := FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
+		if err != nil {
+			return err
+		}
+		if err := RequireClaudeCodeBYOSNodes(tx, canvas.OrganizationID, live.Nodes, nodes); err != nil {
+			return err
+		}
+	}
 
 	now := time.Now()
 	version.Nodes = datatypes.NewJSONSlice(nodes)

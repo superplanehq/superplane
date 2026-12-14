@@ -644,6 +644,25 @@ func createSlackTestConnection(t *testing.T, r *support.ResourceRegistry, botTok
 	return connection
 }
 
+func TestRunnerSlackMessagePermalinkInterfaces(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	execution, factory, _ := mustTaskLinkedAgentRun(t, r)
+	const botToken = "test-slack-bot-token"
+	connection := createSlackTestConnection(t, r, botToken, "test-slack-signing-secret")
+	publishTestIntegrationBinding(t, execution, factory.ID, connection)
+	token := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
+	const permalink = "https://example.slack.com/archives/C42/p1700000000000001"
+	r.Registry.Integrations["slack"] = providerTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "Bearer "+botToken, req.Header.Get("Authorization"))
+		body := fmt.Sprintf(`{"ok":true,"channel":"C42","permalink":%q}`, permalink)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	assertIntegrationInterfaces(t, server, token, "slack.getMessagePermalink", "slack_get_message_permalink",
+		`{"channel":"C42","ts":"1700.000001"}`, map[string]any{"channel": "C42", "permalink": permalink})
+}
+
 func TestRunnerSlackInteractionLifecycle(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
