@@ -14,6 +14,9 @@ import (
 const (
 	RunnerTokenPurpose       = "runner_run"
 	EnvSuperplaneRunnerToken = "SUPERPLANE_RUNNER_TOKEN"
+	// This server-only value is moved into the encrypted payload before dispatch.
+	EnvSuperplaneRunnerAuthorization = "SUPERPLANE_RUNNER_AUTHORIZATION"
+	RunnerAccessTokenTTL             = 5 * time.Minute
 	// EnvSuperplaneTaskID is the number of the task of the run. The task CLI
 	// uses it when a command needs a task and the caller gives none.
 	EnvSuperplaneTaskID = "SUPERPLANE_TASK_ID"
@@ -22,6 +25,7 @@ const (
 // RunnerScope is the signed identity of one agent run. The global runner MCP
 // server and the runner CLI use it as their only credential.
 type RunnerScope struct {
+	RunnerTaskID   uuid.UUID
 	OrganizationID uuid.UUID
 	FactoryID      uuid.UUID
 	// WorkOrderID is uuid.Nil in planning. The draft task of a session can
@@ -73,9 +77,10 @@ func MintRunnerToken(signer *jwt.Signer, scope RunnerScope, ttl time.Duration) (
 		return "", err
 	}
 	if ttl <= 0 {
-		ttl = time.Duration(DefaultExecutionTimeoutSeconds)*time.Second + artifactTokenGracePeriod
+		ttl = RunnerAccessTokenTTL
 	}
 	claims := map[string]string{
+		"runner_task_id":      optionalUUIDClaim(scope.RunnerTaskID),
 		"purpose":             RunnerTokenPurpose,
 		"org_id":              scope.OrganizationID.String(),
 		"factory_id":          scope.FactoryID.String(),
@@ -129,7 +134,8 @@ func ParseRunnerToken(signer *jwt.Signer, token string) (*RunnerScope, error) {
 		}
 	}
 	for name, destination := range map[string]*uuid.UUID{
-		"work_order_id": &scope.WorkOrderID, "planning_session_id": &scope.PlanningSessionID,
+		"runner_task_id": &scope.RunnerTaskID,
+		"work_order_id":  &scope.WorkOrderID, "planning_session_id": &scope.PlanningSessionID,
 	} {
 		*destination, err = parseOptionalUUIDClaim(claims, name)
 		if err != nil {
@@ -206,6 +212,10 @@ func (s *RunnerScope) MergeConfidenceScope() (*MergeConfidenceScope, bool) {
 
 func HasRunnerToken(environment []TaskEnvironmentVariable) bool {
 	value, ok := environmentValue(environment, EnvSuperplaneRunnerToken)
+	if ok && value != "" {
+		return true
+	}
+	value, ok = environmentValue(environment, EnvSuperplaneRunnerAuthorization)
 	return ok && value != ""
 }
 

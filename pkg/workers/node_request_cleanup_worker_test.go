@@ -2,6 +2,7 @@ package workers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -225,6 +227,40 @@ func Test__NodeRequestCleanupWorker_DeletesExpiredDatadogWebhookReceipts(t *test
 
 	assert.Equal(t, int64(0), countDatadogReceiptsByID(t, expired))
 	assert.Equal(t, int64(1), countDatadogReceiptsByID(t, recent))
+}
+
+func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integration := models.NewIntegration(uuid.New(), r.Organization.ID, "slack", "slack-retention", nil)
+	require.NoError(t, db.Create(integration).Error)
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		key      string
+		deadline time.Time
+	}{
+		{"slack-runner-operation:expired", now.Add(-48 * time.Hour)},
+		{"slack-runner-operation:recent", now.Add(-time.Hour)},
+		{"slack-runner-operation:active", now.Add(time.Hour)},
+		{"review-check:other", now.Add(-48 * time.Hour)},
+	} {
+		payload, err := json.Marshal(map[string]time.Time{"deadline": tc.deadline})
+		require.NoError(t, err)
+		require.NoError(t, models.UpdateOrderedPublication(db, integration.ID, tc.key, func(record *core.OrderedPublication) error {
+			record.Payload = payload
+			return nil
+		}))
+	}
+
+	NewNodeRequestCleanupWorker().tick(t.Context())
+
+	records, err := models.ListOrderedPublications(db, integration.ID, "")
+	require.NoError(t, err)
+	var keys []string
+	for _, record := range records {
+		keys = append(keys, record.Key)
+	}
+	require.ElementsMatch(t, []string{"slack-runner-operation:recent", "slack-runner-operation:active", "review-check:other"}, keys)
 }
 
 func Test__NodeRequestCleanupWorker_DeletesExpiredOrganizationInvitationSends(t *testing.T) {

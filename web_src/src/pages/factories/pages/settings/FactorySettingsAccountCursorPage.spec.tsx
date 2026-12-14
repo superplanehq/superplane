@@ -1,7 +1,11 @@
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
+
+import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
+import { organizationKeys } from "@/hooks/useOrganizationData";
+import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 
 import type { MeCursorConnection } from "@/api-client";
 import { client } from "@/api-client/client.gen";
@@ -33,10 +37,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function page({ member = "ada", org = "org-1", workspace = "factory-1", support = false } = {}) {
+function page({ member = "ada", org = "org-1", workspace = "factory-1", support = false, throughRoute = false } = {}) {
   return (
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[`/${org}/workspaces/${workspace}/settings/account/cursor`]}>
         <AccountContext.Provider
           value={{
             account: {
@@ -66,7 +70,14 @@ function page({ member = "ada", org = "org-1", workspace = "factory-1", support 
             <FactorySettingsLayoutContext.Provider
               value={{ organizationId: org, factoryId: workspace, factory: REFUND_FACTORY }}
             >
-              <FactorySettingsAccountCursorPage />
+              {throughRoute ? (
+                <Routes>
+                  <Route path="/:organizationId" element={<div>Organization home</div>} />
+                  <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
+                </Routes>
+              ) : (
+                <FactorySettingsAccountCursorPage />
+              )}
             </FactorySettingsLayoutContext.Provider>
           </PermissionsContext.Provider>
         </AccountContext.Provider>
@@ -101,6 +112,23 @@ const writes = () =>
     .map((request) => `${request.method} ${new URL(request.url).pathname}`);
 
 describe("Cursor account settings", () => {
+  it.each([false, true])("gates the shipped route when Cursor is enabled: %s", async (enabled) => {
+    queryClient.setQueryDefaults(organizationKeys.details("org-1"), { staleTime: Infinity });
+    queryClient.setQueryDefaults(experimentalFeaturesKeys.registry(), { staleTime: Infinity });
+    queryClient.setQueryData(organizationKeys.details("org-1"), {
+      spec: { enabledExperimentalFeatures: enabled ? ["cursor"] : [] },
+    });
+    queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor", released: false }] });
+    requests.mockResolvedValue(connectionResponse(disconnected));
+    render(page({ throughRoute: true }));
+    if (enabled) {
+      expect(await button("Connect Cursor")).toBeEnabled();
+    } else {
+      expect(screen.getByText("Organization home")).toBeInTheDocument();
+      expect(requests).not.toHaveBeenCalled();
+    }
+  });
+
   it("opens the API URL once, keeps sign-in pending on Close, and cancels via the separate API", async () => {
     let connection = disconnected;
     const open = vi.spyOn(window, "open").mockReturnValue(null);

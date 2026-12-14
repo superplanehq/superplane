@@ -173,7 +173,7 @@ test("the client requires the runner token", async () => {
   const client = createClient({ SUPERPLANE_BASE_URL: "https://superplane.example" }, ownerFetch([]));
   await assert.rejects(
     () => call("suggest_task_owner", {}, client),
-    /SUPERPLANE_RUNNER_TOKEN/,
+    /runner credentials/,
   );
 });
 

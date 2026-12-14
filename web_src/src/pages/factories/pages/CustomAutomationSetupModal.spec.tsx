@@ -358,10 +358,10 @@ describe("custom automation YAML draft", () => {
     const onClose = renderModal("?customAutomation=custom-1", "custom-1", "backlog", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit YAML" }));
-    const invalid = savedYaml.replace("uses: task_enters_stage", "uses: pull_request_updated");
+    const invalid = savedYaml.replace("task_enters_stage", "pull_request_updated\n    run_context: [workspace]");
     fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: invalid } });
     await user.click(screen.getByRole("button", { name: "Open visual editor" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Verify");
+    expect(screen.getByRole("alert")).toHaveTextContent("run_context");
     expect(screen.getByLabelText("Automation YAML")).toHaveValue(invalid);
     expect(screen.queryByLabelText("Automation name")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Automation YAML"), { target: { value: savedYaml + "# Fixed\n" } });
@@ -383,7 +383,7 @@ describe("custom automation YAML draft", () => {
     await screen.findByLabelText("Automation name");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
-    await user.click(screen.getByRole("checkbox", { name: "From the board" }));
+    await user.click(screen.getByRole("checkbox", { name: "With no task" }));
     await user.click(screen.getByRole("checkbox", { name: "From a task" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -439,7 +439,7 @@ describe("custom automation YAML draft", () => {
     current = sourceSync.updated;
     await act(async () => client.invalidateQueries());
     await waitFor(() => expect(screen.getByLabelText("Automation name")).toHaveValue("From GitHub"));
-    expect(screen.getByRole("checkbox", { name: "From the board" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "With no task" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "From a task" })).not.toBeChecked();
     await user.click(screen.getByRole("checkbox", { name: "From a task" }));
     await user.click(screen.getByRole("button", { name: "Save" }));

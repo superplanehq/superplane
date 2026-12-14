@@ -12,6 +12,7 @@ import {
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
   pullRequestOpenedConfig,
+  supportsBoardManual,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
@@ -164,10 +165,8 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
     case "pull_request_opened":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
     case "task_enters_stage":
       if (stage === "verify") problem(`${path}.uses`, "Use pull_request_updated in Verify.");
@@ -211,8 +210,8 @@ function parseTriggerContexts(
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
-    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
-      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    if (uses === "manual" && context === "workspace" && !supportsBoardManual(stage)) {
+      problem(`${path}[${index}]`, "This stage requires a task for manual launches.");
     }
     return context;
   });
@@ -444,7 +443,9 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
               ? "leave"
               : trigger.uses === "pull_request_opened"
                 ? "pr_opened"
-                : "automatic",
+                : trigger.uses === "pull_request_updated"
+                  ? "pr_updated"
+                  : "automatic",
     schedule:
       trigger.uses === "schedule"
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
@@ -485,7 +486,10 @@ export function automationDefinitionTriggers(
     }
     if (mode === "manual") return { ...fields, uses: "manual" };
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
-    return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
+    return {
+      ...fields,
+      uses: mode === "pr_updated" || stage === "verify" ? "pull_request_updated" : "task_enters_stage",
+    };
   });
 }
 

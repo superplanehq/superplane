@@ -144,14 +144,11 @@ func (c *GetRepositoryPermission) Call(ctx core.ActionCallContext) (any, error) 
 			lookupErrors = append(lookupErrors, fmt.Errorf("missing repository permission for %s", candidate))
 			continue
 		}
-		access := result.GetPermission()
-		// GitHub maps the triage role to the legacy read permission.
-		if access == "read" && result.GetRoleName() == "triage" {
-			access = "triage"
-		}
-		switch access {
-		case "triage", "write", "maintain", "admin":
+		if common.RepositoryPermissionAllowsTriage(result) {
 			return result, nil
+		}
+		access := result.GetPermission()
+		switch access {
 		case "read", "none":
 			permission = result
 		default:

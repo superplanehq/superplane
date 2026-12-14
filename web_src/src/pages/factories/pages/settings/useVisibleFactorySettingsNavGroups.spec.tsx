@@ -6,7 +6,9 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
+let claudeEnabled = false;
 let modelStatusEnabled = false;
+let cursorEnabled = false;
 let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
@@ -20,7 +22,9 @@ vi.mock("@/contexts/usePermissions", () => ({
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
+      if (id === "claude_code_byos") return claudeEnabled;
       if (id === "model_status") return modelStatusEnabled;
+      if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
@@ -65,6 +69,18 @@ describe("Codex navigation", () => {
   });
 });
 
+it.each([true, false])("gates Claude account navigation and search when enabled is %s", (enabled) => {
+  claudeEnabled = enabled;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation query="Claude Code" />
+    </QueryClientProvider>,
+  );
+  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(enabled);
+  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(enabled);
+  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+});
+
 describe("Model status discovery", () => {
   for (const enabled of [false, true]) {
     it(`${enabled ? "shows" : "hides"} navigation and keyword search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
@@ -96,6 +112,23 @@ describe("Workspace webhook discovery", () => {
       expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
       view.unmount();
       canReadFactories = true;
+    });
+  }
+});
+
+describe("Cursor discovery", () => {
+  for (const enabled of [false, true]) {
+    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+      cursorEnabled = enabled;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation query="personal connection" />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      view.unmount();
+      cursorEnabled = false;
     });
   }
 });

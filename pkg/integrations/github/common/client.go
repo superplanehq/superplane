@@ -520,6 +520,19 @@ func (c *Client) GetRepositoryPermissionLevel(ctx context.Context, repository st
 	return permission, response, err
 }
 
+// RepositoryPermissionAllowsTriage excludes read-only access on public repositories.
+func RepositoryPermissionAllowsTriage(permission *github.RepositoryPermissionLevel) bool {
+	switch permission.GetPermission() {
+	case "triage", "write", "maintain", "admin":
+		return true
+	case "read":
+		// GitHub maps the triage role to the legacy read permission.
+		return permission.GetRoleName() == "triage"
+	default:
+		return false
+	}
+}
+
 func (c *Client) CancelWorkflowRun(repository string, workflowRunID int64) (*github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Actions.CancelWorkflowRunByID(context.Background(), owner, name, workflowRunID)

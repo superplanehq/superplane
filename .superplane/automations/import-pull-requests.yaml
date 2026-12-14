@@ -11,7 +11,7 @@ agent:
 triggers:
   - uses: pull_request_opened
     config:
-      include_drafts: false
+      include_drafts: true
       only_org_members: true
 steps:
   - name: Import the pull request

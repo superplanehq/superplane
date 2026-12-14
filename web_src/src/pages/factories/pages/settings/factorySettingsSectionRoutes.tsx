@@ -2,7 +2,12 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import {
+  FEATURE_CLAUDE_CODE_BYOS,
+  FEATURE_CURSOR,
+  FEATURE_MODEL_STATUS,
+  FEATURE_SUPERPLANE_MCP_SERVER,
+} from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -49,6 +54,7 @@ import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/Mobi
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
 import { FactorySettingsAccountCursorPage } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
@@ -88,7 +94,24 @@ export const factorySettingsSectionRoutes = [
     path="account/codex-usage"
     element={<FactorySettingsAccountCodexUsagePage />}
   />,
-  <Route key="factory-settings-account-cursor" path="account/cursor" element={<FactorySettingsAccountCursorPage />} />,
+  <Route
+    key="factory-settings-account-claude-code"
+    path="account/claude-code"
+    element={
+      <RequireExperimentalFeature featureId={FEATURE_CLAUDE_CODE_BYOS}>
+        <FactorySettingsAccountClaudePage />
+      </RequireExperimentalFeature>
+    }
+  />,
+  <Route
+    key="factory-settings-account-cursor"
+    path="account/cursor"
+    element={
+      <RequireExperimentalFeature featureId={FEATURE_CURSOR}>
+        <FactorySettingsAccountCursorPage />
+      </RequireExperimentalFeature>
+    }
+  />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"

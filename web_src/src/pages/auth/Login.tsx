@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAccount } from "../../contexts/useAccount";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
+import { submitSignOut } from "@/lib/signOut";
 import { ACCOUNT_BLOCKED_MESSAGE } from "@/lib/account-blocked";
 import {
   readLastUsedLoginMethod,
@@ -498,7 +499,6 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const showTermsDisclosure =
     !configLoading && !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
   const showAuthMethods = !configLoading && !isSignupDisabledReturn && !isSignedInSsoError;
-  const logoutHref = redirectQuery ? `/logout${redirectQuery}` : "/logout";
 
   const normalizedLoginEmail = (email: string) => email.trim().toLowerCase();
   const ssoBypassed = (email: string) => {
@@ -849,8 +849,8 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {!configLoading && showSignupWaitlist && <SignupWaitlist />}
       {!configLoading && showSignupClosedNotice && <SignupClosedNotice />}
       {!configLoading && isSignupDisabledReturn && (
-        <Button variant="outline" className="mt-4 w-full" asChild>
-          <a href={logoutHref}>Back to sign in</a>
+        <Button type="button" variant="outline" className="mt-4 w-full" onClick={() => submitSignOut(safeRedirect)}>
+          Back to sign in
         </Button>
       )}
 
@@ -887,8 +887,8 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {isSignedInSsoError && (
         <div className="mb-4 space-y-3">
           <p className="text-sm text-gray-600 dark:text-gray-400">Sign out to use a different account.</p>
-          <Button variant="outline" className="w-full" asChild>
-            <a href="/logout">Sign out</a>
+          <Button type="button" variant="outline" className="w-full" onClick={() => submitSignOut()}>
+            Sign out
           </Button>
           <Button className="w-full" asChild>
             <a href="/">Try again</a>

@@ -378,13 +378,10 @@ func TestRunnerArtifactUploadFromPRDiscussion(t *testing.T) {
 		BaseURL:    "http://files.test",
 	}, nil, 60, true)
 	require.True(t, runneraction.HasArtifactUploadToken(environment))
-	var token string
-	for _, variable := range environment {
-		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-			token = variable.Value
-			break
-		}
-	}
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(core.ExecutionContext{
+		ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(),
+		OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test",
+	}, environment, 60))
 	require.NotEmpty(t, token)
 
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
@@ -557,13 +554,10 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	require.True(t, runneraction.HasArtifactUploadToken(environment))
 	assert.True(t, runneraction.HasPublishLinks(environment))
 	assert.False(t, runneraction.HasVisualEvidence(environment))
-	var token string
-	for _, variable := range environment {
-		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-			token = variable.Value
-			break
-		}
-	}
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(core.ExecutionContext{
+		ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(),
+		OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test",
+	}, environment, 60))
 	require.NotEmpty(t, token)
 
 	postLink := func(url string) *httptest.ResponseRecorder {

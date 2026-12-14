@@ -50,6 +50,7 @@ type TaskAttachment struct {
 
 func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskFile) {
 	files = []TaskFile{
+		RunnerCredentialFile(),
 		LLMUsageTaskFile(),
 		TurnTelemetryTaskFile(),
 		ActivityStreamTaskFile(),

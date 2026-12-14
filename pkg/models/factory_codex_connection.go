@@ -39,14 +39,19 @@ var (
 
 // CodexConnectionBusyError names the task that holds the subscription.
 type CodexConnectionBusyError struct {
-	TaskID uuid.UUID
+	TaskID   uuid.UUID
+	Provider SubscriptionProvider
 }
 
 func (e *CodexConnectionBusyError) Error() string {
-	if e == nil || e.TaskID == uuid.Nil {
-		return "ChatGPT subscription is in use by another task."
+	name := "ChatGPT"
+	if e != nil && e.Provider == SubscriptionProviderClaude {
+		name = "Claude"
 	}
-	return fmt.Sprintf("ChatGPT subscription is in use by task %s.", e.TaskID)
+	if e == nil || e.TaskID == uuid.Nil {
+		return name + " subscription is in use by another task."
+	}
+	return fmt.Sprintf("%s subscription is in use by task %s.", name, e.TaskID)
 }
 
 // FactoryCodexConnection is one member’s ChatGPT subscription in an organization.

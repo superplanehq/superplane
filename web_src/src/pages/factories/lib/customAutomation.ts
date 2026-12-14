@@ -18,7 +18,14 @@ export function validAutomationRunLimit(value: unknown): value is number {
 
 export const CUSTOM_AUTOMATION_TEMPLATE_ID = "custom-verification";
 
-export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook" | "pr_opened";
+export type CustomAutomationMode =
+  | "manual"
+  | "automatic"
+  | "scheduled"
+  | "leave"
+  | "webhook"
+  | "pr_opened"
+  | "pr_updated";
 const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomAutomationStartMode> = {
   manual: "START_MODE_MANUAL",
   automatic: "START_MODE_AUTOMATIC",
@@ -26,9 +33,19 @@ const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomA
   leave: "START_MODE_ON_LEAVE",
   webhook: "START_MODE_WEBHOOK",
   pr_opened: "START_MODE_PR_OPENED",
+  pr_updated: "START_MODE_PR_UPDATED",
 };
 export type CustomAutomationSchedule = { cronExpression: string; utcOffset: number };
 export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done" | `custom-${string}`;
+
+export function supportsBoardManual(column: string | undefined): boolean {
+  return (
+    column === "backlog" ||
+    column === "implement" ||
+    column === "verify" ||
+    (column !== undefined && column.startsWith("custom-") && column.length > "custom-".length)
+  );
+}
 
 export function customAutomationColumn(value: string | null | undefined): CustomAutomationColumn {
   if (
@@ -227,6 +244,7 @@ export function customAutomationMode(value: FactoryCustomAutomationStartMode | u
   if (value === "START_MODE_ON_LEAVE") return "leave";
   if (value === "START_MODE_WEBHOOK") return "webhook";
   if (value === "START_MODE_PR_OPENED") return "pr_opened";
+  if (value === "START_MODE_PR_UPDATED") return "pr_updated";
   return value === "START_MODE_AUTOMATIC" ? "automatic" : "manual";
 }
 
@@ -239,6 +257,9 @@ export function customAutomationModeCopy(
 } {
   if (mode === "pr_opened") {
     return { trigger: "On PR opened", action: "Run automation in the workspace without a task" };
+  }
+  if (mode === "pr_updated") {
+    return { trigger: "Every pull request commit", action: "Run on a task in this stage" };
   }
   if (mode === "scheduled") {
     return {
@@ -428,15 +449,17 @@ export function customAutomationSettingsForTriggers(
   const scheduled = current.filter((trigger) => trigger.mode === "scheduled");
   const primary = current.some((trigger) => trigger.mode === "automatic")
     ? "automatic"
-    : current.some((trigger) => trigger.mode === "leave")
-      ? "leave"
-      : scheduled.length > 0
-        ? "scheduled"
-        : current.some((trigger) => trigger.mode === "webhook")
-          ? "webhook"
-          : current.some((trigger) => trigger.mode === "pr_opened")
-            ? "pr_opened"
-            : "manual";
+    : current.some((trigger) => trigger.mode === "pr_updated")
+      ? "pr_updated"
+      : current.some((trigger) => trigger.mode === "leave")
+        ? "leave"
+        : scheduled.length > 0
+          ? "scheduled"
+          : current.some((trigger) => trigger.mode === "webhook")
+            ? "webhook"
+            : current.some((trigger) => trigger.mode === "pr_opened")
+              ? "pr_opened"
+              : "manual";
   const settings = customAutomationSettings(primary, draft, icon, scheduled[0]?.schedule);
   return { ...settings, triggers: current.map(triggerToApi) };
 }

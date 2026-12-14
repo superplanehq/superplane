@@ -16,7 +16,6 @@ export function CustomAutomationPROpenedFields({
 }) {
   const includeDraftsId = useId();
   const onlyOrgMembersId = useId();
-  const descriptionId = useId();
   const provider = useOptionalFactoriesLayout()?.factory?.onboarding?.vcsProvider;
   const unsupported = Boolean(provider && provider !== "github");
 
@@ -34,29 +33,12 @@ export function CustomAutomationPROpenedFields({
         <Label htmlFor={onlyOrgMembersId} className="flex items-center gap-2">
           <Checkbox
             id={onlyOrgMembersId}
-            aria-describedby={unsupported ? descriptionId : undefined}
             checked={trigger.onlyOrgMembers ?? false}
             disabled={unsupported && !trigger.onlyOrgMembers}
             onChange={(event) => onOnlyOrgMembersChange(event.target.checked)}
           />
-          Only PRs from GitHub organization members
+          Only authors with repository access
         </Label>
-        {unsupported ? (
-          <p id={descriptionId} className="text-sm text-muted-foreground">
-            This filter is unavailable for this provider. It requires a GitHub organization repository.
-          </p>
-        ) : null}
-        {!unsupported && trigger.onlyOrgMembers ? (
-          <p className="text-sm text-muted-foreground">
-            Grant and accept GitHub App Members: Read access. If you use a token, allow it to read organization
-            membership.
-          </p>
-        ) : null}
-        {trigger.onlyOrgMembers && trigger.orgMembershipWarning ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {trigger.orgMembershipWarning}
-          </p>
-        ) : null}
       </div>
     </FactoryConfigurationReadOnlyFields>
   );

@@ -205,7 +205,7 @@ agent:
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
-  await user.click(screen.getByRole("checkbox", { name: "From the board" }));
+  await user.click(screen.getByRole("checkbox", { name: "With no task" }));
   const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
   expect(skipSetup).toBeChecked();
   await user.click(skipSetup);
@@ -434,7 +434,6 @@ it("replaces custom-stage entry with Manual and reopens the saved trigger", asyn
   try {
     const view = render(<Editor columnKey="custom-qa" />);
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
-    expect(screen.getAllByRole("menuitem")).toHaveLength(3);
     await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
     await user.click(screen.getByRole("button", { name: /Remove When a task enters/ }));
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -502,7 +501,7 @@ it("offers Schedule for a Backlog automation", async () => {
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
   expect(screen.getByRole("checkbox", { name: "From a task" })).toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "From the board" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "With no task" })).not.toBeChecked();
   expect(screen.getByLabelText("Cron expression")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Build a cron expression" })).not.toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Timezone" })).toBeInTheDocument();

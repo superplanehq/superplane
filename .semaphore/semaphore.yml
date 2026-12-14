@@ -64,6 +64,7 @@ blocks:
             - make test.release
             - make test.image
             - make test.sharding
+            - make test.ci.failure.intake
             - make test.dev.disk
             - make check.db.structure
             - make check.db.migrations
@@ -225,10 +226,23 @@ blocks:
 
 after_pipeline:
   task:
+    env_vars:
+      - name: SUPERPLANE_CI_WEBHOOK_URL
+        value: "https://app.superplane.com/api/v1/webhooks/17061215-c1dc-4afe-9a8c-ce5953750a10"
+    secrets:
+      - name: superplane-ci-failures
     jobs:
       - name: Submit Reports
         commands:
           - test-results gen-pipeline-report
+      - name: Send CI failure to SuperPlane
+        commands:
+          - |
+            set -euo pipefail
+            if [ "$SEMAPHORE_GIT_REF" = refs/heads/main ] && [ "$SEMAPHORE_PIPELINE_RESULT" = failed ]; then
+              checkout
+              bash scripts/notify_ci_failure.sh
+            fi
 
 promotions:
   - name: Prepare Runner Release

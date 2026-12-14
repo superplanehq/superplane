@@ -44,7 +44,7 @@ endif
 
 COMPOSE=docker compose $(COMPOSE_FILES)
 COMPOSE_RUNNER=$(COMPOSE) --profile local-runner --profile local-runner-image
-GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
+GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/automationspec/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
 OPENAPI_GENERATOR_IMAGE := openapitools/openapi-generator-cli:v7.13.0
 
 #
@@ -224,6 +224,10 @@ ci.setup.e2e:
 test.sharding:
 	$(COMPOSE) exec -T app bash scripts/test_sharding_test.sh
 
+.PHONY: test.ci.failure.intake
+test.ci.failure.intake:
+	bash scripts/notify_ci_failure_test.sh
+
 .PHONY: test.dev.disk
 test.dev.disk:
 	bash scripts/check_dev_disk_space_test.sh
@@ -343,6 +347,7 @@ doctor-local:
 	  echo "playwright=$$(playwright --version 2>/dev/null | head -n1)"; \
 	  playwright cli --help >/dev/null 2>&1 || missing=1; \
 	  echo "node=$$(node --version 2>/dev/null)"; \
+	  check-cursor-sdk || missing=1; \
 	  echo "gh=$$(gh --version 2>/dev/null | head -n1)"; \
 	  echo "ffmpeg=$$(ffmpeg -version 2>/dev/null | head -n1)"; \
 	  echo "ffprobe=$$(ffprobe -version 2>/dev/null | head -n1)"; \

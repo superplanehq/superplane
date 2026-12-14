@@ -318,7 +318,7 @@ func appendImportedEnvironmentVariables(
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", name)
 		}
-		if name == EnvSecretNames {
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
 			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
@@ -347,6 +347,9 @@ func ValidateEnvironment(environment []EnvironmentVariable) error {
 
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", variable.Name)
+		}
+		if name == EnvSuperplaneRunnerAuthorization {
+			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
 		if _, ok := seen[name]; ok {
@@ -384,7 +387,7 @@ func resolveExplicitEnvironment(secrets core.SecretsContext, environment []Envir
 	resolved := make([]TaskEnvironmentVariable, 0, len(environment))
 	for _, variable := range environment {
 		name := strings.TrimSpace(variable.Name)
-		if name == EnvSecretNames {
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
 			return nil, fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
