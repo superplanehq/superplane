@@ -71,7 +71,7 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceHash:          crypto.HashToken(proof),
 		UserCode:            cliUserCode(),
 		State:               models.CLIDevicePending,
-		StartedFrom:         middleware.ClientIP(r),
+		StartedFrom:         cliClientIP(r),
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(cliDeviceLifetime),
 		PollIntervalSeconds: cliPollInterval,
