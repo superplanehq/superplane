@@ -10,6 +10,7 @@ import { newFactoryPath } from "../lib/factoryPagePaths";
 import { organizationPlanLabel } from "../lib/hostedCreditEmpty";
 import { FactoriesSidebarNav } from "./FactoriesSidebarNav";
 import { isWorkspaceAgentNavVisible } from "./factoriesRail";
+import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 import { SidebarUserMenu } from "./SidebarUserMenu";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
@@ -66,6 +67,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
         })}
       />
       <div className="flex-1" />
+      <SidebarSubscriptionUsage organizationId={organizationId} factoryId={factory.id ?? ""} factoryKey={factoryKey} />
       <SidebarUserMenu
         organizationId={organizationId}
         factoryKey={factoryKey}
