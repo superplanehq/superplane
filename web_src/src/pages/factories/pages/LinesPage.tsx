@@ -1,5 +1,6 @@
 import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
+import { WorkspaceSubscriptionBadge } from "../components/WorkspaceSubscriptionBadge";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
 import { IntakeOwnerCreationDialog } from "./IntakeOwnerCreationDialog";
@@ -34,9 +35,6 @@ import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/us
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { getOrgUserDisplayFromUser } from "@/lib/orgUserDisplay";
-import { Link } from "@/components/Link/link";
-import { Badge } from "@/components/ui/badge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useWorkspaceLoading } from "@/hooks/useWorkspaceLoading";
 import { useWorkOrderCardActions } from "@/hooks/useWorkOrderCardActions";
@@ -1059,20 +1057,10 @@ function LineDetailHeader({
           hostedCreditHeaderKicker ? (
             <>
               <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
-              {factory?.onboarding?.codexSubscription ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge asChild variant="outline" className="font-normal">
-                      <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
-                        ChatGPT Subscription
-                      </Link>
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    This workspace uses ChatGPT subscriptions as a model source.
-                  </TooltipContent>
-                </Tooltip>
-              ) : null}
+              <WorkspaceSubscriptionBadge
+                onboarding={factory?.onboarding}
+                modelsUrl={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}
+              />
               {hostedCreditHeaderKicker}
               {nextStepsRestore}
             </>

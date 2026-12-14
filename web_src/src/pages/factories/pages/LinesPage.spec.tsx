@@ -552,31 +552,26 @@ describe("LinesPage board", () => {
     await resetLinesBoardMocks();
   });
 
-  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+  it.each([
+    { provider: undefined, name: "ChatGPT" },
+    { provider: "claude", name: "Claude" },
+  ])("opens workspace Models from the $name subscription card", async ({ provider, name }) => {
     const user = userEvent.setup();
     renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
       ...REFUND_FACTORY,
       key: "TEAM",
       urlId: "k7m2xqab",
-      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
     });
 
-    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
-    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
-
-    if (activation === "keyboard") {
-      await user.tab();
-      expect(badge).toHaveFocus();
-    } else {
-      await user.hover(badge);
-    }
-    expect(await screen.findByRole("tooltip")).toBeVisible();
-
-    if (activation === "keyboard") {
-      await user.keyboard("{Enter}");
-    } else {
-      await user.click(badge);
-    }
+    const badge = screen.getByRole("button", { name: `${name} subscription` });
+    await user.tab();
+    expect(badge).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const models = await screen.findByRole("link", { name: "Open Models" });
+    await user.tab();
+    expect(models).toHaveFocus();
+    await user.keyboard("{Enter}");
 
     expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
@@ -590,7 +585,7 @@ describe("LinesPage board", () => {
       onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
     });
 
-    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /subscription/i })).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
