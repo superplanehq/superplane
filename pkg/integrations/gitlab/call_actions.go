@@ -54,6 +54,9 @@ func (c *gitLabCallHTTP) Do(req *http.Request) (*http.Response, error) {
 	resp, err := c.HTTPContext.Do(req)
 	if err == nil && resp != nil {
 		c.status = resp.StatusCode
+		if resp.Body != nil {
+			resp.Body = http.MaxBytesReader(nil, resp.Body, maxRunnerJSONBytes)
+		}
 	}
 	return resp, err
 }

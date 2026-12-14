@@ -133,6 +133,35 @@ func TestGitLabCallablePartialWrites(t *testing.T) {
 	}
 }
 
+func TestGitLabCallableIssueResponseLimit(t *testing.T) {
+	const prefix = `{"id":10,"iid":7,"description":"`
+	const suffix = `"}`
+	const limit = 2 * 1024 * 1024
+	for _, tc := range []struct {
+		name      string
+		size      int
+		wantError bool
+	}{
+		{name: "accepts 2 MiB", size: limit},
+		{name: "rejects more than 2 MiB", size: limit + 1, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := prefix + strings.Repeat("x", tc.size-len(prefix)-len(suffix)) + suffix
+			response := GitlabMockResponse(http.StatusOK, body)
+			response.ContentLength = -1
+			ctx, _ := gitLabCallContext(t, map[string]any{"issueIid": "7"}, response)
+			result, err := (&GetIssue{}).Call(ctx)
+			if tc.wantError {
+				require.Error(t, err)
+				require.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.(*Issue).Description, tc.size-len(prefix)-len(suffix))
+		})
+	}
+}
+
 func TestGitLabCallablePipelineAndErrors(t *testing.T) {
 	ctx, transport := gitLabCallContext(t, map[string]any{"ref": "refs/heads/main"}, GitlabMockResponse(http.StatusCreated, `{"id":8,"status":"pending","web_url":"https://gitlab.example/p/-/pipelines/8"}`))
 	result, err := (&RunPipeline{}).Call(ctx)
