@@ -109,11 +109,21 @@ test("close_task posts the result and defaults to an empty body", async () => {
   assert.deepEqual(calls[1].body, {});
 });
 
+test("close_task passes the task to archive from a run with no task", async () => {
+  const calls = [];
+  const client = createClient(env, recordingFetch(calls, '{"state":"closed"}'));
+
+  await registry.findTool("close_task").handler({ task: " SP-7 ", result: "archived" }, client);
+
+  assert.deepEqual(calls[0].body, { task: "SP-7", result: "archived" });
+  await assert.rejects(() => registry.findTool("close_task").handler({ task: " " }, client), /task must be a task id or key/);
+});
+
 test("close_task rejects an unknown result", async () => {
   const client = createClient(env, recordingFetch([]));
   await assert.rejects(
-    () => registry.findTool("close_task").handler({ result: "archived" }, client),
-    /result must be completed, rejected, or failed/,
+    () => registry.findTool("close_task").handler({ result: "merged" }, client),
+    /result must be completed, rejected, failed, or archived/,
   );
 });
 
