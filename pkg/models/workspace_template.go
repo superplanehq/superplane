@@ -22,7 +22,9 @@ type WorkspaceTemplate struct {
 
 func ListWorkspaceTemplates(tx *gorm.DB) ([]WorkspaceTemplate, error) {
 	var result []WorkspaceTemplate
-	err := tx.Omit("Files").Order("handle").Find(&result).Error
+	// The list needs the manifest for the display name, but not the rest of the bundle.
+	err := tx.Select(`handle, description, repository, sha, manifest_path,
+		jsonb_build_object(manifest_path, files -> manifest_path) AS files`).Order("handle").Find(&result).Error
 	return result, err
 }
 
