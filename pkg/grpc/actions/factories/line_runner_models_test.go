@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -273,7 +274,7 @@ func Test__SerializeLineRunnerModels__NamesHostedSelectableKeys(t *testing.T) {
 	modelsProto := serializeLineRunnerModels([]string{
 		models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderOpenRouter, "x-ai/grok-4.6"),
 		"opus",
-	})
+	}, nil)
 	require.Len(t, modelsProto, 2)
 	assert.Equal(t, "hosted::openrouter::x-ai/grok-4.6", modelsProto[0].GetId())
 	assert.Equal(t, "x-ai/grok-4.6", modelsProto[0].GetName())
@@ -306,6 +307,36 @@ func TestLineRunnerModelsKeepSubscriptionAndAPIKeyCatalogsSeparate(t *testing.T)
 		}
 		assert.Equal(t, []string{"gpt-4o"}, ids)
 	}
+}
+
+func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5"},
+	}, time.Now()))
+	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	response, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: "ship",
+	})
+	require.NoError(t, err)
+	require.Len(t, response.Models, 1)
+	assert.Equal(t, "sonnet[1m]", response.Models[0].GetId())
+	assert.Equal(t, "Claude Sonnet 5 (1M context)", response.Models[0].GetName())
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
