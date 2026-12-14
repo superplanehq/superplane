@@ -16,10 +16,7 @@ fleets the organization manages. The task editor shows the fleets it can select.
 | Disabled fleet owned by this organization | Yes | No |
 | Fleet owned by another organization | No | No |
 
-With billing enabled, the **Self-hosted runners** plan feature
-(`organization_runners`) or an explicit organization grant gives access. With
-billing disabled, organizations have access by default. Access lets an authorized
-user create and configure fleets. The caller still needs organization permissions.
+Self-hosted runners are a plan feature.
 
 ## How does a runner start and receive work?
 
