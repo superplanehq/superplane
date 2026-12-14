@@ -24,9 +24,7 @@ import { type SplitRunFixture, type SplitRunPhase } from "../splitRunMocks";
 import { eligibleColumnAutomations } from "../../../lib/customAutomationEligibility";
 import type { SplitRunSource } from "../splitRunSource";
 import { ConsoleSummaryPanel } from "./ConsoleSummaryPanel";
-import { timingsForConsoleColumns, type ColumnTiming } from "./columnTiming";
 import { ConsoleAutomationRunCard } from "./ConsoleAutomationRunCard";
-import { ColumnTimingMeta } from "./consoleColumnTiming";
 import { IntakeTimelineEvent } from "./consoleIntake";
 import {
   allStages,
@@ -40,11 +38,11 @@ import {
 } from "./automationsViewModel";
 import { consoleColumnList } from "./consoleColumns";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
-import { CLASSIC_COLUMN_LAYOUT, STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
+import { STAGE_COLUMN_LAYOUT, STAGE_MARKER } from "./stageBoardTone";
 import { isActiveStageRun } from "@/hooks/useFactoryStageRuns";
 import { backlogCollapsed, taskRunsForColumn } from "../taskRuns/taskRuns";
 import { ColumnRunList, IdleManualAutomation } from "./consoleColumnRuns";
-import { useStageBoardLayout, useTaskRunsContext } from "../taskRuns/taskRunsContext";
+import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 
 /**
  * Variant B: automation console. Backlog, Implement, Verify, and Done sit
@@ -182,7 +180,7 @@ interface ConsoleColumn {
   id: ConsoleColumnId;
   title: string;
   automations: ConsoleAutomation[];
-  /** Automation runs on the task, one row each. Empty when the stage board redesign is off. */
+  /** Automation runs on the task, one row each. */
   taskRuns: FactoriesFactoryStageRun[];
 }
 
@@ -272,7 +270,6 @@ function ConsoleTimeline({
   onRerunStep?: (phase: SplitRunPhase) => void;
 }) {
   const offset = showIntake ? 1 : 0;
-  const timings = timingsForConsoleColumns(fixture);
   return (
     <section className="flex min-w-0 flex-col gap-4">
       <Timeline value={reachedColumnCount(markers) + offset} className="pl-1">
@@ -287,7 +284,6 @@ function ConsoleTimeline({
             organizationId={organizationId}
             factoryId={factoryId}
             orderId={orderId}
-            timing={timings.intake}
           />
         ) : null}
         {columns.map((column, index) => (
@@ -298,7 +294,6 @@ function ConsoleTimeline({
             step={index + 1 + offset}
             marker={markers[index]}
             currentColumn={currentColumn}
-            timing={timings[column.id]}
             fixture={fixture}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -324,7 +319,6 @@ function ColumnTimelineItem({
   step,
   marker,
   currentColumn,
-  timing,
   fixture,
   organizationId,
   factoryId,
@@ -343,7 +337,6 @@ function ColumnTimelineItem({
   step: number;
   marker: ColumnMarker;
   currentColumn: number;
-  timing?: ColumnTiming;
   fixture: SplitRunFixture;
   organizationId?: string;
   factoryId?: string;
@@ -367,8 +360,7 @@ function ColumnTimelineItem({
   const automationCount = column.automations.length + idleManualAutomations.length + column.taskRuns.length;
   const runCount = column.automations.length + column.taskRuns.length;
   const canRunManual = Boolean(canStopRun && organizationId && factoryId && orderId);
-  const inlineRuns = useStageBoardLayout();
-  const layout = inlineRuns ? STAGE_COLUMN_LAYOUT : CLASSIC_COLUMN_LAYOUT;
+  const layout = STAGE_COLUMN_LAYOUT;
   return (
     <TimelineItem
       step={step}
@@ -377,14 +369,13 @@ function ColumnTimelineItem({
     >
       <TimelineHeader className="flex w-full items-center gap-2">
         <TimelineSeparator className={layout.rail} />
-        <ColumnStatusIndicator marker={marker} columnId={column.id} tinted={inlineRuns} />
+        <ColumnStatusIndicator marker={marker} columnId={column.id} />
         <TimelineTitle className={layout.title}>{column.title}</TimelineTitle>
         {automationCount > 0 ? (
           <Badge variant="secondary" className={layout.badge}>
             {automationCount}
           </Badge>
         ) : null}
-        {layout.timing ? <ColumnTimingMeta columnId={column.id} timing={timing} /> : null}
       </TimelineHeader>
       <TimelineContent className={cn("flex flex-col gap-3 text-foreground", layout.content)}>
         {automationCount === 0 ? (
@@ -395,7 +386,7 @@ function ColumnTimelineItem({
           <ColumnRunList
             automations={column.automations}
             taskRuns={column.taskRuns}
-            collapsed={inlineRuns && backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
+            collapsed={backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}
             renderCard={(automation) => (
               <ConsoleAutomationRunCard
                 key={automation.id}
@@ -508,25 +499,11 @@ const COLUMN_MARKER_LABEL: Record<ColumnMarker, string> = {
   pending: "Not started",
 };
 
-function markerClassName(marker: ColumnMarker, tinted: boolean) {
-  if (tinted) return STAGE_MARKER[marker];
-  if (marker === "pending") return "bg-muted text-muted-foreground";
-  return "bg-foreground text-background group-data-completed/timeline-item:bg-foreground group-data-completed/timeline-item:text-background";
-}
-
-function ColumnStatusIndicator({
-  marker,
-  columnId,
-  tinted,
-}: {
-  marker: ColumnMarker;
-  columnId: string;
-  tinted: boolean;
-}) {
+function ColumnStatusIndicator({ marker, columnId }: { marker: ColumnMarker; columnId: string }) {
   return (
     <TimelineIndicator
       aria-hidden={false}
-      className={cn("flex size-5 items-center justify-center border-none", markerClassName(marker, tinted))}
+      className={cn("flex size-5 items-center justify-center border-none", STAGE_MARKER[marker])}
       data-testid={`redesign-console-column-marker-${columnId}`}
       data-status={marker}
     >

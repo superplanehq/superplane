@@ -21,6 +21,13 @@ type Feature struct {
 // for a organization until the feature is generally available.
 const FeatureFactories = "factories"
 
+// FeatureCursor admits personal sign-in, workspace switches into Cursor, and
+// new Cursor runs. Status, cleanup, and switch-away remain available when off.
+const FeatureCursor = "cursor"
+
+// FeatureClaudeCodeBYOS allows members to use a personal Claude subscription for workspace tasks.
+const FeatureClaudeCodeBYOS = "claude_code_byos"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -74,9 +81,8 @@ const FeatureFactoryStepActions = "factory_step_actions"
 
 const FeatureOrganizationRunners = "organization_runners"
 
-// FeatureFactoryStageRuns shows the redesigned board: stage runs, run history,
-// run toasts, and the restyled task cards. Run data is recorded for every
-// organization.
+// FeatureFactoryStageRuns is the released stage board with run history,
+// notifications, and inline task runs. The ID preserves stored settings.
 const FeatureFactoryStageRuns = "factory_stage_runs"
 
 func released() *bool {
@@ -85,6 +91,8 @@ func released() *bool {
 }
 
 var registry = []Feature{
+	{ID: FeatureClaudeCodeBYOS, Label: "Claude Code subscriptions", Description: "Allow members to run workspace tasks with their own Claude subscription"},
+	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
@@ -100,7 +108,7 @@ var registry = []Feature{
 	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},
-	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show the redesigned board: stage runs, run history, run notifications, and new task card styles"},
+	{ID: FeatureFactoryStageRuns, Label: "Stage board redesign", Description: "Show stage runs, run history, run notifications, and inline task runs", Released: released()},
 }
 
 func All() []Feature {

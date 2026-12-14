@@ -78,6 +78,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			agent := findYAMLNode(t, doc, implementationAgentNodeID)
 			agent.Concurrency = &yaml.ConcurrencySpec{Max: &tc.max, Key: "team"}
 			agent.Configuration["model"] = models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6")
+			agent.Configuration[models.AutomationRequestedModelKey] = "claude-sonnet-4-6"
 			agent.Configuration["thinkingLevel"] = "low"
 			agent.Configuration["machineType"] = "team-builds"
 			agent.Configuration["additionalInstructions"] = tc.instructions
@@ -97,6 +98,7 @@ func TestResetBuiltInAutomationPreservesImplementationSettings(t *testing.T) {
 			require.NotNil(t, agent)
 			assert.Equal(t, "runnerSuperPlane", agent.ComponentName())
 			assert.Equal(t, models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-sonnet-4-6"), agent.Configuration["model"])
+			assert.Equal(t, "claude-sonnet-4-6", agent.Configuration[models.AutomationRequestedModelKey])
 			assert.Equal(t, "low", agent.Configuration["thinkingLevel"])
 			assert.Equal(t, "team-builds", agent.Configuration["machineType"])
 			assert.Equal(t, tc.instructions, agent.Configuration["additionalInstructions"])
@@ -201,8 +203,10 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 	for _, fallback := range []string{"octocat", ""} {
 		t.Run("fallback="+fallback, func(t *testing.T) {
 			instructions := ""
+			reviewChecks := []any{}
 			if fallback != "" {
 				instructions = "Publish a detailed explanation of each reviewer. Keep {{ example }} literal."
+				reviewChecks = []any{"security"}
 			}
 			r, factory := resetTestFactory(t)
 			integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "github", "workspace-github", nil)
@@ -220,6 +224,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				trigger.Configuration["enabled"] = false
 				agent := findYAMLNode(t, doc, reviewRequestAgentNodeID)
 				agent.Configuration["fallbackReviewer"] = fallback
+				agent.Configuration["reviewThreshold"] = "critical"
+				agent.Configuration["reviewChecks"] = reviewChecks
 				agent.Configuration["publishPRCheck"] = fallback != ""
 				agent.Configuration["prCheckActivationGeneration"] = 7
 				// One case saves publication with only a comment; the other saves it
@@ -269,6 +275,8 @@ func TestResetReviewRequestPreservesFallbackAndAgentSettings(t *testing.T) {
 				require.NotContains(t, prompt, instructions, "saved user instructions stay separate from the managed prompt")
 			}
 			require.Equal(t, fallback, agent.Configuration["fallbackReviewer"])
+			require.Equal(t, "critical", agent.Configuration["reviewThreshold"])
+			require.Equal(t, reviewChecks, agent.Configuration["reviewChecks"])
 			require.Equal(t, fallback != "", agent.Configuration["publishPRCheck"])
 			require.EqualValues(t, 7, agent.Configuration["prCheckActivationGeneration"])
 			check := findIntakeNode(version.Nodes, "pr-check-pending")

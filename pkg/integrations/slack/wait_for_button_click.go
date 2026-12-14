@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -127,7 +128,7 @@ func (c *WaitForButtonClick) Configuration() []configuration.Field {
 			Type:        configuration.FieldTypeNumber,
 			Description: "Maximum time to wait in seconds (leave empty to wait indefinitely)",
 			Required:    false,
-			Default:     "3600",
+			Default:     3600,
 		},
 		{
 			Name:        "buttons",
@@ -135,7 +136,7 @@ func (c *WaitForButtonClick) Configuration() []configuration.Field {
 			Description: "Set of 1–4 buttons to display. Each button must have a name (label) and value.",
 			Type:        configuration.FieldTypeList,
 			Required:    true,
-			Default:     `[{"name":"Approve","value":"approve"},{"name":"Reject","value":"reject"}]`,
+			Default:     []any{map[string]any{"name": "Approve", "value": "approve"}, map[string]any{"name": "Reject", "value": "reject"}},
 			TypeOptions: &configuration.TypeOptions{
 				List: &configuration.ListTypeOptions{
 					ItemLabel: "Button",
@@ -215,7 +216,7 @@ func (c *WaitForButtonClick) Setup(ctx core.SetupContext) error {
 		return err
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return fmt.Errorf("failed to create Slack client: %w", err)
 	}
@@ -257,45 +258,12 @@ func (c *WaitForButtonClick) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return fmt.Errorf("failed to create Slack client: %w", err)
 	}
 
-	// Build buttons as Slack block actions
-	actions := make([]map[string]any, 0, len(config.Buttons))
-	for _, button := range config.Buttons {
-		actions = append(actions, map[string]any{
-			"type": "button",
-			"text": map[string]string{
-				"type": "plain_text",
-				"text": button.Name,
-			},
-			"value":     button.Value,
-			"action_id": fmt.Sprintf("button_%s", button.Value),
-		})
-	}
-
-	// Build blocks with text and buttons
-	blocks := []interface{}{
-		map[string]any{
-			"type": "section",
-			"text": map[string]string{
-				"type": "mrkdwn",
-				"text": config.Message,
-			},
-		},
-		map[string]any{
-			"type":     "actions",
-			"elements": actions,
-		},
-	}
-
-	response, err := client.PostMessage(ChatPostMessageRequest{
-		Channel: config.Channel,
-		Text:    config.Message,
-		Blocks:  blocks,
-	})
+	response, err := client.PostMessage(buttonMessage(config, func(i int) string { return "button_" + config.Buttons[i].Value }))
 
 	if err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
@@ -367,6 +335,20 @@ func (c *WaitForButtonClick) Execute(ctx core.ExecutionContext) error {
 	}
 
 	return nil
+}
+
+func buttonMessage(config WaitForButtonClickConfiguration, actionID func(int) string) ChatPostMessageRequest {
+	actions := make([]map[string]any, 0, len(config.Buttons))
+	for i, button := range config.Buttons {
+		actions = append(actions, map[string]any{
+			"type": "button", "text": map[string]string{"type": "plain_text", "text": button.Name},
+			"value": button.Value, "action_id": actionID(i),
+		})
+	}
+	return ChatPostMessageRequest{Channel: config.Channel, Text: config.Message, Blocks: []any{
+		map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": config.Message}},
+		map[string]any{"type": "actions", "elements": actions},
+	}}
 }
 
 func (c *WaitForButtonClick) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

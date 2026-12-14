@@ -21,12 +21,13 @@ export function AccountProfileAssociatedAccountsCard({
   bitbucketAccounts = [],
   onLinkGithub,
   onRemoveGithub,
-  onLinkBitbucket = () => undefined,
+  onLinkBitbucket,
   onRemoveBitbucket = () => undefined,
 }: {
   githubAccounts: Array<{ providerId: string; username: string }>;
   bitbucketAccounts?: Array<{ providerId: string; username: string }>;
-  onLinkGithub: () => void;
+  // Omit a link handler when SuperPlane cannot start that provider's connect flow.
+  onLinkGithub?: () => void;
   onRemoveGithub: (providerId: string) => void;
   onLinkBitbucket?: () => void;
   onRemoveBitbucket?: (providerId: string) => void;
@@ -34,13 +35,16 @@ export function AccountProfileAssociatedAccountsCard({
   const [accountToRemove, setAccountToRemove] = useState<{ providerId: string; username: string } | null>(null);
   const [bitbucketToRemove, setBitbucketToRemove] = useState<{ providerId: string; username: string } | null>(null);
 
+  const hasLinkedAccounts = githubAccounts.length > 0 || bitbucketAccounts.length > 0;
+  if (!hasLinkedAccounts && !onLinkGithub && !onLinkBitbucket) return null;
+
   return (
     <>
       <FactorySettingsCard title="Associated accounts" data-testid="account-redesign-associated-accounts">
         <p className="text-[12px] text-muted-foreground">
           Link accounts from other services. Each account has its own use. This does not change how you sign in.
         </p>
-        <ul className="mt-4 space-y-4">
+        <ul className="mt-4 space-y-4 empty:hidden">
           {githubAccounts.map((account, index) => (
             <li key={account.providerId}>
               <SettingsActionRow
@@ -64,7 +68,7 @@ export function AccountProfileAssociatedAccountsCard({
               />
             </li>
           ))}
-          {githubAccounts.length === 0 ? (
+          {githubAccounts.length === 0 && onLinkGithub ? (
             <li>
               <SettingsActionRow
                 title={
@@ -122,9 +126,11 @@ function BitbucketAssociatedAccounts({
   onRemove,
 }: {
   accounts: Array<{ providerId: string; username: string }>;
-  onLink: () => void;
+  onLink?: () => void;
   onRemove: (account: { providerId: string; username: string }) => void;
 }) {
+  if (accounts.length === 0 && !onLink) return null;
+
   return (
     <ul className="mt-4 space-y-4">
       {accounts.map((account, index) => (
@@ -145,7 +151,7 @@ function BitbucketAssociatedAccounts({
           />
         </li>
       ))}
-      {accounts.length === 0 ? (
+      {accounts.length === 0 && onLink ? (
         <li>
           <SettingsActionRow
             title={<BitbucketTitle />}

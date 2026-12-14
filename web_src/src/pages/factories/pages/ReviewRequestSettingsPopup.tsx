@@ -1,4 +1,5 @@
 import { useState, type ComponentProps } from "react";
+import { useCanvas } from "@/hooks/useCanvasData";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoryAutomationNavigation } from "@/hooks/useFactoryAutomationNavigation";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -8,6 +9,8 @@ import { ReviewRequestDecisionSummary } from "./ReviewRequestDecisionSummary";
 import { FactoryAutomationHistory } from "./FactoryAutomationHistory";
 import { FactoryAutomationSettingsTabs } from "./FactoryAutomationSettingsTabs";
 import { MergeConfidenceDeleteDialog } from "./MergeConfidenceConfigActions";
+import { expandMergeConfidenceSteps, mergeCheckId } from "./mergeConfidenceSteps";
+import type { PlanningReviewStep } from "./planningReviewMockup";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
 import { PlanningSettingsFooter } from "./PlanningSettingsConfiguration";
 import { PlanningSettingsMenu } from "./PlanningSettingsMenu";
@@ -15,7 +18,7 @@ import { ReviewRequestSettingsConfiguration } from "./ReviewRequestSettingsConfi
 import { DEFAULT_SPLIT_CONFIG_DELETE_COPY } from "./splitConfigDeleteCopy";
 import type { IntakeAutomationGraph } from "./useIntakeAutomationCanvas";
 import { useReviewRequestReviewers } from "./useReviewRequestReviewers";
-import { useReviewRequestSettingsDraft } from "./useReviewRequestSettingsDraft";
+import { REVIEW_REQUEST_TRIGGER_NODE_ID, useReviewRequestSettingsDraft } from "./useReviewRequestSettingsDraft";
 import { PopupHeader, PopupShell } from "./work-order-popup-redesign/popupShared";
 
 export interface ReviewRequestSettingsPopupProps {
@@ -28,6 +31,8 @@ export interface ReviewRequestSettingsPopupProps {
   onRetry?: () => void;
   onSaveNode: (update: NodeConfigurationSave) => Promise<void>;
   reviewers: string[];
+  mergeChecks?: { id: string; label: string }[];
+  mergeChecksUnavailable?: boolean;
   reviewersLoading?: boolean;
   reviewersError?: boolean;
   onRetryReviewers?: () => void;
@@ -130,6 +135,7 @@ export function ReviewRequestSettingsHost(
   >,
 ) {
   const layout = useOptionalFactoriesLayout();
+  const mergeChecksSettings = useReviewMergeChecks(props.organizationId, props.graph);
   const github = props.graph.specNodes?.find((node) => node.id === "request-reviewers")?.integration?.id;
   const reviewers = useReviewRequestReviewers(
     props.organizationId,
@@ -139,10 +145,33 @@ export function ReviewRequestSettingsHost(
   return (
     <ReviewRequestSettingsPopup
       {...props}
+      {...mergeChecksSettings}
       reviewers={reviewers.reviewers}
       reviewersLoading={reviewers.isLoading}
       reviewersError={reviewers.isError}
       onRetryReviewers={reviewers.refetch}
     />
   );
+}
+
+function useReviewMergeChecks(organizationId: string, graph: IntakeAutomationGraph) {
+  const source = graph.specNodes?.find((node) => node.id === REVIEW_REQUEST_TRIGGER_NODE_ID)?.configuration?.app;
+  const sourceId = typeof source === "string" ? source : "";
+  const mergeConfidence = useCanvas(organizationId, sourceId, { enabled: Boolean(sourceId) });
+  const steps = mergeConfidence.data?.spec?.nodes?.find((node) => node.id === "assess-risk")?.configuration?.steps;
+  return {
+    mergeChecks: availableMergeChecks(steps),
+    mergeChecksUnavailable: !sourceId || mergeConfidence.isError,
+  };
+}
+
+function availableMergeChecks(steps: unknown) {
+  if (!Array.isArray(steps)) return undefined;
+  const options = new Map<string, string>();
+  for (const step of expandMergeConfidenceSteps(steps as PlanningReviewStep[])) {
+    const id = mergeCheckId(step.prompt);
+    if (!id) continue;
+    options.set(id === "correctness" ? "drift" : id, step.name?.trim() || id);
+  }
+  return Array.from(options, ([id, label]) => ({ id, label }));
 }

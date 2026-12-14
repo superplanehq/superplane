@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -21,6 +22,8 @@ type FactoryPullRequestActivityParams struct {
 }
 
 type FactoryPullRequestActivityOutcome string
+
+const githubVerificationSection = "\n\nGitHub review verification: "
 
 const (
 	FactoryPullRequestActivityOutcomeReady        FactoryPullRequestActivityOutcome = "ready"
@@ -58,7 +61,7 @@ func (p *FactoryPullRequest) CreateActivity(tx *gorm.DB, params FactoryPullReque
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return nil, err
 	}
-	if err := p.lock(tx); err != nil {
+	if err := p.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 
@@ -125,7 +128,7 @@ func (p *FactoryPullRequest) RequestExclusiveAccess(tx *gorm.DB, activity *Facto
 	if _, err := p.lockActivityWorkOrder(tx); err != nil {
 		return nil, err
 	}
-	if err := p.lock(tx); err != nil {
+	if err := p.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 	return p.grantOrQueueExclusiveAccess(tx, activity)
@@ -143,6 +146,10 @@ func (a *FactoryPullRequestRun) RequestExclusiveAccess(tx *gorm.DB) (*FactoryPul
 }
 
 func (a *FactoryPullRequestRun) UpdateContent(tx *gorm.DB, title, description *string) error {
+	return a.updateContent(tx, title, description, false)
+}
+
+func (a *FactoryPullRequestRun) updateContent(tx *gorm.DB, title, description *string, replaceVerification bool) error {
 	now := time.Now()
 	updates := map[string]any{"updated_at": now}
 	if title != nil {
@@ -152,11 +159,67 @@ func (a *FactoryPullRequestRun) UpdateContent(tx *gorm.DB, title, description *s
 	if description != nil {
 		a.Description = strings.TrimSpace(*description)
 		updates["description"] = a.Description
+		if !replaceVerification {
+			// The selection step and the background check can finish in either order.
+			updates["description"] = gorm.Expr(`trim(leading E'\n' FROM ? || COALESCE(
+				substring(E'\n\n' || description FROM NULLIF(strpos(E'\n\n' || description, ?), 0)), ''))`, a.Description, githubVerificationSection)
+		}
 	}
 	a.UpdatedAt = now
 	return tx.Model(a).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "description"}}}).
 		Where("pull_request_id = ? AND run_id = ?", a.PullRequestID, a.RunID).
 		Updates(updates).Error
+}
+
+func SyncPublicationPullRequestActivity(tx *gorm.DB, organizationID, integrationID uuid.UUID, key string, revision int64, verification core.PullRequestVerification) (*FactoryPullRequest, error) {
+	var changed *FactoryPullRequest
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		if err := lockOrderedPublication(tx, integrationID, key); err != nil {
+			return err
+		}
+		record, err := FindOrderedPublication(tx, integrationID, key)
+		if err != nil || record == nil || record.Revision != revision {
+			return err
+		}
+		var root CanvasEvent
+		err = tx.Joins("JOIN workflows ON workflows.id = workflow_events.workflow_id").
+			Where("workflow_events.id = ? AND workflow_events.workflow_id = ? AND workflow_events.execution_id IS NULL AND workflows.organization_id = ?",
+				record.Order.AttemptRootEventID, record.OwnerCanvasID, organizationID).First(&root).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		activity, err := FindPullRequestActivityByRunID(tx.Clauses(clause.Locking{Strength: "UPDATE"}), root.RunID)
+		if errors.Is(err, ErrFactoryPullRequestActivityNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var pr FactoryPullRequest
+		err = tx.Where("id = ? AND organization_id = ? AND provider = ? AND lower(repository) = lower(?) AND number = ?",
+			activity.PullRequestID, organizationID, FactoryPullRequestProviderGitHub, verification.Repository, verification.Number).First(&pr).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		selection, _, _ := strings.Cut("\n\n"+activity.Description, githubVerificationSection)
+		description := strings.TrimSpace(selection + githubVerificationSection + verification.Result + " — " + verification.Reason)
+		if activity.Description == description {
+			return nil
+		}
+		if err := activity.updateContent(tx, nil, &description, true); err != nil {
+			return err
+		}
+		changed = &pr
+		return nil
+	})
+	return changed, err
 }
 
 func (a *FactoryPullRequestRun) Finalize(tx *gorm.DB, run *CanvasRun) error {

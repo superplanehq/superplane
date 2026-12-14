@@ -136,6 +136,10 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 				}
 			}
 		}
+		record.Source, err = NormalizeModelSelection(record.Source)
+		if err != nil {
+			return err
+		}
 		result = fromRecord(record, placement.Stage)
 		return nil
 	})
@@ -237,7 +241,10 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		}
 
 		record.Name = strings.TrimSpace(doc.Name)
-		record.Source = source
+		record.Source, err = NormalizeModelSelection(source)
+		if err != nil {
+			return nil, err
+		}
 		record.Revision++
 		record.ArtifactID = artifact.ID
 		record.ArtifactRevision = artifact.Revision

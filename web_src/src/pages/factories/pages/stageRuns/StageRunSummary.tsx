@@ -53,7 +53,7 @@ function LoadedStageRunSummary({
 }) {
   const board = useStageRuns()!;
   const stageName = stageRunStageName(board.stages, run.stageKey, run.stageName);
-  const activities = run.run ? toRunActivities(run.run, [], nodes, true) : [];
+  const activities = run.run ? toRunActivities(run.run, [], nodes) : [];
   const finished = run.run?.state === "STATE_FINISHED";
 
   return (

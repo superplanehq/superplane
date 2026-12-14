@@ -1365,31 +1365,35 @@ function workOrderRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return { json: { artifacts } };
       },
     },
-    {
-      pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/comments"),
-      resolve: (match, method, body) => {
-        if (method !== "POST") return null;
-        const order = findOrder(fixture, match[1], match[2]);
-        if (!order) return { json: {} };
-        const commentBody = stringOrEmpty(((body ?? {}) as RequestBody).body);
-        const timestamp = new Date().toISOString();
-        const events: FactoriesWorkOrderEvent[] = [
-          ...orderEvents(fixture, match[2]),
-          {
-            type: "order.comment.added",
-            timestamp,
-            event: {
-              order: { id: order.id, title: order.title },
-              body: commentBody,
-              author: { kind: "user", userId: STORYBOOK_ME_USER_ID },
-            },
-          },
-        ];
-        fixture.eventsByOrderId = { ...(fixture.eventsByOrderId ?? {}), [match[2]]: events };
-        return { json: { comment: { id: `comment-${events.length}`, body: commentBody, createdAt: timestamp } } };
-      },
-    },
+    workOrderCommentsRoute(fixture),
   ];
+}
+
+function workOrderCommentsRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/comments"),
+    resolve: (match, method, body) => {
+      if (method !== "POST") return null;
+      const order = findOrder(fixture, match[1], match[2]);
+      if (!order) return { json: {} };
+      const commentBody = stringOrEmpty(((body ?? {}) as RequestBody).body);
+      const timestamp = new Date().toISOString();
+      const events: FactoriesWorkOrderEvent[] = [
+        ...orderEvents(fixture, match[2]),
+        {
+          type: "order.comment.added",
+          timestamp,
+          event: {
+            order: { id: order.id, title: order.title },
+            body: commentBody,
+            author: { kind: "user", userId: STORYBOOK_ME_USER_ID },
+          },
+        },
+      ];
+      fixture.eventsByOrderId = { ...(fixture.eventsByOrderId ?? {}), [match[2]]: events };
+      return { json: { comment: { id: `comment-${events.length}`, body: commentBody, createdAt: timestamp } } };
+    },
+  };
 }
 
 function organizationWorkspaceUsageRoute(fixture: FactoriesFixture): FactoriesRoute {

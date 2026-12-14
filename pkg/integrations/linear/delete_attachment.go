@@ -126,34 +126,41 @@ func (c *DeleteAttachment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *DeleteAttachment) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, AttachmentPayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.delete(call, false)
+	})
+}
+
+func (c *DeleteAttachment) Call(ctx core.ActionCallContext) (any, error) {
+	return c.delete(ctx, true)
+}
+
+func (c *DeleteAttachment) delete(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := DeleteAttachmentSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid attachment input")
 	}
 
-	//
-	// The picker yields an attachment ID directly, and an expression resolves to
-	// one before Execute runs, so neither path needs a lookup here.
-	//
 	attachmentID := strings.TrimSpace(spec.Attachment)
 	if attachmentID == "" {
-		return fmt.Errorf("attachment is required")
+		return nil, inputError("attachment is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
+	if validateScope {
+		if err := client.requireChildIssue(attachmentResource, attachmentID, spec.Issue); err != nil {
+			return nil, err
+		}
+	}
 	if err := client.DeleteAttachment(attachmentID); err != nil {
-		return fmt.Errorf("failed to delete attachment: %v", err)
+		return nil, fmt.Errorf("failed to delete attachment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		AttachmentPayloadType,
-		[]any{&DeleteAttachmentResult{ID: attachmentID, Deleted: true}},
-	)
+	return &DeleteAttachmentResult{ID: attachmentID, Deleted: true}, nil
 }
 
 func (c *DeleteAttachment) Cancel(ctx core.ExecutionContext) error {

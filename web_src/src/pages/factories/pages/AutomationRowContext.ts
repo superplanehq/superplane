@@ -8,7 +8,5 @@ export const AutomationRowContext = createContext<{
     keyboard: (card: ColumnAutomation, direction: number) => void;
   };
   onRun?: (card: ColumnAutomation) => void;
-  runPending?: boolean;
-  runningAutomationId?: string;
   isRunPending?: (id: string) => boolean;
 }>({});

@@ -24,16 +24,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/automations"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers"
+	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestGitHubConfigurationSyncAPIUpdatesTwoWorkspacesAndRecovers(t *testing.T) {
@@ -478,6 +483,242 @@ type configurationSyncTransport struct {
 func (t configurationSyncTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.URL.Host != "api.github.com" {
 		return nil, fmt.Errorf("unexpected outbound host %s", request.URL.Host)
+	}
+	forwarded := request.Clone(request.Context())
+	forwarded.URL.Scheme = t.destination.Scheme
+	forwarded.URL.Host = t.destination.Host
+	return t.base.RoundTrip(forwarded)
+}
+
+func TestBitbucketConfigurationSyncAPIQueuesAuthenticatedPushesAndApplies(t *testing.T) {
+	resources := support.Setup(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(resources.Organization.ID, features.FeatureFactories))
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	useForgeTestApp(t, privateKey)
+	server, token := automationAPITestServer(t, resources)
+	api := configurationSyncAPI{t: t, server: server, token: token, organization: resources.Organization.ID}
+	installationID, workspaceID, repositoryID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(resources.Account.ID, models.ProviderBitbucket, uuid.NewString(), "writer", "Writer", "")))
+	now := time.Now()
+	require.NoError(t, db.Create(&models.BitbucketForgeInstallation{InstallationID: installationID, WorkspaceUUID: workspaceID, WorkspaceSlug: "acme", SystemToken: []byte("encrypted"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now}).Error)
+	bitbucketapp.SetSystemTokenSource(func(id string) (string, time.Time, error) {
+		if id != installationID {
+			return "", time.Time{}, bitbucketapp.ErrReconnect
+		}
+		return "source-token", now.Add(time.Hour), nil
+	})
+	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
+	var mu sync.Mutex
+	head := ""
+	files := map[string]string{}
+	var blocked, fetching chan struct{}
+	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/workspaces/acme/permissions/repositories":
+			writeConfigurationSyncJSON(t, w, map[string]any{"values": []map[string]any{{"permission": "write", "repository": map[string]string{"uuid": repositoryID, "full_name": "acme/config"}}}})
+			return
+		case "/workspaces/acme/permissions":
+			writeConfigurationSyncJSON(t, w, map[string]any{"values": []any{}})
+			return
+		case "/2.0/repositories/acme/config":
+			writeConfigurationSyncJSON(t, w, map[string]string{"uuid": "{" + repositoryID + "}", "full_name": "acme/config"})
+			return
+		case "/repositories/acme":
+			writeConfigurationSyncJSON(t, w, map[string]any{"values": []map[string]string{{"uuid": repositoryID, "full_name": "acme/config"}}})
+			return
+		}
+		mu.Lock()
+		commit := head
+		pause, started := blocked, fetching
+		content, exists := files[r.URL.Path]
+		mu.Unlock()
+		root := "/2.0/repositories/{" + workspaceID + "}/{" + repositoryID + "}"
+		if r.URL.Path == root+"/refs/branches/release/config" {
+			writeConfigurationSyncJSON(t, w, map[string]any{"target": map[string]string{"hash": commit}})
+			return
+		}
+		if r.URL.Query().Get("format") == "meta" {
+			kind := "commit_directory"
+			if exists {
+				kind = "commit_file"
+			}
+			writeConfigurationSyncJSON(t, w, map[string]any{"type": kind, "size": len(content), "attributes": []string{}})
+			return
+		}
+		if exists {
+			if pause != nil {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-pause:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = w.Write([]byte(content))
+			return
+		}
+		t.Errorf("unexpected Bitbucket request: %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(directory.Close)
+	t.Cleanup(bitbucket.UseDirectory(bitbucket.Directory{BaseURL: directory.URL, HTTP: directory.Client()}))
+	destination, err := url.Parse(directory.URL)
+	require.NoError(t, err)
+	previous := http.DefaultTransport
+	http.DefaultTransport = configurationSyncBitbucketTransport{destination: destination, base: previous}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	factory, err := models.CreateFactory(db, resources.Organization.ID, "Before sync", "", "SYNC")
+	require.NoError(t, err)
+	support.CompleteFactoryOnboarding(t, factory)
+	line, err := factory.CreateLine(db, "Delivery", nil)
+	require.NoError(t, err)
+	exported := api.call(http.MethodGet, "/api/v1/factories/"+factory.ID.String()+"/configuration?line_id="+line.ID.String(), nil, http.StatusOK)
+	var configuration pb.ExportFactoryConfigurationResponse
+	require.NoError(t, protojson.Unmarshal(exported.Body.Bytes(), &configuration))
+	manifest := strings.Replace(configuration.Bundle.Files[0].Content, "name: Before sync", "name: After sync", 1)
+	require.NotEqual(t, configuration.Bundle.Files[0].Content, manifest)
+	publish := func(commit, content string) {
+		mu.Lock()
+		defer mu.Unlock()
+		files["/2.0/repositories/{"+workspaceID+"}/{"+repositoryID+"}/src/"+commit+"/"+configuration.Bundle.ManifestPath] = content
+		head = commit
+	}
+	initial := strings.Repeat("1", 40)
+	publish(initial, manifest)
+	path := "/api/v1/factories/" + factory.ID.String() + "/configuration/source"
+	api.call(http.MethodPut, path, map[string]any{"provider": "bitbucket", "repository": "acme/config", "branch": "release/config", "manifest_path": configuration.Bundle.ManifestPath, "line_id": line.ID.String()}, http.StatusOK)
+	source, err := models.FindFactoryConfigurationSource(db, resources.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	hook, err := models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.NoError(t, err)
+	require.Equal(t, models.WebhookStatePending, api.source(factory.ID.String()).WebhookStatus)
+	workerContext, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		workers.NewFactoryConfigurationSyncWorker(factoryactions.IntakeDependencies{Registry: resources.Registry, Encryptor: resources.Encryptor, AuthService: resources.AuthService}).Start(workerContext)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("configuration worker did not stop")
+		}
+	})
+	api.waitFor([]string{factory.ID.String()}, initial, "successful")
+	current, err := models.FindFactory(db, resources.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, "After sync", current.Name)
+	// Failed delivery setup must leave manual sync usable.
+	require.NoError(t, hook.Fail(db, "Forge subscription setup failed"))
+	manual := strings.Repeat("2", 40)
+	publish(manual, manifest)
+	api.call(http.MethodPost, path+":sync", nil, http.StatusOK)
+	api.waitFor([]string{factory.ID.String()}, manual, "successful")
+	require.Equal(t, models.FactoryConfigurationSyncTriggerManual, api.source(factory.ID.String()).LatestAttempt.Trigger)
+	integration, err := models.FindIntegrationInTransaction(db, source.OrganizationID, source.IntegrationID)
+	require.NoError(t, err)
+	metadata, err := (&bitbucket.BitbucketWebhookHandler{}).Setup(core.WebhookHandlerContext{
+		HTTP:        &http.Client{Timeout: time.Minute},
+		Integration: workercontexts.NewIntegrationContext(db, nil, integration, resources.Encryptor, resources.Registry, nil),
+		Webhook:     workercontexts.NewWebhookContext(db, hook, resources.Encryptor, "http://localhost"),
+	})
+	require.NoError(t, err)
+	require.NoError(t, hook.ReadyWithMetadata(db, metadata))
+	post := func(installation, workspace, repository, branch, commit, timestamp string, closed bool, mainbranch *bool) int {
+		body, err := json.Marshal(map[string]any{"eventType": "avi:bitbucket:push:repository", "timestamp": timestamp, "workspace": map[string]string{"uuid": workspace}, "repository": map[string]string{"uuid": repository}, "push": map[string]any{"ref": branch, "after": commit, "closed": closed, "mainbranch": mainbranch}})
+		require.NoError(t, err)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/bitbucket/forge/events", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer "+signForgeInvocation(t, privateKey, installation, workspaceID))
+		request.Header.Set("x-forge-oauth-system", signForgeSystemToken(t, time.Now().Add(time.Hour)))
+		response := httptest.NewRecorder()
+		server.HandleBitbucketForgeEvent(response, request)
+		return response.Code
+	}
+	branchPush := false
+	commit := strings.Repeat("a", 40)
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+	assertIdle := func() {
+		current, err := models.FindFactoryConfigurationSource(db, resources.Organization.ID, factory.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.RunAt)
+		require.Equal(t, models.FactoryConfigurationSyncStatusSuccessful, current.Status)
+	}
+	for _, tc := range []struct {
+		installation, workspace, repository, branch string
+		closed                                      bool
+		mainbranch                                  *bool
+	}{
+		{installationID, workspaceID, repositoryID, "other", false, &branchPush},
+		{installationID, workspaceID, repositoryID, "release/config", true, &branchPush},
+		{installationID, workspaceID, repositoryID, "release/config", false, nil},
+		{uuid.NewString(), workspaceID, repositoryID, "release/config", false, &branchPush},
+		{installationID, workspaceID, uuid.NewString(), "release/config", false, &branchPush},
+	} {
+		require.Equal(t, http.StatusNoContent, post(tc.installation, tc.workspace, tc.repository, tc.branch, commit, timestamp, tc.closed, tc.mainbranch))
+		assertIdle()
+	}
+	require.Equal(t, http.StatusBadRequest, post(installationID, uuid.NewString(), repositoryID, "release/config", commit, timestamp, false, &branchPush))
+	manifest = strings.Replace(manifest, "name: After sync", "name: Push applied", 1)
+	publish(commit, manifest)
+	require.Equal(t, http.StatusNoContent, post(installationID, workspaceID, repositoryID, "release/config", commit, timestamp, false, &branchPush))
+	api.waitFor([]string{factory.ID.String()}, commit, "successful")
+	require.Equal(t, models.FactoryConfigurationSyncTriggerPush, api.source(factory.ID.String()).LatestAttempt.Trigger)
+	previousAttempt := api.source(factory.ID.String()).LatestAttemptId
+	require.Equal(t, http.StatusNoContent, post(installationID, workspaceID, repositoryID, "release/config", commit, timestamp, false, &branchPush))
+	assertIdle()
+	require.Equal(t, previousAttempt, api.source(factory.ID.String()).LatestAttemptId)
+	current, err = models.FindFactory(db, resources.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Push applied", current.Name)
+	invalid := strings.Repeat("b", 40)
+	publish(invalid, manifest+"\nunknown: invalid\n")
+	require.Equal(t, http.StatusNoContent, post(installationID, workspaceID, repositoryID, "release/config", invalid, time.Now().UTC().Format(time.RFC3339Nano), false, &branchPush))
+	api.waitFor([]string{factory.ID.String()}, invalid, "failed")
+	require.Equal(t, commit, api.source(factory.ID.String()).SuccessfulCommit)
+	require.NotEmpty(t, api.source(factory.ID.String()).Diagnostics)
+	current, err = models.FindFactory(db, resources.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Push applied", current.Name)
+	// Disable and retire the subscription while an HTTP fetch is active.
+	publish(strings.Repeat("c", 40), strings.Replace(manifest, "Push applied", "Stale result", 1))
+	mu.Lock()
+	blocked = make(chan struct{})
+	fetching = make(chan struct{}, 1)
+	release, started := blocked, fetching
+	mu.Unlock()
+	api.call(http.MethodPost, path+":sync", nil, http.StatusOK)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start fetching")
+	}
+	api.call(http.MethodPost, path+":disable", nil, http.StatusOK)
+	close(release)
+	cancel()
+	<-done
+	_, err = models.FindFactoryConfigurationSyncWebhook(db, source)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.False(t, api.source(factory.ID.String()).Enabled)
+	current, err = models.FindFactory(db, resources.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Push applied", current.Name)
+}
+
+type configurationSyncBitbucketTransport struct {
+	destination *url.URL
+	base        http.RoundTripper
+}
+
+func (t configurationSyncBitbucketTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Host != "api.bitbucket.org" {
+		return t.base.RoundTrip(request)
 	}
 	forwarded := request.Clone(request.Context())
 	forwarded.URL.Scheme = t.destination.Scheme

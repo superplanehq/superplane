@@ -294,9 +294,14 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 			}
 
 			source := manifest.Sources[manifest.automationPath(automation.Uses)]
-			notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, automation.placement, source, actor)
+			notify, err := applyFactoryConfigurationCustom(ctx, tx, deps, target, current, automation, source, actor)
 			if err != nil {
 				return nil, nil, err
+			}
+			if current.placement == automation.placement && factoryConfigurationSuppliedInputsChanged(current, automation.With) {
+				if err := saveFactoryConfigurationOwnership(tx, target, live, automation, current.canvas.ID); err != nil {
+					return nil, nil, err
+				}
 			}
 			notifications = append(notifications, notify)
 		}

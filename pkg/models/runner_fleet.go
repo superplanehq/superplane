@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ const (
 var (
 	ErrRunnerFleetNotFound         = errors.New("runner fleet not found")
 	ErrRunnerFleetIDConflict       = errors.New("runner fleet ID conflicts with an existing fleet")
+	ErrRunnerFleetIDReserved       = errors.New("runner fleet ID uses a prefix reserved for installation fleets")
 	ErrRunnerFleetDisabled         = errors.New("fleet is disabled")
 	ErrOrganizationRunnersDisabled = errors.New("organization_runners feature is disabled")
 )
@@ -165,6 +167,7 @@ func defaultInstallationRunnerFleet(
  * - Organization fleet IDs are unique within each organization.
  * - Different organizations can reuse the same fleet ID.
  * - Organization fleet IDs cannot match any installation fleet ID.
+ * - Prefixes with one ASCII letter, digits, and a dash belong to installation fleets.
  *
  * Create serializes fleet creation by slug before checking scope conflicts.
  * The transaction-scoped advisory lock prevents concurrent installation
@@ -199,6 +202,9 @@ func (f *RunnerFleet) Create(tx *gorm.DB) error {
 		}
 		if count > 0 {
 			return ErrRunnerFleetIDConflict
+		}
+		if f.ScopeType == RunnerFleetScopeOrganization && hasReservedInstallationFleetPrefix(f.Slug) {
+			return ErrRunnerFleetIDReserved
 		}
 
 		return tx.Create(f).Error
@@ -576,6 +582,13 @@ func (f *RunnerFleet) SetEnabled(tx *gorm.DB, enabled bool) error {
 	f.Enabled = enabled
 	f.UpdatedAt = now
 	return nil
+}
+
+// List both ASCII cases explicitly because Go's case folding also matches some Unicode letters.
+var reservedInstallationFleetPrefix = regexp.MustCompile(`^[a-zA-Z][0-9]+-`)
+
+func hasReservedInstallationFleetPrefix(slug string) bool {
+	return reservedInstallationFleetPrefix.MatchString(slug)
 }
 
 func (f *RunnerFleet) runnerListCursor(tx *gorm.DB, id uuid.UUID) (*Runner, bool, error) {

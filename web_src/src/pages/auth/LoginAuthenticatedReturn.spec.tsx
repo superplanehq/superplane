@@ -60,7 +60,7 @@ describe("Login authenticated return", () => {
 
       expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES[code])).toBeInTheDocument();
       expect(window.location.pathname + window.location.search).toBe(path);
-      expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
+      expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
       expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
       expect(screen.queryByPlaceholderText("you@example.com")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument();
@@ -92,7 +92,7 @@ describe("Login authenticated return", () => {
     expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES.sso_failed)).toBeInTheDocument();
     expect(screen.getByPlaceholderText("you@example.com")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue with email" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Try again" })).not.toBeInTheDocument();
   });
 

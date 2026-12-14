@@ -81,6 +81,7 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	matching := `{"installation":{"id":101},"repository":{"id":201},"ref":"refs/heads/main","commits":[]}`
 	for _, payload := range []string{
 		strings.Replace(matching, "refs/heads/main", "refs/tags/main", 1),
+		strings.Replace(matching, `"commits":[]`, `"commits":[],"deleted":true`, 1),
 		strings.Replace(matching, "refs/heads/main", "refs/heads/other", 1),
 		strings.Replace(matching, `"id":201`, `"id":202`, 1),
 		strings.Replace(matching, `"id":101`, `"id":102`, 1),

@@ -35,7 +35,7 @@ func setupAuthHandler(t *testing.T, blockSignup bool) (*Handler, *support.Resour
 	t.Cleanup(func() { r.Close() })
 
 	signer := jwt.NewSigner("test-secret")
-	handler := NewHandler(signer, r.Encryptor, r.AuthService, "test", "/templates", blockSignup, false, false)
+	handler := NewHandler(signer, r.AuthService, "test", "/templates", blockSignup, false, false)
 	return handler, r
 }
 
@@ -203,13 +203,36 @@ func TestHandler_handleAuth_UsesEnvironmentGitHubClient(t *testing.T) {
 	assert.Equal(t, "https://azure.example/auth/github/callback", location.Query().Get("redirect_uri"))
 }
 
+func TestHandler_handleAuth_NamesMissingGitHubClient(t *testing.T) {
+	handler, r := setupAuthHandler(t, false)
+	goth.ClearProviders()
+	t.Cleanup(func() { goth.ClearProviders() })
+
+	token, err := handler.jwtSigner.GenerateWithClaims(time.Hour, map[string]string{
+		"sub":             r.Account.ID.String(),
+		sessionStartClaim: strconv.FormatInt(time.Now().Unix(), 10),
+	})
+	require.NoError(t, err)
+	request := mux.SetURLVars(
+		httptest.NewRequest(http.MethodGet, "/auth/github?intent=connect&redirect=/settings", nil),
+		map[string]string{"provider": models.ProviderGitHub},
+	)
+	request.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+	recorder := httptest.NewRecorder()
+
+	handler.handleAuth(recorder, request)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET")
+}
+
 func TestHandler_handleAuthConfig_IgnoresInstallationGitHubApp(t *testing.T) {
 	goth.ClearProviders()
 	t.Cleanup(func() { goth.ClearProviders() })
 
 	r := support.Setup(t)
 	t.Cleanup(func() { r.Close() })
-	handler := NewHandler(jwt.NewSigner("test-secret"), r.Encryptor, r.AuthService, "development", "/templates", false, false, false)
+	handler := NewHandler(jwt.NewSigner("test-secret"), r.AuthService, "development", "/templates", false, false, false)
 	t.Setenv("GITHUB_CLIENT_ID", "")
 	t.Setenv("GITHUB_CLIENT_SECRET", "")
 	t.Setenv("BASE_URL", "https://azure.example")
@@ -610,7 +633,7 @@ func TestGetPostLogoutRedirectURL(t *testing.T) {
 
 func TestHandleLogout_ClearsSupportSessionCookie(t *testing.T) {
 	handler := &Handler{}
-	req := httptest.NewRequest(http.MethodGet, "/logout", nil)
+	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
 	req.AddCookie(&http.Cookie{Name: supportsession.CookieName, Value: "session-token"})
 	res := httptest.NewRecorder()
 
@@ -930,7 +953,7 @@ func TestGetAuthState(t *testing.T) {
 
 func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	t.Run("should keep redirect for existing users", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, true)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, true)
 		req, _ := http.NewRequest("GET", "/login?redirect=%2Finvite%2Fabc", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, false)
@@ -939,7 +962,7 @@ func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	})
 
 	t.Run("should keep redirect when magic code auth is disabled", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, false)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, false)
 		req, _ := http.NewRequest("GET", "/login?redirect=%2Finvite%2Fabc", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, true)
@@ -948,7 +971,7 @@ func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	})
 
 	t.Run("should mark existing user when signup intent resolves to login", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, true)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, true)
 		req, _ := http.NewRequest("GET", "/callback?state=signup%3A%252Fcanvases", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, false)
@@ -957,7 +980,7 @@ func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	})
 
 	t.Run("should mark new users when welcome is disabled", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, false)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, false)
 		req, _ := http.NewRequest("GET", "/callback?state=signup%3A%252Fcanvases%253Fview%253Dlist", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, true)
@@ -966,7 +989,7 @@ func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	})
 
 	t.Run("should route new cloud users through welcome with original redirect", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, true)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, true)
 		req, _ := http.NewRequest("GET", "/login?redirect=%2Finvite%2Fabc", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, true)
@@ -975,7 +998,7 @@ func TestHandler_getPostAuthRedirectURL(t *testing.T) {
 	})
 
 	t.Run("should route new cloud users through welcome without empty redirect", func(t *testing.T) {
-		handler := NewHandler(nil, nil, nil, "test", "/templates", false, false, true)
+		handler := NewHandler(nil, nil, "test", "/templates", false, false, true)
 		req, _ := http.NewRequest("GET", "/login", nil)
 
 		redirectURL := handler.getPostAuthRedirectURL(req, true)
@@ -1152,7 +1175,7 @@ func TestHandler_handlePasswordSignup(t *testing.T) {
 		t.Cleanup(func() { r.Close() })
 
 		signer := jwt.NewSigner("test-secret")
-		handler := NewHandler(signer, r.Encryptor, r.AuthService, "test", "/templates", false, true, true)
+		handler := NewHandler(signer, r.AuthService, "test", "/templates", false, true, true)
 
 		form := url.Values{}
 		form.Set("name", "New User")

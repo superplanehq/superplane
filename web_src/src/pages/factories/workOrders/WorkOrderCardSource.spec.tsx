@@ -6,6 +6,7 @@ import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactory, FactoriesFactoryLine, FactoriesWorkOrder } from "@/api-client";
+import automationIcon from "@/assets/icons/automation.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
 import datadogIcon from "@/assets/icons/integrations/datadog.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
@@ -13,6 +14,7 @@ import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import superplaneMark from "@/assets/superplane-mark.svg";
 
 import { buildWorkOrderListEntry } from "../lib/workOrderListModel";
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../lib/customAutomation";
 import { StageRunsContext, type StageRunsContextValue } from "../pages/stageRuns/stageRunsContext";
 import { WorkOrderCard } from "./WorkOrderCard";
 
@@ -53,6 +55,23 @@ function renderCard(order: FactoriesWorkOrder, props: Partial<ComponentProps<typ
 }
 
 describe("WorkOrderCard source icon", () => {
+  it("shows the automation sparkle for an SDK task and preserves its origin link", () => {
+    renderCard({
+      ...baseOrder,
+      origin: { url: "https://example.com/superplane/javascript-sdk-demo", label: "SDK demo" },
+      sourceRunId: "sdk-run",
+      createdBy: {
+        automation: { appId: "sdk-create", appName: "SDK - Create a task", templateId: CUSTOM_AUTOMATION_TEMPLATE_ID },
+      },
+    });
+
+    const icon = screen.getByTestId("work-order-card-source-wo-1");
+    expect(icon).toHaveAttribute("href", "https://example.com/superplane/javascript-sdk-demo");
+    expect(icon.getAttribute("aria-label")).toBe("SDK - Create a task SDK demo");
+    expect(icon.querySelector("img")?.getAttribute("src")).toBe(automationIcon);
+    expect(icon.querySelector("img")?.className).toContain("dark:invert");
+  });
+
   it("links a GitHub origin to the ticket URL", () => {
     renderCard({
       ...baseOrder,

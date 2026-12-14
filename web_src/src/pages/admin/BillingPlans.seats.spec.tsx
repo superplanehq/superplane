@@ -36,6 +36,7 @@ it("keeps entered values and shows failed saves inside the editor", async () => 
   const seatLimit = screen.getByLabelText("Seat limit", { exact: true });
   await user.type(seatLimit, "25");
   await user.click(screen.getByRole("switch", { name: "Per seat" }));
+  expect(screen.queryByRole("spinbutton", { name: "Price (USD)" })).not.toBeInTheDocument();
   const maximum = screen.getByLabelText("Maximum seats", { exact: true });
   expect(maximum).toHaveValue(25);
   for (const invalid of ["", "0", "-1", "1001", "1.5"]) {

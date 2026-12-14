@@ -213,7 +213,7 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
 
@@ -246,7 +246,7 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Continue with email" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
@@ -287,7 +287,7 @@ describe("Login signup-disabled return", () => {
 
     await screen.findByRole("heading", { name: "Signups are closed" });
 
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/logout");
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
     expect(screen.queryByRole("link", { name: "Continue with Google" })).not.toBeInTheDocument();
   });
 
@@ -423,7 +423,7 @@ describe("Login signup-disabled return", () => {
     await screen.findByRole("heading", { name: "SuperPlane Cloud" });
 
     expect(screen.getByRole("button", { name: "Notify me" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeEnabled();
   });
 });
 

@@ -14,23 +14,28 @@ const (
 	RunnerFlowMergeConfidence RunnerFlow = "merge_confidence"
 	RunnerFlowSchedule        RunnerFlow = "schedule"
 
-	ScopeMembersRead       RunnerToolScope = "members:read"
-	ScopeOwnerRead         RunnerToolScope = "owner:read"
-	ScopeOwnerWrite        RunnerToolScope = "owner:write"
-	ScopeTasksRead         RunnerToolScope = "tasks:read"
-	ScopeTasksCreate       RunnerToolScope = "tasks:create"
-	ScopeTasksClose        RunnerToolScope = "tasks:close"
-	ScopeTasksMove         RunnerToolScope = "tasks:move"
-	ScopeTasksAttach       RunnerToolScope = "tasks:attach"
-	ScopeChecksRead        RunnerToolScope = "checks:read"
-	ScopeChecksWrite       RunnerToolScope = "checks:write"
-	ScopeArtifactsRead     RunnerToolScope = "artifacts:read"
-	ScopeArtifactsWrite    RunnerToolScope = "artifacts:write"
-	ScopePlanWrite         RunnerToolScope = "plan:write"
-	ScopeEvidenceWrite     RunnerToolScope = "evidence:write"
-	ScopeMergeChecksWrite  RunnerToolScope = "merge_checks:write"
-	ScopePullRequestsRead  RunnerToolScope = "pull_requests:read"
-	ScopePullRequestsWrite RunnerToolScope = "pull_requests:write"
+	ScopeMembersRead        RunnerToolScope = "members:read"
+	ScopeOwnerRead          RunnerToolScope = "owner:read"
+	ScopeOwnerWrite         RunnerToolScope = "owner:write"
+	ScopeTasksRead          RunnerToolScope = "tasks:read"
+	ScopeTasksCreate        RunnerToolScope = "tasks:create"
+	ScopeTasksClose         RunnerToolScope = "tasks:close"
+	ScopeTasksMove          RunnerToolScope = "tasks:move"
+	ScopeTasksAttach        RunnerToolScope = "tasks:attach"
+	ScopeChecksRead         RunnerToolScope = "checks:read"
+	ScopeChecksWrite        RunnerToolScope = "checks:write"
+	ScopeArtifactsRead      RunnerToolScope = "artifacts:read"
+	ScopeArtifactsWrite     RunnerToolScope = "artifacts:write"
+	ScopePlanWrite          RunnerToolScope = "plan:write"
+	ScopeEvidenceWrite      RunnerToolScope = "evidence:write"
+	ScopeMergeChecksWrite   RunnerToolScope = "merge_checks:write"
+	ScopePullRequestsRead   RunnerToolScope = "pull_requests:read"
+	ScopePullRequestsWrite  RunnerToolScope = "pull_requests:write"
+	ScopeReviewCandidates   RunnerToolScope = "pull_requests:review_candidates"
+	ScopeEnsureReviewers    RunnerToolScope = "pull_requests:ensure_reviewers"
+	ScopeCommentPullRequest RunnerToolScope = "pull_requests:comment"
+	ScopeClosePullRequest   RunnerToolScope = "pull_requests:close"
+	ScopeMergePullRequest   RunnerToolScope = "pull_requests:merge"
 )
 
 // RunnerTool is one tool of the global runner MCP server and the scope that
@@ -38,6 +43,7 @@ const (
 type RunnerTool struct {
 	Name  string
 	Scope RunnerToolScope
+	Flow  RunnerFlow
 }
 
 var runnerTools = []RunnerTool{
@@ -47,6 +53,7 @@ var runnerTools = []RunnerTool{
 	{Name: "list_tasks", Scope: ScopeTasksRead},
 	{Name: "get_task", Scope: ScopeTasksRead},
 	{Name: "create_task", Scope: ScopeTasksCreate},
+	{Name: "import_pull_request", Scope: ScopeTasksCreate, Flow: RunnerFlowSchedule},
 	{Name: "close_task", Scope: ScopeTasksClose},
 	{Name: "list_checks", Scope: ScopeChecksRead},
 	{Name: "add_checks", Scope: ScopeChecksWrite},
@@ -60,8 +67,22 @@ var runnerTools = []RunnerTool{
 	{Name: "report_merge_check", Scope: ScopeMergeChecksWrite},
 	{Name: "open_pull_request", Scope: ScopePullRequestsWrite},
 	{Name: "list_pull_requests", Scope: ScopePullRequestsRead},
+	{Name: "list_pull_request_review_candidates", Scope: ScopeReviewCandidates},
+	{Name: "ensure_pull_request_reviewers", Scope: ScopeEnsureReviewers},
+	{Name: "add_pull_request_comment", Scope: ScopeCommentPullRequest},
+	{Name: "close_pull_request", Scope: ScopeClosePullRequest},
+	{Name: "merge_pull_request", Scope: ScopeMergePullRequest},
 	{Name: "move_task", Scope: ScopeTasksMove},
 	{Name: "attach_task", Scope: ScopeTasksAttach},
+}
+
+func IsGitHubPullRequestScope(scope RunnerToolScope) bool {
+	switch scope {
+	case ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
+		return true
+	default:
+		return false
+	}
 }
 
 // Every flow receives these tools for now. Narrow the list here later.
@@ -115,10 +136,10 @@ func TaskCapabilityScopes(environment []TaskEnvironmentVariable) []RunnerToolSco
 
 // AllowedRunnerTools returns the tool names that the scopes allow, in catalog
 // order.
-func AllowedRunnerTools(scopes []RunnerToolScope) []string {
+func AllowedRunnerTools(flow RunnerFlow, scopes []RunnerToolScope) []string {
 	names := []string{}
 	for _, tool := range runnerTools {
-		if slices.Contains(scopes, tool.Scope) {
+		if (tool.Flow == "" || tool.Flow == flow) && slices.Contains(scopes, tool.Scope) {
 			names = append(names, tool.Name)
 		}
 	}

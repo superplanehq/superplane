@@ -659,5 +659,5 @@ func configurationSourceGrantFixture(t *testing.T) *FactoryConfigurationSource {
 // Existing queue regressions exercise the shared batching and locking behavior.
 func enqueueConfigurationPush(tx *gorm.DB, installationID, repositoryID int64, branch string, now time.Time) error {
 	selection := tx.Model(&FactoryConfigurationSource{}).Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch)
-	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerPush, now)
+	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerPush, now, nil)
 }

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { FirstRunHeading, FirstRunShell } from "./FirstRunShell";
+import { FirstRunCardLayout, type CardPresentation } from "./FirstRunCardLayout";
+import { FirstRunHeading } from "./FirstRunShell";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 import type { FirstRunChrome } from "./firstRunTypes";
 
@@ -11,7 +12,8 @@ export function FirstRunCardReturnScreen({
   error,
   onRetry,
   onBack,
-}: {
+  ...presentation
+}: CardPresentation & {
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   busy: boolean;
@@ -19,25 +21,29 @@ export function FirstRunCardReturnScreen({
   onRetry: () => void;
   onBack: () => void;
 }) {
+  const status = (
+    <p role={error ? "alert" : "status"}>{error || "We are checking your plan and preparing your workspace."}</p>
+  );
   return (
-    <FirstRunShell
+    <FirstRunCardLayout
+      {...presentation}
       testId="first-run-card-return"
       chrome={{ ...chrome, onBack: undefined }}
       busy={busy}
       sphere={sphere}
-      visual="preview"
+      intro={
+        <FirstRunHeading headline={error ? "Could not finish setup" : "Finishing setup…"}>{status}</FirstRunHeading>
+      }
     >
-      <FirstRunHeading headline={error ? "Could not finish setup" : "Finishing setup…"}>
-        <p role={error ? "alert" : "status"}>{error || "We are checking your plan and preparing your workspace."}</p>
-      </FirstRunHeading>
+      {presentation.inline && status}
       <LoadingButton className="mt-6 w-full" loading={busy} loadingText="Finishing setup…" onClick={onRetry}>
         Try again
       </LoadingButton>
       {error && (
-        <Button variant="ghost" className="mt-3 w-full" onClick={onBack}>
-          Back to plans
+        <Button variant="ghost" className="mt-3 w-full" disabled={busy} onClick={onBack}>
+          Back to card setup
         </Button>
       )}
-    </FirstRunShell>
+    </FirstRunCardLayout>
   );
 }

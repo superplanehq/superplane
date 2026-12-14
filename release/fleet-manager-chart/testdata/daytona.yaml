@@ -1,0 +1,27 @@
+manager:
+  id: test-daytona
+superplane:
+  url: https://superplane.example.com
+installationAdminToken: fleet-manager-personal-token
+daytona:
+  apiKeySecretRef:
+    name: fleet-manager-credentials
+    key: daytona-api-key
+fleets:
+  - id: sandbox-amd64
+    runnerVersion: v0.1.0
+    warmCapacity: 0
+    maxCapacity: 1
+    spec:
+      operatingSystem: linux
+      architecture: amd64
+      cpuMillicores: 2000
+      memoryMb: 4096
+      diskGb: 10
+      capabilities: []
+    provider: daytona
+    daytona:
+      imageId: img_runner
+      architecture: amd64
+      region: us-east
+      lifetimeSeconds: 7200

@@ -3,6 +3,7 @@ package factories
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 
@@ -87,7 +88,11 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
-	return err != nil || changed
+	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
+}
+
+func factoryConfigurationSuppliedInputsChanged(current *factoryConfigurationAutomationTarget, supplied map[string]any) bool {
+	return !maps.EqualFunc(current.suppliedInputs, supplied, equalCanvasJSON)
 }
 
 func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) []*pb.FactoryConfigurationChange {
@@ -154,11 +159,15 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
+			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
+				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
+			}
+			changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.suppliedInputs, automation.With)...)
 			for _, override := range current.stepDirectories {
 				field := fmt.Sprintf("%s:steps[%d].working_directory", filePath, override.step)
 				changes = append(changes, configurationChange(resource, field, override.directory, nil))
 			}
-			if len(current.stepDirectories) == 0 || current.source != manifest.Sources[filePath] {
+			if current.source != manifest.Sources[filePath] {
 				changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
 			}
 		}

@@ -97,6 +97,20 @@ function metadataList(node: NodeInfo, execution?: ExecutionInfo): MetadataItem[]
   return metadata;
 }
 
+function resolveResourceId(
+  isMatchingComponent: boolean,
+  output: Record<string, unknown> | undefined,
+  metadata: Record<string, unknown> | undefined,
+  idKey: "serverId" | "loadBalancerId" | "imageId",
+  resourceKey: "server" | "loadBalancer" | "image",
+): unknown {
+  return (
+    (isMatchingComponent ? (output?.[idKey] ?? output?.id) : undefined) ??
+    metadata?.[idKey] ??
+    (metadata?.[resourceKey] as Record<string, unknown> | undefined)?.id
+  );
+}
+
 function getExecutionDetails(context: ExecutionDetailsContext): Record<string, string> {
   const details: Record<string, string> = {};
   const metadata = context.execution.metadata as Record<string, unknown> | undefined;
@@ -107,18 +121,9 @@ function getExecutionDetails(context: ExecutionDetailsContext): Record<string, s
   const isLoadBalancerComponent = context.node.componentName.includes("LoadBalancer");
   const isSnapshotComponent = context.node.componentName.includes("Snapshot");
 
-  const serverId =
-    (isServerComponent ? (output?.serverId ?? output?.id) : undefined) ??
-    metadata?.serverId ??
-    (metadata?.server as Record<string, unknown> | undefined)?.id;
-  const loadBalancerId =
-    (isLoadBalancerComponent ? (output?.loadBalancerId ?? output?.id) : undefined) ??
-    metadata?.loadBalancerId ??
-    (metadata?.loadBalancer as Record<string, unknown> | undefined)?.id;
-  const imageId =
-    (isSnapshotComponent ? (output?.imageId ?? output?.id) : undefined) ??
-    metadata?.imageId ??
-    (metadata?.image as Record<string, unknown> | undefined)?.id;
+  const serverId = resolveResourceId(isServerComponent, output, metadata, "serverId", "server");
+  const loadBalancerId = resolveResourceId(isLoadBalancerComponent, output, metadata, "loadBalancerId", "loadBalancer");
+  const imageId = resolveResourceId(isSnapshotComponent, output, metadata, "imageId", "image");
   const imageName = output?.imageName;
 
   if (serverId !== undefined) {

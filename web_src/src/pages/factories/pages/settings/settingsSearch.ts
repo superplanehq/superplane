@@ -68,6 +68,16 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "comments",
   ]),
 
+  entry("account", "claude-code", "Claude Code", undefined, [
+    "personal connection",
+    "subscription",
+    "sign-in",
+    "usage",
+  ]),
+
+  // Account · Cursor
+  entry("account", "cursor", "Cursor", undefined, ["personal connection", "subscription", "sign-in"]),
+
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
   entry("workspace", "general", "Workspace key", "factory-settings-key", [

@@ -63,13 +63,14 @@ describe("useOnboardingAgentPlan", () => {
   });
   it("uses the hosted agent when credit is empty", () => {
     const { result } = renderHook(() =>
-      useOnboardingAgentPlan("org-1", new Set(), 0, {
+      useOnboardingAgentPlan("org-1", new Set(["claude"]), 0, {
         provider: "anthropic",
         model: "claude-sonnet-4-6",
       }),
     );
 
     expect(result.current.remainingCreditCents).toBe(0);
+    expect(result.current.modelPicker).toBeUndefined();
     expect(result.current.plan).toEqual({
       component: "runnerSuperPlane",
       credentialsSource: "hosted",
@@ -77,6 +78,28 @@ describe("useOnboardingAgentPlan", () => {
       model: "",
       planningModel: "",
     });
+  });
+
+  it.each([
+    { ready: false, loading: true },
+    { ready: true, loading: false },
+  ])("hides key models for a subscription choice (%j)", (subscription) => {
+    const { result } = renderHook(() => useOnboardingAgentPlan("org-1", new Set(["claude"]), 0, { subscription }));
+
+    expect(result.current.modelPicker).toBeUndefined();
+    expect(result.current.hostedModelsLoading).toBe(subscription.loading);
+  });
+
+  it("shows a loading picker while a connected custom provider has no models", () => {
+    keyModels.ids = [];
+    keyModels.fetched = false;
+    const { result } = renderHook(() =>
+      useOnboardingAgentPlan("org-1", new Set(["customLlm"]), 0, { customProvider: true }),
+    );
+
+    expect(result.current.plan).toBeUndefined();
+    expect(result.current.modelPicker?.loading).toBe(true);
+    expect(result.current.hostedModelsLoading).toBe(true);
   });
 
   it("uses a connected provider key when the organization brings its own key", () => {

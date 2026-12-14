@@ -79,6 +79,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.bitbucketApp.secretName }}
+            - secretRef:
+                name: {{ .Values.bitbucketApp.secretName }}
+            {{- end }}
             {{- if .Values.githubApp.secretName }}
             - secretRef:
                 name: {{ .Values.githubApp.secretName }}

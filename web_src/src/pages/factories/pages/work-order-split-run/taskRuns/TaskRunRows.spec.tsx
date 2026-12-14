@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type * as ApiClientModule from "@/api-client";
 import type { FactoriesFactoryStageRun } from "@/api-client";
+import { PermissionsContext } from "@/contexts/permissionsContextState";
 import type * as CanvasDataModule from "@/hooks/useCanvasData";
 import type * as ComponentDataModule from "@/hooks/useComponentData";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -68,28 +69,38 @@ function LocationProbe() {
   return <output data-testid="location">{location.search}</output>;
 }
 
-function renderRows({ enabled = true, canRetry = true } = {}) {
+function renderRows({ orderId = "task-11", canRetry = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const canReadCanvases = (resource: string, action: string) => resource === "canvases" && action === "read";
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/acme/workspaces/payments/task/11?tab=automations"]}>
-        <TaskRunsProvider
-          enabled={enabled}
-          organizationId="org-1"
-          factoryId="factory-1"
-          factoryKey="payments"
-          orderId="task-11"
-          orderNumber="11"
-          phases={[]}
-          canRetry={canRetry}
+        <PermissionsContext.Provider
+          value={{
+            permissions: [{ resource: "canvases", action: "read" }],
+            isLoading: false,
+            canAct: canReadCanvases,
+            hasPermission: canReadCanvases,
+            browserNotificationPreferences: { enabled: false, showWhileViewing: true },
+          }}
         >
-          {(runs) => (
-            <>
-              <TaskRunsLoadError />
-              <TaskRunRows runs={runs} variant="timeline" />
-            </>
-          )}
-        </TaskRunsProvider>
+          <TaskRunsProvider
+            organizationId="org-1"
+            factoryId="factory-1"
+            factoryKey="payments"
+            orderId={orderId}
+            orderNumber="11"
+            phases={[]}
+            canRetry={canRetry}
+          >
+            {(runs) => (
+              <>
+                <TaskRunsLoadError />
+                <TaskRunRows runs={runs} variant="timeline" />
+              </>
+            )}
+          </TaskRunsProvider>
+        </PermissionsContext.Provider>
         <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -104,7 +115,7 @@ beforeEach(() => {
 });
 
 describe("task automation runs", () => {
-  it("lists only the runs of this task, oldest first", async () => {
+  it("loads only this task's runs by default, oldest first", async () => {
     renderRows();
 
     const rows = await screen.findAllByTestId(/^task-run-row-/);
@@ -204,8 +215,8 @@ describe("task automation runs", () => {
     expect(screen.queryByRole("button", { name: "Retry run" })).not.toBeInTheDocument();
   });
 
-  it("does not load runs when the stage board redesign is off", () => {
-    renderRows({ enabled: false });
+  it("does not load runs without a task ID", () => {
+    renderRows({ orderId: "" });
 
     expect(listStageRuns).not.toHaveBeenCalled();
     expect(screen.queryByTestId("task-runs-timeline")).not.toBeInTheDocument();

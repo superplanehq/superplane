@@ -23,6 +23,7 @@ export const FIRST_RUN_COPY = {
   host: {
     headline: "Where is your code?",
     body: "Choose the Git host of your repository. SuperPlane opens pull requests there.",
+    loading: "Loading Git host options…",
     githubEnterpriseBadge: "Enterprise",
     githubEnterpriseRequiresLicense: "This option needs a SuperPlane Enterprise license.",
   },
@@ -186,25 +187,19 @@ export const FIRST_RUN_COPY = {
     saving: "Saving ticket source…",
   },
   card: {
-    greeting: "Almost there.",
-    headline: "Choose your starting plan",
+    heading: "Add your card",
+    savedHeading: "Confirm payment setup",
     credit: "$10 in signup credit",
-    creditBody: "Included with either plan for sandbox time and model usage.",
-    capacity: (limit?: number) =>
-      limit == null ? "Unlimited tasks at once" : `Up to ${limit} ${limit === 1 ? "task" : "tasks"} at once`,
-    monthly: "/ month",
-    continueWith: (planName: string) => `Continue with ${planName}`,
-    cardNext: "Next: add your card in Polar. No subscription charge on Pay-as-you-go.",
-    checkoutNext: "Next: add your card, then confirm your subscription in checkout.",
-    cardSaved: "Your card is saved. Continue to start your selected plan.",
-    checkoutSaved: "Your card is saved. Continue to confirm your subscription in checkout.",
-    planActive: "Your plan is active. Continue to finish setup.",
-    waitingDetail: "Complete card setup in the Polar window. This page updates automatically.",
-    opening: "Opening card setup…",
-    waitingForCard: "Waiting for the card…",
+    creditBody: "Use this credit for sandbox time and model usage.",
+    payAsYouGo: (limit?: number) =>
+      limit == null
+        ? "With Pay-as-you-go, you pay for usage with no monthly fee."
+        : `Pay-as-you-go includes up to ${limit} ${limit === 1 ? "member" : "members"}. You pay for usage with no monthly fee.`,
+    opening: "Opening secure card form…",
+    finishing: "Finishing setup…",
     continue: "Continue",
-    starting: "Starting your plan…",
-    unavailable: "No starter plans are available. Try again. If the problem continues, contact your administrator.",
+    retry: "Try again",
+    unavailable: "Pay-as-you-go is unavailable. Try again or contact your organization admin.",
   },
   agent: {
     headline: "Connect agent",

@@ -70,26 +70,31 @@ func LoadGitHubConfiguration(ctx context.Context, client *gh.Client, repository,
 		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the commit has no Git tree")}
 	}
 	loader := gitConfigurationLoader{client: client, owner: owner, name: name, root: gitCommit.GetTree().GetSHA(), trees: map[string]*gh.Tree{}, remainingBytes: maxConfigurationBundleBytes}
-	manifest, err := loader.read(ctx, manifestPath)
+	bundle, err := loadConfigurationBundle(ctx, manifestPath, loader.read)
+	return commit, bundle, err
+}
+
+func loadConfigurationBundle(ctx context.Context, manifestPath string, read func(context.Context, string) (string, error)) (*Bundle, error) {
+	manifest, err := read(ctx, manifestPath)
 	if err != nil {
-		return commit, nil, err
+		return nil, err
 	}
 	references, err := ManifestReferences(manifest, manifestPath)
 	if err != nil {
-		return commit, nil, manifestLoadError(manifestPath, err)
+		return nil, manifestLoadError(manifestPath, err)
 	}
 	if len(references) > maxConfigurationReferences {
-		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the manifest references more than %d automation files", maxConfigurationReferences)}
+		return nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the manifest references more than %d automation files", maxConfigurationReferences)}
 	}
 	bundle := &Bundle{ManifestPath: manifestPath, Files: []File{{Path: manifestPath, Content: manifest}}}
 	for _, reference := range references {
-		content, err := loader.read(ctx, reference)
+		content, err := read(ctx, reference)
 		if err != nil {
-			return commit, nil, err
+			return nil, err
 		}
 		bundle.Files = append(bundle.Files, File{Path: reference, Content: content})
 	}
-	return commit, bundle, nil
+	return bundle, nil
 }
 
 type gitConfigurationLoader struct {

@@ -105,20 +105,24 @@ func TestSelectedSecretResolutionFailsWithoutDisclosingValues(t *testing.T) {
 	require.ErrorContains(t, err, "reserved environment variable name")
 }
 
-func TestResolveExecutionEnvironmentUsesSavedReviewFallback(t *testing.T) {
+func TestResolveExecutionEnvironmentUsesSavedReviewSettings(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		for _, fallback := range []string{"fallback-user", ""} {
 			t.Run(fmt.Sprintf("cached=%t/fallback=%s", cached, fallback), func(t *testing.T) {
 				const name = "SUPERPLANE_REVIEW_REQUEST_FALLBACK"
 				environment := []EnvironmentVariable{{Name: name, ValueSource: EnvironmentValueSourceLiteral, Value: strPtr("old-value")}}
 				prepared := ResolvedEnvironment{Variables: []TaskEnvironmentVariable{{Name: name, Value: "old-value"}}, Usage: "Keep usage"}
-				ctx := core.ExecutionContext{Configuration: map[string]any{"fallbackReviewer": fallback}}
+				ctx := core.ExecutionContext{Configuration: map[string]any{
+					"fallbackReviewer": fallback, "reviewThreshold": "critical", "reviewChecks": []any{"security"},
+				}}
 				if cached {
 					ctx.ResolvedEnvironment = &prepared
 				}
 				resolved, err := ResolveExecutionEnvironment(ctx, nil, environment)
 				require.NoError(t, err)
 				require.Equal(t, fallback, environmentValues(resolved.Variables)[name])
+				require.Equal(t, "critical", environmentValues(resolved.Variables)["SUPERPLANE_REVIEW_REQUEST_THRESHOLD"])
+				require.Equal(t, `["security"]`, environmentValues(resolved.Variables)["SUPERPLANE_REVIEW_REQUEST_CHECKS"])
 				count := 0
 				for _, variable := range resolved.Variables {
 					if variable.Name == name {

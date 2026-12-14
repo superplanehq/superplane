@@ -166,7 +166,8 @@ integration of the factory. The server:
 ## Endpoints
 
 The `superplane_global` MCP server and the `superplane task` CLI call these
-routes with `SUPERPLANE_RUNNER_TOKEN`. The token scope selects the task: the
+routes with a short-lived token read from `SUPERPLANE_RUNNER_TOKEN_FILE`.
+The token scope selects the task: the
 draft task of a planning session, or the task of the run.
 
 | Route | Purpose |
@@ -189,8 +190,10 @@ change can finish. Remove them in a later release.
 
 No new deployment configuration is required. API and worker processes use the
 existing signing secret and runner API URL configuration. The runner receives
-the managed `SUPERPLANE_RUNNER_TOKEN` and `SUPERPLANE_BASE_URL` for each eligible
-execution. Codex forwards the token by environment variable name.
+the managed `SUPERPLANE_RUNNER_TOKEN_FILE` and `SUPERPLANE_BASE_URL` for each
+eligible execution. Codex forwards the file path by environment variable name.
+See [Runner tool credentials](../contributing/runner-tool-credentials.md) for
+renewal and rollout requirements.
 
 Code-history ranking uses the existing factory GitHub integration. Bitbucket
 factories still receive the members list with a history note when paths are supplied.

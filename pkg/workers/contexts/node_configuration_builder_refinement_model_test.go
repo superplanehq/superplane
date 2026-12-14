@@ -72,9 +72,13 @@ func TestBuildRefinementModel(t *testing.T) {
 					require.NoError(t, db.Model(dispatch).Updates(map[string]any{"model": tc.stored, "thinking_level": "high"}).Error)
 					configuration := map[string]any{"model": tc.stored, "thinkingLevel": "low", "credentials": map[string]any{"source": tc.source}}
 					resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).WithRunID(run.ID).WithNodeID("refine-task").WithRootEvent(&event.ID).Build(configuration)
-					if tc.source == "subscription" && model == tc.excluded {
-						require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
-						assert.True(t, models.IsPermanentSubscriptionAdmissionError(err))
+					if model == tc.excluded {
+						if tc.source == "subscription" {
+							require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+							assert.True(t, models.IsPermanentSubscriptionAdmissionError(err))
+						} else {
+							require.ErrorIs(t, err, models.ErrAutomationModelUnavailable)
+						}
 						assert.Contains(t, err.Error(), model)
 						require.NoError(t, models.EndPlanningSessionForFinishedRun(db, run.ID, models.CanvasRunResultPassed))
 						return

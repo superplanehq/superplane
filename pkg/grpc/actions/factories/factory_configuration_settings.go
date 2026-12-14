@@ -204,7 +204,7 @@ func factoryConfigurationTemplateFields(templateID string) map[string]string {
 	case "risk-score":
 		return map[string]string{"enabled_checks": "enabledChecks", "risk_rules": "riskRules", "publish_pr_check": "publishPRCheck", "publish_results": "publishResults", "results_body": "resultsBody", "results_comment": "resultsComment"}
 	case reviewRequestTemplateID:
-		return map[string]string{"merge_confidence": "mergeConfidence", "fallback_reviewer": "fallbackReviewer", "publish_pr_check": "publishPRCheck", "publish_review_findings": "publishReviewFindings", "review_findings_body": "reviewFindingsBody", "review_findings_comment": "reviewFindingsComment"}
+		return map[string]string{"merge_confidence": "mergeConfidence", "fallback_reviewer": "fallbackReviewer", "review_threshold": "reviewThreshold", "review_checks": "reviewChecks", "publish_pr_check": "publishPRCheck", "publish_review_findings": "publishReviewFindings", "review_findings_body": "reviewFindingsBody", "review_findings_comment": "reviewFindingsComment"}
 	}
 	return nil
 }
@@ -257,6 +257,23 @@ func applyFactoryConfigurationTemplateSettings(templateID string, section map[st
 				return configurationSettingError("template."+field, "Use a boolean value.")
 			}
 			input.draftPullRequests = &enabled
+		case "review_threshold":
+			threshold, ok := value.(string)
+			if !ok || !slices.Contains([]string{"critical", "caution", "positive"}, threshold) {
+				return configurationSettingError("template."+field, "Use critical, caution, or positive.")
+			}
+			setFactoryConfigurationTemplateAgentSetting(input, templateID, key, threshold)
+		case "review_checks":
+			checks, err := configurationStringList(value)
+			if err != nil {
+				return configurationSettingError("template."+field, err.Error())
+			}
+			for _, id := range checks {
+				if id == "" || mergeconfidence.MergeCheckID("Merge check: "+id+".") != id {
+					return configurationSettingError("template."+field, "Use valid Merge confidence check IDs.")
+				}
+			}
+			setFactoryConfigurationTemplateAgentSetting(input, templateID, key, checks)
 		case "publish_pr_check", "publish_results", "results_body", "results_comment", "publish_review_findings", "review_findings_body", "review_findings_comment":
 			enabled, ok := value.(bool)
 			if !ok {

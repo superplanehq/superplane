@@ -17,12 +17,12 @@ import (
 // reset_built_in_automation_settings_test.go. Saving an option in the canvas
 // does not make it survive admin reset automatically.
 var factoryAgentSettingFields = []string{
-	"model", "thinkingLevel", "hostedProvider", "credentials", "llmProvider",
+	"model", models.AutomationRequestedModelKey, "thinkingLevel", "hostedProvider", "credentials", "llmProvider",
 	"machineType", "executionTimeoutSeconds", "workingDirectory", "maxTurns",
 	"includeVisualEvidence", "disabledAgentResourceIds", "disabledAgentResourceTools",
 	"enabledAgentResourceTools", "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
 	"additionalInstructions", "mergeConfidenceRiskRules",
-	"fallbackReviewer", "publishPRCheck", "prCheckActivationGeneration",
+	"fallbackReviewer", "reviewThreshold", "reviewChecks", "publishPRCheck", "prCheckActivationGeneration",
 	"publishReviewFindings", "reviewFindingsBody", "reviewFindingsComment",
 	"reviewFindingsBodyActivationGeneration", "reviewFindingsCommentActivationGeneration",
 	"publishResults", "resultsBody", "resultsComment",
@@ -47,6 +47,12 @@ func factoryAgentSettingsFromNode(node *models.Node) *factoryAgentSettings {
 		snapshot.Ref.Component = &component
 	}
 	models.RewriteHostedProviderRunnerToSuperPlane(&snapshot)
+	if _, marked := snapshot.Configuration[models.AutomationRequestedModelKey]; !marked && configString(snapshot.Configuration, "model") != "" {
+		if requested, err := models.RequestedAutomationModel(snapshot.ComponentName(), snapshot.Configuration); err == nil {
+			// Preserve legacy choices when the current template inherits its model.
+			snapshot.Configuration[models.AutomationRequestedModelKey] = requested
+		}
+	}
 	settings := &factoryAgentSettings{
 		component:     snapshot.ComponentName(),
 		configuration: map[string]any{},

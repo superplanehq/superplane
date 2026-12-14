@@ -3,30 +3,6 @@ import { cn } from "@/lib/utils";
 import { Plus } from "lucide-react";
 
 import { BACKLOG_CREATE_COPY } from "./backlogIntakeItems";
-import { useStageRuns } from "./stageRuns/stageRunsContext";
-
-function GhostCardOutline() {
-  return (
-    <svg
-      className="pointer-events-none absolute inset-0 size-full text-border transition-colors group-hover/create-ghost:text-foreground/40 group-data-[open]/create-ghost:text-foreground/40"
-      aria-hidden
-    >
-      <rect
-        x="1"
-        y="1"
-        width="calc(100% - 2px)"
-        height="calc(100% - 2px)"
-        rx="6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray="12 8"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
 
 export function CreateGhostCard({
   canAdd,
@@ -37,7 +13,6 @@ export function CreateGhostCard({
   atCapacity: boolean;
   open?: boolean;
 }) {
-  const stageRuns = useStageRuns();
   return (
     <PermissionTooltip allowed={canAdd} message="You do not have permission to create tasks." className="w-full">
       <button
@@ -49,15 +24,11 @@ export function CreateGhostCard({
         data-open={open ? "true" : undefined}
         className={cn(
           "w-full items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-60",
-          stageRuns
-            ? "flex h-[37px] border border-dashed border-[var(--stage-run-border,var(--border))] hover:border-foreground/40"
-            : "group/create-ghost relative flex min-h-[4.5rem] flex-col bg-muted/40 py-5 font-medium tracking-[-0.01em]",
-          open && "bg-muted/70 text-foreground",
-          open && stageRuns && "border-foreground/40",
+          "flex h-[37px] border border-dashed border-[var(--stage-run-border,var(--border))] hover:border-foreground/40",
+          open && "border-foreground/40 bg-muted/70 text-foreground",
         )}
       >
-        {stageRuns ? null : <GhostCardOutline />}
-        <Plus className={stageRuns ? "size-3.5" : "size-4"} aria-hidden />
+        <Plus className="size-3.5" aria-hidden />
         {BACKLOG_CREATE_COPY.createWorkOrder}
       </button>
     </PermissionTooltip>

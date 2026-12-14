@@ -1,6 +1,7 @@
 import type { FactoriesFactoryConfigurationDiagnostic, FactoriesFactoryConfigurationSource } from "@/api-client";
 import {
   factoryConfigurationSourceFileUrl,
+  factoryConfigurationCommitUrl,
   factoryConfigurationFailure,
   factoryConfigurationWebhookError,
   factoryConfigurationWebhookStatus,
@@ -68,8 +69,7 @@ function SuccessfulSyncCheck({ source }: SyncStatusProps) {
     return (
       <p className="text-muted-foreground">No successful sync yet. The workspace retains its existing configuration.</p>
     );
-  const repository = source.successfulSource?.repository || source.source?.repository;
-  const href = repository ? `https://github.com/${repository}/commit/${source.successfulCommit}` : undefined;
+  const href = factoryConfigurationCommitUrl(source.successfulSource ?? source.source, source.successfulCommit);
   return (
     <p>
       Last successful check:{" "}
@@ -90,8 +90,7 @@ function LatestAttemptedCommit({ source }: SyncStatusProps) {
   if (!source) return null;
   const commit = source.latestAttempt?.commit || source.attemptedCommit;
   if (!commit) return null;
-  const repository = source.latestAttempt?.source?.repository || source.source?.repository;
-  const href = repository ? `https://github.com/${repository}/commit/${commit}` : undefined;
+  const href = factoryConfigurationCommitUrl(source.latestAttempt?.source ?? source.source, commit);
   return (
     <p>
       Latest attempted commit:{" "}
@@ -133,7 +132,11 @@ function diagnosticLocation(
   const path = diagnostic.path || snapshot?.manifestPath || "";
   const commit = context.latestAttempt?.commit || context.attemptedCommit;
   const fileUrl = commit ? factoryConfigurationSourceFileUrl({ ...snapshot, manifestPath: path }, commit) : undefined;
-  const lineAnchor = diagnostic.line ? `#L${diagnostic.line}` : "";
+  const lineAnchor = diagnostic.line
+    ? snapshot?.provider === "bitbucket"
+      ? `#lines-${diagnostic.line}`
+      : `#L${diagnostic.line}`
+    : "";
   return {
     label: `${path}${diagnosticCoordinates(diagnostic)}`,
     href: fileUrl ? `${fileUrl}${lineAnchor}` : undefined,

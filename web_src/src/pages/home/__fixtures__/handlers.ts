@@ -1,4 +1,5 @@
 import type { OrganizationsIntegration } from "@/api-client";
+import { FEATURE_CURSOR } from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -168,6 +169,12 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
               released: false,
             },
             {
+              id: FEATURE_CURSOR,
+              label: "Cursor",
+              description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs",
+              released: false,
+            },
+            {
               id: "organization_byok_custom_provider",
               label: "Organization BYOK Custom Provider",
               description: "Add a custom model provider with a URL, token, and API type",
@@ -207,6 +214,7 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
           avatar_url: STORYBOOK_ME_USER_AVATAR_URL,
           has_password: true,
           providers: storybookAccountProviders(meUser.email),
+          linkable_providers: ["github", "bitbucket"],
         },
       }),
     },

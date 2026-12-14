@@ -32,7 +32,7 @@ describe("IntakeSettingsHost", () => {
     expect(screen.getByTestId("intake-source-settings-automatic-intake")).toBeDisabled();
     expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
     expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
-    const message = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
+    const message = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
     expect(screen.queryByText(message)).not.toBeInTheDocument();
     await user.hover(screen.getByText("Include reopened issues"));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();

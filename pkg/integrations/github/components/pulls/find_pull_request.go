@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -170,18 +169,35 @@ func (c *FindPullRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *FindPullRequest) Execute(ctx core.ExecutionContext) error {
-	config, err := decodeFindPullRequestConfiguration(ctx.Configuration)
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
 	if err != nil {
 		return err
 	}
+	if result == nil {
+		config, err := decodeFindPullRequestConfiguration(ctx.Configuration)
+		if err != nil {
+			return err
+		}
+		return ctx.ExecutionState.Emit(FindPullRequestNotFoundChannel, "github.findPullRequest.notFound", []any{map[string]any{
+			"repository": config.Repository, "head": config.Head, "base": config.Base, "state": findPullRequestState(config.State),
+		}})
+	}
+	return ctx.ExecutionState.Emit(FindPullRequestFoundChannel, "github.pullRequest", []any{result})
+}
+
+func (c *FindPullRequest) Call(ctx core.ActionCallContext) (any, error) {
+	config, err := decodeFindPullRequestConfiguration(ctx.Configuration)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := validateFindPullRequestConfiguration(config); err != nil {
-		return err
+		return nil, err
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	opts := &github.PullRequestListOptions{
@@ -193,29 +209,15 @@ func (c *FindPullRequest) Execute(ctx core.ExecutionContext) error {
 		opts.Base = base
 	}
 
-	pullRequests, _, err := client.ListPullRequests(context.Background(), config.Repository, opts)
+	pullRequests, _, err := client.ListPullRequests(ctx.Context, config.Repository, opts)
 	if err != nil {
-		return fmt.Errorf("failed to list pull requests: %w", explainGitHubError(err))
+		return nil, fmt.Errorf("failed to list pull requests: %w", explainGitHubError(err))
 	}
 
 	if len(pullRequests) == 0 {
-		return ctx.ExecutionState.Emit(
-			FindPullRequestNotFoundChannel,
-			"github.findPullRequest.notFound",
-			[]any{map[string]any{
-				"repository": config.Repository,
-				"head":       config.Head,
-				"base":       config.Base,
-				"state":      findPullRequestState(config.State),
-			}},
-		)
+		return nil, nil
 	}
-
-	return ctx.ExecutionState.Emit(
-		FindPullRequestFoundChannel,
-		"github.pullRequest",
-		[]any{pullRequests[0]},
-	)
+	return pullRequests[0], nil
 }
 
 func (c *FindPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

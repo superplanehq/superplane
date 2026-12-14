@@ -24,31 +24,12 @@ export const STAGE_MARKER = {
 export const STAGE_CHIP =
   "h-5 min-w-5 justify-center rounded-[4px] border-0 bg-muted px-1.5 text-[12px] font-normal text-muted-foreground dark:bg-[#2B3032]";
 
-export type ColumnLayout = {
-  item: string;
-  rail?: string;
-  title: string;
-  badge: string;
-  content: string;
-  timing: boolean;
-};
-
-/** The stage rail is muted and tight. The design shows no stage timing. */
-export const STAGE_COLUMN_LAYOUT: ColumnLayout = {
+export const STAGE_COLUMN_LAYOUT = {
   item: "not-last:!pb-3",
   rail: "!bg-border",
   title: "text-[15px] font-semibold",
   badge: STAGE_CHIP,
   content: "mt-1.5",
-  timing: false,
-};
-
-export const CLASSIC_COLUMN_LAYOUT: ColumnLayout = {
-  item: "",
-  title: "font-semibold",
-  badge: "h-5 min-w-5 px-1.5",
-  content: "mt-2",
-  timing: true,
 };
 
 /** The status panel is one flat surface. Its sections carry no fill, border, or shadow of their own. */
