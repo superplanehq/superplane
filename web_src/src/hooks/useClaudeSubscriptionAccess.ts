@@ -4,21 +4,21 @@ import { useExperimentalFeature } from "./useExperimentalFeature";
 import { useOrganizationWorkspaceUsage } from "./useOrganizationWorkspaceUsage";
 import { useOrganizationId } from "./useOrganizationId";
 
-export function useClaudeSubscriptionOptIn(organizationId?: string) {
+function useClaudeSubscriptionOptIn(organizationId?: string) {
   const { has, isLoading, organizationReady, retryOrganization } = useExperimentalFeature(organizationId);
   if (isLoading) return { message: "Checking model access..." };
   if (!organizationReady) return { message: "Could not check model access.", retry: retryOrganization };
   return { enabled: has(FEATURE_CLAUDE_CODE_BYOS) };
 }
 
-export function useClaudeSubscriptionAccess(organizationId?: string) {
+export function useClaudeSubscriptionAccess(organizationId?: string, action: "use" | "switch" = "use") {
   const routeOrganizationId = useOrganizationId();
   const id = organizationId || routeOrganizationId || "";
   const optIn = useClaudeSubscriptionOptIn(id);
   const usage = useOrganizationWorkspaceUsage(id);
-  if (usage.isSuccess && !usage.isError && usage.data && !hasHostedDefaultModel(usage.data)) {
-    return { enabled: true };
-  }
+  const workspace = usage.isSuccess && !usage.isError ? usage.data : undefined;
+  const noHostedDefault = workspace && !hasHostedDefaultModel(workspace);
+  if (noHostedDefault && (action === "use" || workspace.selfHosted === true)) return { enabled: true };
   if (optIn.enabled !== false) return optIn;
   if (id && usage.isPending) return { message: "Checking model access..." };
   if (usage.isError) {
