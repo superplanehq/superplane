@@ -102,6 +102,10 @@ function personalConnectionRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
       }),
     },
     {
+      pattern: /\/api\/v1\/me\/claude-connection$/,
+      resolve: () => ({ json: { connection: { eligible: true, status: "disconnected" } } }),
+    },
+    {
       pattern: /\/api\/v1\/me\/codex-connection$/,
       resolve: (_match, method, body) => {
         fixture.codexConnection ??= { eligible: true, status: "disconnected" };

@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
+  intakeSourceSupportsDefaultOwner,
   linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
@@ -166,7 +167,10 @@ function IntakeSaveButtons({
   const layout = useOptionalFactoriesLayout();
   const onboarding = layout?.factory?.onboarding;
   const ownerMissing =
-    onboarding?.codexSubscription === true && !usesSubscriptionRoundRobin(onboarding) && !draft.defaultOwnerId;
+    onboarding?.codexSubscription &&
+    !usesSubscriptionRoundRobin(onboarding) &&
+    intakeSourceSupportsDefaultOwner(sourceId) &&
+    !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,

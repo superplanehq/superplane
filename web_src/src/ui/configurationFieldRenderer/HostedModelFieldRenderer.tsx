@@ -3,6 +3,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/Text/text";
 import { preferredFactoryScope, useCanvasFactoryScope } from "@/hooks/useCanvasFactoryScope";
+import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { HOSTED_MODEL_ALL_PROVIDERS, shortClaudeModelLabel } from "@/lib/hostedLLMModels";
@@ -40,13 +41,17 @@ export const HostedModelFieldRenderer: React.FC<FieldRendererProps> = (props) =>
   if (provider !== "") {
     const credentials = props.allValues?.credentials;
     if (
-      provider === "openai" &&
+      (provider === "openai" || provider === "anthropic") &&
       typeof credentials === "object" &&
       credentials !== null &&
       "source" in credentials &&
       credentials.source === "subscription"
     ) {
-      return <SubscriptionModelField {...props} />;
+      return provider === "anthropic" ? (
+        <ClaudeSubscriptionModelField {...props} />
+      ) : (
+        <SubscriptionModelField {...props} provider="openai" />
+      );
     }
     return <ProviderBYOKModelField {...props} />;
   }
@@ -116,7 +121,34 @@ function superPlanePickerValue(current: string, defaultKey: string, models: Arra
   return "";
 }
 
-function SubscriptionModelField(props: FieldRendererProps) {
+/** Copy and controls that differ between the member subscriptions. */
+const SUBSCRIPTION_MODEL_FIELDS = {
+  openai: {
+    empty: "No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models.",
+    unavailable: "Your Codex account cannot run this model. Choose an available model here or for a specific task.",
+    thinkingOptions: CODEX_THINKING_LEVELS,
+  },
+  anthropic: {
+    empty: "No Claude models are available. Connect Claude in your account settings.",
+    unavailable:
+      "Your Claude subscription cannot run this model. Choose an available model here or for a specific task.",
+    thinkingOptions: THINKING_LEVELS,
+  },
+} as const;
+
+function ClaudeSubscriptionModelField(props: FieldRendererProps) {
+  const access = useClaudeSubscriptionAccess(props.organizationId);
+  if (access.message) return <Text role="status">{access.message}</Text>;
+  if (!access.enabled) {
+    return (
+      <Text className="text-sm text-muted-foreground">Choose an available credential source to select a model.</Text>
+    );
+  }
+  return <SubscriptionModelField {...props} provider="anthropic" />;
+}
+
+function SubscriptionModelField(props: FieldRendererProps & { provider: keyof typeof SUBSCRIPTION_MODEL_FIELDS }) {
+  const copy = SUBSCRIPTION_MODEL_FIELDS[props.provider];
   const selection = useSelectablePickerModels(
     props.organizationId,
     [SELECTABLE_LLM_SOURCE_SUBSCRIPTION],
@@ -124,13 +156,10 @@ function SubscriptionModelField(props: FieldRendererProps) {
   );
   const status = modelFieldStatus(props.organizationId, selection.isLoading, selection.isError);
   if (status) return status;
+  const models = selection.models.filter((model) => model.provider.id === props.provider);
   const current = typeof props.value === "string" ? props.value : "";
-  if (selection.models.length === 0 && current === "") {
-    return (
-      <Text className="text-sm text-gray-500 dark:text-gray-400">
-        No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models.
-      </Text>
-    );
+  if (models.length === 0 && current === "") {
+    return <Text className="text-sm text-gray-500 dark:text-gray-400">{copy.empty}</Text>;
   }
   return (
     <ModelThinkingSelect
@@ -140,11 +169,14 @@ function SubscriptionModelField(props: FieldRendererProps) {
       thinkingLevel={normalizeThinkingLevel(props.allValues?.[THINKING_LEVEL_KEY])}
       placeholder="Default"
       readOnly={props.readOnly}
-      options={selection.models.map((model) => ({ value: model.model.id, label: model.model.name }))}
+      options={models.map((model) => ({
+        value: model.model.id,
+        label: (props.provider === "anthropic" ? shortClaudeModelLabel(model.model.id) : null) ?? model.model.name,
+      }))}
       modelOnly={props.modelOnly ?? false}
-      thinkingOptions={CODEX_THINKING_LEVELS}
+      thinkingOptions={copy.thinkingOptions}
       unavailableSeverity="warning"
-      unavailableMessage="Your Codex account cannot run this model. Choose an available model here or for a specific task."
+      unavailableMessage={copy.unavailable}
       triggerClassName={props.triggerClassName}
       onCommit={(model, thinking) =>
         commitModelAndThinking(props.field.name, model, thinking, props.onChange, props.onValuesChange)
