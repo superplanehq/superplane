@@ -182,6 +182,9 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// Phase 3: persist instance state and complete the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
+		if w.registry.ManagesLegacyCapabilities(instance.AppName) {
+			tx = tx.Omit("capabilities")
+		}
 		if err := tx.Save(instance).Error; err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}

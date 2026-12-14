@@ -7,6 +7,7 @@ import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
 test.each([
+  ["datadog", "Datadog"],
   ["gitlab", "GitLab"],
   ["linear", "Linear"],
   ["sentry", "Sentry"],

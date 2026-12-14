@@ -425,6 +425,7 @@ integrations:
   github: {uses: engineering-github}
   jira: {uses: engineering-jira}
   slack: {uses: engineering-slack}
+  datadog: {uses: engineering-datadog}
   gitlab: {uses: engineering-gitlab}
   sentry: {uses: engineering-sentry}
 triggers: [{uses: manual}]
@@ -436,6 +437,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
     github: { uses: "engineering-github" },
     jira: { uses: "engineering-jira" },
     slack: { uses: "engineering-slack" },
+    datadog: { uses: "engineering-datadog" },
     gitlab: { uses: "engineering-gitlab" },
     sentry: { uses: "engineering-sentry" },
   });

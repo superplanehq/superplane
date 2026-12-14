@@ -640,3 +640,47 @@ func TestRegistry__AllCapability(t *testing.T) {
 	assert.Contains(t, capabilities, core.Capability{Name: "app.action1"})
 	assert.Contains(t, capabilities, core.Capability{Name: "app.action2"})
 }
+
+func TestRegistry_DatadogLegacyCapabilityStates(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	const (
+		canvasAction  = "datadog.createEvent"
+		canvasTrigger = "datadog.onErrorTrackingAlert"
+		runnerAction  = "datadog.searchLogs"
+		enabled       = core.IntegrationCapabilityStateEnabled
+		disabled      = core.IntegrationCapabilityStateDisabled
+	)
+
+	for _, tc := range []struct {
+		name   string
+		stored []models.CapabilityState
+		want   map[string]core.IntegrationCapabilityState
+	}{
+		{
+			name: "keep canvas capabilities enabled and require runner opt-in",
+			want: map[string]core.IntegrationCapabilityState{
+				canvasAction: enabled, canvasTrigger: enabled, runnerAction: disabled,
+			},
+		},
+		{
+			name: "honor saved overrides and keep other defaults",
+			stored: []models.CapabilityState{
+				{Name: canvasAction, State: disabled},
+				{Name: runnerAction, State: enabled},
+			},
+			want: map[string]core.IntegrationCapabilityState{
+				canvasAction: disabled, canvasTrigger: enabled, runnerAction: enabled,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installation := &models.Integration{AppName: "datadog", Capabilities: tc.stored}
+			states := r.LegacyCapabilityStates(installation)
+			for name, state := range tc.want {
+				assert.Contains(t, states, models.CapabilityState{Name: name, State: state})
+				assert.Equal(t, state == enabled, r.CapabilityEnabled(installation, name), name)
+			}
+		})
+	}
+}

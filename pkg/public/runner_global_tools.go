@@ -31,7 +31,7 @@ func (s *Server) handleRunnerTools(w http.ResponseWriter, r *http.Request) {
 			installation, _ = runnerIntegrationInstallation(r, scope, call.Provider)
 			installations[call.Provider] = installation
 		}
-		if installation != nil && installation.HasCapabilityEnabled(call.Name) {
+		if installation != nil && s.registry.CapabilityEnabled(installation, call.Name) {
 			tools = append(tools, call.ToolName)
 		}
 	}

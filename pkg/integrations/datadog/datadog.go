@@ -86,6 +86,23 @@ func (d *Datadog) Instructions() string {
 	return installationInstructions
 }
 
+var datadogSites = []configuration.FieldOption{
+	{Label: "US1 (datadoghq.com)", Value: "datadoghq.com"},
+	{Label: "US3 (us3.datadoghq.com)", Value: "us3.datadoghq.com"},
+	{Label: "US5 (us5.datadoghq.com)", Value: "us5.datadoghq.com"},
+	{Label: "EU (datadoghq.eu)", Value: "datadoghq.eu"},
+	{Label: "AP1 (ap1.datadoghq.com)", Value: "ap1.datadoghq.com"},
+}
+
+func isDatadogSite(site string) bool {
+	for _, option := range datadogSites {
+		if site == option.Value {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Datadog) Configuration() []configuration.Field {
 	return []configuration.Field{
 		{
@@ -96,13 +113,7 @@ func (d *Datadog) Configuration() []configuration.Field {
 			Default:  "datadoghq.com",
 			TypeOptions: &configuration.TypeOptions{
 				Select: &configuration.SelectTypeOptions{
-					Options: []configuration.FieldOption{
-						{Label: "US1 (datadoghq.com)", Value: "datadoghq.com"},
-						{Label: "US3 (us3.datadoghq.com)", Value: "us3.datadoghq.com"},
-						{Label: "US5 (us5.datadoghq.com)", Value: "us5.datadoghq.com"},
-						{Label: "EU (datadoghq.eu)", Value: "datadoghq.eu"},
-						{Label: "AP1 (ap1.datadoghq.com)", Value: "ap1.datadoghq.com"},
-					},
+					Options: datadogSites,
 				},
 			},
 		},

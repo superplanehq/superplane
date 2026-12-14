@@ -107,7 +107,24 @@ async function assertIntegrationDispatch(provider, cases) {
     assert.deepEqual(replies.pop().structuredContent, { result: sdkResult });
     assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/${provider}/actions/${method}`, body: input }));
   }
+  return { calls, fetchImpl, mcp };
 }
+
+test("Datadog SDK, CLI, and MCP use the same action inputs and results", async () => {
+  const { calls, fetchImpl, mcp } = await assertIntegrationDispatch("datadog", [
+    ["createEvent", "datadog_create_event", { title: "Deploy", text: "Complete" }, { id: "event-123", accepted: true }],
+    ["updateMonitor", "datadog_update_monitor", { id: "9007199254740993", options: { notify_no_data: false, new_group_delay: 0 }, tags: [] }, { id: "9007199254740993", tags: [], options: { notify_no_data: false, new_group_delay: 0 } }],
+    ["listMonitors", "datadog_list_monitors", { limit: 1 }, { monitors: [{ id: "9007199254740993", overall_state: "OK" }], hasMore: true, next: 1 }],
+  ]);
+  const deniedOutput = [];
+  assert.equal(await main(["integrations", "call", "datadog.deleteMonitor", "--json", '{"id":"42"}'], env, fetchImpl, { write: assert.fail }, { write: (text) => deniedOutput.push(text) }), 1);
+  assert.ok(deniedOutput.length);
+  await mcp({ id: 3, method: "tools/call", params: { name: "datadog_delete_monitor", arguments: { id: "42" } } }, {
+    sendResult: (_id, result) => assert.equal(result.isError, true),
+    sendError: (_id, code) => assert.equal(typeof code, "number"),
+  });
+  assert.deepEqual(calls, []);
+});
 
 test("Slack SDK, CLI, and MCP use the same action inputs and results", async () => {
   await assertIntegrationDispatch("slack", [
