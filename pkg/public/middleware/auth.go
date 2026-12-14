@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
@@ -254,7 +255,7 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 			// we expect a user API token.
 			//
 			if r.Header.Get("Authorization") != "" {
-				user, scopedClaims, err := authenticateUserByToken(ctx, r, jwtSigner)
+				user, scopedClaims, err := authenticateOrganizationBearer(r.WithContext(ctx), jwtSigner, checker)
 
 				if err != nil {
 					if errors.Is(err, models.ErrAccountBlocked) {
@@ -322,6 +323,24 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func authenticateOrganizationBearer(r *http.Request, jwtSigner *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, error) {
+	token, err := getBearerToken(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !cliauth.IsCredential(token) {
+		return authenticateUserByToken(r.Context(), r, jwtSigner)
+	}
+	identity, err := AuthenticateCLISession(r, checker)
+	if err != nil {
+		return nil, nil, err
+	}
+	if identity.User == nil {
+		return nil, nil, ErrCLISessionUnauthorized
+	}
+	return identity.User, nil, nil
 }
 
 func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jwt.Signer) (*models.User, *jwt.ScopedTokenClaims, error) {
