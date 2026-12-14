@@ -19,7 +19,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
@@ -51,13 +50,13 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	require.NoError(t, db.Model(datadogConnection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
 		{Name: "datadog.getMonitor", State: core.IntegrationCapabilityStateEnabled},
 	})).Error)
-	r.Registry.Integrations["datadog"] = providerTestIntegration{Integration: &datadog.Datadog{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	stubDatadogHTTP(r, slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/monitor/42" || req.Header.Get("DD-APPLICATION-KEY") != datadogKey {
 			t.Error("unexpected Datadog request")
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":42,"overall_state":"OK"}`))}, nil
-	})}
+	}))
 	const sentryToken = "sdk-sentry-provider-token"
 	sentryProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+sentryToken || req.Method != http.MethodGet ||

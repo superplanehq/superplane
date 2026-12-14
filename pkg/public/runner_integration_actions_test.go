@@ -507,7 +507,7 @@ func TestRunnerDatadogConnectionAuthorization(t *testing.T) {
 	const privateBody = "private-provider-error: " + apiKey
 	connection := createDatadogTestConnection(t, r, apiKey, appKey)
 	providerCalls, failureStatus := 0, 0
-	r.Registry.Integrations["datadog"] = providerTestIntegration{Integration: &datadog.Datadog{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	stubDatadogHTTP(r, slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		providerCalls++
 		require.Equal(t, apiKey, req.Header.Get("DD-API-KEY"))
 		require.Equal(t, appKey, req.Header.Get("DD-APPLICATION-KEY"))
@@ -530,7 +530,7 @@ func TestRunnerDatadogConnectionAuthorization(t *testing.T) {
 			t.Fatalf("unexpected Datadog request: %s", req.URL.Path)
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
+	}))
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	withoutBinding := runnerTokenFrom(runner.AttachRunnerEnv(execution, nil, 60))
 	version, _ := publishTestIntegrationBinding(t, execution, factory.ID, connection)
@@ -625,7 +625,7 @@ func TestRunnerDatadogConcurrentMonitorUpdatesPreserveBothChanges(t *testing.T) 
 	var mu sync.Mutex
 	var reads int
 	options := json.RawMessage(`{"include_tags":true,"new_group_delay":60,"notify_audit":true,"thresholds":{"critical":3,"warning":1},"renotify_statuses":["alert"]}`)
-	r.Registry.Integrations["datadog"] = providerTestIntegration{Integration: &datadog.Datadog{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+	stubDatadogHTTP(r, slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/v1/monitor/42" {
 			return nil, fmt.Errorf("unexpected monitor path: %s", req.URL.Path)
 		}
@@ -654,7 +654,7 @@ func TestRunnerDatadogConcurrentMonitorUpdatesPreserveBothChanges(t *testing.T) 
 			mu.Unlock()
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":42,"options":` + string(snapshot) + `}`))}, nil
-	})}
+	}))
 	firstAPI := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	secondAPI := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	const path = "/api/v1/runner/integrations/datadog/actions/updateMonitor"
@@ -691,6 +691,17 @@ func TestRunnerDatadogConcurrentMonitorUpdatesPreserveBothChanges(t *testing.T) 
 	response = runnerRequest(t, secondAPI, http.MethodPost, token, path, secondPatch)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.JSONEq(t, `{"include_tags":false,"new_group_delay":0,"notify_audit":true,"thresholds":{"critical":4,"warning":2},"renotify_statuses":[]}`, string(options))
+}
+
+func stubDatadogHTTP(r *support.ResourceRegistry, http core.HTTPContext) {
+	integration := &datadog.Datadog{}
+	r.Registry.Integrations[integration.Name()] = struct {
+		providerTestIntegration
+		core.LegacyCapabilityProvider
+	}{
+		providerTestIntegration:  providerTestIntegration{Integration: integration, http: http},
+		LegacyCapabilityProvider: integration,
+	}
 }
 
 type providerTestIntegration struct {
