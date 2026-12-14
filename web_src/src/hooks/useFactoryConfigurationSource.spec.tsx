@@ -3,16 +3,21 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
-const { describeSource, configureSource, disableSource, useWebSocketMock } = vi.hoisted(() => ({
-  describeSource: vi.fn(),
-  configureSource: vi.fn(),
-  disableSource: vi.fn(),
-  useWebSocketMock: vi.fn(),
-}));
+const { describeSource, configureSource, disableSource, listIntakes, listPRFeedbackHandlers, useWebSocketMock } =
+  vi.hoisted(() => ({
+    describeSource: vi.fn(),
+    configureSource: vi.fn(),
+    disableSource: vi.fn(),
+    listIntakes: vi.fn(),
+    listPRFeedbackHandlers: vi.fn(),
+    useWebSocketMock: vi.fn(),
+  }));
 vi.mock("@/api-client", () => ({
   factoriesDescribeFactoryConfigurationSource: describeSource,
   factoriesConfigureFactoryConfigurationSource: configureSource,
   factoriesDisableFactoryConfigurationSource: disableSource,
+  factoriesListFactoryIntakes: listIntakes,
+  factoriesListFactoryPrFeedbackHandlers: listPRFeedbackHandlers,
 }));
 
 vi.mock("@/lib/reactUseWebsocket", () => ({ useWebSocket: useWebSocketMock }));
@@ -22,6 +27,8 @@ import { useWorkspaceWebsocket } from "./useWorkspaceWebsocket";
 import { GitHubSyncStatus } from "@/pages/factories/pages/settings/GitHubSyncStatus";
 import { render, screen, within } from "@testing-library/react";
 import { factoryQueryKeys } from "./useFactoryData";
+import { useFactoryIntakes } from "./useFactoryIntakeData";
+import { useFactoryPRFeedbackHandlers } from "./useFactoryPRFeedbackData";
 import {
   useFactoryConfigurationSource,
   useConfigureFactoryConfigurationSource,
@@ -38,7 +45,9 @@ const success = {
 };
 const clients: QueryClient[] = [];
 function setup() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 }, mutations: { retry: false } },
+  });
   clients.push(client);
   client.setQueryData(detailKey(), { id: "workspace", name: "Before", configurationSource: { enabled: false } });
   return {
@@ -65,9 +74,32 @@ describe("workspace configuration source", () => {
     client.setQueryData(ownCanvasKey, {});
     client.setQueryData(otherCanvasKey, {});
     client.setQueryData(otherAppsKey, [{ id: "canvas-b" }]);
+    listIntakes.mockResolvedValue({ data: { intakes: [{ id: "intake", paused: false }] } });
+    listPRFeedbackHandlers.mockResolvedValue({
+      data: { handlers: [{ id: "handler", settings: { checks: { maximumAttempts: 3 } } }] },
+    });
+    const { result: settings } = renderHook(
+      () => ({
+        intake: useFactoryIntakes("org", "workspace").data?.[0],
+        handler: useFactoryPRFeedbackHandlers("org", "workspace").data?.[0],
+      }),
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(settings.current.intake?.paused).toBe(false);
+      expect(settings.current.handler?.settings?.checks?.maximumAttempts).toBe(3);
+    });
+    listIntakes.mockResolvedValue({ data: { intakes: [{ id: "intake", paused: true }] } });
+    listPRFeedbackHandlers.mockResolvedValue({
+      data: { handlers: [{ id: "handler", settings: { checks: { maximumAttempts: 5 } } }] },
+    });
     describeSource.mockResolvedValue({ data: { source: success } });
     const { result } = renderHook(() => useFactoryConfigurationSource("org", "workspace"), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await waitFor(() => {
+      expect(settings.current.intake?.paused).toBe(true);
+      expect(settings.current.handler?.settings?.checks?.maximumAttempts).toBe(5);
+    });
     expect(client.getQueryState(appsKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(ownCanvasKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(otherCanvasKey)?.isInvalidated).toBe(false);
@@ -294,8 +326,14 @@ describe("workspace configuration source", () => {
       await emit("other-workspace");
       if (layout === "settings") await emit("workspace", "runner_capacity");
       expect(describeSource).toHaveBeenCalledTimes(initialRequests);
+      describeSource.mockResolvedValue({ data: { source: { ...success, status: "syncing" } } });
+      await emit("workspace");
+      await waitFor(() => expect(result.current.data?.status).toBe("syncing"));
+
       const failed = { ...success, status: "failed", diagnostics: [{ path: "team.yaml", message: "Invalid YAML" }] };
-      describeSource.mockResolvedValue({ data: { source: failed } });
+      describeSource
+        .mockResolvedValueOnce({ response: { status: 503 } })
+        .mockResolvedValue({ data: { source: failed } });
       await emit("workspace");
       await waitFor(() => expect(result.current.data).toMatchObject(failed));
       expect(client.getQueryState(orders)?.isInvalidated).toBe(false);

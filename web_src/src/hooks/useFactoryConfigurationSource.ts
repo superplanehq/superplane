@@ -9,6 +9,8 @@ import {
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { factoryQueryKeys } from "./useFactoryData";
+import { factoryIntakesKey } from "./useFactoryIntakeData";
+import { factoryPRFeedbackHandlersKey } from "./useFactoryPRFeedbackData";
 import { integrationKeys } from "./useIntegrations";
 import type { FactoryConfigurationSourceState } from "@/pages/factories/lib/factoryConfigurationSource";
 
@@ -64,6 +66,8 @@ function refreshAppliedConfiguration(client: QueryClient, organizationId: string
       );
     });
   void client.invalidateQueries({ queryKey: factoryQueryKeys.apps(organizationId, factoryId) });
+  void client.invalidateQueries({ queryKey: factoryIntakesKey(organizationId, factoryId), exact: true });
+  void client.invalidateQueries({ queryKey: factoryPRFeedbackHandlersKey(organizationId, factoryId), exact: true });
   void client.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
   void client.invalidateQueries({ queryKey: ["automation-source", organizationId, factoryId] });
   const apps = client.getQueryData<{ id?: string }[]>(factoryQueryKeys.apps(organizationId, factoryId)) ?? [];
@@ -96,7 +100,7 @@ export function useFactoryConfigurationSource(organizationId: string, factoryId:
     enabled: enabled && Boolean(organizationId && factoryId),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    retry: false,
+    retry: 1,
   });
 }
 
