@@ -210,7 +210,7 @@ func organizationTaskFleetAvailability(tx *gorm.DB, organizationID uuid.UUID) (s
 		if fleet.ScopeType != RunnerFleetScopeOrganization {
 			continue
 		}
-		allowed, err := organizationRunnerAccess(tx, organizationID)
+		allowed, err := OrganizationRunnerAccess(tx, organizationID)
 		if err != nil {
 			return "", err
 		}

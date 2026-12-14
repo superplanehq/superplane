@@ -53,7 +53,7 @@ export function OrganizationFleets({
     ) : null;
   const content = (
     <div className="space-y-5 text-[13px]">
-      <AccessNotice organizationId={organizationId} />
+      {catalog.isSuccess && <AccessNotice enabled={catalog.data.runnerAccessEnabled} retry={refresh} />}
       {creating && access.canConfigure ? (
         <FleetForm
           organizationId={organizationId}
@@ -65,7 +65,7 @@ export function OrganizationFleets({
         <LoadError subject="fleets" retry={() => void catalog.refetch()} />
       ) : !catalog.data ? (
         <p>Loading fleets…</p>
-      ) : catalog.data.length === 0 ? (
+      ) : catalog.data.fleets.length === 0 ? (
         <p>No organization fleets.</p>
       ) : (
         <div className={tableClass}>
@@ -80,7 +80,7 @@ export function OrganizationFleets({
               </tr>
             </thead>
             <tbody>
-              {catalog.data.map((fleet) => (
+              {catalog.data.fleets.map((fleet) => (
                 <tr key={fleet.id} className={rowClass}>
                   <td className="p-4">
                     <div className="flex items-center gap-2">
@@ -115,12 +115,9 @@ export function OrganizationFleets({
   );
 }
 
-function AccessNotice({ organizationId }: { organizationId: string }) {
-  const access = useOrganizationFleetAccess(organizationId);
-  const refresh = useRefreshOrganizationFleets(organizationId);
-  if (access.accessError) return <LoadError subject="fleet configuration access" retry={refresh} />;
-  if (!access.resolved) return <p>Checking fleet configuration access…</p>;
-  if (!access.enabled)
+function AccessNotice({ enabled, retry }: { enabled?: boolean; retry: () => void }) {
+  if (enabled == null) return <LoadError subject="fleet configuration access" retry={retry} />;
+  if (!enabled)
     return (
       <p role="status">
         Self-hosted runners require plan access or an organization grant. You can inspect existing fleets.

@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -102,13 +105,24 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 }
 
 func TestOrganizationRunnerAdmissionSerializesWithDisablement(t *testing.T) {
-	for _, disable := range []string{"feature", "fleet"} {
+	for _, disable := range []string{"feature", "fleet", "plan"} {
 		for _, first := range []string{"assignment", "disablement"} {
 			t.Run(disable+"/"+first, func(t *testing.T) {
 				f := newRunnerCapacityTest(t, new(1))
 				fleet := newOrganizationTestRunnerFleet(f.organizationID, "private-amd64")
 				require.NoError(t, fleet.Create(f.db))
-				require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
+				if disable == "plan" {
+					plan := &billingmodels.BillingPlan{
+						Key: "runner_" + uuid.NewString()[:8], Name: "Runner access",
+						Category: "paid", Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+						Features: []string{billing.FeatureOrganizationRunners},
+					}
+					require.NoError(t, billingmodels.SaveBillingPlan(f.db, plan))
+					_, err := billingmodels.SetAdminOrganizationPlan(f.db, f.organizationID, plan.Key, nil)
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
+				}
 				task := f.task(f.organizationID, fleet.ID)
 				_, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 1)
 				require.NoError(t, err)
@@ -117,10 +131,15 @@ func TestOrganizationRunnerAdmissionSerializesWithDisablement(t *testing.T) {
 				defer holder.Rollback()
 				assignment := func(tx *gorm.DB) error { return task.Reserve(tx, runner.ID) }
 				disablement := func(tx *gorm.DB) error {
-					if disable == "fleet" {
+					switch disable {
+					case "fleet":
 						return fleet.SetEnabled(tx, false)
+					case "plan":
+						_, err := billingmodels.SetAdminOrganizationPlan(tx, f.organizationID, billingmodels.BillingPlanNone, nil)
+						return err
+					default:
+						return support.SetRunnerAccess(tx, f.organizationID, false)
 					}
-					return support.SetRunnerAccess(tx, f.organizationID, false)
 				}
 				lead, follow := assignment, disablement
 				if first == "disablement" {

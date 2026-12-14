@@ -8,46 +8,35 @@ import {
 } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { organizationBillingQueryKey, useOrganizationBilling } from "./useOrganizationBilling";
 
 export const organizationFleetKeys = {
   all: (organizationId: string) => ["organization-fleet-management", organizationId] as const,
 };
 const activeQuery = { staleTime: 0, gcTime: 0, refetchInterval: 5000, retry: false } as const;
 
-export function useManagedOrganizationFleets(organizationId: string, active = true) {
-  const { hasPermission, isLoading } = usePermissions();
-  return useQuery({
-    ...activeQuery,
-    refetchInterval: active ? 5000 : false,
-    queryKey: [...organizationFleetKeys.all(organizationId), "catalog"],
-    enabled: !!organizationId && !isLoading && hasPermission("org", "read"),
-    queryFn: async ({ signal }) => {
-      const response = await organizationsListManagedRunnerFleets(
-        withOrganizationHeader({ organizationId, path: { id: organizationId }, signal }),
-      );
-      return response.data.fleets ?? [];
-    },
-  });
-}
-
 export function useOrganizationFleetAccess(organizationId: string) {
   const { pathname } = useLocation();
   const active = pathname.split("/").includes("fleets");
   const { hasPermission, canAct, isLoading } = usePermissions();
   const readable = !isLoading && hasPermission("org", "read");
-  const billing = useOrganizationBilling(readable ? organizationId : undefined);
-  const catalog = useManagedOrganizationFleets(organizationId, active);
-  const resolved = billing.isSuccess && billing.data.productFeatures != null;
-  const enabled = resolved && billing.data.productFeatures?.organization_runners === true;
+  const catalog = useQuery({
+    ...activeQuery,
+    refetchInterval: active ? 5000 : false,
+    queryKey: [...organizationFleetKeys.all(organizationId), "catalog"],
+    enabled: !!organizationId && readable,
+    queryFn: async ({ signal }) => {
+      const response = await organizationsListManagedRunnerFleets(
+        withOrganizationHeader({ organizationId, path: { id: organizationId }, signal }),
+      );
+      return { fleets: response.data.fleets ?? [], runnerAccessEnabled: response.data.runnerAccessEnabled };
+    },
+  });
+  const enabled = catalog.isSuccess && catalog.data.runnerAccessEnabled === true;
   return {
     catalog,
-    enabled,
-    canConfigure: canAct("org", "update") && enabled && catalog.isSuccess,
+    canConfigure: canAct("org", "update") && enabled,
     canTerminate: canAct("org", "update"),
-    showNavigation: readable && (enabled || (catalog.data?.length ?? 0) > 0),
-    accessError: billing.isError || (billing.isSuccess && !resolved),
-    resolved,
+    showNavigation: readable && (enabled || (catalog.data?.fleets.length ?? 0) > 0),
   };
 }
 
@@ -100,6 +89,5 @@ export function useRefreshOrganizationFleets(organizationId: string) {
   const client = useQueryClient();
   return () => {
     void client.invalidateQueries({ queryKey: organizationFleetKeys.all(organizationId) });
-    void client.invalidateQueries({ queryKey: organizationBillingQueryKey(organizationId) });
   };
 }

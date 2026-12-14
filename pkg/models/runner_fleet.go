@@ -221,7 +221,7 @@ func ListInstallationRunnerFleets(tx *gorm.DB) ([]RunnerFleet, error) {
 }
 
 func ListEnabledRunnerFleetsForOrganization(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
-	allowed, err := organizationRunnerAccess(tx, organizationID)
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +279,7 @@ func FindEnabledRunnerFleetForOrganization(
 		return nil, err
 	}
 	if fleet.ScopeType == RunnerFleetScopeOrganization {
-		enabled, err := organizationRunnerAccess(tx, organizationID)
+		enabled, err := OrganizationRunnerAccess(tx, organizationID)
 		if err != nil {
 			return nil, err
 		}
@@ -288,14 +288,6 @@ func FindEnabledRunnerFleetForOrganization(
 		}
 	}
 	return &fleet, nil
-}
-
-func organizationRunnerAccess(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
-	if !billing.Enabled() {
-		return true, nil
-	}
-	resolved, err := billing.ResolveProductFeatures(tx, organizationID)
-	return resolved[billing.FeatureOrganizationRunners], err
 }
 
 func ListOrganizationRunnerFleets(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
@@ -345,7 +337,7 @@ func RequireOrganizationRunnerFeature(tx *gorm.DB, organizationID uuid.UUID) err
 		First(&organization, "id = ?", organizationID).Error; err != nil {
 		return err
 	}
-	allowed, err := organizationRunnerAccess(tx, organizationID)
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
 	if err != nil {
 		return err
 	}
@@ -591,6 +583,15 @@ func (f *RunnerFleet) SetEnabled(tx *gorm.DB, enabled bool) error {
 	f.Enabled = enabled
 	f.UpdatedAt = now
 	return nil
+}
+
+// OrganizationRunnerAccess reports plan and grant access without locking the organization.
+func OrganizationRunnerAccess(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+	if !billing.Enabled() {
+		return true, nil
+	}
+	resolved, err := billing.ResolveProductFeatures(tx, organizationID)
+	return resolved[billing.FeatureOrganizationRunners], err
 }
 
 // List both ASCII cases explicitly because Go's case folding also matches some Unicode letters.

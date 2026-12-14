@@ -35,8 +35,7 @@ describe("FactorySettingsLayout fleets", () => {
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets`}
         factoriesFixture={{
           ...defaultFactoriesFixture,
-          organizationBilling: { productFeatures: { organization_runners: true } },
-          organizationFleetManagement: { fleets: [], runners: [] },
+          organizationFleetManagement: { fleets: [], runners: [], runnerAccessEnabled: true },
         }}
       />,
     );
@@ -53,10 +52,10 @@ describe("FactorySettingsLayout fleets", () => {
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets/own`}
         factoriesFixture={{
           ...defaultFactoriesFixture,
-          organizationBilling: { productFeatures: { organization_runners: true } },
           organizationFleetManagement: {
             fleets: [{ id: "own", enabled: true }],
             runners: [],
+            runnerAccessEnabled: true,
           },
         }}
       />,

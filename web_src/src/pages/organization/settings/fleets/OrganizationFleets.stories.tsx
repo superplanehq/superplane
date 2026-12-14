@@ -47,8 +47,7 @@ function FleetStory({
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets${suffix}`}
       factoriesFixture={{
         ...defaultFactoriesFixture,
-        organizationBilling: { productFeatures: { organization_runners: featureEnabled } },
-        organizationFleetManagement: management,
+        organizationFleetManagement: { ...management, runnerAccessEnabled: featureEnabled },
       }}
     />
   );
