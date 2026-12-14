@@ -47,6 +47,48 @@ func TestParseRunnerLLMUsageFromClaudeCodeResult(t *testing.T) {
 	assert.Equal(t, "hosted", record.FundingSource)
 }
 
+func TestParseRunnerLLMUsageFromClaudeModelUsage(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name       string
+		modelUsage string
+		wantModel  string
+	}{
+		{
+			name:       "one model accounts for all tokens",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":23,"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "claude-sonnet-5-5",
+		},
+		{
+			name:       "the last prompt accounts for only part of the run",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":17,"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "unknown",
+		},
+		{
+			name:       "more than one model used tokens",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":23},"claude-haiku-4-5":{"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "unknown",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := json.RawMessage(`{
+				"usage":{"input_tokens":23,"output_tokens":9,"cache_read_input_tokens":100,"cache_creation_input_tokens":4},
+				"modelUsage":` + test.modelUsage + `
+			}`)
+			configuration := map[string]any{
+				"credentials": map[string]any{"source": CredentialsSourceSubscription},
+			}
+
+			record, ok := ParseRunnerLLMUsage(models.UsageProviderAnthropic, configuration, result)
+			require.True(t, ok)
+			assert.Equal(t, test.wantModel, record.Model)
+			assert.Equal(t, int64(136), record.TotalTokens)
+			assert.Equal(t, models.UsageFundingSourceSubscription, record.FundingSource)
+		})
+	}
+}
+
 func TestParseRunnerLLMUsageBYOKUsesConfigurationModel(t *testing.T) {
 	t.Parallel()
 
