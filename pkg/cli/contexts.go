@@ -36,11 +36,7 @@ func (c *ContextsCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
-	org := selected.OrganizationID
-	if org == "" {
-		org = selected.Organization
-	}
-	selected, err = SwitchContext(selected.URL, org)
+	selected, err = saveCurrent(*selected)
 	if err != nil {
 		return err
 	}
