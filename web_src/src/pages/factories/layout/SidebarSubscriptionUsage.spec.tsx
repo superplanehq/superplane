@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
-import { SidebarSubscriptionUsage, subscriptionUsageVisible } from "./SidebarSubscriptionUsage";
+import { subscriptionUsageVisible } from "@/lib/subscriptionUsage";
+import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 
 type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data: T };
 
@@ -208,7 +209,7 @@ describe("usage panel", () => {
     renderUsage();
     await userEvent.click(screen.getByRole("button", { name: "Claude usage" }));
     const link = within(screen.getByLabelText("Usage")).getByRole("link");
-    expect(link.getAttribute("href")).toBe(`/${FACTORIES_ORGANIZATION_ID}/workspaces/RF/settings/account/claude-code`);
+    expect(link.getAttribute("href")).toBe(`/${FACTORIES_ORGANIZATION_ID}/workspaces/rf/settings/account/claude-code`);
   });
 });
 

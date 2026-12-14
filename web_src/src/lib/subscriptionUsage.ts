@@ -40,3 +40,14 @@ export function formatTimeUntil(resetsAt: string | undefined, now = Date.now()):
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
 }
+
+/**
+ * The icon shows only for a connection that loaded without error and is ready.
+ * Unknown, loading, failed, pending, reconnect, ineligible, and held connections hide it.
+ */
+export function subscriptionUsageVisible(
+  query: { isSuccess: boolean; isError: boolean },
+  connectionReady: boolean,
+): boolean {
+  return query.isSuccess && !query.isError && connectionReady;
+}
