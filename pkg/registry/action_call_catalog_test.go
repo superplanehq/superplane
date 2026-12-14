@@ -76,6 +76,9 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"github.addIssueLabel", `{"repository":"acme/api","issueNumber":"42","labels":null}`, false},
 		{"jira.updateIssue", `{"project":"ENG","issueKey":"ENG-1","labels":[],"notifyUsers":false}`, true},
 		{"jira.getIssue", `{"project":"ENG","issueKey":"ENG-1","token":"secret"}`, false},
+		{"datadog.createEvent", `{"title":"Deploy","text":"Done"}`, true},
+		{"datadog.updateMonitor", `{"id":"42","options":{"notify_no_data":false,"new_group_delay":0},"tags":[]}`, true},
+		{"datadog.updateMonitor", `{"id":"42","options":{"notify_no_data":null}}`, false},
 		{"gitlab.runPipeline", `{"project":"42","ref":"refs/heads/main","inputs":[{"name":"env","value":"test"}]}`, true},
 		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","body":"","assignees":[]}`, true},
 		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","assignees":"3"}`, false},
@@ -98,6 +101,40 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		_, err = (core.ActionCallContext{Configuration: input}).Prepare(callable, callable.CallDefinition())
 		require.Equal(t, tc.valid, err == nil, tc.name, tc.input, err)
 	}
+}
+
+func TestDatadogCallCatalogSeparatesRunnerActionsFromCanvas(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	reads, mutations := []string{}, []string{}
+	for _, action := range catalog {
+		if action.Provider != "datadog" {
+			continue
+		}
+		require.True(t, strings.HasPrefix(action.ToolName, "datadog_"))
+		callable, err := r.GetCallableAction(action.Name)
+		require.NoError(t, err)
+		if action.ReadOnly {
+			reads = append(reads, action.Method)
+		} else {
+			mutations = append(mutations, action.Method)
+		}
+		if action.Method != "createEvent" {
+			_, err := r.GetAction(action.Name)
+			require.Error(t, err)
+		}
+		if strings.HasPrefix(action.Method, "update") {
+			require.True(t, callable.CallDefinition().PartialUpdate)
+		}
+	}
+	require.ElementsMatch(t, []string{"searchEvents", "getEvent", "queryMetrics", "searchLogs", "listMonitors", "getMonitor",
+		"listDowntimes", "getDowntime", "listIncidents", "getIncident", "listServices", "listHosts"}, reads)
+	require.ElementsMatch(t, []string{"createEvent", "createMonitor", "updateMonitor", "deleteMonitor", "muteMonitor", "unmuteMonitor",
+		"createDowntime", "updateDowntime", "cancelDowntime", "createIncident", "updateIncident"}, mutations)
+	_, err = r.GetCallableAction("datadog.onErrorTrackingAlert")
+	require.Error(t, err)
 }
 
 func TestSentryCatalogIncludesCanvasActionsAndDiagnosticReads(t *testing.T) {

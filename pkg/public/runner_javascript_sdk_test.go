@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/issues"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
@@ -26,6 +28,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 )
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
@@ -43,6 +46,18 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	require.NoError(t, db.Create(installation).Error)
 	const botToken = "sdk-slack-bot-token"
 	connection := createSlackTestConnection(t, r, botToken, "sdk-slack-signing-secret")
+	const datadogKey = "sdk-datadog-app-key"
+	datadogConnection := createDatadogTestConnection(t, r, "sdk-datadog-api-key", datadogKey)
+	require.NoError(t, db.Model(datadogConnection).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "datadog.getMonitor", State: core.IntegrationCapabilityStateEnabled},
+	})).Error)
+	r.Registry.Integrations["datadog"] = providerTestIntegration{Integration: &datadog.Datadog{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/monitor/42" || req.Header.Get("DD-APPLICATION-KEY") != datadogKey {
+			t.Error("unexpected Datadog request")
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":42,"overall_state":"OK"}`))}, nil
+	})}
 	const sentryToken = "sdk-sentry-provider-token"
 	sentryProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+sentryToken || req.Method != http.MethodGet ||
@@ -57,7 +72,7 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	sentryConnection := createSentryTestConnection(t, r, sentryProvider.URL, sentryToken)
 	const linearToken = "sdk-linear-provider-token"
 	linearConnection := createLinearTestConnection(t, r, linearToken)
-	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, linearConnection, sentryConnection)
+	publishTestIntegrationBinding(t, execution, factory.ID, installation, connection, datadogConnection, linearConnection, sentryConnection)
 	r.Registry.Integrations["slack"] = providerTestIntegration{Integration: &slack.Slack{}, http: slackTestHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer "+botToken {
 			t.Error("unexpected Slack request")
@@ -142,6 +157,18 @@ const handoff = await superplane.slack.waitForButtonClick({ channel: "C42", mess
 assert.equal(handoff.state,"pending");
 await handle({id:4,method:"tools/call",params:{name:"slack_get_interaction",arguments:{operationId:handoff.operationId}}},transport);
 assert.deepEqual(replies[3].result.structuredContent.result,handoff);
+assert.ok(replies[0].result.tools.some(tool => tool.name === "datadog_get_monitor"));
+assert.ok(!replies[0].result.tools.some(tool => tool.name === "datadog_delete_monitor"));
+const monitorInput = { id: "42" };
+const monitor = await superplane.datadog.getMonitor(monitorInput);
+assert.deepEqual(monitor,{id:"42",overall_state:"OK"});
+const monitorCLI = spawnSync(process.env.SUPERPLANE_TASK_DIR+"/bin/superplane", ["integrations", "call", "datadog.getMonitor", "--json", JSON.stringify(monitorInput)], {encoding:"utf8"});
+assert.equal(monitorCLI.status,0,monitorCLI.stderr || String(monitorCLI.error));
+assert.deepEqual(JSON.parse(monitorCLI.stdout),monitor);
+await handle({id:5,method:"tools/call",params:{name:"datadog_get_monitor",arguments:monitorInput}},transport);
+assert.deepEqual(replies[4].result.structuredContent.result,monitor);
+await assert.rejects(superplane.datadog.deleteMonitor(monitorInput), error => error instanceof SuperPlaneError && error.code === "forbidden");
+assert.ok(!Object.values(process.env).includes("sdk-datadog-app-key"));
 assert.ok(!JSON.stringify(replies).includes("sdk-slack-bot-token"));
 const sentryInput = {query:"is:unresolved",limit:2};
 const sentryBin = process.env.SUPERPLANE_TASK_DIR+"/bin/superplane";
@@ -154,8 +181,8 @@ assert.equal(sentryIssues.items[0].project.slug,"api");
 const sentryCli = spawnSync(sentryBin,["integrations","call","sentry.listIssues","--json",JSON.stringify(sentryInput)],{encoding:"utf8"});
 assert.equal(sentryCli.status,0,sentryCli.stderr || String(sentryCli.error));
 assert.deepEqual(JSON.parse(sentryCli.stdout),sentryIssues);
-await handle({id:5,method:"tools/call",params:{name:"sentry_list_issues",arguments:sentryInput}},transport);
-assert.deepEqual(replies[4].result.structuredContent,{result:sentryIssues});
+await handle({id:replies.length+1,method:"tools/call",params:{name:"sentry_list_issues",arguments:sentryInput}},transport);
+assert.deepEqual(replies.at(-1).result.structuredContent,{result:sentryIssues});
 assert.ok(!JSON.stringify(replies).includes("sdk-sentry-provider-token"));
 const linearTools = replies[0].result.tools.filter(tool => tool.name.startsWith("linear_"));
 assert.equal(linearTools.length, 22);
