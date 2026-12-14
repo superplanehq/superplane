@@ -23,14 +23,14 @@ func TestCustomAutomationAcceptsAClaudeSubscription(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	agent, err := customAutomationAgent(db, factory, &pb.FactoryAppTemplateAgent{
 		Component: "runnerClaudeCode", Model: "opus", CredentialSource: runner.CredentialsSourceSubscription,
-	})
+	}, nil)
 	require.NoError(t, err)
 	assert.True(t, agent.subscription())
 	assert.Equal(t, "opus", agent.Model)
 
 	_, err = customAutomationAgent(db, factory, &pb.FactoryAppTemplateAgent{
 		Component: "runnerOpenRouter", CredentialSource: runner.CredentialsSourceSubscription,
-	})
+	}, nil)
 	require.Error(t, err)
 
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
