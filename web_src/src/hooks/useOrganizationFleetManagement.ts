@@ -8,10 +8,7 @@ import {
 } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { FEATURE_ORGANIZATION_RUNNERS } from "@/lib/experimentalFeatures";
-import { useExperimentalFeature } from "./useExperimentalFeature";
-import { experimentalFeaturesKeys } from "./useExperimentalFeatures";
-import { organizationKeys, useOrganization } from "./useOrganizationData";
+import { organizationBillingQueryKey, useOrganizationBilling } from "./useOrganizationBilling";
 
 export const organizationFleetKeys = {
   all: (organizationId: string) => ["organization-fleet-management", organizationId] as const,
@@ -39,19 +36,17 @@ export function useOrganizationFleetAccess(organizationId: string) {
   const active = pathname.split("/").includes("fleets");
   const { hasPermission, canAct, isLoading } = usePermissions();
   const readable = !isLoading && hasPermission("org", "read");
-  const organization = useOrganization(organizationId, readable, active ? 5000 : 0);
-  const feature = useExperimentalFeature(organizationId);
+  const billing = useOrganizationBilling(readable ? organizationId : undefined);
   const catalog = useManagedOrganizationFleets(organizationId, active);
-  const resolved = organization.isSuccess && feature.organizationReady && !feature.isLoading && !feature.lookupFailed;
-  const featureEnabled = feature.has(FEATURE_ORGANIZATION_RUNNERS);
-  const enabled = resolved && featureEnabled;
+  const resolved = billing.isSuccess && billing.data.productFeatures != null;
+  const enabled = resolved && billing.data.productFeatures?.organization_runners === true;
   return {
     catalog,
     enabled,
     canConfigure: canAct("org", "update") && enabled && catalog.isSuccess,
     canTerminate: canAct("org", "update"),
-    showNavigation: readable && (featureEnabled || (catalog.data?.length ?? 0) > 0),
-    accessError: organization.isError || feature.lookupFailed,
+    showNavigation: readable && (enabled || (catalog.data?.length ?? 0) > 0),
+    accessError: billing.isError || (billing.isSuccess && !resolved),
     resolved,
   };
 }
@@ -105,7 +100,6 @@ export function useRefreshOrganizationFleets(organizationId: string) {
   const client = useQueryClient();
   return () => {
     void client.invalidateQueries({ queryKey: organizationFleetKeys.all(organizationId) });
-    void client.invalidateQueries({ queryKey: organizationKeys.details(organizationId) });
-    void client.invalidateQueries({ queryKey: experimentalFeaturesKeys.registry() });
+    void client.invalidateQueries({ queryKey: organizationBillingQueryKey(organizationId) });
   };
 }

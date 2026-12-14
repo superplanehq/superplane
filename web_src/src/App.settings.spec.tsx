@@ -32,7 +32,7 @@ vi.mock("@/hooks/useOrganizationData", () => ({
     data: {
       metadata: { id: "org-123", slug: "org-123", name: "Demo" },
       spec: {
-        enabledExperimentalFeatures: ["organization_runners", ...(access.factoriesEnabled ? ["factories"] : [])],
+        enabledExperimentalFeatures: access.factoriesEnabled ? ["factories"] : [],
       },
     },
     isLoading: false,

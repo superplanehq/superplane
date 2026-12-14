@@ -32,9 +32,12 @@ describe("FactorySettingsLayout fleets", () => {
   it("puts the create action in the Fleets page header", async () => {
     render(
       <FactoriesHarness
-        experimentalFeatures={["organization_runners"]}
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets`}
-        factoriesFixture={{ ...defaultFactoriesFixture, organizationFleetManagement: { fleets: [], runners: [] } }}
+        factoriesFixture={{
+          ...defaultFactoriesFixture,
+          organizationBilling: { productFeatures: { organization_runners: true } },
+          organizationFleetManagement: { fleets: [], runners: [] },
+        }}
       />,
     );
     const create = await screen.findByRole("button", { name: "Create fleet" });
@@ -47,10 +50,10 @@ describe("FactorySettingsLayout fleets", () => {
   it("opens enabled fleet management with administrator actions in the settings harness", async () => {
     render(
       <FactoriesHarness
-        experimentalFeatures={["organization_runners"]}
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets/own`}
         factoriesFixture={{
           ...defaultFactoriesFixture,
+          organizationBilling: { productFeatures: { organization_runners: true } },
           organizationFleetManagement: {
             fleets: [{ id: "own", enabled: true }],
             runners: [],

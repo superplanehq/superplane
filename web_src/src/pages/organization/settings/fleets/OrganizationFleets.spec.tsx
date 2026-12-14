@@ -34,7 +34,7 @@ let expired: boolean;
 let createFailure: boolean;
 let terminateConflict: boolean;
 let capacityFailure: boolean;
-let registryFailure: boolean;
+let billingFailure: boolean;
 let requests: Request[];
 let bodies: Record<string, unknown>[];
 let queryClient: QueryClient;
@@ -113,12 +113,7 @@ beforeEach(() => {
   createFailure = false;
   terminateConflict = false;
   capacityFailure = false;
-  registryFailure = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    registryFailure
-      ? Response.json({}, { status: 503 })
-      : Response.json({ features: [{ id: "organization_runners", released: false }] }),
-  );
+  billingFailure = false;
   requests = [];
   bodies = [];
   client.setConfig({
@@ -135,6 +130,8 @@ beforeEach(() => {
         ...runnerHost(),
       };
       const json = (body: unknown, status = 200) => Response.json(body, { status });
+      if (url.pathname.endsWith("/billing"))
+        return billingFailure ? json({}, 503) : json({ productFeatures: { organization_runners: enabled } });
       if (url.pathname.endsWith("/capacity")) return fleetCapacityResponse(capacityFailure);
       if (url.pathname.endsWith("/fleets")) {
         if (request.method === "POST") {
@@ -176,7 +173,7 @@ beforeEach(() => {
       return json({
         organization: {
           metadata: { id: "org-1" },
-          spec: { enabledExperimentalFeatures: enabled ? ["organization_runners"] : [] },
+          spec: {},
         },
       });
     },
@@ -191,12 +188,12 @@ afterEach(() => {
 });
 
 describe("organization fleet management", () => {
-  it("restores configuration when Retry reloads a recovered feature registry", async () => {
-    registryFailure = true;
+  it("restores configuration when Retry reloads a recovered billing query", async () => {
+    billingFailure = true;
     mount();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load fleet configuration access");
     expect(screen.queryByRole("button", { name: "Create fleet" })).not.toBeInTheDocument();
-    registryFailure = false;
+    billingFailure = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Create fleet" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
