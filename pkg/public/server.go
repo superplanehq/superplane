@@ -27,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -629,6 +630,13 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 			return
 		}
 
+		if r.Method == http.MethodPost && isOrganizationCredentialIssuance(r.URL.Path) {
+			if _, err := middleware.BearerCLISessionHash(r); err == nil {
+				http.Error(w, "Sign in to SuperPlane in your browser to create access credentials.", http.StatusForbidden)
+				return
+			}
+		}
+
 		r2 := middleware.CloneGatewayRequest(r)
 		r2.Header.Set("x-User-id", user.ID.String())
 		r2.Header.Set("x-Organization-id", user.OrganizationID.String())
@@ -667,6 +675,15 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 
 		middleware.TraceGatewayServe(r.Context(), w, gateway, r2.WithContext(r.Context()))
 	})
+}
+
+// A revocable CLI session cannot issue credentials that outlive its session policy.
+func isOrganizationCredentialIssuance(path string) bool {
+	switch path {
+	case "/api/v1/me/token", "/api/v1/me/tokens", "/api/v1/api-keys", "/api/v1/sso/scim-tokens":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/v1/api-keys/") && strings.HasSuffix(path, "/token")
 }
 
 func apiKeyCanvasScopes(canvasIDs []string) []string {
@@ -851,6 +868,11 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Health check
 	publicRoute.HandleFunc("/health", s.HealthCheck).Methods("GET")
+	publicRoute.Handle(cliauth.DevicePath, protectOrigin(http.HandlerFunc(s.startCLIDevice))).Methods(http.MethodPost)
+	publicRoute.Handle(cliauth.TokenPath, protectOrigin(http.HandlerFunc(s.pollCLIDevice))).Methods(http.MethodPost)
+	publicRoute.Handle(cliauth.CancelPath, protectOrigin(http.HandlerFunc(s.cancelCLIDevice))).Methods(http.MethodPost)
+	r.Handle(cliauth.SessionPath, protectOrigin(http.HandlerFunc(s.handleCLISession))).Methods(http.MethodGet, http.MethodDelete)
+
 	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
 	publicRoute.HandleFunc("/api/v1/setup-owner/status", s.setupOwnerStatus).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/files/{file_id}", s.handlePublicFileDownload).Methods("GET")
@@ -906,11 +928,17 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	publicRoute.HandleFunc(s.BasePath+"/linear/webhook", s.HandleLinearAppWebhook).Methods("POST")
 	publicRoute.HandleFunc(s.BasePath+"/mcp-oauth/callback", s.HandleMCPOAuthCallback).Methods("GET")
 
+	r.Path("/organizations").Methods(http.MethodPost).MatcherFunc(func(request *http.Request, _ *mux.RouteMatch) bool {
+		_, err := middleware.BearerCLISessionHash(request)
+		return err == nil
+	}).Handler(protectOrigin(http.HandlerFunc(s.createCLIFirstOrganization)))
+
 	// Account-based endpoints (use account session, not organization context)
 	accountRoute := r.NewRoute().Subrouter()
 	accountRoute.Use(protectOrigin)
 	accountRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	accountRoute.HandleFunc("/account", s.getAccount).Methods("GET")
+	accountRoute.HandleFunc(cliauth.ApprovalAPIPath+"{id}", s.handleCLIDeviceApproval).Methods(http.MethodGet, http.MethodPost)
 	accountRoute.HandleFunc("/account", s.updateAccount).Methods("PATCH")
 	accountRoute.HandleFunc("/account", s.deleteAccount).Methods("DELETE")
 	accountRoute.HandleFunc("/account/providers/{provider}", s.disconnectAccountProvider).Methods("DELETE")
@@ -1185,6 +1213,10 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.createOrganizationForAccount(w, r, account, nil)
+}
+
+func (s *Server) createOrganizationForAccount(w http.ResponseWriter, r *http.Request, account *models.Account, cliSession *models.CLIDeviceSession) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -1210,6 +1242,13 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+
+	if cliSession != nil {
+		if err := requireFirstCLIOrganization(tx, account, cliSession); err != nil {
+			writeCLIError(w, err)
+			return
+		}
+	}
 
 	creationStatus, err := s.describeOrganizationCreationStatus(tx, account.ID.String())
 	if err != nil {
@@ -1275,6 +1314,13 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		log.Errorf("Error setting creator for organization %s (%s): %v", organization.Name, organization.ID, err)
 		http.Error(w, "Failed to create organization", http.StatusInternalServerError)
 		return
+	}
+
+	if cliSession != nil {
+		if err := bindCLIFirstOrganization(tx, cliSession, account.ID, organization.ID); err != nil {
+			writeCLIError(w, err)
+			return
+		}
 	}
 
 	err = tx.Commit().Error
