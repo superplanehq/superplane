@@ -78,7 +78,7 @@ variable "machine_type" {
 variable "claude_code_version" {
   type        = string
   description = "Claude Code version installed in the image."
-  default     = "2.1.282"
+  default     = "2.1.341"
 }
 
 variable "opencode_version" {
@@ -90,7 +90,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the image."
-  default     = "0.171.0"
+  default     = "0.177.1"
 }
 
 variable "playwright_version" {

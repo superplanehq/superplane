@@ -7,21 +7,24 @@ import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import type { AutomationIntegrationBindings } from "../lib/customAutomationIntegrations";
 
 test.each([
-  ["slack", "Slack"],
   ["datadog", "Datadog"],
-] as const)("keeps an unavailable %s selection until the user selects a ready connection", async (provider, label) => {
+  ["gitlab", "GitLab"],
+  ["linear", "Linear"],
+  ["sentry", "Sentry"],
+  ["slack", "Slack"],
+] as const)("keeps an unavailable %s selection until a ready connection is selected", async (provider, label) => {
   const organizationId = "selected-organization";
+  const selection = `engineering-${provider}`;
+  const pending = `pending-${provider}`;
+  const unavailable = `unavailable-${provider}`;
   const query = new QueryClient();
   query.setQueryData(integrationKeys.connected(organizationId), [
-    {
-      metadata: { id: "selected", name: `engineering-${provider}`, integrationName: provider },
-      status: { state: "ready" },
-    },
-    {
-      metadata: { id: "pending", name: `pending-${provider}`, integrationName: provider },
-      status: { state: "pending" },
-    },
+    { metadata: { id: "selected", name: selection, integrationName: provider }, status: { state: "ready" } },
+    { metadata: { id: "pending", name: pending, integrationName: provider }, status: { state: "pending" } },
     { metadata: { id: "github", name: "engineering-github", integrationName: "github" }, status: { state: "ready" } },
+  ]);
+  query.setQueryData(integrationKeys.connected("another-organization"), [
+    { metadata: { id: "foreign", name: "other-connection", integrationName: provider }, status: { state: "ready" } },
   ]);
   const changes: Array<AutomationIntegrationBindings | undefined> = [];
   const user = userEvent.setup();
@@ -29,19 +32,20 @@ test.each([
     <QueryClientProvider client={query}>
       <AutomationIntegrationSettings
         organizationId={organizationId}
-        value={{ [provider]: { uses: `unavailable-${provider}` }, github: { uses: "engineering-github" } }}
+        value={{ [provider]: { uses: unavailable }, github: { uses: "engineering-github" } }}
         onChange={(next) => changes.push(next)}
       />
     </QueryClientProvider>,
   );
-  const connection = screen.getByRole("combobox", { name: `${label} connection` });
-  expect(connection).toHaveTextContent(`unavailable-${provider}`);
+  const connection = screen.getByRole("combobox", {
+    name: `${label} connection`,
+  });
+  expect(connection).toHaveTextContent(unavailable);
   expect(changes).toEqual([]);
   await user.click(connection);
-  expect(screen.queryByRole("option", { name: `pending-${provider}` })).toBeNull();
+  expect(screen.queryByRole("option", { name: pending })).toBeNull();
   expect(screen.queryByRole("option", { name: "engineering-github" })).toBeNull();
-  await user.click(screen.getByRole("option", { name: `engineering-${provider}` }));
-  expect(changes).toEqual([
-    { [provider]: { uses: `engineering-${provider}` }, github: { uses: "engineering-github" } },
-  ]);
+  expect(screen.queryByRole("option", { name: "other-connection" })).toBeNull();
+  await user.click(screen.getByRole("option", { name: selection }));
+  expect(changes).toEqual([{ [provider]: { uses: selection }, github: { uses: "engineering-github" } }]);
 });

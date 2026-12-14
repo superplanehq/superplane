@@ -8,6 +8,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/registry"
 	_ "github.com/superplanehq/superplane/pkg/registryimports"
 )
@@ -23,6 +24,32 @@ func compileCallSchema(t *testing.T, value map[string]any) *jsonschema.Schema {
 	schema, err := compiler.Compile("urn:call")
 	require.NoError(t, err)
 	return schema
+}
+
+func TestGitLabCallCatalogIncludesCanvasAndRunnerActions(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	var discovered []string
+	for _, action := range catalog {
+		if action.Provider == "gitlab" {
+			discovered = append(discovered, action.Name)
+			_, err := r.GetCallableAction(action.Name)
+			require.NoError(t, err)
+		}
+	}
+	companions := []string{
+		"gitlab.getMergeRequest", "gitlab.listMergeRequests", "gitlab.getMergeRequestDiffs", "gitlab.listMergeRequestDiscussions",
+		"gitlab.listIssues", "gitlab.listPipelines", "gitlab.retryPipeline", "gitlab.cancelPipeline", "gitlab.getJob",
+		"gitlab.listPipelineJobs", "gitlab.getJobLogs", "gitlab.getJobArtifacts", "gitlab.retryJob", "gitlab.cancelJob", "gitlab.getDeployment",
+	}
+	baseline := (&gitlab.GitLab{}).Actions()
+	require.Len(t, baseline, 28)
+	for _, action := range baseline {
+		companions = append(companions, action.Name())
+	}
+	require.ElementsMatch(t, companions, discovered)
 }
 
 func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
@@ -52,6 +79,19 @@ func TestCallCatalogSchemasMatchInputPreparation(t *testing.T) {
 		{"datadog.createEvent", `{"title":"Deploy","text":"Done"}`, true},
 		{"datadog.updateMonitor", `{"id":"42","options":{"notify_no_data":false,"new_group_delay":0},"tags":[]}`, true},
 		{"datadog.updateMonitor", `{"id":"42","options":{"notify_no_data":null}}`, false},
+		{"gitlab.runPipeline", `{"project":"42","ref":"refs/heads/main","inputs":[{"name":"env","value":"test"}]}`, true},
+		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","body":"","assignees":[]}`, true},
+		{"gitlab.updateIssue", `{"project":"42","issueIid":"7","assignees":"3"}`, false},
+		{"gitlab.updateRelease", `{"project":"42","tagName":"v1","milestones":[]}`, true},
+		{"gitlab.updateRelease", `{"project":"42","milestones":[]}`, false},
+		{"sentry.createAlert", `{"project":"api","name":"Errors","critical":{"threshold":0,"notification":{"targetType":"team","targetIdentifier":"7"}}}`, true},
+		{"sentry.enrichIssue", `{"issueId":"42","project":"api"}`, true},
+		{"sentry.enrichIssue", `{"issue":{"id":"42"}}`, false},
+		{"sentry.updateIssue", `{"issueId":"42","assignedTo":"","isSubscribed":false}`, true},
+		{"sentry.listIssues", `{"limit":101}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","priority":"0","labels":[],"assignee":""}`, true},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","labels":"l1"}`, false},
+		{"linear.updateIssue", `{"team":"t1","issue":"ENG-42","assignee":null}`, false},
 	} {
 		var input map[string]any
 		require.NoError(t, json.Unmarshal([]byte(tc.input), &input))
@@ -95,4 +135,29 @@ func TestDatadogCallCatalogSeparatesRunnerActionsFromCanvas(t *testing.T) {
 		"createDowntime", "updateDowntime", "cancelDowntime", "createIncident", "updateIncident"}, mutations)
 	_, err = r.GetCallableAction("datadog.onErrorTrackingAlert")
 	require.Error(t, err)
+}
+
+func TestSentryCatalogIncludesCanvasActionsAndDiagnosticReads(t *testing.T) {
+	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	provider, err := r.GetIntegration("sentry")
+	require.NoError(t, err)
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	discovered := map[string]registry.ActionCall{}
+	for _, call := range catalog {
+		if call.Provider == "sentry" {
+			discovered[call.Name] = call
+			require.True(t, strings.HasPrefix(call.ToolName, "sentry_"))
+			_, err := r.GetCallableAction(call.Name)
+			require.NoError(t, err)
+		}
+	}
+	for _, canvasAction := range provider.Actions() {
+		require.Contains(t, discovered, canvasAction.Name())
+	}
+	for _, name := range []string{"listIssues", "listIssueEvents", "getIssueEvent", "listProjects", "listReleases"} {
+		require.True(t, discovered["sentry."+name].ReadOnly, name)
+	}
+	require.NotContains(t, discovered, "sentry.onIssue")
 }

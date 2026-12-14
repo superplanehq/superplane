@@ -52,5 +52,5 @@ func NormalizeModelSelection(source string) (string, error) {
 		return source, nil
 	}
 	document.Agent.Model = portable
-	return automationspec.ReplaceExplicitAgent(source, document.Agent)
+	return automationspec.ReplaceExplicitAgent(source, document.Agent, nil)
 }

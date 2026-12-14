@@ -41,6 +41,23 @@ const deleted = await superplane.datadog.deleteMonitor({ id: monitorID });
 const confirmed: boolean = deleted.deleted;
 // @ts-expect-error Datadog monitor IDs must be strings.
 await superplane.datadog.getMonitor({ id: 42 });
+const pipeline = await superplane.gitlab.runPipeline({ project: "42", ref: "refs/heads/main" });
+const pipelineState: string = (await superplane.gitlab.getPipeline({ project: pipeline.project, pipeline: pipeline.pipeline })).status;
+const issues = await superplane.gitlab.listIssues({ project: "42", search: "regression" });
+const issueId: number = issues.items[0].iid;
+await superplane.gitlab.updateIssue({ project: "42", issueIid: String(issueId), assignees: [] });
+// @ts-expect-error GitLab multi-resource fields expect an array of IDs.
+await superplane.gitlab.updateIssue({ project: "42", issueIid: "7", assignees: "9" });
+// @ts-expect-error GitLab diffs require the merge request IID.
+await superplane.gitlab.getMergeRequestDiffs({ project: "42" });
+const page = await superplane.linear.listIssues({ team: "t1", includeCompleted: false });
+const issue = await superplane.linear.updateIssue({ team: "t1", issue: page.nodes[0].id, labels: [], assignee: "" });
+const assignee: string | undefined = issue.assignee?.id;
+const next = await superplane.linear.listIssues({ team: "t1", after: page.pageInfo.endCursor });
+const archived = await superplane.linear.archiveIssue({ team: "t1", issue: next.nodes[0].id });
+const archivedIssue: string | undefined = archived.entity?.identifier;
+// @ts-expect-error A label replacement is an array of IDs.
+await superplane.linear.updateIssue({ team: "t1", issue: "ENG-42", labels: "l1" });
 `;
   const options: ts.CompilerOptions = {
     noEmit: true,

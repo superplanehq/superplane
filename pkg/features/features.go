@@ -25,6 +25,9 @@ const FeatureFactories = "factories"
 // new Cursor runs. Status, cleanup, and switch-away remain available when off.
 const FeatureCursor = "cursor"
 
+// FeatureClaudeCodeBYOS allows members to use a personal Claude subscription for workspace tasks.
+const FeatureClaudeCodeBYOS = "claude_code_byos"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -88,6 +91,7 @@ func released() *bool {
 }
 
 var registry = []Feature{
+	{ID: FeatureClaudeCodeBYOS, Label: "Claude Code subscriptions", Description: "Allow members to run workspace tasks with their own Claude subscription"},
 	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},

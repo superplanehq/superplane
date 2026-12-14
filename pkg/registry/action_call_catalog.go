@@ -42,7 +42,7 @@ func (r *Registry) CallableActions() ([]ActionCall, error) {
 			if len(definition.OutputSchema) == 0 {
 				return nil, fmt.Errorf("action %s has no call output schema", action.Name())
 			}
-			input, err := core.CallInputSchema(action.Configuration(), definition.PartialUpdate)
+			input, err := core.CallInputSchema(definition.Fields(action), definition.PartialUpdate)
 			if err != nil {
 				return nil, fmt.Errorf("action %s: %w", action.Name(), err)
 			}
