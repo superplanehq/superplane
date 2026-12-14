@@ -116,8 +116,11 @@ func TestIntegrationCallbackPersistsChangesToActiveIntegration(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.CreateIntegration(uuid.New(), resources.Organization.ID, "github", "github-acme", nil)
 	require.NoError(t, err)
+	appState := core.IntegrationPropertyDefinition{Type: core.IntegrationPropertyTypeString, Name: "appState", Value: "pending"}
+	appSlug := core.IntegrationPropertyDefinition{Type: core.IntegrationPropertyTypeString, Name: "appSlug", Value: "acme-app"}
 	require.NoError(t, db.Model(integration).Updates(map[string]any{
 		"browser_action":    datatypes.NewJSONType(models.BrowserAction{URL: "/connect"}),
+		"properties":        datatypes.NewJSONSlice([]core.IntegrationPropertyDefinition{appState}),
 		"state_description": "Connecting",
 	}).Error)
 
@@ -134,6 +137,8 @@ func TestIntegrationCallbackPersistsChangesToActiveIntegration(t *testing.T) {
 		ctx.Integration.Ready()
 		ctx.Integration.RemoveBrowserAction()
 		ctx.Capabilities.Enable("issues")
+		properties := ctx.Integration.Properties()
+		require.NoError(t, properties.Create(appSlug))
 		require.NoError(t, ctx.Integration.(interface{ Persist() error }).Persist())
 
 		beforeRedirect, err := models.FindIntegrationInTransaction(db, resources.Organization.ID, integration.ID)
@@ -141,6 +146,8 @@ func TestIntegrationCallbackPersistsChangesToActiveIntegration(t *testing.T) {
 		require.Equal(t, updatedMetadata, beforeRedirect.Metadata.Data())
 		require.Equal(t, "github-acme (1)", beforeRedirect.InstallationName)
 		require.Equal(t, interimCapabilities, beforeRedirect.Capabilities)
+		require.ElementsMatch(t, []core.IntegrationPropertyDefinition{appState, appSlug}, beforeRedirect.Properties)
+		require.NoError(t, properties.Delete(appState.Name))
 		http.Redirect(ctx.Response, ctx.Request, "/connections", http.StatusSeeOther)
 	}}
 
@@ -154,6 +161,7 @@ func TestIntegrationCallbackPersistsChangesToActiveIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, updatedConfig, stored.Configuration.Data())
 	require.Equal(t, updatedMetadata, stored.Metadata.Data())
+	require.ElementsMatch(t, []core.IntegrationPropertyDefinition{appSlug}, stored.Properties)
 	require.Equal(t, []models.CapabilityState{{Name: "issues", State: core.IntegrationCapabilityStateEnabled}}, []models.CapabilityState(stored.Capabilities))
 	require.Equal(t, models.IntegrationStateReady, stored.State)
 	require.Empty(t, stored.StateDescription)
