@@ -7,6 +7,10 @@ import (
 )
 
 func Test__Get(t *testing.T) {
+	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
+		assert.True(t, IsReleased("factory_stage_runs"))
+	})
+
 	t.Run("factory as code is released", func(t *testing.T) {
 		f, ok := Get("factory-as-code")
 		assert.True(t, ok)

@@ -146,10 +146,11 @@ fleetManagerSetup:
 # release. Release candidates are excluded. These versions apply when
 # release lookup fails.
 componentReleases:
-  runnerVersion: v0.2.1
+  runnerVersion: v0.3.0
   runnerVersions:
+    - v0.3.0
     - v0.2.1
-  fleetManagerVersion: v0.1.7
+  fleetManagerVersion: v0.2.0
 
 sentry:
   secretName: ""

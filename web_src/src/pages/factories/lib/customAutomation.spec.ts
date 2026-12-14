@@ -133,18 +133,30 @@ describe("custom automation settings", () => {
     },
   );
 
-  it("does not send credentials for the SuperPlane agent", () => {
-    const draft = customAutomationDraft({
-      settings: { agent: workspaceAgentFromOnboarding({ agentHarness: "AGENT_HARNESS_SUPERPLANE" }) },
-    });
+  it("omits the agent when the draft has no components", () => {
+    expect(customAutomationSettings("manual", { title: "Custom automation", components: [] }).agent).toBeUndefined();
+  });
 
-    expect(customAutomationSettings("automatic", draft).agent).toEqual({
+  it("omits the agent when the draft component has no identifier", () => {
+    expect(customAutomationSettings("manual", customAutomationDraft()).agent).toBeUndefined();
+  });
+
+  it("uses an empty model and omits credentials for an invalid model and empty source", () => {
+    const draft = customAutomationDraft({ settings: { agent: { component: "runnerClaudeCode" } } });
+    draft.components[0]!.configuration.model = 42;
+    draft.components[0]!.configuration.credentials = { source: "", integration: { name: "claude-team" } };
+
+    expect(customAutomationSettings("manual", draft).agent).toStrictEqual({ component: "runnerClaudeCode", model: "" });
+  });
+
+  it("does not send integration credentials for the SuperPlane agent", () => {
+    const draft = customAutomationDraft({ settings: { agent: { component: "runnerSuperPlane" } } });
+    draft.components[0]!.configuration.credentials = { source: "integration", integration: { name: "team" } };
+
+    expect(customAutomationSettings("automatic", draft).agent).toStrictEqual({
       component: "runnerSuperPlane",
       model: "",
     });
-
-    draft.components[0]!.configuration.credentials = { source: "hosted" };
-    expect(customAutomationSettings("automatic", draft).agent?.credentialSource).toBeUndefined();
   });
 
   it("fills an empty create draft from the workspace agent", () => {
@@ -159,6 +171,17 @@ describe("custom automation settings", () => {
 
     expect(draft.components[0]?.component).toBe("runnerClaudeCode");
     expect(customAutomationSettings("manual", draft).agent?.component).toBe("runnerClaudeCode");
+  });
+
+  it("runs workspace automations on the member subscription of the workspace", () => {
+    expect(workspaceAgentFromOnboarding({ codexSubscription: true, subscriptionProvider: "claude" })).toEqual({
+      component: "runnerClaudeCode",
+      credentialSource: "subscription",
+    });
+    expect(workspaceAgentFromOnboarding({ codexSubscription: true })).toEqual({
+      component: "runnerCodex",
+      credentialSource: "subscription",
+    });
   });
 
   it("uses provider priority when the saved agent integration is unavailable", () => {

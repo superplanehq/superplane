@@ -4,6 +4,7 @@ import {
   organizationsUpdateRunnerFleet,
   type SuperplaneOrganizationsFleet,
 } from "@/api-client";
+import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { draftFromFleet, type FleetDraft, type FleetSection } from "@/lib/organizationFleetConfiguration";
 
@@ -37,6 +38,13 @@ function sectionPatch(draft: FleetDraft, fleet: SuperplaneOrganizationsFleet, se
   };
 }
 
+function fleetSaveErrorMessage(failure: unknown, action: "create" | "update") {
+  const code = typeof failure === "object" && failure !== null && "code" in failure ? failure.code : undefined;
+  if (code === 6) return "This fleet ID already exists. Choose a different ID.";
+  const fallback = "Could not save the fleet. Check access and settings, then retry.";
+  return action === "create" && code === 3 ? getApiErrorMessage(failure, fallback) : fallback;
+}
+
 export function useFleetConfiguration({
   organizationId,
   fleet,
@@ -62,8 +70,9 @@ export function useFleetConfiguration({
     setSaving(true);
     setError("");
     const fleetId = fleet?.id ?? draft.fleetId.trim();
+    const isEditing = !!fleet && !!section;
     try {
-      if (fleet && section) {
+      if (isEditing) {
         await organizationsUpdateRunnerFleet(
           withOrganizationHeader({
             organizationId,
@@ -88,12 +97,7 @@ export function useFleetConfiguration({
       }
     } catch (failure) {
       if (request.signal.aborted) return;
-      const code = typeof failure === "object" && failure !== null && "code" in failure ? failure.code : undefined;
-      setError(
-        code === 6
-          ? "This fleet ID already exists. Choose a different ID."
-          : "Could not save the fleet. Check access and settings, then retry.",
-      );
+      setError(fleetSaveErrorMessage(failure, isEditing ? "update" : "create"));
       refresh();
     } finally {
       if (!request.signal.aborted) setSaving(false);

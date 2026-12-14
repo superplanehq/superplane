@@ -6,7 +6,10 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
+let claudeEnabled = false;
+let hosted = true;
 let modelStatusEnabled = false;
+let cursorEnabled = false;
 let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
@@ -17,13 +20,22 @@ vi.mock("@/contexts/usePermissions", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
+  useOrganizationWorkspaceUsage: () => ({
+    isSuccess: true,
+    data: hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  }),
+}));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
+      if (id === "claude_code_byos") return claudeEnabled;
       if (id === "model_status") return modelStatusEnabled;
+      if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
+    organizationReady: true,
   }),
 }));
 vi.mock("@/hooks/useBillingProductEnabled", () => ({ useBillingProductEnabled: () => true }));
@@ -65,6 +77,25 @@ describe("Codex navigation", () => {
   });
 });
 
+it.each([
+  { hosted: true, optIn: true, visible: true },
+  { hosted: true, optIn: false, visible: false },
+  { hosted: false, optIn: false, visible: true },
+])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", (scenario) => {
+  hosted = scenario.hosted;
+  claudeEnabled = scenario.optIn;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation query="Claude Code" />
+    </QueryClientProvider>,
+  );
+  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible);
+  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(
+    scenario.visible,
+  );
+  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+});
+
 describe("Model status discovery", () => {
   for (const enabled of [false, true]) {
     it(`${enabled ? "shows" : "hides"} navigation and keyword search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
@@ -96,6 +127,23 @@ describe("Workspace webhook discovery", () => {
       expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
       view.unmount();
       canReadFactories = true;
+    });
+  }
+});
+
+describe("Cursor discovery", () => {
+  for (const enabled of [false, true]) {
+    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+      cursorEnabled = enabled;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation query="personal connection" />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      view.unmount();
+      cursorEnabled = false;
     });
   }
 });

@@ -4,6 +4,31 @@ import { ORGANIZATION_USERS, STORYBOOK_ME_USER_ID } from "./factoryPageIds";
 import type { FactoriesRoute } from "./handlers";
 
 const pattern = (suffix: string) => new RegExp(`^/api/v1/factories/([^/]+)/${suffix}$`);
+const cursorSignInUrl = "https://example.com/cursor-sign-in";
+
+function cursorConnectionRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: /^\/api\/v1\/me\/cursor-connection(:cancel)?$/,
+    resolve: (match, method) => {
+      fixture.cursorConnection ??= { available: false, status: "disconnected" };
+      const { available } = fixture.cursorConnection;
+      if (method === "GET" && fixture.cursorConnectionReadError) {
+        return { status: 503, json: { message: "Could not load the Cursor connection." } };
+      }
+      if (method === "DELETE" || (method === "POST" && match[1])) {
+        fixture.cursorConnection = { available, status: "disconnected" };
+      } else if (method === "POST" && available) {
+        fixture.cursorConnection = {
+          available,
+          status: "pending",
+          loginUrl: cursorSignInUrl,
+          attemptExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
+      }
+      return { json: { connection: fixture.cursorConnection } };
+    },
+  };
+}
 
 function stringIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -77,6 +102,10 @@ function personalConnectionRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
       }),
     },
     {
+      pattern: /\/api\/v1\/me\/claude-connection$/,
+      resolve: () => ({ json: { connection: { eligible: true, status: "disconnected" } } }),
+    },
+    {
       pattern: /\/api\/v1\/me\/codex-connection$/,
       resolve: (_match, method, body) => {
         fixture.codexConnection ??= { eligible: true, status: "disconnected" };
@@ -140,6 +169,7 @@ export function factoryModelSettingsRoutes(fixture: FactoriesFixture): Factories
     },
     workspaceModelPolicyRoute(fixture),
     ...personalConnectionRoutes(fixture),
+    cursorConnectionRoute(fixture),
     modelSourceRoute(fixture),
   ];
 }

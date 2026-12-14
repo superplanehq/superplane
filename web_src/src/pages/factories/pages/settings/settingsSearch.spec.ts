@@ -25,6 +25,11 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
+  it("ranks Cursor account settings first for a Cursor query", () => {
+    const [firstResult] = searchFactorySettings(index, "Cursor");
+    expect(firstResult).toMatchObject({ title: "Cursor", scope: "account", section: "cursor" });
+  });
+
   it("returns Models under Workspace for your keys", () => {
     const results = searchFactorySettings(index, "your keys");
     expect(

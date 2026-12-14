@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { submitSignOut } from "@/lib/signOut";
 import { FleetManagerWizardScreen } from "@/components/fleet-manager-setup/FleetManagerWizard";
 import { Button } from "@/components/ui/button";
 import { useFleetManagerSetup } from "@/hooks/useFleetManagerSetup";
@@ -339,7 +340,7 @@ function ownerSetupChrome(args: {
     stepIndex: ownerSetupStepNumber(args.step) - 1,
     stepCount: singleHostInstall(args.installationType) ? 3 : OWNER_SETUP_STEPS,
     email: afterOwner ? args.email : undefined,
-    onLogOut: afterOwner ? () => (window.location.href = "/logout?redirect=/setup") : undefined,
+    onLogOut: afterOwner ? () => submitSignOut("/setup") : undefined,
     onBack: backTarget ? () => args.goToStep(backTarget) : undefined,
   };
 }

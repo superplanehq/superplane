@@ -1,6 +1,9 @@
+import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
+import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
+import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useId, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
@@ -50,7 +53,11 @@ export function CustomAutomationSourceEditor({
   const yamlId = useId();
   const definition = model.definition;
   const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
-  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
+  const membershipWarning = live.data?.settings?.triggers?.find(
+    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
+  )?.orgMembershipWarning;
+  const access = useContext(ClaudeSubscriptionAccessContext);
+  const { agent, customProvider, ready, blockedAccess } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -58,16 +65,14 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
+  const hosted = useAutomationHostedModels(model, agent);
 
-  const isHosted = agent?.component === "runnerSuperPlane";
-  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
-    factoryId,
-    sources: ["hosted"],
-    enabled: isHosted && !model.isYamlOpen,
-  });
-  const hosted = isHosted ? { models: hostedModels ?? [], savedKey: agent.model } : undefined;
+  const needsClaude = usesClaudeCredentials(definition?.agent, Boolean(blockedAccess));
+  if (needsClaude && access.message) return <p role="status">{access.message}</p>;
+  const unavailableSource = needsClaude && access.enabled === false ? MODEL_SOURCE_UNAVAILABLE : undefined;
 
   const save = () => {
+    if (unavailableSource) return;
     if (definition?.triggers.length === 0) {
       setSaveError("Add at least one trigger.");
       return;
@@ -100,7 +105,7 @@ export function CustomAutomationSourceEditor({
             className="min-h-0 flex-1 resize-none font-mono"
           />
         </div>
-        <CustomAutomationSetupFooter {...form} error={saveError || error || model.problem} />
+        <CustomAutomationSetupFooter {...form} error={unavailableSource || saveError || error || model.problem} />
       </>
     );
   }
@@ -117,20 +122,57 @@ export function CustomAutomationSourceEditor({
     <CustomAutomationSetupForm
       {...form}
       {...visual}
-      triggers={triggers}
+      triggers={triggers.map((trigger) =>
+        trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
+      )}
       showModel={ready}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={routeSegment}
       columnKey={stage}
       asCode
-      error={saveError || error}
+      integrationSettings={
+        <AutomationIntegrationSettings
+          organizationId={organizationId}
+          value={definition.integrations}
+          onChange={(integrations) => model.editCanvas({ integrations })}
+        />
+      }
+      error={unavailableSource || saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
       onTriggersChange={editTriggers}
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
+}
+
+function usesClaudeCredentials(agent: AutomationDefinition["agent"], inherited: boolean) {
+  if (!agent?.credentials) return inherited;
+  return agent.harness === "claude-code" && agent.credentials.source === "subscription";
+}
+
+function useAutomationHostedModels(
+  model: ReturnType<typeof useCustomAutomationSourceDraft>,
+  agent: ReturnType<typeof useCustomAutomationEditorAgent>["agent"],
+): AutomationHostedModels {
+  const { organizationId, factoryId } = useFactoriesLayout();
+  const definition = model.definition;
+  const isHosted = agent?.component === "runnerSuperPlane";
+  const modelSource = isHosted ? "hosted" : agent?.credentialSource === "subscription" ? "subscription" : "byok";
+  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
+    factoryId,
+    sources: [modelSource],
+    enabled: !!agent?.component && !model.isYamlOpen,
+  });
+  const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
+  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
+  useEffect(() => {
+    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
+      return;
+    model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
+  }, [model, definition, hostedModels, portableModel]);
+  return hosted;
 }
 
 function settingsEdit(

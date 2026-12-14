@@ -12,11 +12,6 @@ vi.mock("@/hooks/useFactoryData", () => ({
   useWorkOrder: () => ({ data: { fastMode: savedFastMode } }),
   useUpdateWorkOrder: () => ({ mutate: update, isPending: false }),
 }));
-vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
-  useFactoryLineRunnerModels: () => ({
-    data: { models: [{ id: "native-codex-model", supportsFastMode }] },
-  }),
-}));
 
 describe("Task fast mode", () => {
   beforeEach(() => {
@@ -29,10 +24,7 @@ describe("Task fast mode", () => {
     const user = userEvent.setup();
     const Selector = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
     const props = {
-      organizationId: "org",
-      factoryId: "workspace",
-      orderId: surface === "mobile" ? undefined : "task",
-      lineName: "ship",
+      task: { organizationId: "org", factoryId: "workspace", orderId: surface === "mobile" ? undefined : "task" },
       defaults: {
         values: { model: "native-codex-model" },
         isLoading: false,
@@ -43,7 +35,7 @@ describe("Task fast mode", () => {
     };
     const view = () => (
       <FactoryTaskContext.Provider value={{ orderId: "task" }}>
-        <Selector {...props} />
+        <Selector {...props} catalog={{ models: [{ id: "native-codex-model", supportsFastMode }] }} />
       </FactoryTaskContext.Provider>
     );
     const { rerender } = render(view());

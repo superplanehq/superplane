@@ -60,6 +60,16 @@ test("create_task posts the title", async () => {
   assert.equal(calls[2].url, "https://superplane.example/api/v1/runner/task/get?origin=https%3A%2F%2Falerts.example%2F1");
 });
 
+test("import_pull_request forwards explicit false", async () => {
+  const calls = [];
+  const client = createClient(env, recordingFetch(calls));
+  const input = { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1", owner_from_pr: false };
+
+  await call("import_pull_request", input, client);
+
+  assert.deepEqual(calls[0].body, input);
+});
+
 test("list_tasks rejects a limit above 100", async () => {
   const client = createClient(env, recordingFetch([]));
   await assert.rejects(
@@ -163,7 +173,7 @@ test("the client requires the runner token", async () => {
   const client = createClient({ SUPERPLANE_BASE_URL: "https://superplane.example" }, ownerFetch([]));
   await assert.rejects(
     () => call("suggest_task_owner", {}, client),
-    /SUPERPLANE_RUNNER_TOKEN/,
+    /runner credentials/,
   );
 });
 

@@ -1,3 +1,4 @@
+import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -30,6 +31,13 @@ function sourceOptions(settings: Settings) {
       visible: settings.subscription.offered || settings.source === "subscription",
       disabled: !settings.subscription.offered && settings.source !== "subscription",
     },
+    {
+      value: "claude-subscription",
+      label: "Claude subscriptions",
+      description: "Use each task owner’s personal Claude subscription for Claude Code.",
+      visible: settings.subscription.claudeEnabled && settings.subscription.offered,
+      disabled: !settings.subscription.offered && settings.source !== "claude-subscription",
+    },
   ].filter((option) => option.visible);
 }
 
@@ -43,7 +51,7 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
     <div
       role="group"
       aria-label="Model source"
-      className={cn("grid gap-3 sm:grid-cols-2", options.length > 2 && "lg:grid-cols-3")}
+      className={cn("grid gap-3 sm:grid-cols-2", options.length === 3 && "lg:grid-cols-3")}
     >
       {options.map((option) => {
         const active = settings.source === option.value;
@@ -61,6 +69,24 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
           />
         );
       })}
+      {!settings.planRestrictsKeys &&
+        settings.planRestrictsCustom &&
+        settings.canUpdate &&
+        settings.canCreateIntegration && (
+          <TeamUpgradeAction
+            organizationId={settings.organizationId}
+            feature="byo_key"
+            label="Connect a custom provider with Team"
+            resumeAction="connect-custom-provider"
+          />
+        )}
+      {settings.planRestrictsKeys && settings.canUpdate && settings.canCreateIntegration && (
+        <TeamUpgradeAction
+          organizationId={settings.organizationId}
+          feature="byo_key"
+          label="Connect your API key with Team"
+        />
+      )}
     </div>
   );
 }

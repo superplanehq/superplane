@@ -1,4 +1,9 @@
-import { usesCodexRoundRobin } from "@/lib/codexAssignment";
+import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
+import {
+  configuredWorkspaceSubscription,
+  subscriptionName,
+  usesSubscriptionRoundRobin,
+} from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { PullRequestImportPicker } from "./PullRequestImportPicker";
@@ -104,7 +109,6 @@ import { BacklogColumn, type BacklogIntakePanel } from "./BacklogColumn";
 import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { StageRunsProvider } from "./stageRuns/StageRunsProvider";
-import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { cardMove, savedCardStage, supportsCard, type AutomationMove } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
@@ -128,7 +132,6 @@ import {
 } from "./LineStageEditor";
 import { columnAutomationRowsSubheader } from "./columnAutomationRowsSubheader";
 import { ColumnAutomationsHeaderSlot } from "./ColumnAutomationsIndicator";
-import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
 import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 import { LineBoardColumnCardList, LineBoardOrderCard, LineBoardWorkOrderCard } from "./LineBoardOrderCard";
@@ -375,6 +378,7 @@ function prFeedbackSetupHref(
 export function LinesPage() {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
+  const subscription = configuredWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
   const { search, state: locationState } = useLocation();
@@ -684,13 +688,15 @@ export function LinesPage() {
       showErrorToast("This intake template is not available yet.");
       return;
     }
-    if (factory?.onboarding?.codexSubscription && !usesCodexRoundRobin(factory.onboarding)) {
+    if (subscription && !usesSubscriptionRoundRobin(factory?.onboarding)) {
       setOwnerIntakeTemplate(template);
       return;
     }
     void createDefaultIntake(
       template.id,
-      usesCodexRoundRobin(factory?.onboarding) ? factory?.onboarding?.codexDefaultOwnerId : undefined,
+      subscription && usesSubscriptionRoundRobin(factory?.onboarding)
+        ? factory?.onboarding?.codexDefaultOwnerId
+        : undefined,
     ).catch((error) => {
       showErrorToast(getApiErrorMessage(error, "Failed to create intake automation"));
     });
@@ -1047,6 +1053,7 @@ function LineDetailHeader({
   );
   const visibleFilterCount =
     countWorkOrderFilters(visibleWorkOrderFilters(state.filters, showPullRequestMerge)) - state.filters.lineIds.length;
+  const subscription = useWorkspaceSubscription(factory?.onboarding);
 
   return (
     <>
@@ -1055,23 +1062,20 @@ function LineDetailHeader({
         data-testid="lines-detail-header"
         title={factory?.name?.trim() || "Workspace"}
         leading={
-          factory?.configurationSource?.enabled ||
-          factory?.onboarding?.codexSubscription ||
-          nextStepsRestore ||
-          hostedCreditHeaderKicker ? (
+          factory?.configurationSource?.enabled || subscription || nextStepsRestore || hostedCreditHeaderKicker ? (
             <>
               <FactoryConfigurationNotice factory={factory} organizationId={organizationId} />
-              {factory?.onboarding?.codexSubscription ? (
+              {subscription ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Badge asChild variant="outline" className="font-normal">
                       <Link href={factorySettingsSectionPath(organizationId, routeSegment, "workspace", "models")}>
-                        ChatGPT Subscription
+                        {subscriptionName[subscription]} Subscription
                       </Link>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
-                    This workspace uses ChatGPT subscriptions as a model source.
+                    This workspace uses {subscriptionName[subscription]} subscriptions as a model source.
                   </TooltipContent>
                 </Tooltip>
               ) : null}
@@ -1766,7 +1770,7 @@ function PhaseBoard({
   const stageElements = useRef(new Map<string, HTMLDivElement>());
   const updateLine = useUpdateFactoryLine(organizationId, factoryId);
   const lineId = line.id;
-  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, factoryKey, lineId);
+  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, lineId);
   const { canAct } = usePermissions();
 
   // The line query is the source of truth for persisted colors. Resync when
@@ -2366,7 +2370,7 @@ function PhaseBoard({
                 : undefined,
           }}
         >
-          <WorkOrderKanbanBoard testId="lines-phase-board">
+          <WorkOrderKanbanBoard testId="lines-phase-board" surface="stages">
             {visibleStages.map((stage) => (
               <div
                 key={stage.id}
@@ -2481,7 +2485,6 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
-  const stageRuns = Boolean(useStageRuns());
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2498,9 +2501,6 @@ function CustomStageColumn({
       testId={`lines-custom-stage-${stage.key}`}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
-          {automationRowCount && automations?.length ? (
-            <ColumnAutomationToggle title={stage.name} disclosure={disclosure} />
-          ) : null}
           {automationRowCount ? null : (
             <ColumnAutomationsHeaderSlot
               title={stage.name}
@@ -2522,7 +2522,6 @@ function CustomStageColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: stage.key,
-        stageRuns,
         disclosure,
         title: stage.name,
         automations,
@@ -2590,7 +2589,6 @@ function VerifyColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
-  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2613,9 +2611,6 @@ function VerifyColumn({
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
-          {automationRowCount && automations?.length ? (
-            <ColumnAutomationToggle title={title} disclosure={disclosure} />
-          ) : null}
           {importPicker}
           {automationRowCount ? null : (
             <ColumnAutomationsHeaderSlot
@@ -2650,7 +2645,6 @@ function VerifyColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: "verify",
-        stageRuns,
         disclosure,
         title,
         automations,
@@ -2727,7 +2721,6 @@ function DoneColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
-  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(scrollPersistenceKey, !cardsPending);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore,
@@ -2750,9 +2743,6 @@ function DoneColumn({
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
-          {automationRowCount && automations?.length ? (
-            <ColumnAutomationToggle title={title} disclosure={disclosure} />
-          ) : null}
           {automationRowCount ? null : (
             <ColumnAutomationsHeaderSlot
               title={title}
@@ -2773,7 +2763,6 @@ function DoneColumn({
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
         stageKey: "done",
-        stageRuns,
         disclosure,
         title,
         automations,
@@ -2870,7 +2859,6 @@ function PhaseColumn({
   cardsPending: boolean;
 }) {
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
-  const stageRuns = Boolean(useStageRuns());
   const { scrollRef, handleScroll } = useFactoryBoardLaneScroll(
     lineId ? factoryBoardLaneScrollKey(factoryKey, lineId, `step-${column.stepIndex}`) : undefined,
     !cardsPending,
@@ -2909,7 +2897,6 @@ function PhaseColumn({
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
           stageKey,
-          stageRuns,
           disclosure,
           title,
           automations,
@@ -2920,9 +2907,6 @@ function PhaseColumn({
         })}
         actions={
           <div className="flex shrink-0 items-center gap-0.5">
-            {automationRowCount && automations?.length ? (
-              <ColumnAutomationToggle title={title} disclosure={disclosure} />
-            ) : null}
             {automationRowCount ? null : (
               <ColumnAutomationsHeaderSlot
                 title={title}

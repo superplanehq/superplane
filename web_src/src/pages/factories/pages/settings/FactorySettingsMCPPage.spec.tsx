@@ -2,12 +2,15 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it, vi } from "bun:test";
 
+import type { FactoriesFactoryAgentResource } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FEATURE_SUPERPLANE_MCP_SERVER, FEATURE_WORKSPACE_SKILLS } from "@/lib/experimentalFeatures";
 import {
   HEADER_MCP_RESOURCE,
   OAUTH_CONNECTED_RESOURCE,
+  OAUTH_NEEDS_RECONNECT_RESOURCE,
   OAUTH_NOT_CONNECTED_RESOURCE,
+  OAUTH_VENDOR_REJECTED_RESOURCE,
 } from "../../__fixtures__/agentResourceFixtures";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import {
@@ -21,6 +24,21 @@ const agentPath = `workspaces/${PRIMARY_FACTORY_KEY}/agent`;
 const settingsAgentPath = `workspaces/${PRIMARY_FACTORY_KEY}/settings/workspace/agent`;
 const mcpConfigurePath = `workspaces/${PRIMARY_FACTORY_KEY}/settings/workspace/mcp`;
 const agentPageFeatures = [FEATURE_WORKSPACE_SKILLS];
+
+function renderMCPConnection(resource: FactoriesFactoryAgentResource) {
+  render(
+    <FactoriesHarness
+      pathSuffix={`${mcpConfigurePath}/${resource.id}`}
+      factoriesFixture={{
+        ...defaultFactoriesFixture,
+        agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [resource] },
+      }}
+      experimentalFeatures={agentPageFeatures}
+    />,
+  );
+
+  return screen.findByTestId("workspace-page-header-subtitle", {}, { timeout: 8000 });
+}
 
 describe("FactorySettingsMCPPage", () => {
   beforeAll(() => {
@@ -227,6 +245,34 @@ describe("FactorySettingsMCPPage", () => {
 
     expect(await screen.findByTestId("mcp-connection-settings", {}, { timeout: 8000 })).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-connection-tools")).not.toBeInTheDocument();
+  }, 10000);
+
+  it("shows the connected color and trimmed URL in the subtitle", async () => {
+    const url = "https://api.mobbin.com/mcp";
+    const subtitle = await renderMCPConnection({ ...OAUTH_CONNECTED_RESOURCE, url: `  ${url}  ` });
+
+    expect(subtitle.textContent).toBe(`Connected · ${url}`);
+    expect(within(subtitle).getByText("Connected")).toHaveClass("text-emerald-600", "dark:text-emerald-500");
+  }, 10000);
+
+  it.each([
+    ["reconnect is required", OAUTH_NEEDS_RECONNECT_RESOURCE],
+    ["the vendor rejected OAuth", OAUTH_VENDOR_REJECTED_RESOURCE],
+  ])(
+    "shows the reconnect status and color when %s",
+    async (_state, resource) => {
+      const subtitle = await renderMCPConnection(resource);
+
+      expect(within(subtitle).getByText("Reconnection needed")).toHaveClass("text-amber-600", "dark:text-amber-500");
+    },
+    10000,
+  );
+
+  it("omits a blank URL and its separator from the subtitle", async () => {
+    const subtitle = await renderMCPConnection({ ...OAUTH_CONNECTED_RESOURCE, url: "  " });
+
+    expect(subtitle.textContent).toBe("Connected");
+    expect(within(screen.getByTestId("mcp-connection-settings")).getByText("—")).toBeInTheDocument();
   }, 10000);
 
   it("opens edit from the configure page", async () => {

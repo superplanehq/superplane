@@ -8,10 +8,14 @@ import (
 )
 
 type AgentCredentialsOptions struct {
-	SecretLabel       string
-	IntegrationName   string
-	IntegrationLabel  string
+	SecretLabel      string
+	IntegrationName  string
+	IntegrationLabel string
+	// AllowSubscription adds a CredentialsSourceSubscription option: the task
+	// owner's connected subscription, in Factory canvases only.
 	AllowSubscription bool
+	// SubscriptionLabel names that option. The default is "ChatGPT subscription".
+	SubscriptionLabel string
 }
 
 func AgentCredentialsField(opts AgentCredentialsOptions) configuration.Field {
@@ -26,7 +30,11 @@ func AgentCredentialsField(opts AgentCredentialsOptions) configuration.Field {
 		options = append(options, configuration.FieldOption{Label: label, Value: CredentialsSourceIntegration})
 	}
 	if opts.AllowSubscription {
-		options = append(options, configuration.FieldOption{Label: "ChatGPT subscription", Value: CredentialsSourceSubscription})
+		label := strings.TrimSpace(opts.SubscriptionLabel)
+		if label == "" {
+			label = "ChatGPT subscription"
+		}
+		options = append(options, configuration.FieldOption{Label: label, Value: CredentialsSourceSubscription})
 	}
 
 	schema := []configuration.Field{
@@ -144,6 +152,7 @@ func AgentStepsField(description, promptPlaceholder, commandPlaceholder string) 
 									Options: []configuration.FieldOption{
 										{Label: "Prompt", Value: AgentStepPrompt, Description: "Run one agent turn"},
 										{Label: "Bash", Value: AgentStepBash, Description: "Run shell commands on the runner"},
+										{Label: "JavaScript", Value: AgentStepJavaScript, Description: "Run JavaScript on the runner"},
 									},
 								},
 							},
@@ -168,10 +177,10 @@ func AgentStepsField(description, promptPlaceholder, commandPlaceholder string) 
 							Required:    false,
 							Placeholder: commandPlaceholder,
 							VisibilityConditions: []configuration.VisibilityCondition{
-								{Field: "type", Values: []string{AgentStepBash}},
+								{Field: "type", Values: []string{AgentStepBash, AgentStepJavaScript}},
 							},
 							RequiredConditions: []configuration.RequiredCondition{
-								{Field: "type", Values: []string{AgentStepBash}},
+								{Field: "type", Values: []string{AgentStepBash, AgentStepJavaScript}},
 							},
 							TypeOptions: &configuration.TypeOptions{
 								Text: &configuration.TextTypeOptions{Language: "shell"},

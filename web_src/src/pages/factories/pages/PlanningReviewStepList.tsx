@@ -13,7 +13,7 @@ import { mergeCheckPromptBody, withMergeCheckHeader } from "./mergeConfidenceSte
 import type { PlanningReviewStep, PlanningReviewStepKind } from "./planningReviewMockup";
 import { PlanningReviewStepBody } from "./PlanningReviewStepBody";
 
-const KIND_LABEL: Record<PlanningReviewStepKind, string> = { bash: "Bash", prompt: "Prompt" };
+const KIND_LABEL: Record<PlanningReviewStepKind, string> = { bash: "Bash", prompt: "Prompt", javascript: "JavaScript" };
 
 /**
  * Rows stay closed until you open one, so a long script cannot bury the
@@ -347,11 +347,13 @@ function StepDragHandle({
 
 const KIND_ICON: Record<PlanningReviewStepKind, typeof Terminal> = {
   bash: Terminal,
+  javascript: Terminal,
   prompt: MessageSquareText,
 };
 
 /** Colour carries the step kind, so the row needs no icon and no chevron. */
 const KIND_BADGE: Record<PlanningReviewStepKind, string> = {
+  javascript: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
   bash: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   prompt: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-400",
 };

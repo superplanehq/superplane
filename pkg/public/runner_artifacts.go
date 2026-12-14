@@ -557,6 +557,18 @@ func decodeArtifactTitle(value string) string {
 }
 
 func (s *Server) authenticateArtifactRunner(w http.ResponseWriter, r *http.Request) (*runneraction.ArtifactUploadScope, bool) {
+	if _, err := runneraction.ParseRunnerToken(s.jwt, bearerToken(r.Header.Get("Authorization"))); err == nil {
+		scope, ok := s.authenticateRunner(w, r, runneraction.ScopeArtifactsWrite)
+		if !ok {
+			return nil, false
+		}
+		artifact, ok := scope.ArtifactUploadScope()
+		if !ok {
+			writeRunnerFlowMismatch(w)
+			return nil, false
+		}
+		return artifact, true
+	}
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(header, "Bearer ") {
 		http.Error(w, "Unauthenticated", http.StatusUnauthorized)
@@ -565,6 +577,14 @@ func (s *Server) authenticateArtifactRunner(w http.ResponseWriter, r *http.Reque
 	scope, err := runneraction.ParseArtifactUploadToken(s.jwt, strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")))
 	if err != nil {
 		http.Error(w, "Unauthenticated", http.StatusUnauthorized)
+		return nil, false
+	}
+	if err := runneraction.ValidateRunnerScope(database.DB(r.Context()), &runneraction.RunnerScope{
+		OrganizationID: scope.OrganizationID, FactoryID: scope.FactoryID, WorkOrderID: scope.WorkOrderID,
+		CanvasID: scope.CanvasID, CanvasRunID: scope.CanvasRunID, NodeExecutionID: scope.NodeExecutionID, NodeID: scope.NodeID,
+		Flow: runneraction.RunnerFlowTask,
+	}); err != nil {
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
 		return nil, false
 	}
 	return scope, true

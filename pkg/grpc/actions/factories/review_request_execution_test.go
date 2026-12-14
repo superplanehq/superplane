@@ -826,6 +826,10 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.Contains(t, outcome, "request-reviewers")
 				}
 				require.Equal(t, wantTitle, activity.Title)
+				if publishCheck && scenario == "qualifying approval" {
+					require.Contains(t, activity.Description, "Security findings need review.")
+					require.Contains(t, activity.Description, "GitHub review verification: success")
+				}
 				require.NotEmpty(t, activity.Description)
 				if request, ok := outcome["request-reviewers"].(map[string]any); ok {
 					require.Equal(t, expected, request["status"])

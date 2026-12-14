@@ -70,7 +70,7 @@ func UpdateWorkOrder(
 			return err
 		}
 		if req.FastMode != nil {
-			if req.GetFastMode() && !factory.OnboardingConfigValue().CodexSubscription {
+			if req.GetFastMode() && factory.SubscriptionProvider() != models.SubscriptionProviderCodex {
 				return invalidArgument("Fast mode requires a ChatGPT subscription")
 			}
 			if err := order.SetFastMode(tx, req.GetFastMode()); err != nil {

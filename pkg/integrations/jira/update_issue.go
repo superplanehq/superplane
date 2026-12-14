@@ -215,41 +215,55 @@ func (c *UpdateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, UpdateIssuePayloadType, []any{result})
+}
+
+func (c *UpdateIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := UpdateIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueKey := strings.TrimSpace(spec.IssueKey)
 	if issueKey == "" {
-		return fmt.Errorf("issueKey is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issueKey is required")}
 	}
 
 	if !hasAnyUpdate(spec) {
-		return fmt.Errorf("at least one field to update must be provided")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("at least one field to update must be provided")}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
+	}
+
+	if strings.TrimSpace(spec.Project) != "" {
+		issue, err := client.GetIssue(issueKey)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate issue project: %w", err)
+		}
+		if err := validateIssueProject(issue, spec.Project); err != nil {
+			return nil, err
+		}
 	}
 
 	req := &UpdateIssueRequest{Fields: buildUpdateFields(spec)}
 
 	if err := client.UpdateIssue(issueKey, req, UpdateIssueOptions{NotifyUsers: spec.NotifyUsers}); err != nil {
-		return fmt.Errorf("failed to update issue: %v", err)
+		return nil, fmt.Errorf("failed to update issue: %w", err)
 	}
 
 	issue, err := client.GetIssue(issueKey)
 	if err != nil {
-		return fmt.Errorf("failed to fetch updated issue: %v", err)
+		return nil, fmt.Errorf("failed to fetch updated issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		UpdateIssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *UpdateIssue) Cancel(ctx core.ExecutionContext) error {

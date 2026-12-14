@@ -123,8 +123,10 @@ beforeAll(() => {
 });
 
 const originalFetch = globalThis.fetch.bind(globalThis);
+let supportsFastMode = false;
 
 beforeEach(() => {
+  supportsFastMode = false;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (new URL(request.url).pathname.endsWith("/line-runner-models")) {
@@ -132,6 +134,7 @@ beforeEach(() => {
         models: [
           { id: "claude-opus-4-6", name: "claude-opus-4-6" },
           { id: "long-model", name: "Anthropic Claude Opus 4.6 with extended context" },
+          ...(supportsFastMode ? [{ id: "openai/gpt-6.1-sol", supportsFastMode: true }] : []),
         ],
       });
     }
@@ -548,6 +551,18 @@ describe("MobileTaskDetailPage model select", () => {
       model: undefined,
       thinkingLevel: undefined,
     });
+  });
+
+  it("offers Fast mode for a supported subscription when Planning is off", async () => {
+    supportsFastMode = true;
+    renderDraft({
+      ...factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false }),
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fast mode" }));
+    expect(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ })).toBeEnabled();
+    expect(screen.queryByTestId("mobile-task-model-list")).not.toBeInTheDocument();
   });
 
   it("disables the model control while start is busy", () => {

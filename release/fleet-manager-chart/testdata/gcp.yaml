@@ -27,5 +27,6 @@ fleets:
       architecture: arm64
       subnetwork: projects/example/regions/us-central1/subnetworks/runners
       serviceAccountEmail: runner@example.iam.gserviceaccount.com
+      cloudLogging: true
       networkTags: [runner]
       diskSizeGb: 30

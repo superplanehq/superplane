@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/yaml"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -167,17 +168,6 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 	return nil
 }
 
-func configurationBuiltInGraph(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) ([]models.Node, []models.Edge, error) {
-	prepared := desired.prepared
-	if current == nil {
-		return prepared.Nodes, prepared.Edges, nil
-	}
-	if factoryConfigurationReviewSourceChanged(current, desired) || current.binding != prepared.Binding || !equalCanvasJSON(current.settings["intake"], desired.With["intake"]) || !equalCanvasJSON(current.settings["pr_feedback"], desired.With["pr_feedback"]) || !equalCanvasJSON(current.settings["template"], desired.With["template"]) {
-		return prepared.Nodes, prepared.Edges, nil
-	}
-	return copyFactoryConfigurationBuiltIn(current.version, current.defaults, current.templateID, desired.With)
-}
-
 func factoryConfigurationBindingChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
 	return desired.prepared != nil && current.binding != desired.prepared.Binding
 }
@@ -227,16 +217,20 @@ func replaceConfigurationCanvasReferences(nodes []models.Node, replacements map[
 func saveFactoryConfigurationOwnership(tx *gorm.DB, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, canvasID uuid.UUID) error {
 	// Save retains an existing binding when YAML moves an automation.
 	owner := models.FactoryConfigurationAutomation{OrganizationID: target.factory.OrganizationID, FactoryID: target.factory.ID, LineID: target.line.ID, StageKey: stage.key, ManifestID: desired.ID, CanvasID: canvasID}
+	if desired.document != nil {
+		// A non-nil empty map clears previously supplied values.
+		owner.SuppliedInputs = datatypes.JSONMap(desired.With)
+		if owner.SuppliedInputs == nil {
+			owner.SuppliedInputs = datatypes.JSONMap{}
+		}
+	}
 	return owner.Save(tx)
 }
 
 func publishFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, desired factoryConfigurationAutomation, current *factoryConfigurationAutomationTarget, canvasID, actor uuid.UUID, references map[string]string) (func(), error) {
 	prepared := desired.prepared
-	nodes, edges, err := configurationBuiltInGraph(current, desired)
-	if err != nil {
-		return nil, err
-	}
-	nodes, edges, err = replaceConfigurationIntakeTriggerForBinding(tx, current, prepared, nodes, edges)
+	// Publish the validated graph. Public model IDs are not runner configuration.
+	nodes, edges, err := replaceConfigurationIntakeTriggerForBinding(tx, current, prepared, prepared.Nodes, prepared.Edges)
 	if err != nil {
 		return nil, err
 	}

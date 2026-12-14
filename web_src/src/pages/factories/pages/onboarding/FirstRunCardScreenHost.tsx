@@ -1,3 +1,4 @@
+import type { CardPresentation } from "./first-run/FirstRunCardLayout";
 import { FirstRunCardForm } from "./first-run/FirstRunCardForm";
 import { FirstRunCardScreen } from "./first-run/FirstRunCardScreen";
 import { FirstRunCardReturnScreen } from "./first-run/FirstRunCardReturnScreen";
@@ -10,62 +11,66 @@ export function FirstRunCardScreenHost({
   flow,
   chrome,
   sphere,
-}: {
+  ...presentation
+}: CardPresentation & {
   organizationId: string;
   flow: CardStepFlow;
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
 }) {
   const { cardStep } = flow;
-  const { session, returned, error, working, plan, continueSetup, cardSaved, selectPlan, backToPlans, retryCard } =
+  const { session, returned, error, working, planKey, continueSetup, cardSaved, backToCardSetup, retryCard } =
     useOnboardingCardFlow(organizationId, flow);
+  const payAsYouGo = !cardStep.planActive || planKey === "pay_as_you_go";
+  const memberLimit = cardStep.payAsYouGo?.seatMaximum;
+  const busy = working || flow.busy || (!cardStep.ready && !cardStep.failed);
+  const billingError = cardStep.failed ? "SuperPlane could not verify billing. Try again." : error;
   if (session)
     return (
       <FirstRunCardForm
+        {...presentation}
+        busy={busy}
         key={session.token}
         session={session}
         chrome={chrome}
         sphere={sphere}
         onSaved={cardSaved}
-        onBack={backToPlans}
+        onBack={chrome.onBack}
         onRetry={retryCard}
+        payAsYouGo={payAsYouGo}
+        memberLimit={memberLimit}
+        welcomeCreditCents={cardStep.welcomeCreditCents}
       />
     );
 
   if (returned) {
     return (
       <FirstRunCardReturnScreen
+        {...presentation}
         chrome={chrome}
         sphere={sphere}
-        busy={working || flow.busy || !cardStep.ready}
-        error={error}
-        onRetry={() => void continueSetup(true)}
-        onBack={backToPlans}
+        busy={busy}
+        error={billingError}
+        onRetry={() => void (cardStep.failed ? cardStep.refetch() : continueSetup(true))}
+        onBack={backToCardSetup}
       />
     );
   }
 
   return (
     <FirstRunCardScreen
-      plans={cardStep.plans}
+      {...presentation}
+      available={Boolean(planKey) && !cardStep.failed}
+      cardSaved={cardStep.hasPaymentMethod}
+      payAsYouGo={payAsYouGo}
+      memberLimit={memberLimit}
       welcomeCreditCents={cardStep.welcomeCreditCents}
-      selectedPlanKey={plan?.key}
-      onSelectPlan={selectPlan}
-      phase={
-        working
-          ? "starting"
-          : cardStep.planActive
-            ? "plan-active"
-            : cardStep.hasPaymentMethod
-              ? "card-saved"
-              : "add-card"
-      }
-      error={error || undefined}
-      busy={flow.busy || !cardStep.ready}
+      error={billingError}
+      busy={busy}
       chrome={chrome}
       sphere={sphere}
       onContinue={() => void continueSetup(false)}
-      onRetryPlans={() => void cardStep.refetch()}
+      onRetry={() => void cardStep.refetch()}
     />
   );
 }

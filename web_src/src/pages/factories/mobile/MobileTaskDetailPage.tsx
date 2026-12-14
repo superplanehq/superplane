@@ -1,9 +1,12 @@
 import { FactoryTaskScope } from "../FactoryTaskScope";
+import { TaskFastModeMenu } from "../TaskFastModeMenuItem";
+import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryBacklogAnalysis } from "@/hooks/useBacklogAnalysisRuns";
 import { useFactoryAutomations, useWorkOrder, useWorkOrderArtifacts } from "@/hooks/useFactoryData";
+import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { useFactoryPRFeedbackHandlers } from "@/hooks/useFactoryPRFeedbackData";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -26,6 +29,7 @@ import {
 import { getWorkOrderDisplayStatus, getWorkOrderDisplayStatusMeta } from "../lib/workOrderProgress";
 import { formatWorkOrderIdentifier } from "../lib/workspaceKey";
 import { OwnerTimeCostRow } from "../pages/work-order-popup-redesign/popupShared";
+import { draftStartSupportsFastMode, effectiveDraftStartThinking } from "../pages/work-order-split-run/draftStartModel";
 import { SPLIT_RUN_ANALYZING_NOTE } from "../pages/work-order-split-run/splitRunFooter";
 import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysisPlanningSession";
 import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
@@ -340,30 +344,47 @@ function LoadedMobileTask({
  * another line's choices.
  */
 function useMobileDraftStart(model: MobileTaskModel, startLineKey: string) {
-  const { organizationId, factoryId } = useFactoriesLayout();
+  const { organizationId, factoryId, factory } = useFactoriesLayout();
   const { selection, onChange } = useDraftStartSelection(`${factoryId}:${model.orderId}:${startLineKey}`);
   const { model: draftModel, thinkingLevel: draftThinking } = selection;
   const defaults = useDraftStartDefaults(organizationId, factoryId, model.lineName);
   const { fixture } = model;
+  const hasStart = hasPhoneDraftStart(fixture.footer);
+  const showModelSelect = hasStart && model.planningEnabled;
+  const usesCodexSubscription = configuredWorkspaceSubscription(factory?.onboarding) === "codex";
+  const { data: catalog } = useFactoryLineRunnerModels(
+    organizationId,
+    factoryId,
+    model.lineName,
+    hasStart && (model.planningEnabled || usesCodexSubscription),
+    fixture.assigneeIds?.length ? model.orderId : undefined,
+  );
   const onStart = draftStartAction(
     fixture.footer.kind,
     model.dispatchDraft,
-    draftModel,
-    model.planningEnabled ? draftThinking : undefined,
+    showModelSelect ? draftModel : undefined,
+    showModelSelect ? effectiveDraftStartThinking(selection, defaults.values?.thinkingLevel, catalog) : undefined,
   );
-  const modelSelect = showsPhoneDraftModelSelect(model.planningEnabled, fixture.footer) ? (
+  const task =
+    model.canUpdate && organizationId && factoryId ? { organizationId, factoryId, orderId: model.orderId } : undefined;
+  const disabled = !model.canUpdate || model.startBusy;
+  if (!showModelSelect) {
+    const supportsFastMode = draftStartSupportsFastMode(defaults.values?.model, catalog);
+    const modelSelect =
+      hasStart && supportsFastMode && task ? <TaskFastModeMenu {...task} disabled={disabled} /> : undefined;
+    return { onStart, modelSelect };
+  }
+  const modelSelect = (
     <MobileDraftStartModelSelect
-      organizationId={organizationId}
-      factoryId={factoryId}
-      lineName={model.lineName}
-      orderId={fixture.assigneeIds?.length ? model.orderId : undefined}
+      catalog={catalog}
+      task={task}
       model={draftModel}
       thinkingLevel={draftThinking}
       defaults={defaults}
-      disabled={!model.canUpdate || model.startBusy}
+      disabled={disabled}
       onChange={onChange}
     />
-  ) : undefined;
+  );
   return { onStart, modelSelect };
 }
 
@@ -423,8 +444,8 @@ function MobileRefineBody({
   );
 }
 
-function showsPhoneDraftModelSelect(planningEnabled: boolean, footer: SplitRunFixture["footer"]): boolean {
-  return planningEnabled && footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
+function hasPhoneDraftStart(footer: SplitRunFixture["footer"]): boolean {
+  return footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
 }
 
 function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: MobileTaskModel }) {

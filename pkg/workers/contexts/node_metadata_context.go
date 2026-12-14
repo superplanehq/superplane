@@ -21,6 +21,10 @@ func (m *NodeMetadataContext) Get() any {
 	return m.node.Metadata.Data()
 }
 
+func (m *NodeMetadataContext) SetPROpenedMembershipWarning(warning string) error {
+	return m.node.SetPROpenedMembershipWarning(m.tx, warning)
+}
+
 func (m *NodeMetadataContext) Set(value any) error {
 	b, err := json.Marshal(value)
 	if err != nil {

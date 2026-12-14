@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -221,14 +220,18 @@ func (c *CreateDeployment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateDeployment) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, DeploymentPayloadType, c.perform)
+}
+
+func (c *CreateDeployment) perform(ctx core.ActionCallContext) (any, error) {
 	var config CreateDeploymentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	status := config.Status
@@ -236,22 +239,13 @@ func (c *CreateDeployment) Execute(ctx core.ExecutionContext) error {
 		status = DeploymentStatusRunning
 	}
 
-	deployment, err := client.CreateDeployment(context.Background(), config.Project, &CreateDeploymentRequest{
+	return client.CreateDeployment(ctx.Context, config.Project, &CreateDeploymentRequest{
 		Environment: config.Environment,
 		Ref:         normalizePipelineRef(config.Ref),
 		SHA:         config.SHA,
 		Tag:         config.Tag || isTagRef(config.Ref),
 		Status:      status,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to create deployment: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		DeploymentPayloadType,
-		[]any{deployment},
-	)
 }
 
 func (c *CreateDeployment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

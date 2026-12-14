@@ -3,6 +3,7 @@ import { FeedbackDialog } from "@/components/FeedbackDialog";
 import { OrganizationSwitchMenu } from "@/components/OrganizationSwitchMenu";
 import { useAccount } from "@/contexts/useAccount";
 import { useTheme } from "@/contexts/useTheme";
+import { submitSignOut } from "@/lib/signOut";
 import { isThemePreference } from "@/lib/themePreference";
 import type { ThemePreference } from "@/lib/themePreference";
 import type { FeedbackCategory } from "@/lib/submitFeedback";
@@ -79,7 +80,7 @@ export function SidebarUserMenu({
 
   const handleSignOut = () => {
     posthog.reset();
-    window.location.href = "/logout";
+    submitSignOut();
   };
 
   return (

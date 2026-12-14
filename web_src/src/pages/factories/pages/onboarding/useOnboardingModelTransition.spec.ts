@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "bun:test";
 import { useOnboardingModelTransition } from "./useOnboardingModelTransition";
+import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
 const verify = vi.fn(async () => true);
@@ -13,7 +14,6 @@ const cardStep: OnboardingCardStep = {
   available: false,
   required: false,
   requiresAdmin: false,
-  plans: [],
   planActive: false,
   hasPaymentMethod: false,
   refetch: async () => undefined,
@@ -27,18 +27,22 @@ beforeEach(() => {
     failed: false,
     available: false,
     required: false,
-    plans: [],
     planActive: false,
+    payAsYouGo: undefined,
+    activePlanKey: undefined,
+    requiresAdmin: false,
   });
 });
-function mount(saving = false, screen: "tickets" | "card" | "agent" | "complete" = "tickets") {
+function mount(saving = false, screen: FirstRunScreen = "tickets", initialWorkspace = false) {
   const finish = vi.fn(async () => {});
+  const saveAgent = vi.fn(async () => true);
   const goToScreen = vi.fn();
   const hook = renderHook(
-    ({ saving }) => useOnboardingModelTransition({ saving, finish }, { screen, goToScreen }, "org"),
+    ({ saving }) =>
+      useOnboardingModelTransition({ saving, finish, saveAgent }, { screen, goToScreen }, "org", initialWorkspace),
     { initialProps: { saving } },
   );
-  return { ...hook, finish, goToScreen };
+  return { ...hook, finish, saveAgent, goToScreen };
 }
 
 it.each([true, false])("continues Trial setup after verifying model access: %s", async (allowed) => {
@@ -73,17 +77,50 @@ it("keeps setup open when model access cannot be verified", async () => {
   expect(goToScreen).not.toHaveBeenCalled();
 });
 
-it("opens the card step after the backlog step when a starter plan is not active", async () => {
+it("opens the required card step for a subsequent workspace", async () => {
   Object.assign(cardStep, {
     available: true,
     required: true,
-    plans: [{ key: "pay_as_you_go", name: "Pay-as-you-go" }],
+    payAsYouGo: { key: "pay_as_you_go", name: "Pay-as-you-go" },
   });
   const { result, finish, goToScreen } = mount();
   expect(result.current.hasCardStep).toBe(true);
   await act(async () => result.current.afterTickets());
   await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("card"));
   expect(verify).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "opens starting credits after optional agent setup on initial Pay-as-you-go: %s",
+  async (needsCard) => {
+    Object.assign(cardStep, {
+      available: true,
+      required: needsCard,
+      planActive: !needsCard,
+      activePlanKey: needsCard ? undefined : "pay_as_you_go",
+      payAsYouGo: { key: "pay_as_you_go" },
+    });
+    const { result, goToScreen, finish, saveAgent } = mount(false, "tickets", true);
+    await act(async () => result.current.afterTickets());
+    await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("agent"));
+    saveAgent.mockResolvedValueOnce(false);
+    await act(async () => result.current.afterAgent());
+    expect(goToScreen).toHaveBeenLastCalledWith("agent");
+    await act(async () => result.current.afterAgent());
+    expect(goToScreen).toHaveBeenLastCalledWith("credits");
+    await act(async () => result.current.continueAfterModelAccess());
+    expect(finish).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("opens starting credits directly after intake when the first workspace uses hosted models", async () => {
+  Object.assign(cardStep, { available: true, required: true, payAsYouGo: { key: "pay_as_you_go" } });
+  verify.mockResolvedValue(false);
+  const { result, goToScreen, finish, saveAgent } = mount(false, "tickets", true);
+  await act(async () => result.current.afterTickets());
+  await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("credits"));
+  expect(saveAgent).not.toHaveBeenCalled();
   expect(finish).not.toHaveBeenCalled();
 });
 
@@ -101,7 +138,7 @@ it("sends a restored card URL to the complete screen when the step is not availa
   await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("complete"));
 });
 
-it.each(["agent", "complete"] as const)("resumes unpaid setup at plan selection instead of %s", async (screen) => {
+it.each(["agent", "complete"] as const)("resumes unpaid setup at payment setup instead of %s", async (screen) => {
   Object.assign(cardStep, { available: true, required: true });
   const { result, goToScreen, finish } = mount(false, screen);
   expect(result.current.screen).toBe("card");
@@ -122,3 +159,18 @@ it("keeps waiting while the billing lookup runs", () => {
   const { result } = mount(false, "complete");
   expect(result.current.pending).toBe(true);
 });
+
+it.each(["credits", "credit-card", "credit-packs"] as const)(
+  "restores %s only for organizations starting on Pay-as-you-go",
+  async (screen) => {
+    Object.assign(cardStep, { available: true, planActive: true, activePlanKey: "team" });
+    const { result, rerender } = mount(false, screen, true);
+    expect(result.current.screen).toBe("host");
+    Object.assign(cardStep, { available: false, planActive: false });
+    rerender({ saving: false });
+    expect(result.current.screen).toBe("host");
+    Object.assign(cardStep, { available: true, planActive: true, activePlanKey: "pay_as_you_go" });
+    rerender({ saving: false });
+    expect(result.current.screen).toBe(screen);
+  },
+);

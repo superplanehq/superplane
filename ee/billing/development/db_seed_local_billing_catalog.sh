@@ -27,18 +27,18 @@ psql \
   "$DB_NAME" <<'SQL'
 BEGIN;
 
--- These product IDs and prices belong to the Polar sandbox.
+-- These product IDs and prices are defaults for new local sandbox plans.
 INSERT INTO billing_plans (
   key, name, category, visibility, price_cents, per_seat,
   polar_product_id, seat_limit
 )
 VALUES
   (
-    'team', 'Team', 'paid', 'public', 5000, true,
+    'team', 'Team', 'paid', 'public', 2000, true,
     '633e8026-988b-44de-8d65-31829948c975', 50
   ),
   (
-    'starter', 'Starter', 'paid', 'public', 2000, false,
+    'starter', 'Starter', 'paid', 'private', 2000, false,
     'abc9ef98-20c0-48b5-8204-1448df733737', 10
   )
 ON CONFLICT (key) DO NOTHING;
@@ -66,7 +66,7 @@ SET gated = true
 WHERE key <> 'byo_subscription' AND NOT gated;
 
 WITH policies AS (
-  SELECT key,
+  SELECT key, CASE WHEN key = 'starter' THEN 'private' ELSE 'public' END AS visibility,
     CASE WHEN key = 'team'
       THEN (SELECT COALESCE(jsonb_agg(key ORDER BY key), '[]'::jsonb) FROM plan_feature_definitions)
       ELSE '["byo_subscription"]'::jsonb
@@ -75,15 +75,33 @@ WITH policies AS (
   WHERE key IN ('team', 'starter', 'pay_as_you_go')
 )
 UPDATE billing_plans AS plan
-SET visibility = 'public',
+SET visibility = policies.visibility,
     require_payment_method = true,
     features = policies.features,
     updated_at = NOW()
 FROM policies
 WHERE plan.key = policies.key
-  AND (plan.visibility <> 'public'
+  AND (plan.visibility <> policies.visibility
     OR NOT plan.require_payment_method
     OR plan.features IS DISTINCT FROM policies.features);
+
+-- Defaults verified against Polar sandbox. Preserve admin changes and deletions.
+INSERT INTO credit_packs (id, name, amount_cents, enabled, polar_product_id)
+SELECT uuid_generate_v4(), pack.name, pack.amount_cents, true, pack.polar_product_id
+FROM (VALUES
+  ('$50', 5000, 'be749abe-af1e-4570-b3ab-09fc687550e5'),
+  ('$100', 10000, 'f6964748-ebbb-4943-81cb-79dbf89e30db'),
+  ('$500', 50000, 'a1a58fac-9282-4bd0-b6ec-a12417195b9f'),
+  ('Custom', 0, '16299c83-327d-4a06-ac0d-aac10dd61a54')
+) AS pack(name, amount_cents, polar_product_id)
+WHERE NOT EXISTS (SELECT 1 FROM credit_packs);
+
+-- Use the standard credit purchase fees in local development.
+UPDATE installation_llm_settings
+SET credit_purchase_fee_bps = 360,
+    credit_purchase_fixed_fee_cents = 35,
+    updated_at = NOW()
+WHERE credit_purchase_fee_bps <> 360 OR credit_purchase_fixed_fee_cents <> 35;
 
 COMMIT;
 SQL

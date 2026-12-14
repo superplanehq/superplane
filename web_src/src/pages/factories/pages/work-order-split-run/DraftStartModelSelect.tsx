@@ -1,4 +1,4 @@
-import { Bot, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -12,20 +12,20 @@ import {
 } from "@/ui/dropdownMenu";
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 
-import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
-import { THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 
 import {
-  draftStartDefaultLabels,
+  draftStartDefaultModelLabel,
   draftStartModelOptions,
   draftStartSupportsFastMode,
+  draftStartThinkingOptions,
   resolveDraftStartSelection,
+  selectDraftStartModel,
   type DraftStartSelection,
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
-import { TaskFastModeMenuItem } from "../../TaskFastModeMenuItem";
-import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
+import { TaskFastModeMenuItem, type TaskFastModeScope } from "../../TaskFastModeMenuItem";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -41,19 +41,6 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
   ghost: "gap-1.5 text-muted-foreground hover:text-foreground",
 };
 
-/** The stage board footer drops the bot icon and matches the footer text size. */
-function triggerLook(appearance: Appearance, stageBoard: boolean) {
-  if (appearance !== "ghost") return { className: TRIGGER_CLASS[appearance], showBot: false };
-  if (stageBoard) return { className: cn(TRIGGER_CLASS.ghost, "gap-1 text-[13px] font-normal"), showBot: false };
-  return { className: TRIGGER_CLASS.ghost, showBot: true };
-}
-
-const START_THINKING_LEVELS = [
-  { value: THINKING_LEVEL_LOW, label: "Low" },
-  { value: THINKING_LEVEL_MEDIUM, label: "Medium" },
-  { value: THINKING_LEVEL_HIGH, label: "High" },
-];
-
 /**
  * Picks the runner model and thinking for Start. Use the saved owner's
  * catalog, or the caller's catalog when the task has no owner.
@@ -63,10 +50,8 @@ const START_THINKING_LEVELS = [
  * and the thinking word when one is chosen.
  */
 export function DraftStartModelSelect({
-  organizationId,
-  factoryId,
-  lineName,
-  orderId,
+  catalog,
+  task,
   model,
   thinkingLevel,
   defaults,
@@ -74,10 +59,8 @@ export function DraftStartModelSelect({
   disabled = false,
   appearance = "icon",
 }: {
-  organizationId?: string;
-  factoryId?: string;
-  lineName?: string;
-  orderId?: string;
+  catalog?: FactoryLineRunnerModels;
+  task?: TaskFastModeScope;
   model?: string;
   thinkingLevel?: string;
   defaults: DraftStartDefaults;
@@ -85,26 +68,40 @@ export function DraftStartModelSelect({
   disabled?: boolean;
   appearance?: Appearance;
 }) {
-  const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, true, orderId);
-  const catalog = models.data?.models;
-  const modelOptions = useMemo(() => draftStartModelOptions(catalog), [catalog]);
+  const models = catalog?.models;
+  const modelOptions = useMemo(() => draftStartModelOptions(models), [models]);
   const resolved = resolveDraftStartSelection(
     { model, thinkingLevel },
     defaults.values ?? {},
     modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
+    catalog,
   );
-  const defaultLabels = draftStartDefaultLabels(defaults.values, modelOptions);
-  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, models.data);
+  const showName = appearance !== "icon";
+  const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
+  const savedThinking = defaults.values?.thinkingLevel;
+  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, catalog);
 
   return (
     <DropdownMenu>
-      <DraftStartModelTrigger
-        appearance={appearance}
-        resolved={resolved}
-        thinkingLevel={thinkingLevel}
-        disabled={disabled}
-      />
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size={showName ? "sm" : "icon-xs"}
+          variant={TRIGGER_VARIANT[appearance]}
+          aria-label={resolved.accessibleLabel}
+          data-testid="split-run-draft-model"
+          disabled={disabled}
+          className={cn(
+            TRIGGER_CLASS[appearance],
+            appearance === "ghost" && "gap-1 text-[13px] font-normal",
+            "min-w-0 max-w-full",
+          )}
+        >
+          {showName ? <DraftStartSelectionLabel resolved={resolved} /> : null}
+          <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
         {!defaults.values ? (
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
@@ -114,15 +111,17 @@ export function DraftStartModelSelect({
           testId="split-run-draft-model-list"
           value={model ?? ""}
           displayedValue={resolved.modelLabel}
-          options={[{ value: "", label: defaultLabels.model }, ...modelOptions]}
-          onValueChange={(nextModel) => onChange({ model: nextModel || undefined, thinkingLevel })}
+          options={[{ value: "", label: defaultModelLabel }, ...modelOptions]}
+          onValueChange={(nextModel) =>
+            onChange(selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, catalog))
+          }
         />
         <DropdownMenuValueSub
           label="Thinking"
           testId="split-run-draft-thinking"
-          value={thinkingLevel ?? ""}
+          value={resolved.thinkingOption}
           displayedValue={resolved.thinkingLabel}
-          options={[{ value: "", label: defaultLabels.thinking }, ...START_THINKING_LEVELS]}
+          options={draftStartThinkingOptions(model, savedThinking, catalog)}
           onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
         />
         {resolved.hasOverrides ? (
@@ -131,43 +130,8 @@ export function DraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
-        {supportsFastMode && organizationId && factoryId ? (
-          <TaskFastModeMenuItem organizationId={organizationId} factoryId={factoryId} orderId={orderId} />
-        ) : null}
+        {supportsFastMode && task ? <TaskFastModeMenuItem {...task} /> : null}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-function DraftStartModelTrigger({
-  appearance,
-  resolved,
-  thinkingLevel,
-  disabled,
-}: {
-  appearance: Appearance;
-  resolved: ReturnType<typeof resolveDraftStartSelection>;
-  thinkingLevel?: string;
-  disabled: boolean;
-}) {
-  const showName = appearance !== "icon";
-  const trigger = triggerLook(appearance, useStageBoardLayout());
-
-  return (
-    <DropdownMenuTrigger asChild>
-      <Button
-        type="button"
-        size={showName ? "sm" : "icon-xs"}
-        variant={TRIGGER_VARIANT[appearance]}
-        aria-label={resolved.accessibleLabel}
-        data-testid="split-run-draft-model"
-        disabled={disabled}
-        className={cn(trigger.className, "min-w-0 max-w-full")}
-      >
-        {trigger.showBot ? <Bot className="size-4" aria-hidden /> : null}
-        {showName ? <DraftStartSelectionLabel resolved={resolved} thinkingLevel={thinkingLevel} /> : null}
-        <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
-      </Button>
-    </DropdownMenuTrigger>
   );
 }

@@ -52,7 +52,11 @@ export default defineConfig(() => {
       strictPort: true,
       host: true,
       fs: {
-        allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../pkg/grpc/actions/factories/templates")],
+        allow: [
+          import.meta.dirname,
+          path.resolve(import.meta.dirname, "../pkg/grpc/actions/factories/templates"),
+          path.resolve(import.meta.dirname, "../pkg/components/runner/superplane_mcp/sdk.d.ts"),
+        ],
       },
       headers: !isProduction ? { "X-Robots-Tag": "noindex" } : undefined,
       watch: {
@@ -60,31 +64,31 @@ export default defineConfig(() => {
         interval: 1000,
       },
       proxy: {
+        // Preserve the browser-facing host for the API's Origin check.
         "/api": {
           target: `http://localhost:${apiPort}`,
-          changeOrigin: true,
           secure: false,
         },
         // Admin JSON API (keep `/admin` itself on Vite for the React admin UI)
         "/admin/api": {
           target: `http://localhost:${apiPort}`,
-          changeOrigin: true,
           secure: false,
         },
         // Account session routes (same origin as production when served from Go; required for pure Vite dev)
         "/account": {
           target: `http://localhost:${apiPort}`,
-          changeOrigin: true,
           secure: false,
         },
         "/organizations": {
           target: `http://localhost:${apiPort}`,
-          changeOrigin: true,
           secure: false,
         },
         "/auth": {
           target: `http://localhost:${apiPort}`,
-          changeOrigin: true,
+          secure: false,
+        },
+        "/logout": {
+          target: `http://localhost:${apiPort}`,
           secure: false,
         },
       },

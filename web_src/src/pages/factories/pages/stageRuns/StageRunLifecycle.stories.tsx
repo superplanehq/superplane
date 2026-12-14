@@ -45,7 +45,7 @@ function LifecyclePreview({ scene = 1 }: { scene?: number }) {
           openTask(order);
         }}
       >
-        <WorkOrderKanbanBoard testId="stage-run-lifecycle">
+        <WorkOrderKanbanBoard testId="stage-run-lifecycle" surface="stages">
           {stages.map((stage) => (
             <LifecycleColumn key={stage.key} stage={stage} scene={scene} />
           ))}
@@ -61,7 +61,7 @@ function LifecyclePreview({ scene = 1 }: { scene?: number }) {
 }
 
 function LifecycleColumn({ stage, scene }: { stage: (typeof stages)[number]; scene: number }) {
-  const run = useColumnAutomationRun("org", `lifecycle-${scene}`, "workspace", "preview-line");
+  const run = useColumnAutomationRun("org", `lifecycle-${scene}`, "preview-line");
   const backlog = stage.key === "backlog";
   const names = backlog
     ? [
@@ -122,8 +122,7 @@ function LifecycleColumn({ stage, scene }: { stage: (typeof stages)[number]; sce
         disclosure,
         onRowAction: (automation) => openSettings(automation),
         onRun: run.onRun,
-        runPending: run.runPending,
-        runningAutomationId: run.runningAutomationId,
+        isRunPending: run.isRunPending,
         testId: `scene-${stage.key}`,
       })}
     >

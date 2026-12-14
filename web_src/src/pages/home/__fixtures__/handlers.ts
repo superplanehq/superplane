@@ -1,4 +1,5 @@
 import type { OrganizationsIntegration } from "@/api-client";
+import { FEATURE_CURSOR } from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -156,6 +157,7 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
               label: "Factories",
               description: "Software factories for tasks",
             },
+            { id: "claude_code_byos", label: "Claude Code subscriptions" },
             {
               id: "organization_byok",
               label: "Organization BYOK",
@@ -165,6 +167,12 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
               id: "model_status",
               label: "Model status",
               description: "Show the hosted Model status page in organization settings",
+              released: false,
+            },
+            {
+              id: FEATURE_CURSOR,
+              label: "Cursor",
+              description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs",
               released: false,
             },
             {
@@ -207,6 +215,7 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
           avatar_url: STORYBOOK_ME_USER_AVATAR_URL,
           has_password: true,
           providers: storybookAccountProviders(meUser.email),
+          linkable_providers: ["github", "bitbucket"],
         },
       }),
     },
