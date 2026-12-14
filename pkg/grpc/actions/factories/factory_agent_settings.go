@@ -36,6 +36,18 @@ type factoryAgentSettings struct {
 	concurrency   *models.ConcurrencySpec
 }
 
+func normalizeFactoryAgentThinking(component, credentialSource, value string) (string, error) {
+	switch component {
+	case "runnerCodex":
+		return runner.NormalizeCodexThinkingLevel(value)
+	case "runnerClaudeCode":
+		if credentialSource == runner.CredentialsSourceSubscription {
+			return runner.NormalizeClaudeThinkingLevel(value)
+		}
+	}
+	return runner.NormalizeThinkingLevel(value)
+}
+
 func factoryAgentSettingsFromNode(node *models.Node) *factoryAgentSettings {
 	if node == nil || !isFactoryAgentHarness(node.ComponentName()) {
 		return nil
@@ -115,7 +127,8 @@ func (s *factoryAgentSettings) forSubscription(component string) *factoryAgentSe
 	if s.component != component || credentials["source"] != "subscription" {
 		delete(snapshot.configuration, "model")
 	}
-	if !supportsWorkspaceThinkingLevel(component, configString(snapshot.configuration, runner.ThinkingLevelKey)) {
+	rewrite := workspaceAgentRewrite{Component: component, CredentialsSource: runner.CredentialsSourceSubscription}
+	if !keepWorkspaceThinkingLevel(s.component, configString(credentials, "source"), rewrite, configString(snapshot.configuration, runner.ThinkingLevelKey)) {
 		delete(snapshot.configuration, runner.ThinkingLevelKey)
 	}
 	for _, field := range []string{"maxTurns", "llmProvider", "hostedProvider"} {
