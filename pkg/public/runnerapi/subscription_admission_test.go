@@ -66,6 +66,47 @@ func TestRunnerReleasesReservedClaudeSignInWhenFeatureRemovedBeforeDelivery(t *t
 	assert.Empty(t, stored.PayloadCiphertext)
 }
 
+func TestRunnerRejectsReservedClaudeRunWhenCredentialChangesBeforeDelivery(t *testing.T) {
+	resource := support.Setup(t)
+	defer resource.Close()
+	ctx := t.Context()
+	db := database.DB(ctx)
+	runner, _, fleet := createRegistrationFixture(t)
+	connectionID := uuid.New()
+	require.NoError(t, db.Model(runner).Updates(map[string]any{"state": models.RunnerStateIdle, "current_connection_id": connectionID}).Error)
+	now := time.Now()
+	taskID := uuid.New()
+	payload, err := resource.Encryptor.Encrypt(ctx, []byte(`{"environment":[{"name":"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN","value":"run"}]}`), []byte(taskID.String()))
+	require.NoError(t, err)
+	task := &models.RunnerTask{ID: taskID, OrganizationID: resource.Organization.ID, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: now, PayloadCiphertext: payload}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, models.EnableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
+	connection, err := models.FindOrCreateClaudeConnection(db, task.OrganizationID, resource.User, now)
+	require.NoError(t, err)
+	loginTaskID := uuid.New()
+	_, err = connection.BeginLogin(db, loginTaskID, now)
+	require.NoError(t, err)
+	require.NoError(t, connection.StoreToken(db, loginTaskID, connection.LoginGeneration, []byte("sealed"), "", now))
+	factory, err := models.CreateFactory(db, task.OrganizationID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	runID := support.CreateSubscriptionOwnedRunInWorkspace(t, db, task.OrganizationID, resource.User, factory.ID, task.ID)
+	_, err = models.ReserveClaudeRunLease(db, task.OrganizationID, factory.ID, runID, task.ID, "", now)
+	require.NoError(t, err)
+	require.NoError(t, task.Reserve(db, runner.ID))
+	require.NoError(t, db.Model(connection).Update("credential_version", connection.CredentialVersion+1).Error)
+	server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, server.reconcileRunnerConnection(ctx, nil, runner, connectionID, "", fleet.Slug, fleet.ScopeType))
+	stored, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateFailed, stored.State)
+	assert.Nil(t, stored.RunnerID)
+	require.NotNil(t, stored.ErrorMessage)
+	assert.Equal(t, models.ErrClaudeConnectionStale.Error(), *stored.ErrorMessage)
+}
+
 func TestRunnerReservationFailureProcessesSavedErrorAfterCommit(t *testing.T) {
 	resource := support.Setup(t)
 	defer resource.Close()

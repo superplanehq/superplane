@@ -278,6 +278,85 @@ function writeSessionID(taskDir, sessionID) {
   }
 }
 
+// A Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`)
+// only works without --bare, which never reads OAuth. In that mode the task gets
+// the isolation --bare would give some other way: a fresh config dir inside the
+// task (no user settings, hooks, plugins, memory or credentials from the runner),
+// no settings files, and only the MCP servers SuperPlane configures.
+const CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
+const CLAUDE_SUBSCRIPTION_PROXY_ENV = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY";
+
+function subscriptionAuthEnabled(env = process.env) {
+  return (
+    Boolean(env[CLAUDE_SUBSCRIPTION_PROXY_ENV]) ||
+    (Boolean(String(env[CLAUDE_OAUTH_TOKEN_ENV] || "").trim()) &&
+      !String(env.ANTHROPIC_API_KEY || "").trim())
+  );
+}
+
+function claudeIsolationArgs(env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return ["--bare"];
+  }
+  return ["--setting-sources", "", "--strict-mcp-config"];
+}
+
+function claudeChildEnv(taskDir, env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return env;
+  }
+  const configDir = path.join(taskDir, "claude-config");
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const childEnv = {
+    ...env,
+    // Stable across the task's prompt steps, so --resume finds the session.
+    CLAUDE_CONFIG_DIR: configDir,
+    DISABLE_AUTOUPDATER: "1",
+  };
+  delete childEnv.ANTHROPIC_API_KEY;
+  delete childEnv.ANTHROPIC_AUTH_TOKEN;
+  delete childEnv.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN;
+  const proxy = env[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  if (proxy) {
+    // Keep Claude Code in OAuth mode. The real credential stays upstream.
+    childEnv[CLAUDE_OAUTH_TOKEN_ENV] = "superplane-proxy";
+    childEnv.ANTHROPIC_BASE_URL = proxy;
+    childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+    childEnv.NO_PROXY = [env.NO_PROXY || env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
+    childEnv.no_proxy = childEnv.NO_PROXY;
+    delete childEnv[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  }
+  return childEnv;
+}
+
+function claudeSubscriptionAuthFailure(text) {
+  const lower = String(text || "").toLowerCase();
+  return (
+    /oauth token (has )?(expired|been revoked|revoked)/.test(lower) ||
+    /api error:\s*401\b.*authentication_error/.test(lower) ||
+    /invalid (api key|oauth token).*please run \/login/.test(lower)
+  );
+}
+
+// Save observations from an actual prompt. Reading Settings never spends a member's quota.
+async function reportSubscriptionUsage(usage, env = process.env) {
+  const proxy = env[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  if (!proxy || (!usage.model && !usage.windows.length)) return;
+  try {
+    const response = await fetch(`${proxy}/usage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(usage),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) return;
+  } catch {
+    // Usage reporting is best effort after a completed CLI turn.
+  }
+  process.stderr.write("Claude subscription usage could not be saved.\n");
+}
+
 function claudeContinuationArgs(promptCount, sessionID, env = process.env) {
   if (planningAnalysisEnabled(env) && envFlag(env, "SUPERPLANE_ANALYSIS_REWIND")) {
     return [];
@@ -347,7 +426,7 @@ async function runPrompt(promptFile, model, thinking) {
   configureArtifactOutput(sp);
 
   const claudeArgs = [
-    "--bare",
+    ...claudeIsolationArgs(),
     "-p",
     "--output-format",
     "stream-json",
@@ -405,8 +484,12 @@ async function runPrompt(promptFile, model, thinking) {
     activity,
     model,
   );
+  if (subscriptionAuthEnabled()) {
+    println("Using Claude subscription credentials");
+  }
   const child = spawn(command, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    env: claudeChildEnv(sp),
   });
   const stderrDone = pipeRedactedStderr(child.stderr);
 
@@ -432,9 +515,16 @@ async function runPrompt(promptFile, model, thinking) {
   // everything downstream that reads it — actually fails.
   const failed = exitCode !== 0 || formatter.resultFailed();
   formatter.flush(failed);
+  const resultJSON = formatter.resultWithTelemetry({ failed, model });
+  await reportSubscriptionUsage(formatter.subscriptionUsage());
+  if (failed && process.env[CLAUDE_SUBSCRIPTION_PROXY_ENV] &&
+      claudeSubscriptionAuthFailure(claudeErrorText(JSON.parse(resultJSON)))) {
+    const message = "Claude rejected the subscription token. Reconnect Claude in Settings > Claude Code.";
+    activity.notice("claude_reconnect_required", message);
+    println(message);
+  }
   activity.end(failed ? "failed" : "passed");
   await activity.flush();
-  const resultJSON = formatter.resultWithTelemetry({ failed, model });
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
@@ -525,6 +615,8 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
   let errorText = "";
   let lastRecordedMessageId = "";
   const successfulCalls = [];
+  const subscriptionWindows = new Map();
+  let subscriptionModel = "";
   const telemetry = loadTurnTelemetry();
   const tools = createToolTracker(telemetry);
   const activity =
@@ -557,6 +649,7 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
 
       switch (event.type) {
         case "system":
+          if (event.subtype === "init" && typeof event.model === "string") subscriptionModel = event.model;
           formatSystem(event);
           if (event.subtype === "api_retry") {
             apiRetryCount += 1;
@@ -636,11 +729,27 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           formatResult(event);
           break;
         }
-        case "rate_limit_event":
+        case "rate_limit_event": {
+          const info = event.rate_limit_info;
+          for (const id of ["five_hour", "seven_day"]) {
+            const window = info?.unifiedWindows?.[id] ?? (info?.rateLimitType === id ? info : undefined);
+            if (!Number.isFinite(window?.utilization)) continue;
+            subscriptionWindows.set(id, {
+              id,
+              usedPercent: Math.max(0, Math.min(100, window.utilization * 100)),
+              resetsAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? window.resetsAt : undefined,
+            });
+          }
+          if (info?.status === "allowed") break;
+          if (info?.status === "allowed_warning") {
+            activity.notice("rate_limit", "Approaching a Claude usage limit");
+            break;
+          }
           sawRateLimit = true;
           activity.notice("rate_limit", "Claude rate limit notice");
           println("Rate limit notice — waiting to continue…");
           break;
+        }
       }
     },
     flush(failed) {
@@ -649,6 +758,9 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
       textBuf = ended.textBuf;
       flushClaudeActivityToolInputs(activity, activityBlocks);
       tools.flush(Boolean(failed));
+    },
+    subscriptionUsage() {
+      return { model: subscriptionModel, windows: [...subscriptionWindows.values()] };
     },
     resultJSON() {
       if (resultLine) {
@@ -1437,6 +1549,10 @@ if (require.main === module) {
 
 module.exports = {
   allowedClaudeTools,
+  claudeSubscriptionAuthFailure,
+  claudeChildEnv,
+  claudeIsolationArgs,
+  subscriptionAuthEnabled,
   disallowedClaudeTools,
   claudeContinuationArgs,
   claudePermissionMode,

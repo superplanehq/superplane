@@ -8,8 +8,12 @@ import (
 )
 
 const (
-	envAnthropicAPIKey  = "ANTHROPIC_API_KEY"
-	envAnthropicBaseURL = "ANTHROPIC_BASE_URL"
+	envAnthropicAPIKey    = "ANTHROPIC_API_KEY"
+	envAnthropicBaseURL   = "ANTHROPIC_BASE_URL"
+	envAnthropicAuthToken = "ANTHROPIC_AUTH_TOKEN"
+	// envClaudeOAuthToken carries a Claude subscription token (`claude setup-token`).
+	// run.js drops --bare when it is set, because bare mode never reads OAuth.
+	envClaudeOAuthToken = "CLAUDE_CODE_OAUTH_TOKEN"
 )
 
 // ClaudeCodeStep is one ordered bash or prompt action in a Run Claude Code node.
@@ -99,7 +103,7 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 	if err := runner.RejectHostedCredentials(spec.Credentials); err != nil {
 		return err
 	}
-	if err := runner.ValidateAgentCredentials(spec.Credentials, true); err != nil {
+	if err := validateClaudeCredentials(spec.Credentials); err != nil {
 		return err
 	}
 	if err := runner.ValidateEnvironmentFrom(spec.EnvironmentFrom); err != nil {
@@ -108,7 +112,7 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 	if err := runner.ValidateEnvironment(spec.Environment); err != nil {
 		return err
 	}
-	if err := runner.ValidateReservedEnvironmentName(spec.Environment, envAnthropicAPIKey); err != nil {
+	if err := runner.ValidateReservedEnvironmentNames(spec.Environment, envAnthropicAPIKey, envClaudeOAuthToken); err != nil {
 		return err
 	}
 	if spec.ExecutionTimeoutSeconds != 0 {
@@ -118,6 +122,14 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 	}
 	_, err := runner.NormalizeThinkingLevel(spec.ThinkingLevel)
 	return err
+}
+
+func validateClaudeCredentials(credentials runner.AgentCredentials) error {
+	// The task owner's connection is checked when the task runs.
+	if credentials.Source == runner.CredentialsSourceSubscription {
+		return nil
+	}
+	return runner.ValidateAgentCredentials(credentials, true)
 }
 
 // buildClaudeCodeTask builds broker commands plus task files.
