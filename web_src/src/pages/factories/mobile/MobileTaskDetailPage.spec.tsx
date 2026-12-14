@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
@@ -22,6 +22,7 @@ import {
 } from "../__fixtures__/factoryPageResponses";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { MobileTaskDetailPage } from "./MobileTaskDetailPage";
+import { TestLineSwitch, TestDefaultsSave } from "./mobileTaskTestControls";
 
 const useWorkOrder = vi.fn((): { data: FactoriesWorkOrder | undefined; isLoading: boolean; isError: boolean } => ({
   data: undefined,
@@ -147,36 +148,6 @@ afterEach(() => vi.unstubAllGlobals());
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="mobile-task-location">{`${location.pathname}${location.search}`}</div>;
-}
-
-function TestLineSwitch() {
-  const [, setSearchParams] = useSearchParams();
-  return (
-    <button
-      type="button"
-      data-testid="mobile-task-test-line"
-      onClick={() => setSearchParams({ lineId: REFUND_LINE_HOTFIX_ID })}
-    >
-      Switch test line
-    </button>
-  );
-}
-
-function TestDefaultsSave() {
-  const client = useQueryClient();
-  return (
-    <button
-      onClick={() =>
-        client.setQueryData(canvasKeys.detail("org-1", "app-refund-implementer"), {
-          spec: {
-            nodes: [{ component: "runnerOpenRouter", configuration: { model: "saved-model", thinkingLevel: "low" } }],
-          },
-        })
-      }
-    >
-      Save defaults
-    </button>
-  );
 }
 
 function renderTask(

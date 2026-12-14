@@ -8,6 +8,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdownMenu";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
+import type { DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
+import { draftStartSupportsFastMode } from "./pages/work-order-split-run/draftStartModel";
 import { useFactoryTaskIdentity } from "./factoryTaskContext";
 
 export type TaskFastModeScope = { organizationId: string; factoryId: string; orderId?: string };
@@ -34,7 +37,22 @@ export function TaskFastModeMenu({ disabled, ...task }: TaskFastModeScope & { di
   );
 }
 
-export function TaskFastModeMenuItem(props: TaskFastModeScope & { withSeparator?: boolean }) {
+export function DraftStartFastModeItem({
+  task,
+  model,
+  defaults,
+  catalog,
+}: {
+  task?: TaskFastModeScope;
+  model?: string;
+  defaults: DraftStartDefaults;
+  catalog?: FactoryLineRunnerModels;
+}) {
+  if (!task || !draftStartSupportsFastMode(model ?? defaults.values?.model, catalog)) return null;
+  return <TaskFastModeMenuItem {...task} />;
+}
+
+function TaskFastModeMenuItem(props: TaskFastModeScope & { withSeparator?: boolean }) {
   const identity = useFactoryTaskIdentity();
   const orderId = props.orderId ?? identity.orderId;
   if (!orderId) return null;

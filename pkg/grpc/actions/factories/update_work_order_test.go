@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -92,6 +93,7 @@ func Test__UpdateWorkOrder(t *testing.T) {
 			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &enabled,
 		})
 		require.Error(t, err, "API-key and hosted workspaces cannot enable fast mode")
+		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 		claude := string(models.SubscriptionProviderClaude)
 		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 			CodexSubscription: &enabled, MemberSubscriptionProvider: &claude,
@@ -99,7 +101,9 @@ func Test__UpdateWorkOrder(t *testing.T) {
 		_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
 			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &enabled,
 		})
-		require.Error(t, err, "Claude subscription workspaces cannot enable fast mode")
+		code, _, ok := grpcerrors.HandlerStatus(err)
+		require.True(t, ok, "Claude subscription workspaces cannot enable fast mode")
+		assert.Equal(t, codes.InvalidArgument, code)
 		codex := string(models.SubscriptionProviderCodex)
 		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &codex}))
 		for _, selected := range []bool{true, false} {

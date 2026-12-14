@@ -17,7 +17,6 @@ import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels
 import {
   draftStartDefaultModelLabel,
   draftStartModelOptions,
-  draftStartSupportsFastMode,
   draftStartThinkingOptions,
   resolveDraftStartSelection,
   selectDraftStartModel,
@@ -25,7 +24,7 @@ import {
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
-import { TaskFastModeMenuItem, type TaskFastModeScope } from "../../TaskFastModeMenuItem";
+import { DraftStartFastModeItem, type TaskFastModeScope } from "../../TaskFastModeMenuItem";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -80,7 +79,6 @@ export function DraftStartModelSelect({
   const showName = appearance !== "icon";
   const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
   const savedThinking = defaults.values?.thinkingLevel;
-  const supportsFastMode = draftStartSupportsFastMode(model ?? defaults.values?.model, catalog);
 
   return (
     <DropdownMenu>
@@ -130,7 +128,7 @@ export function DraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
-        {supportsFastMode && task ? <TaskFastModeMenuItem {...task} /> : null}
+        <DraftStartFastModeItem task={task} model={model} defaults={defaults} catalog={catalog} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
