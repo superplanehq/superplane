@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
@@ -44,9 +45,11 @@ export function WorkspaceStatusBadge({ icon, label, children }: { icon: string; 
       }}
     >
       <PopoverTrigger asChild>
-        <Badge asChild variant="outline" className="cursor-pointer self-start font-normal hover:bg-accent">
-          <button
+        <Badge asChild variant="outline" className="cursor-pointer self-start font-normal">
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onPointerEnter={openOnHover}
             onPointerLeave={scheduleHoverClose}
             onClick={(event: MouseEvent<HTMLButtonElement>) => {
@@ -62,7 +65,7 @@ export function WorkspaceStatusBadge({ icon, label, children }: { icon: string; 
               <IntegrationIcon integrationName={icon} className="block size-3.5" />
             </span>
             {label}
-          </button>
+          </Button>
         </Badge>
       </PopoverTrigger>
       <PopoverContent
