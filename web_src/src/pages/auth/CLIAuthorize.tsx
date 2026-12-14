@@ -93,7 +93,18 @@ function CLIApproval({ requestId }: { requestId: string }) {
     return <LoginLayout heading="CLI sign-in" subheading="Loading your sign-in request." />;
   }
   if (!view) {
-    return <LoginLayout heading="CLI sign-in" subheading={approvalErrorMessage(approval.error)} />;
+    const ended =
+      approval.error instanceof ApprovalError &&
+      (approval.error.code === "expired_token" || approval.error.code === "request_closed");
+    return (
+      <LoginLayout heading="CLI sign-in" subheading={approvalErrorMessage(approval.error)}>
+        {!ended && (
+          <Button onClick={() => approval.refetch()} disabled={approval.isFetching}>
+            Try again
+          </Button>
+        )}
+      </LoginLayout>
+    );
   }
   if (view.state === "approved" || view.state === "redeemed") {
     return <LoginLayout heading="You are signed in." subheading="Return to your terminal." />;

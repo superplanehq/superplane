@@ -145,7 +145,11 @@ func GetAPIToken() string {
 	}
 
 	if currentContext, ok := GetCurrentContext(); ok {
-		token, _ := currentContext.loadCredential()
+		token, err := currentContext.loadCredential()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: could not load saved credentials: %v\n", err)
+			Exit(1)
+		}
 		return token
 	}
 
