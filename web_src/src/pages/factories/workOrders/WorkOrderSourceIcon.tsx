@@ -1,17 +1,31 @@
+import { getLucideIcon } from "@/lib/iconRegistry";
 import { logoDarkInvertClass } from "@/lib/logoDarkMode";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { cn } from "@/lib/utils";
 
+import { DEFAULT_CUSTOM_AUTOMATION_ICON } from "../lib/customAutomation";
 import { workOrderCardSourceLabel, type WorkOrderCardSource } from "../lib/workOrderCardSource";
 
 /** Same footprint as `WorkOrderStatusIcon` (size-3.5) so the footer lines up with the title row. */
 const SOURCE_MARK_CLASS =
   "inline-flex size-3.5 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted/60";
 
-export function WorkOrderSourceIcon({ entryId, source }: { entryId: string; source: WorkOrderCardSource }) {
+export function WorkOrderSourceIcon({
+  entryId,
+  source,
+  customAutomationIcon,
+}: {
+  entryId: string;
+  source: WorkOrderCardSource;
+  customAutomationIcon?: string;
+}) {
   const href = source.ticket ? safeExternalUrl(source.ticket.href) : null;
   const label = workOrderCardSourceLabel(source);
-  const icon = (
+  const iconName = customAutomationIcon?.trim().toLowerCase();
+  const CustomIcon = iconName === DEFAULT_CUSTOM_AUTOMATION_ICON ? undefined : getLucideIcon(iconName);
+  const icon = CustomIcon ? (
+    <CustomIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+  ) : (
     <img
       src={source.iconSrc}
       alt=""
