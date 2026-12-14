@@ -66,6 +66,7 @@ blocks:
             - make test.sharding
             - make test.ci.failure.intake
             - make test.dev.disk
+            - make test.go.install.retry
             - make check.db.structure
             - make check.db.migrations
             - make check.components.docs

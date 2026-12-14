@@ -232,6 +232,10 @@ test.ci.failure.intake:
 test.dev.disk:
 	bash scripts/check_dev_disk_space_test.sh
 
+.PHONY: test.go.install.retry
+test.go.install.retry:
+	bash scripts/go_install_retry_test.sh
+
 .PHONY: dev.setup.runner.fleet
 dev.setup.runner.fleet:
 	@$(MAKE) dev.test.is.running

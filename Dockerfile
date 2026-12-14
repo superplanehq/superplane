@@ -56,15 +56,16 @@ RUN bash /opt/install-scripts/install-gomigrate.sh
 RUN bash /opt/install-scripts/install-protoc.sh
 
 RUN export GOMODCACHE=/tmp/go-mod GOCACHE=/tmp/go-build && \
-  go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6 && \
-  go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0 && \
-  go install github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway@v2.26.3 && \
-  go install github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2@v2.26.3 && \
-  go install github.com/air-verse/air@latest && \
-  go install github.com/mgechev/revive@v1.8.0 && \
-  GOBIN=/usr/local/bin go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.0 && \
-  go install gotest.tools/gotestsum@v1.12.3 && \
-  go install github.com/mxschmitt/playwright-go/cmd/playwright@"${PLAYWRIGHT_GO_VERSION}" && \
+  install_tool() { sh /opt/install-scripts/go-install-retry.sh "$@"; } && \
+  install_tool google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6 && \
+  install_tool google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0 && \
+  install_tool github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway@v2.26.3 && \
+  install_tool github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2@v2.26.3 && \
+  install_tool github.com/air-verse/air@latest && \
+  install_tool github.com/mgechev/revive@v1.8.0 && \
+  GOBIN=/usr/local/bin install_tool github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.0 && \
+  install_tool gotest.tools/gotestsum@v1.12.3 && \
+  install_tool github.com/mxschmitt/playwright-go/cmd/playwright@"${PLAYWRIGHT_GO_VERSION}" && \
   rm -rf /tmp/go-mod /tmp/go-build /go/pkg/* /root/.cache/* /root/.config/go/telemetry
 
 WORKDIR /app
