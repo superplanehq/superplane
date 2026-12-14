@@ -74,9 +74,12 @@ function TabButton({
   );
 }
 
-function useLegacyIntegrationName(metadataName: string | undefined, providerName: string) {
+function useLegacyIntegrationDraft(integration: OrganizationsIntegration, providerName: string) {
+  const metadataName = integration.metadata?.name;
   const [integrationName, setIntegrationName] = useState("");
   const [savedIntegrationName, setSavedIntegrationName] = useState("");
+  const [configuration, setConfiguration] = useState<Record<string, unknown>>({});
+  const [savedConfiguration, setSavedConfiguration] = useState<Record<string, unknown>>({});
 
   useEffect(() => {
     const nextName = metadataName || providerName;
@@ -84,7 +87,27 @@ function useLegacyIntegrationName(metadataName: string | undefined, providerName
     setSavedIntegrationName(nextName);
   }, [metadataName, providerName]);
 
-  return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
+  useEffect(() => {
+    const nextConfiguration = integration.spec?.configuration || {};
+    setConfiguration(nextConfiguration);
+    setSavedConfiguration(nextConfiguration);
+  }, [integration.spec?.configuration]);
+
+  const hasChanges =
+    integrationName.trim() !== savedIntegrationName ||
+    JSON.stringify(configuration) !== JSON.stringify(savedConfiguration);
+
+  return {
+    integrationName,
+    savedIntegrationName,
+    setIntegrationName,
+    setSavedIntegrationName,
+    configuration,
+    savedConfiguration,
+    setConfiguration,
+    setSavedConfiguration,
+    hasChanges,
+  };
 }
 
 export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
@@ -93,15 +116,22 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const [activeTab, setActiveTab] = useState<LegacyIntegrationTab>("configuration");
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [configuration, setConfiguration] = useState<Record<string, unknown>>({});
-  const [savedConfiguration, setSavedConfiguration] = useState<Record<string, unknown>>({});
 
   const canUpdateIntegrations = canAct("integrations", "update");
   const canDeleteIntegrations = canAct("integrations", "delete");
   const integrationId = integration.metadata?.id || "";
   const providerName = integration.metadata?.integrationName || "";
-  const { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName } =
-    useLegacyIntegrationName(integration.metadata?.name, providerName);
+  const {
+    integrationName,
+    savedIntegrationName,
+    setIntegrationName,
+    setSavedIntegrationName,
+    configuration,
+    savedConfiguration,
+    setConfiguration,
+    setSavedConfiguration,
+    hasChanges,
+  } = useLegacyIntegrationDraft(integration, providerName);
   const { data: availableIntegrations = [] } = useAvailableIntegrations();
   const integrationDef = availableIntegrations.find((definition) => definition.name === providerName);
   const updateMutation = useUpdateIntegration(organizationId, integrationId);
@@ -114,11 +144,6 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   );
 
   usePageTitle(["Integrations", integration.metadata?.name]);
-  useEffect(() => {
-    const nextConfiguration = integration.spec?.configuration || {};
-    setConfiguration(nextConfiguration);
-    setSavedConfiguration(nextConfiguration);
-  }, [integration.spec?.configuration]);
 
   const workflowGroups = useMemo(
     () => groupNodeRefsByCanvas(integration.status?.usedIn || []),
@@ -126,9 +151,6 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   );
   const browserAction = integration.status?.browserAction;
   const instructions = integrationDef?.instructions?.trim();
-  const hasChanges =
-    integrationName.trim() !== savedIntegrationName ||
-    JSON.stringify(configuration) !== JSON.stringify(savedConfiguration);
 
   const handleConfigSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
