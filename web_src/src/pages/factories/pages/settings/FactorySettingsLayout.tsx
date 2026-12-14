@@ -111,7 +111,6 @@ function FactorySettingsLayoutContent({
   useFactoriesThemeClass();
   useFactorySettingsSectionScroll();
   const isMobile = useIsMobile();
-  const showMobileBottomBar = isMobile;
   const { pathname } = useLocation();
   const { data: describedFactory, isLoading, error } = useFactory(organizationId, factoryId);
   const describedWorkspace = describedFactory ?? factories.find((item) => item.id === factoryId);
@@ -186,15 +185,13 @@ function FactorySettingsLayoutContent({
             <PinnedPhoneShell testId="factory-settings-layout">
               {isSettingsIndex ? null : <MobileSettingsBar href={settingsIndexPath} />}
               {main}
-              {showMobileBottomBar ? (
-                <MobileSettingsBottomBar
-                  organizationId={organizationId}
-                  factoryId={factoryId}
-                  routeSegment={factoryKey}
-                  factory={factory}
-                  factories={factories}
-                />
-              ) : null}
+              <MobileSettingsBottomBar
+                organizationId={organizationId}
+                factoryId={factoryId}
+                routeSegment={factoryKey}
+                factory={factory}
+                factories={factories}
+              />
             </PinnedPhoneShell>
           ) : (
             <div className="flex h-screen w-full bg-background text-foreground" data-testid="factory-settings-layout">
