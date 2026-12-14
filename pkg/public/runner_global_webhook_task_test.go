@@ -174,6 +174,74 @@ func TestRunnerAttachTaskLinksWebhookRunToWaitingTask(t *testing.T) {
 	assert.Equal(t, order.ID, notified[0].ID)
 }
 
+func TestRunnerWorkspaceRunArchivesOnlyTasksItsAutomationCreated(t *testing.T) {
+	server, taskToken, order, _, _ := moveTaskFixture(t)
+	db := database.DB(t.Context())
+	token, _ := customAutomationRunnerToken(t, order, models.CanvasColumnKeyBacklog, "scheduled", map[string]any{"key": "value"})
+	createBody := `{"title":"[OSV] Upgrade golang.org/x/net","origin":"https://github.com/acme/app/blob/main/go.mod?package=Go:golang.org/x/net"}`
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", createBody)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	draft := decodeRunnerTask(t, rec.Body.Bytes())
+	archiveBody := `{"task":"` + draft.Key + `","result":"archived"}`
+
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{"task":"`+draft.Key+`","result":"completed"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "a workspace run can only archive: %s", rec.Body.String())
+	other := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	rec = runnerRequest(t, server, http.MethodPost, other, "/api/v1/runner/task/close", archiveBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "another automation cannot archive the task: %s", rec.Body.String())
+	rec = runnerRequest(t, server, http.MethodPost, taskToken, "/api/v1/runner/task/close", archiveBody)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "a task run cannot close another task: %s", rec.Body.String())
+	rec = runnerRequest(t, server, http.MethodPost, taskToken, "/api/v1/runner/task/close", `{"result":"archived"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "a task run cannot archive its task: %s", rec.Body.String())
+
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", archiveBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	factory, err := models.FindFactory(db, order.OrganizationID, order.FactoryID)
+	require.NoError(t, err)
+	archived, err := factory.FindWorkOrder(db, uuid.MustParse(draft.ID))
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryWorkOrderStateClosed, archived.State)
+	assert.Equal(t, models.FactoryWorkOrderResultArchived, archived.Result)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", archiveBody)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", createBody)
+	require.Equal(t, http.StatusCreated, rec.Code, "an archived task does not block a new one: %s", rec.Body.String())
+	assert.NotEqual(t, draft.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID)
+}
+
+func TestRunnerWorkspaceRunCannotArchiveATaskWithActiveWork(t *testing.T) {
+	server, _, order, dispatch, _ := moveTaskFixture(t)
+	db := database.DB(t.Context())
+	factory, err := models.FindFactory(db, order.OrganizationID, order.FactoryID)
+	require.NoError(t, err)
+	token, runID := customAutomationRunnerToken(t, order, models.CanvasColumnKeyBacklog, "scheduled", map[string]any{"key": "value"})
+	require.NoError(t, db.Model(order).Update("source_run_id", runID).Error)
+	body := `{"task":"` + factory.WorkOrderKey(order.Number) + `","result":"archived"}`
+
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", body)
+	assert.Equal(t, http.StatusConflict, rec.Code, "a running stage blocks archive: %s", rec.Body.String())
+
+	waitInStage(t, dispatch, "custom-wait")
+	runs, err := order.ListRuns(db)
+	require.NoError(t, err)
+	for _, run := range runs {
+		if run.ID != runID {
+			require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", run.ID).Update("state", models.CanvasRunStateFinished).Error)
+		}
+	}
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
+	require.NoError(t, err)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", body)
+	assert.Equal(t, http.StatusConflict, rec.Code, "an open pull request blocks archive: %s", rec.Body.String())
+
+	require.NoError(t, db.Model(pullRequest).Update("state", models.FactoryPullRequestStateMerged).Error)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, db.First(order, "id = ?", order.ID).Error)
+	assert.Equal(t, models.FactoryWorkOrderResultArchived, order.Result)
+}
+
 func TestRunnerGetTaskFindsTaskByReference(t *testing.T) {
 	server, _, order, dispatch, _ := moveTaskFixture(t)
 	db := database.DB(t.Context())
