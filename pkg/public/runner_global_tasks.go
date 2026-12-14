@@ -39,7 +39,8 @@ type runnerCreateTaskRequest struct {
 }
 
 type runnerCloseTaskRequest struct {
-	Result string `json:"result"`
+	Task   *string `json:"task"`
+	Result string  `json:"result"`
 }
 
 type runnerRemoveArtifactRequest struct {
@@ -201,7 +202,7 @@ type runnerCreateTaskView struct {
 }
 
 func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.runnerOwnerTarget(runneraction.ScopeTasksClose)(w, r)
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeTasksClose)
 	if !ok {
 		return
 	}
@@ -210,13 +211,29 @@ func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
 	if err := decodeRunnerJSON(w, r, &request, runnerTaskMutationBodyMaxBytes); err != nil {
 		return
 	}
+	if scope.Flow == runneraction.RunnerFlowSchedule {
+		s.archiveRunnerCreatedTask(w, r, scope, request)
+		return
+	}
+
+	target, ok := s.runnerTaskTarget(w, r, scope)
+	if !ok {
+		return
+	}
+	db := database.DB(r.Context())
+	if request.Task != nil {
+		own, err := target.factory.FindWorkOrderByRef(db, *request.Task)
+		if err != nil || own.ID != target.order.ID {
+			http.Error(w, "A task run can close only its own task. Remove task", http.StatusBadRequest)
+			return
+		}
+	}
 	result, err := runnerCloseResult(request.Result)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	db := database.DB(r.Context())
 	fromState := target.order.State
 	leftColumn, leftErr := models.WorkOrderBoardColumn(db, target.order)
 	// Pass this run so close does not cancel the agent that called the tool.
@@ -267,6 +284,84 @@ func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
 	}
 	messages.PublishWorkOrderRunCancellations(db, order)
 	_ = writeJSON(w, http.StatusOK, runnerTaskViewFrom(s.BaseURL, target.factory, order))
+}
+
+// A run with no task can archive a task that its own automation created
+// while nothing works on it, for example a scan finding that is now fixed.
+// Archived tasks do not block create_task, so a finding that returns gets a
+// new task.
+func (s *Server) archiveRunnerCreatedTask(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope, request runnerCloseTaskRequest) {
+	if request.Task == nil || strings.TrimSpace(*request.Task) == "" {
+		http.Error(w, "Pass task. This run has no task", http.StatusBadRequest)
+		return
+	}
+	if result := strings.ToLower(strings.TrimSpace(request.Result)); result != "" && result != models.FactoryWorkOrderResultArchived {
+		http.Error(w, "A run with no task can only archive a task. Use result archived", http.StatusBadRequest)
+		return
+	}
+
+	db := database.DB(r.Context())
+	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return
+	}
+	order, err := factoryModel.FindWorkOrderByRef(db, *request.Task)
+	if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+		http.Error(w, "Task not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return
+	}
+	if order.IsClosed() {
+		http.Error(w, "Task is closed or archived", http.StatusConflict)
+		return
+	}
+	created, err := order.CreatedByCanvas(db, scope.CanvasID)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return
+	}
+	if !created {
+		http.Error(w, "This automation did not create the task", http.StatusForbidden)
+		return
+	}
+	busy, err := order.HasActiveWork(db, scope.CanvasRunID)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return
+	}
+	if busy {
+		http.Error(w, "Task has a running stage or an open pull request", http.StatusConflict)
+		return
+	}
+
+	fromState := order.State
+	leftColumn, err := models.WorkOrderBoardColumn(db, order)
+	if err != nil {
+		log.WithError(err).Warnf("Failed to read the column for order %s", order.ID)
+		leftColumn = ""
+	}
+	changed, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
+		ToState:  models.FactoryWorkOrderStateClosed,
+		Result:   models.FactoryWorkOrderResultArchived,
+		Run:      &factoryevents.RunRef{ID: scope.CanvasRunID},
+		App:      &factoryevents.AppRef{ID: scope.CanvasID},
+		SkipSame: true,
+	})
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return
+	}
+	if !changed {
+		http.Error(w, "Task is closed or archived", http.StatusConflict)
+		return
+	}
+	factoryactions.PublishWorkOrderClosed(db, factoryModel.OrganizationID, factoryModel, order, nil, fromState, models.FactoryWorkOrderResultArchived, false, leftColumn)
+	messages.PublishWorkOrderRunCancellations(db, order)
+	_ = writeJSON(w, http.StatusOK, runnerTaskViewFrom(s.BaseURL, factoryModel, order))
 }
 
 func (s *Server) handleRunnerRemoveArtifact(w http.ResponseWriter, r *http.Request) {
