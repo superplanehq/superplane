@@ -148,11 +148,6 @@ function buildRoutes(fixture: HomePageFixture): Route[] {
         json: {
           features: [
             {
-              id: "organization_runners",
-              label: "Organization runners",
-              description: "Manage organization fleets and runners",
-            },
-            {
               id: "factories",
               label: "Factories",
               description: "Software factories for tasks",
