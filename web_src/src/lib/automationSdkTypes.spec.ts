@@ -34,6 +34,13 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const monitor = await superplane.datadog.updateMonitor({ id: "42", tags: [], options: { notify_no_data: false, new_group_delay: 0 } });
+const monitorID: string = monitor.id;
+const monitorState: string | undefined = monitor.overall_state;
+const deleted = await superplane.datadog.deleteMonitor({ id: monitorID });
+const confirmed: boolean = deleted.deleted;
+// @ts-expect-error Datadog monitor IDs must be strings.
+await superplane.datadog.getMonitor({ id: 42 });
 const pipeline = await superplane.gitlab.runPipeline({ project: "42", ref: "refs/heads/main" });
 const pipelineState: string = (await superplane.gitlab.getPipeline({ project: pipeline.project, pipeline: pipeline.pipeline })).status;
 const issues = await superplane.gitlab.listIssues({ project: "42", search: "regression" });

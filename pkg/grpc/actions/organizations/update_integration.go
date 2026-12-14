@@ -48,7 +48,8 @@ func UpdateIntegration(
 		return nil, grpcerrors.NotFound(err, "integration not found")
 	}
 
-	if !instance.IsLegacy() {
+	managedCapabilities := registry.ManagesLegacyCapabilities(instance.AppName)
+	if !instance.IsLegacy() && !managedCapabilities {
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
 
@@ -114,7 +115,11 @@ func UpdateIntegration(
 		instance.StateDescription = ""
 	}
 
-	err = database.Conn().Save(instance).Error
+	db := database.DB(ctx)
+	if managedCapabilities {
+		db = db.Omit("capabilities")
+	}
+	err = db.Save(instance).Error
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")

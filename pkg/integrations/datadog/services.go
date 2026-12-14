@@ -91,7 +91,7 @@ func (c *Client) listServiceResources() ([]core.IntegrationResource, error) {
 	}
 	issueSearchFailed := issueErr != nil && !errors.Is(issueErr, ErrErrorTrackingForbidden)
 	if issueSearchFailed {
-		log.WithError(issueErr).Warn("datadog service list omitted open-issue services")
+		log.Warn("datadog service list omitted open-issue services")
 	}
 
 	names := make([]string, 0)

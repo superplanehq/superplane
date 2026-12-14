@@ -231,6 +231,12 @@ type CapabilityGroup struct {
 	Capabilities []Capability
 }
 
+// LegacyCapabilityProvider declares administrator-managed capabilities without a setup wizard.
+// Existing canvas actions and triggers default to enabled; other capabilities default to disabled.
+type LegacyCapabilityProvider interface {
+	CapabilityGroups() []CapabilityGroup
+}
+
 type Capability struct {
 	Type           IntegrationCapabilityType `json:"type"`
 	Name           string                    `json:"name"`

@@ -466,15 +466,68 @@ func (r *Registry) FindIntegrationHook(integrationName, hookName string) (core.I
 }
 
 func (r *Registry) AllCapabilities(name string) []core.Capability {
-	setupProvider, err := r.GetSetupProvider(name)
-	if err != nil {
-		return []core.Capability{}
-	}
-
 	capabilities := []core.Capability{}
-	for _, group := range setupProvider.CapabilityGroups() {
+	for _, group := range r.CapabilityGroups(name) {
 		capabilities = append(capabilities, group.Capabilities...)
 	}
 
 	return capabilities
+}
+
+func (r *Registry) CapabilityGroups(name string) []core.CapabilityGroup {
+	if setup, err := r.GetSetupProvider(name); err == nil {
+		return setup.CapabilityGroups()
+	}
+	if provider, ok := UnwrapIntegration(r.Integrations[name]).(core.LegacyCapabilityProvider); ok {
+		return provider.CapabilityGroups()
+	}
+	return nil
+}
+
+func (r *Registry) ManagesLegacyCapabilities(name string) bool {
+	_, ok := UnwrapIntegration(r.Integrations[name]).(core.LegacyCapabilityProvider)
+	return ok
+}
+
+func (r *Registry) CapabilityEnabled(installation *models.Integration, name string) bool {
+	if !r.ManagesLegacyCapabilities(installation.AppName) {
+		return installation.HasCapabilityEnabled(name)
+	}
+	for _, state := range installation.Capabilities {
+		if state.Name == name {
+			return state.State == core.IntegrationCapabilityStateEnabled
+		}
+	}
+	return r.legacyCapabilityDefault(installation.AppName, name) == core.IntegrationCapabilityStateEnabled
+}
+
+func (r *Registry) LegacyCapabilityStates(installation *models.Integration) []models.CapabilityState {
+	stored := make(map[string]core.IntegrationCapabilityState, len(installation.Capabilities))
+	for _, state := range installation.Capabilities {
+		stored[state.Name] = state.State
+	}
+	states := []models.CapabilityState{}
+	for _, capability := range r.AllCapabilities(installation.AppName) {
+		state, exists := stored[capability.Name]
+		if !exists {
+			state = r.legacyCapabilityDefault(installation.AppName, capability.Name)
+		}
+		states = append(states, models.CapabilityState{Name: capability.Name, State: state})
+	}
+	return states
+}
+
+func (r *Registry) legacyCapabilityDefault(provider, name string) core.IntegrationCapabilityState {
+	integration := r.Integrations[provider]
+	for _, action := range integration.Actions() {
+		if action.Name() == name {
+			return core.IntegrationCapabilityStateEnabled
+		}
+	}
+	for _, trigger := range integration.Triggers() {
+		if trigger.Name() == name {
+			return core.IntegrationCapabilityStateEnabled
+		}
+	}
+	return core.IntegrationCapabilityStateDisabled
 }
