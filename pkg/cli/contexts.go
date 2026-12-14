@@ -152,6 +152,6 @@ var contextsCmd = &cobra.Command{
 }
 
 func init() {
-	core.Bind(contextsCmd, &ContextsCommand{}, defaultBindOptions())
+	core.Bind(contextsCmd, &ContextsCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextsCmd)
 }

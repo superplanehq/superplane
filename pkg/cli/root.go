@@ -127,6 +127,14 @@ func defaultBindOptions() core.BindOptions {
 	}
 }
 
+// localBindOptions is for commands that never call the API with the saved
+// credential, so an unreadable credential must not block them.
+func localBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.NewAPIClient = nil
+	return options
+}
+
 func GetAPIURL() string {
 	if context, ok := GetEnvironmentContext(); ok {
 		return context.URL
