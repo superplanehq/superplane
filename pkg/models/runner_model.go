@@ -31,14 +31,12 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 	credentials, _ := configuration["credentials"].(map[string]any)
 	source, _ := credentials["source"].(string)
 	if strings.TrimSpace(source) == "subscription" {
-		if component != "runnerCodex" || factoryID == nil || *factoryID == uuid.Nil {
+		provider := SubscriptionProviderForRunner(component)
+		if provider == "" || factoryID == nil || *factoryID == uuid.Nil || len(ownerIDs) != 1 {
 			return false, nil
 		}
-		if len(ownerIDs) != 1 {
-			return false, nil
-		}
-		models, err := FactoryCodexSubscriptionModels(tx, orgID, *factoryID, ownerIDs[0])
-		return slices.Contains(models, strings.TrimSpace(model)), err
+		permitted, err := FactorySubscriptionModels(tx, provider, orgID, *factoryID, ownerIDs[0])
+		return slices.Contains(permitted, strings.TrimSpace(model)), err
 	}
 	funding := UsageFundingSourceHosted
 	switch strings.TrimSpace(source) {

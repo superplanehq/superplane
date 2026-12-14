@@ -86,14 +86,15 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 		return AutomationModelRoute{}, fmt.Errorf("unsupported automation agent: %s", component)
 	}
 	if source == UsageFundingSourceSubscription {
-		if component != "runnerCodex" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
+		subscription := SubscriptionProviderForRunner(component)
+		if subscription == "" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
 			return AutomationModelRoute{}, unavailableAutomationModel(portable)
 		}
 		if portable == "" {
-			model, err := ResolveFactoryCodexSubscriptionModel(tx, orgID, *factoryID, ownerID, "")
+			model, err := ResolveFactorySubscriptionModel(tx, subscription, orgID, *factoryID, ownerID, "")
 			return AutomationModelRoute{Provider: provider, Model: model, FundingSource: UsageFundingSourceSubscription}, err
 		}
-		permitted, err := FactoryCodexSubscriptionModels(tx, orgID, *factoryID, ownerID)
+		permitted, err := FactorySubscriptionModels(tx, subscription, orgID, *factoryID, ownerID)
 		if err != nil {
 			return AutomationModelRoute{}, err
 		}
