@@ -33,6 +33,10 @@ type CursorConnection struct {
 	AttemptID            *uuid.UUID
 	AttemptExpiresAt     *time.Time
 	LoginURL             string
+	CatalogObservedAt    *time.Time
+	CatalogRefreshID     *uuid.UUID
+	CatalogRefreshUntil  *time.Time
+	CatalogRetryAt       *time.Time
 	CreatedAt            time.Time
 	UpdatedAt            time.Time // The last heartbeat while a login attempt is pending.
 }
@@ -148,10 +152,10 @@ func (c *CursorConnection) CompleteLogin(tx *gorm.DB, ciphertext []byte, expires
 		return errors.New("Cursor returned an unusable credential")
 	}
 	return c.withAdmission(tx, func(tx *gorm.DB) error {
-		return cursorWriteResult(c.liveAttempt(tx, now).Where("? > clock_timestamp()", expiresAt).Updates(map[string]any{
-			"credential_ciphertext": ciphertext, "credential_expires_at": expiresAt,
-			"attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
-		}))
+		updates := cursorDisconnectUpdates(now)
+		updates["credential_ciphertext"] = ciphertext
+		updates["credential_expires_at"] = expiresAt
+		return cursorWriteResult(c.liveAttempt(tx, now).Where("? > clock_timestamp()", expiresAt).Updates(updates))
 	})
 }
 
@@ -263,5 +267,9 @@ func cursorWriteResult(result *gorm.DB) error {
 }
 
 func cursorDisconnectUpdates(now time.Time) map[string]any {
-	return map[string]any{"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now}
+	// Fence old results immediately, but let the previous lease expire before a new request.
+	return map[string]any{
+		"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
+		"catalog_models": nil, "catalog_observed_at": nil, "catalog_refresh_id": nil, "catalog_retry_at": nil,
+	}
 }

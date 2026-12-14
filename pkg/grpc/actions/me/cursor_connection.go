@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"time"
@@ -30,7 +31,10 @@ const cursorInitialURLWait = 10 * time.Second
 var cursorLoginSlots = make(chan struct{}, 8)
 var cursorURLPolls singleflight.Group
 
-type CursorLogins struct{ sdkDirectory string }
+type CursorLogins struct {
+	sdkDirectory  string
+	catalogClient *http.Client
+}
 
 func NewCursorLogins() *CursorLogins { return &CursorLogins{sdkDirectory: cursorSDKDirectory} }
 
@@ -132,13 +136,21 @@ func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor) (*
 			return nil, grpcerrors.ResourceExhausted(nil, "Cursor sign-in is busy. Try again later.")
 		}
 		go func() {
-			defer func() { <-cursorLoginSlots }()
-			defer l.endLogin(connection)
-			// SDK errors and output can contain credentials. Do not log them.
-			_ = l.runLogin(connection, encryptor)
+			ciphertext := l.finishLogin(connection, encryptor)
+			if len(ciphertext) > 0 {
+				NewCursorCatalogs(l.catalogClient, encryptor).refreshAfterLogin(organizationID, userID, ciphertext)
+			}
 		}()
 	}
 	return l.waitForURL(ctx, connection)
+}
+
+func (l *CursorLogins) finishLogin(connection *models.CursorConnection, encryptor crypto.Encryptor) []byte {
+	defer func() { <-cursorLoginSlots }()
+	defer l.endLogin(connection)
+	// SDK errors and output can contain credentials. Do not log them.
+	ciphertext, _ := l.runLogin(connection, encryptor)
+	return ciphertext
 }
 
 func (l *CursorLogins) waitForURL(ctx context.Context, attempt *models.CursorConnection) (*pb.CursorConnection, error) {
