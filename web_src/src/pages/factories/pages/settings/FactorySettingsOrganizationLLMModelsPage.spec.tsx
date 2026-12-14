@@ -8,6 +8,7 @@ import {
   factoriesListFactoryCodexUsage,
   meDescribeCodexConnection,
   meStartCodexConnection,
+  organizationsDescribeOrganizationWorkspaceUsage,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { showErrorToast } from "@/lib/toast";
@@ -16,7 +17,7 @@ import { unmockedSrc } from "@/test/unmockedModule";
 import { providerBilling, providerUpgradeCases } from "./organizationLLMModels.upgrade.spec.cases";
 import { renderPage } from "./organizationLLMModels.spec.render";
 import { assignmentSettingsCases } from "./organizationLLMModels.assignment.spec.cases";
-import { subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
+import { hostedDefault, subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
 const saveAssignment = vi.fn();
@@ -44,14 +45,6 @@ function policy(provider: string, source: string, ids: string[], selected = ids,
 
 vi.mock("@/hooks/useOrganizationBilling", () => ({
   useOrganizationBilling: () => ({ data: providerBilling(keysIncluded), isSuccess: true, isPending: false }),
-}));
-vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
-  useOrganizationWorkspaceUsage: () => ({
-    data: { defaultHostedProvider: "openrouter", defaultHostedModel: "openai/gpt-5" },
-    isSuccess: true,
-    isPending: false,
-    isError: false,
-  }),
 }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
@@ -88,6 +81,7 @@ vi.mock("@/api-client", () => ({
   meCancelCodexConnection: vi.fn(),
   factoriesListFactoryOwnerEligibility: vi.fn(),
   factoriesListFactoryCodexUsage: vi.fn(),
+  organizationsDescribeOrganizationWorkspaceUsage: vi.fn(),
 }));
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({
@@ -119,6 +113,9 @@ describe("workspace LLM model settings", () => {
     keysIncluded = true;
     canConnect = true;
     featuresLoading = false;
+    vi.mocked(organizationsDescribeOrganizationWorkspaceUsage)
+      .mockReset()
+      .mockResolvedValue({ data: hostedDefault } as never);
     enabledFeatures = ["organization_byok", "claude_code_byos"];
     connectedProviders.clear();
     for (const key of Object.keys(policies)) delete policies[key];
