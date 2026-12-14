@@ -693,7 +693,7 @@ func isAccountAPIPath(path string) bool {
 	}
 
 	switch path {
-	case "/account", "/organizations":
+	case "/account", "/organizations", "/api/v1/workspace-init/session":
 		return true
 	default:
 		return strings.HasPrefix(path, "/api/v1/invite-links/") || strings.HasPrefix(path, "/api/v1/invitations/")

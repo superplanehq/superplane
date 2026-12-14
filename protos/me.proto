@@ -416,6 +416,7 @@ message SelectVCSProviderOnboardingIdentityResponse {}
 
 message StartVCSProviderInstallationRequest {
   string provider = 1;
+  bool workspace_init = 2;
 }
 
 message StartVCSProviderInstallationResponse {

@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	EnvGitHubAppID            = config.EnvGitHubAppID
-	EnvGitHubAppSlug          = config.EnvGitHubAppSlug
-	EnvGitHubAppPrivateKey    = config.EnvGitHubAppPrivateKey
-	EnvGitHubAppWebhookSecret = config.EnvGitHubAppWebhookSecret
-	hostedAppInstallStateTTL  = 7 * 24 * time.Hour
-	hostedAppInstallIntent    = "github-app-install"
-	hostedAppInstallPrefix    = "github-install:"
+	EnvGitHubAppID             = config.EnvGitHubAppID
+	EnvGitHubAppSlug           = config.EnvGitHubAppSlug
+	EnvGitHubAppPrivateKey     = config.EnvGitHubAppPrivateKey
+	EnvGitHubAppWebhookSecret  = config.EnvGitHubAppWebhookSecret
+	hostedAppInstallStateTTL   = 7 * 24 * time.Hour
+	hostedAppInstallIntent     = "github-app-install"
+	workspaceInitInstallIntent = "workspace-init-github-app-install"
+	hostedAppInstallPrefix     = "github-install:"
 )
 
 // HostedApp is SuperPlane Cloud's public GitHub App. The process holds the
@@ -47,35 +48,50 @@ type HostedAppBinding struct {
 	RepositoryIDs []int64
 }
 
+type transactionalDB interface {
+	DB() *gorm.DB
+}
+
+// SetupDB reads integration bindings and policy in the transaction that publishes the canvas.
+func SetupDB(httpCtx core.HTTPContext) *gorm.DB {
+	if holder, ok := httpCtx.(transactionalDB); ok {
+		if db := holder.DB(); db != nil {
+			return db
+		}
+	}
+	return database.Conn()
+}
+
 func ResolveHostedAppBinding(ctx core.IntegrationContext) (*HostedAppBinding, error) {
-	return resolveHostedAppBinding(ctx, models.ListVCSProviderBindingRepositories)
+	return resolveHostedAppBinding(database.Conn(), ctx, models.ListVCSProviderBindingRepositories)
 }
 
 // ResolveHostedAppTaskBinding excludes source-only repositories from runner
 // credentials while retaining task and context repository access.
 func ResolveHostedAppTaskBinding(ctx core.IntegrationContext) (*HostedAppBinding, error) {
-	return resolveHostedAppBinding(ctx, models.ListVCSProviderBindingTaskRepositories)
+	return resolveHostedAppBinding(database.Conn(), ctx, models.ListVCSProviderBindingTaskRepositories)
 }
 
 func resolveHostedAppBinding(
+	tx *gorm.DB,
 	ctx core.IntegrationContext,
 	listRepositories func(*gorm.DB, uuid.UUID) ([]models.VCSProviderRepository, error),
 ) (*HostedAppBinding, error) {
-	binding, err := models.FindVCSProviderIntegrationBinding(database.Conn(), ctx.ID())
+	binding, err := models.FindVCSProviderIntegrationBinding(tx, ctx.ID())
 	if err != nil {
 		return nil, fmt.Errorf("failed to find global GitHub App binding: %w", err)
 	}
 	if binding.Provider != models.ProviderGitHub {
 		return nil, fmt.Errorf("hosted GitHub integration has provider %q", binding.Provider)
 	}
-	installation, err := models.FindVCSProviderInstallation(database.Conn(), binding.Provider, binding.InstallationID)
+	installation, err := models.FindVCSProviderInstallation(tx, binding.Provider, binding.InstallationID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find global GitHub App installation: %w", err)
 	}
 	if installation.SuspendedAt != nil {
 		return nil, fmt.Errorf("global GitHub App installation is suspended")
 	}
-	repositories, err := listRepositories(database.Conn(), ctx.ID())
+	repositories, err := listRepositories(tx, ctx.ID())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list repositories granted to the GitHub App binding: %w", err)
 	}
@@ -83,7 +99,7 @@ func resolveHostedAppBinding(
 	for _, repository := range repositories {
 		repositoryIDs = append(repositoryIDs, repository.RepositoryID)
 	}
-	contextRepositoryIDs, err := bindingContextRepositoryIDs(binding)
+	contextRepositoryIDs, err := bindingContextRepositoryIDs(tx, binding)
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +128,8 @@ func resolveHostedAppBinding(
 // context repositories, and names that the catalog learns after the last
 // grant sync. A name missing from the catalog schedules an installation
 // refresh, so a later run can include it.
-func bindingContextRepositoryIDs(binding *models.VCSProviderIntegrationBinding) ([]int64, error) {
-	repositoryIDs, missing, err := models.MatchBindingContextRepositoryIDs(database.Conn(), binding.IntegrationID, binding.InstallationID)
+func bindingContextRepositoryIDs(tx *gorm.DB, binding *models.VCSProviderIntegrationBinding) ([]int64, error) {
+	repositoryIDs, missing, err := models.MatchBindingContextRepositoryIDs(tx, binding.IntegrationID, binding.InstallationID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to match context repositories: %w", err)
 	}
@@ -121,7 +137,7 @@ func bindingContextRepositoryIDs(binding *models.VCSProviderIntegrationBinding) 
 		return repositoryIDs, nil
 	}
 	if err := models.EnqueueVCSProviderInstallationReconciliation(
-		database.Conn(),
+		tx,
 		models.ProviderGitHub,
 		binding.InstallationID,
 		binding.OrganizationID,
@@ -182,16 +198,24 @@ func HostedAppInstallURL(slug, state string) string {
 }
 
 func SignHostedAppInstallState(secret string, organizationID uuid.UUID) (string, error) {
+	return signHostedAppInstallState(secret, organizationID, hostedAppInstallIntent)
+}
+
+func SignWorkspaceInitInstallState(secret string, organizationID uuid.UUID) (string, error) {
+	return signHostedAppInstallState(secret, organizationID, workspaceInitInstallIntent)
+}
+
+func signHostedAppInstallState(secret string, organizationID uuid.UUID, intent string) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", errors.New("GitHub App setup state secret is required")
 	}
-	if organizationID == uuid.Nil {
+	if organizationID == uuid.Nil && intent == hostedAppInstallIntent {
 		return "", errors.New("organization id is required")
 	}
 
 	token, err := jwt.NewSigner(secret).GenerateWithClaims(hostedAppInstallStateTTL, map[string]string{
 		"sub":    organizationID.String(),
-		"intent": hostedAppInstallIntent,
+		"intent": intent,
 		"jti":    uuid.NewString(),
 	})
 	if err != nil {
@@ -201,6 +225,14 @@ func SignHostedAppInstallState(secret string, organizationID uuid.UUID) (string,
 }
 
 func VerifyHostedAppInstallState(secret, state string) (uuid.UUID, error) {
+	return verifyHostedAppInstallState(secret, state, hostedAppInstallIntent)
+}
+
+func VerifyWorkspaceInitInstallState(secret, state string) (uuid.UUID, error) {
+	return verifyHostedAppInstallState(secret, state, workspaceInitInstallIntent)
+}
+
+func verifyHostedAppInstallState(secret, state, expectedIntent string) (uuid.UUID, error) {
 	if strings.TrimSpace(secret) == "" {
 		return uuid.Nil, errors.New("GitHub App setup state secret is required")
 	}
@@ -216,12 +248,12 @@ func VerifyHostedAppInstallState(secret, state string) (uuid.UUID, error) {
 	intent, _ := claims["intent"].(string)
 	nonce, _ := claims["jti"].(string)
 	subject, _ := claims["sub"].(string)
-	if intent != hostedAppInstallIntent || nonce == "" || subject == "" {
+	if intent != expectedIntent || nonce == "" || subject == "" {
 		return uuid.Nil, errors.New("invalid GitHub App setup state claims")
 	}
 
 	organizationID, err := uuid.Parse(subject)
-	if err != nil || organizationID == uuid.Nil {
+	if err != nil || (organizationID == uuid.Nil && expectedIntent == hostedAppInstallIntent) {
 		return uuid.Nil, errors.New("invalid organization id in GitHub App setup state")
 	}
 	return organizationID, nil

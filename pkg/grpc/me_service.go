@@ -120,6 +120,9 @@ func (s *MeService) SelectVCSProviderOnboardingIdentity(ctx context.Context, req
 }
 
 func (s *MeService) StartVCSProviderInstallation(ctx context.Context, req *pb.StartVCSProviderInstallationRequest) (*pb.StartVCSProviderInstallationResponse, error) {
+	if req.GetWorkspaceInit() && req.GetProvider() == "github" {
+		return me.StartWorkspaceInitGitHubInstallation(ctx)
+	}
 	return me.StartVCSProviderInstallation(ctx, req.GetProvider())
 }
 
