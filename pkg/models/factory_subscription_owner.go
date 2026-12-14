@@ -154,7 +154,7 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwner(tx *gorm.DB, nonblocking boo
 // for the provider.
 func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider SubscriptionProvider, nonblocking bool) (uuid.UUID, error) {
 	if provider == SubscriptionProviderClaude {
-		if err := RequireClaudeCodeBYOS(tx, o.OrganizationID); err != nil {
+		if err := RequireClaudeSubscriptionAccess(tx, o.OrganizationID); err != nil {
 			return uuid.Nil, err
 		}
 	}
@@ -419,7 +419,7 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 
 func requireSubscriptionRunOwner(tx *gorm.DB, provider SubscriptionProvider, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
 	if provider == SubscriptionProviderClaude {
-		if err := RequireClaudeCodeBYOS(tx, orgID); err != nil {
+		if err := RequireClaudeSubscriptionAccess(tx, orgID); err != nil {
 			return uuid.Nil, err
 		}
 	}

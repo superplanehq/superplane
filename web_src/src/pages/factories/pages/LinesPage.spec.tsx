@@ -66,6 +66,7 @@ import { clearBacklogAnalysisPending, markBacklogAnalysisPending } from "../lib/
 import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
+import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
 import {
   canvasQuery,
@@ -557,12 +558,19 @@ describe("LinesPage board", () => {
     { provider: "claude", name: "Claude" },
   ])("opens workspace Models from the $name subscription card", async ({ provider, name }) => {
     const user = userEvent.setup();
-    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
-      ...REFUND_FACTORY,
-      key: "TEAM",
-      urlId: "k7m2xqab",
-      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
-    });
+    render(
+      <ClaudeSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <LinesBoardSpecHarness
+          path="/org-1/workspaces/team-k7m2xqab"
+          factory={{
+            ...REFUND_FACTORY,
+            key: "TEAM",
+            urlId: "k7m2xqab",
+            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
+          }}
+        />
+      </ClaudeSubscriptionAccessContext.Provider>,
+    );
 
     const badge = screen.getByRole("button", { name: `${name} subscription` });
     await user.tab();

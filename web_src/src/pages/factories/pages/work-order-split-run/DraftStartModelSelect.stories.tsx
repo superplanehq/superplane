@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { http, HttpResponse } from "msw";
 import { Button } from "@/components/ui/button";
+import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { MobileDraftStartModelSelect } from "../../mobile/MobileDraftStartModelSelect";
 import { DraftStartModelSelect } from "./DraftStartModelSelect";
 import type { DraftStartSelection } from "./draftStartModel";
@@ -47,6 +48,7 @@ function Preview({
   appearance?: "labeled" | "ghost" | "icon";
 }) {
   const [selection, onChange] = useState<DraftStartSelection>(initialSelection);
+  const { data: catalog } = useFactoryLineRunnerModels("org-preview", "factory-preview", "ship");
   const [ready, setReady] = useState(!loading && !failed);
   const defaults = {
     values: ready ? { model, thinkingLevel: "high" } : undefined,
@@ -58,9 +60,7 @@ function Preview({
     ...selection,
     onChange,
     defaults,
-    organizationId: "org-preview",
-    factoryId: "factory-preview",
-    lineName: "ship",
+    catalog,
   };
   return (
     <div className="p-6">

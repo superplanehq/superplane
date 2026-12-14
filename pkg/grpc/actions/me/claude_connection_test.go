@@ -36,7 +36,7 @@ func memberContext(organizationID, userID uuid.UUID) context.Context {
 	))
 }
 
-func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOrganizationOptIn(t *testing.T) {
+func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOptIn(t *testing.T) {
 	r := claudeTestSetup(t)
 	support.SetHostedDefaultModel(t, "")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
@@ -51,14 +51,12 @@ func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOrganizationOptIn(t *te
 	require.NoError(t, err)
 	assert.Equal(t, r.Organization.ID, task.OrganizationID)
 	assert.False(t, task.IsTerminal())
+	require.NoError(t, task.RequireClaudeLoginTaskAdmission(db))
 
 	described, err := DescribeClaudeConnection(meContext(r), r.Encryptor)
 	require.NoError(t, err)
 	assert.Equal(t, models.ClaudeConnectionStatusPending, described.Connection.Status)
 	assert.True(t, described.Connection.Eligible)
-	enabled, err := models.OrganizationHasExperimentalFeatures(db, r.Organization.ID, features.FeatureClaudeCodeBYOS)
-	require.NoError(t, err)
-	assert.False(t, enabled)
 }
 
 func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *testing.T) {
@@ -84,8 +82,14 @@ func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *te
 	after, err := DescribeClaudeConnection(ctx, r.Encryptor)
 	require.NoError(t, err)
 	require.Empty(t, after.Connection.ActiveTaskId)
-	require.NotEmpty(t, after.Connection.Error)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 	require.Equal(t, []string{"sonnet"}, after.Connection.AvailableModels)
+
+	legacyMessage := "Claude Code could not load the available models. Refresh models to try again."
+	require.NoError(t, db.Model(c).Update("login_error", legacyMessage).Error)
+	after, err = DescribeClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 }
 
 func TestClaudeConnectionIsPersonalToTheMember(t *testing.T) {
