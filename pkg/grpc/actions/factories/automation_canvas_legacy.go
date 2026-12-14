@@ -396,7 +396,7 @@ func executionNode(node models.Node) models.Node {
 	}
 	// A workspace switch stores a blank model for subscriptions. The form omits it.
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	if node.ComponentName() == "runnerCodex" && credentials["source"] == runner.CredentialsSourceSubscription && node.Configuration["model"] == "" {
+	if models.SubscriptionProviderForRunner(node.ComponentName()) != "" && credentials["source"] == runner.CredentialsSourceSubscription && node.Configuration["model"] == "" {
 		delete(node.Configuration, "model")
 	}
 

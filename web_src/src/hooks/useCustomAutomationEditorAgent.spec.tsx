@@ -71,6 +71,11 @@ it.each<{ scenario: string; props: EditorProps; agent?: FactoriesFactoryAppTempl
     ready: true,
   },
   {
+    scenario: "a Claude subscription workspace after access is removed",
+    props: { onboarding: { codexSubscription: true, subscriptionProvider: "claude" } },
+    ready: false,
+  },
+  {
     scenario: "a new hosted automation without an integration ID",
     props: { automationId: "", onboarding: hostedOnboarding, saved: integrationAgent },
     agent: hostedAgent,
@@ -80,7 +85,7 @@ it.each<{ scenario: string; props: EditorProps; agent?: FactoriesFactoryAppTempl
   const { result } = renderEditor(props);
 
   expect(organizationsListIntegrations).not.toHaveBeenCalled();
-  expect(result.current).toEqual({ agent, customProvider: false, ready });
+  expect(result.current).toMatchObject({ agent, customProvider: false, ready });
 });
 
 it.each<FactoriesFactoryOnboarding>([

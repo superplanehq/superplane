@@ -31,9 +31,7 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 			if !isWorkspaceAgentComponent(node.ComponentName()) {
 				continue
 			}
-			credentials, _ := node.Configuration["credentials"].(map[string]any)
-			subscription := node.ComponentName() == "runnerCodex" && credentials["source"] == "subscription"
-			if subscription != config.CodexSubscription {
+			if nodeSubscriptionProvider(node) != config.SubscriptionProvider() {
 				needsRewrite = true
 				break
 			}
@@ -46,6 +44,9 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 			if err != nil {
 				return err
 			}
+			if config.SubscriptionProvider() != "" {
+				resolved.ModelOwnerID = versionOwnerID(ctx)
+			}
 			rewrite = &resolved
 		}
 		if _, err := rewriteCanvasAgents(tx, canvas, versionOwnerID(ctx), *rewrite); err != nil {
@@ -56,7 +57,10 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 }
 
 func onboardingAgentRewrite(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, config models.FactoryOnboardingConfig) (workspaceAgentRewrite, error) {
-	if config.CodexSubscription {
+	switch config.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		return claudeSubscriptionAgentRewrite(), nil
+	case models.SubscriptionProviderCodex:
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription"}, nil
 	}
 	if config.AgentIntegrationID == "" {
@@ -78,4 +82,14 @@ func onboardingAgentRewrite(tx *gorm.DB, deps IntakeDependencies, factory *model
 		}
 	}
 	return workspaceAgentRewriteFor(provider, integration.InstallationName, modelIDs)
+}
+
+// nodeSubscriptionProvider names the member subscription that an agent node
+// uses, or is empty when the node uses an API key or hosted models.
+func nodeSubscriptionProvider(node models.Node) models.SubscriptionProvider {
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	if credentials["source"] != "subscription" {
+		return ""
+	}
+	return models.SubscriptionProviderForRunner(node.ComponentName())
 }
