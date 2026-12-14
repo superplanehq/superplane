@@ -43,6 +43,12 @@ type runnerCloseTaskRequest struct {
 	Result string  `json:"result"`
 }
 
+var (
+	errRunnerArchiveTaskClosed     = errors.New("Task is closed or archived")
+	errRunnerArchiveTaskActive     = errors.New("Task has a running stage or an open pull request")
+	errRunnerArchiveTaskNotCreator = errors.New("This automation did not create the task")
+)
+
 type runnerRemoveArtifactRequest struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
@@ -307,56 +313,64 @@ func (s *Server) archiveRunnerCreatedTask(w http.ResponseWriter, r *http.Request
 		return
 	}
 	order, err := factoryModel.FindWorkOrderByRef(db, *request.Task)
-	if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
-		http.Error(w, "Task not found", http.StatusNotFound)
-		return
-	}
 	if err != nil {
-		writeRunnerTaskError(w, err)
-		return
-	}
-	if order.IsClosed() {
-		http.Error(w, "Task is closed or archived", http.StatusConflict)
-		return
-	}
-	created, err := order.CreatedByCanvas(db, scope.CanvasID)
-	if err != nil {
-		writeRunnerTaskError(w, err)
-		return
-	}
-	if !created {
-		http.Error(w, "This automation did not create the task", http.StatusForbidden)
-		return
-	}
-	busy, err := order.HasActiveWork(db, scope.CanvasRunID)
-	if err != nil {
-		writeRunnerTaskError(w, err)
-		return
-	}
-	if busy {
-		http.Error(w, "Task has a running stage or an open pull request", http.StatusConflict)
+		if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+			http.Error(w, "Task not found", http.StatusNotFound)
+		} else {
+			writeRunnerTaskError(w, err)
+		}
 		return
 	}
 
-	fromState := order.State
-	leftColumn, err := models.WorkOrderBoardColumn(db, order)
-	if err != nil {
-		log.WithError(err).Warnf("Failed to read the column for order %s", order.ID)
-		leftColumn = ""
-	}
-	changed, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
-		ToState:  models.FactoryWorkOrderStateClosed,
-		Result:   models.FactoryWorkOrderResultArchived,
-		Run:      &factoryevents.RunRef{ID: scope.CanvasRunID},
-		App:      &factoryevents.AppRef{ID: scope.CanvasID},
-		SkipSame: true,
+	var fromState, leftColumn string
+	err = db.Transaction(func(tx *gorm.DB) error {
+		// Manual stage starts hold this lock until their work is visible.
+		if err := order.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if order.IsClosed() {
+			return errRunnerArchiveTaskClosed
+		}
+		created, err := order.CreatedByCanvas(tx, scope.CanvasID)
+		if err != nil {
+			return err
+		}
+		if !created {
+			return errRunnerArchiveTaskNotCreator
+		}
+		busy, err := order.HasActiveWork(tx, scope.CanvasRunID)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return errRunnerArchiveTaskActive
+		}
+
+		fromState = order.State
+		leftColumn, err = models.WorkOrderBoardColumn(tx, order)
+		if err != nil {
+			log.WithError(err).Warnf("Failed to read the column for order %s", order.ID)
+			leftColumn = ""
+		}
+		_, err = order.UpdateStatus(tx, models.FactoryWorkOrderStatusUpdate{
+			ToState: models.FactoryWorkOrderStateClosed,
+			Result:  models.FactoryWorkOrderResultArchived,
+			Run:     &factoryevents.RunRef{ID: scope.CanvasRunID},
+			App:     &factoryevents.AppRef{ID: scope.CanvasID},
+		})
+		return err
 	})
 	if err != nil {
-		writeRunnerTaskError(w, err)
-		return
-	}
-	if !changed {
-		http.Error(w, "Task is closed or archived", http.StatusConflict)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			http.Error(w, "Task not found", http.StatusNotFound)
+		case errors.Is(err, errRunnerArchiveTaskClosed), errors.Is(err, errRunnerArchiveTaskActive):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, errRunnerArchiveTaskNotCreator):
+			http.Error(w, err.Error(), http.StatusForbidden)
+		default:
+			writeRunnerTaskError(w, err)
+		}
 		return
 	}
 	factoryactions.PublishWorkOrderClosed(db, factoryModel.OrganizationID, factoryModel, order, nil, fromState, models.FactoryWorkOrderResultArchived, false, leftColumn)

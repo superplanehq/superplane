@@ -3,8 +3,10 @@ package public
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -240,6 +242,57 @@ func TestRunnerWorkspaceRunCannotArchiveATaskWithActiveWork(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NoError(t, db.First(order, "id = ?", order.ID).Error)
 	assert.Equal(t, models.FactoryWorkOrderResultArchived, order.Result)
+}
+
+func TestRunnerWorkspaceRunCannotArchiveATaskWhileAManualStageStarts(t *testing.T) {
+	server, _, order, dispatch, _ := moveTaskFixture(t)
+	db := database.DB(t.Context())
+	token, runID := customAutomationRunnerToken(t, order, models.CanvasColumnKeyBacklog, "scheduled", map[string]any{"key": "value"})
+	require.NoError(t, db.Model(order).Update("source_run_id", runID).Error)
+	step := &dispatch.Steps[2]
+	step.StartMode = "manual"
+	require.NoError(t, db.Model(dispatch).Update("steps", dispatch.Steps).Error)
+	waitInStage(t, dispatch, step.StageKey)
+	runs, err := order.ListRuns(db)
+	require.NoError(t, err)
+	for _, run := range runs {
+		if run.ID != runID {
+			require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", run.ID).Update("state", models.CanvasRunStateFinished).Error)
+		}
+	}
+
+	start := db.Begin()
+	require.NoError(t, start.Error)
+	defer start.Rollback()
+	var startPID int
+	require.NoError(t, start.Raw("SELECT pg_backend_pid()").Scan(&startPID).Error)
+	require.NoError(t, order.LockForUpdate(start))
+	started, err := order.StartCustomStageAutomation(start, step.AppID, step.StageKey)
+	require.NoError(t, err)
+	require.NotNil(t, started.Run)
+
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		responses <- runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{"task":"`+order.ID.String()+`","result":"archived"}`)
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		require.NoError(t, db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", startPID).Scan(&waiting).Error)
+		return waiting
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, start.Commit().Error)
+
+	select {
+	case rec := <-responses:
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("Archive did not return after the manual stage start committed")
+	}
+	require.NoError(t, db.First(order, "id = ?", order.ID).Error)
+	assert.Equal(t, models.FactoryWorkOrderStateOpen, order.State)
+	run, err := models.FindUnscopedCanvasRun(db, started.Run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasRunStatePending, run.State)
 }
 
 func TestRunnerGetTaskFindsTaskByReference(t *testing.T) {
