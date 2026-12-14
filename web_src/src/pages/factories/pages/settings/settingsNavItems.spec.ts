@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
 
 import {
   FACTORY_SETTINGS_NAV_GROUPS,
@@ -7,6 +9,20 @@ import {
   filterFactorySettingsNavGroupsByPermission,
   omitFactorySettingsBillingItem,
 } from "./settingsNavItems";
+
+describe("subscription settings icons", () => {
+  it("gives Claude Code its own icon instead of reusing the Codex one", () => {
+    const items = FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
+    const codex = items.find((item) => item.id === "account-codex-usage");
+    const claude = items.find((item) => item.id === "account-claude-code");
+    if (!codex || !claude) throw new Error("Missing subscription settings items");
+    const codexLogo = render(createElement(codex.Icon)).container.querySelector("img")?.getAttribute("src");
+    const claudeLogo = render(createElement(claude.Icon)).container.querySelector("img")?.getAttribute("src");
+    expect(codexLogo).toBeTruthy();
+    expect(claudeLogo).toBeTruthy();
+    expect(claudeLogo).not.toBe(codexLogo);
+  });
+});
 
 describe("factorySettingsRouteFromPathname", () => {
   it("reads a canonical scoped settings route", () => {
@@ -51,6 +67,7 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Account",
       "Notifications",
       "Codex",
+      "Claude Code",
       "Cursor",
       "General",
       "Models",

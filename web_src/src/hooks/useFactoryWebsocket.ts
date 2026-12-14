@@ -9,7 +9,11 @@ import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys } from "./useFactoryData";
 import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
-import { invalidateSubscriptionState, invalidateWorkspaceModelQueries } from "./workspaceModelQueries";
+import {
+  invalidateSubscriptionState,
+  invalidateWorkspaceModelQueries,
+  invalidateTaskModelQueries,
+} from "./workspaceModelQueries";
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderIdsFromLists,
@@ -414,7 +418,7 @@ export function invalidateFactoryWorkOrderQueries(
   factoryId: string,
   orderId?: string,
 ): void {
-  invalidateModelCatalogs(queryClient, organizationId, factoryId);
+  void invalidateTaskModelQueries(queryClient, organizationId, factoryId);
   invalidateOrdersList(queryClient, organizationId, factoryId);
   invalidateCachedCanvasRuns(queryClient, organizationId, factoryId, orderId);
 
@@ -461,7 +465,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       if (!orderId) {
         return;
       }
-      invalidateModelCatalogs(queryClient, organizationId, factoryId);
+      void invalidateTaskModelQueries(queryClient, organizationId, factoryId);
       const version = (refreshVersion.current.get(orderId) ?? 0) + 1;
       refreshVersion.current.set(orderId, version);
       const isCurrent = () => refreshVersion.current.get(orderId) === version;
@@ -514,14 +518,6 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
   );
 }
 
-function invalidateModelCatalogs(queryClient: WorkOrderQueryClient, organizationId: string, factoryId: string) {
-  void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "line-runner-models"] });
-  void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "owner-eligibility"] });
-  void queryClient.invalidateQueries({
-    queryKey: ["organizations", organizationId, "selectable-llm-models", factoryId],
-  });
-}
-
 function refreshWorkspaceEvent(
   queryClient: WorkOrderQueryClient,
   organizationId: string,
@@ -530,7 +526,10 @@ function refreshWorkspaceEvent(
 ): boolean {
   switch (reason) {
     case "codex_connection":
-      invalidateSubscriptionState(queryClient, organizationId, factoryId);
+      invalidateSubscriptionState(queryClient, organizationId, factoryId, "codex");
+      return true;
+    case "claude_connection":
+      invalidateSubscriptionState(queryClient, organizationId, factoryId, "claude");
       return true;
     case "model_policy":
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) });

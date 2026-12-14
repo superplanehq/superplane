@@ -118,6 +118,11 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	if req.GetProspectiveSubscription() {
 		provider = prospectiveSubscriptionProvider(req.GetProspectiveSubscriptionProvider())
 	}
+	if provider == models.SubscriptionProviderClaude {
+		if err := models.CheckClaudeCodeBYOS(db, orgID); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
+		}
+	}
 	response := &pb.ListFactoryOwnerEligibilityResponse{Subscription: provider != "", OwnershipChangeAllowed: true}
 	if req.GetOrderId() != "" && response.Subscription {
 		order, err := findWorkOrder(db, factory, req.GetOrderId())

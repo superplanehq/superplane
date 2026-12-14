@@ -434,20 +434,14 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	var payload []byte
-	managedCredentials := false
+	var spec api.TaskPayload
 	if shouldSendTask {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		var spec api.TaskPayload
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
-		}
-		managedCredentials = len(spec.Authorization) > 0
-		if managedCredentials && (!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) ||
-			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)) {
-			return errRunnerUpgradeRequired
 		}
 	}
 	if shouldStartTask {
@@ -473,23 +467,42 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
+	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
+		db := database.DB(ctx)
+		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
+		if err != nil {
+			return err
+		}
+		messages.PublishRunnerTaskRejections(db, rejected)
+		if s.nodeRequestExecutor != nil && len(rejected.FailedTasks) > 0 {
+			go s.waitForTaskExecutionRequest(context.WithoutCancel(ctx), rejected.FailedTasks[0])
+		}
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	payload, err = s.refreshCodexSubscriptionTaskToken(ctx, task, payload)
-	if err != nil {
+	managedCredentials := len(spec.Authorization) > 0
+	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
+	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
 		Task:           json.RawMessage(payload),
-		ConfirmReceipt: managedCredentials,
+		ConfirmReceipt: confirmReceipt,
 	}); err != nil {
 		return err
 	}
-	if managedCredentials {
-		// Keep the task reserved until the runner confirms receipt, so a lost
-		// delivery can be retried and the first token request sees a running task.
+	if confirmReceipt {
+		// Keep the task reserved until receipt so runner callbacks see a running task.
 		connection.offeredTask = task.ID.String()
 		return nil
 	}
