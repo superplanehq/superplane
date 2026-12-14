@@ -31,6 +31,13 @@ function sourceOptions(settings: Settings) {
       visible: settings.subscription.offered || settings.source === "subscription",
       disabled: !settings.subscription.offered && settings.source !== "subscription",
     },
+    {
+      value: "claude-subscription",
+      label: "Claude subscriptions",
+      description: "Use each task owner’s personal Claude subscription for Claude Code.",
+      visible: settings.subscription.claudeEnabled && settings.subscription.offered,
+      disabled: !settings.subscription.offered && settings.source !== "claude-subscription",
+    },
   ].filter((option) => option.visible);
 }
 
@@ -44,7 +51,7 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
     <div
       role="group"
       aria-label="Model source"
-      className={cn("grid gap-3 sm:grid-cols-2", options.length > 2 && "lg:grid-cols-3")}
+      className={cn("grid gap-3 sm:grid-cols-2", options.length === 3 && "lg:grid-cols-3")}
     >
       {options.map((option) => {
         const active = settings.source === option.value;

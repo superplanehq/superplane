@@ -179,18 +179,9 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates the authored agent selection and keeps execution options.
-func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
-	return replaceAgentSelection(source, agent, nil)
-}
-
-// SwitchAgentSource updates the authored agent selection and removes effort the
-// destination does not support, even when the agent inherits its selection.
-func SwitchAgentSource(source string, agent *Agent, supportsThinkingLevel func(string) bool) (string, error) {
-	return replaceAgentSelection(source, agent, supportsThinkingLevel)
-}
-
-func replaceAgentSelection(source string, agent *Agent, supportsThinkingLevel func(string) bool) (string, error) {
+// ReplaceExplicitAgent updates a stored agent selection without making inherited
+// choices explicit. If provided, keepThinkingLevel also applies to inherited agents.
+func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -216,7 +207,7 @@ func replaceAgentSelection(source string, agent *Agent, supportsThinkingLevel fu
 		// Keep a model-only selection independent of the workspace's source.
 		next.Model = agent.Model
 	}
-	if next.ThinkingLevel != "" && supportsThinkingLevel != nil && !supportsThinkingLevel(next.ThinkingLevel) {
+	if keepThinkingLevel != nil && !keepThinkingLevel(previous.ThinkingLevel) {
 		next.ThinkingLevel = ""
 	}
 	if reflect.DeepEqual(previous, next) {
@@ -227,7 +218,7 @@ func replaceAgentSelection(source string, agent *Agent, supportsThinkingLevel fu
 		document.Content = slices.Delete(document.Content, i, i+2)
 		return encodeYAML(&root)
 	}
-	if err := field.value.Encode(next); err != nil {
+	if err := field.value.Encode(&next); err != nil {
 		return "", err
 	}
 	return encodeYAML(&root)

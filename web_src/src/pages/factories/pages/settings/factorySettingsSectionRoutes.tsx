@@ -49,6 +49,7 @@ import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/Mobi
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
 import { FactorySettingsAccountCursorPage } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { ClaudeAccountRoute } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
@@ -88,6 +89,7 @@ export const factorySettingsSectionRoutes = [
     path="account/codex-usage"
     element={<FactorySettingsAccountCodexUsagePage />}
   />,
+  <Route key="factory-settings-account-claude-code" path="account/claude-code" element={<ClaudeAccountRoute />} />,
   <Route
     key="factory-settings-account-cursor"
     path="account/cursor"

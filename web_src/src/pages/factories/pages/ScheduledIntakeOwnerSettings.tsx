@@ -26,13 +26,13 @@ export function ScheduledIntakeOwnerSettings({
   onSaved?: () => void;
 }) {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
-  const layout = useOptionalFactoriesLayout();
+  const onboarding = useOptionalFactoriesLayout()?.factory?.onboarding;
   const { canAct } = usePermissions();
   const [value, setValue] = useState(initialOwnerId ?? String(node.configuration?.defaultOwnerId ?? ""));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  if (!layout?.factory?.onboarding?.codexSubscription) return null;
-  if (usesSubscriptionRoundRobin(layout.factory.onboarding)) {
+  if (!onboarding?.codexSubscription) return null;
+  if (usesSubscriptionRoundRobin(onboarding)) {
     return (
       <div className="p-6">
         <WorkspaceRotationAssignmentNotice />

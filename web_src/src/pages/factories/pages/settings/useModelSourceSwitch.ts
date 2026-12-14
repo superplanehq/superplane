@@ -5,56 +5,73 @@ import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import type { LLMModelsSwitchDialog, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
 import { byokProviderProductName } from "./organizationLLMModelsCopy";
 
-type ModelSourceDialog = { step: "choose" } | { step: "subscription" } | { step: "connect" } | LLMModelsSwitchDialog;
+/** "subscription" is a ChatGPT subscription for Codex. */
+export type SubscriptionSwitchTarget = "subscription" | "claude-subscription";
+
+export function isSubscriptionTarget(target: string): target is SubscriptionSwitchTarget {
+  return target === "subscription" || target === "claude-subscription";
+}
+
+type ModelSourceDialog =
+  | { step: "choose" }
+  | { step: SubscriptionSwitchTarget }
+  | { step: "connect"; source: SubscriptionSwitchTarget }
+  | LLMModelsSwitchDialog;
+
+function switchedNoticeFor(target: LLMModelsSwitchTarget | SubscriptionSwitchTarget): string {
+  if (target === "subscription") return "Automations in this workspace now use Codex subscriptions.";
+  if (target === "claude-subscription") return "Automations in this workspace now use Claude subscriptions.";
+  if (target === "hosted") return "Automations in this workspace now use the SuperPlane agent.";
+  if (target === "custom") return "Automations in this workspace now use your custom provider.";
+  return `Automations in this workspace now use the ${byokProviderProductName(target)} agent.`;
+}
 
 export function useModelSourceSwitch(
   organizationId: string,
   factoryId: string,
-  onSaved: (target: LLMModelsSwitchTarget | "subscription") => void,
+  onSaved: (target: LLMModelsSwitchTarget | SubscriptionSwitchTarget) => void,
+  claudeEnabled: boolean | undefined,
   savedDefaultOwnerId = "",
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<ModelSourceDialog>(null);
+  const [requestedDialog, setDialog] = useState<ModelSourceDialog>(null);
+  const requiresClaude =
+    requestedDialog?.step === "claude-subscription" ||
+    (requestedDialog?.step === "connect" && requestedDialog.source === "claude-subscription");
+  if (requiresClaude && claudeEnabled === false) setDialog(null);
   const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
   const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
 
   const saveSwitch = async (
-    target: LLMModelsSwitchTarget | "subscription",
+    target: LLMModelsSwitchTarget | SubscriptionSwitchTarget,
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
+    if (target === "claude-subscription" && !claudeEnabled) return false;
     try {
       await switchSource.mutateAsync({
         source: target,
-        ...(target === "subscription" ? { defaultOwnerId } : {}),
+        ...(isSubscriptionTarget(target) ? { defaultOwnerId } : {}),
         apiKey: connection?.apiKey,
         ...(target === "custom" ? { baseUrl: connection?.baseUrl, apiType: connection?.apiType } : {}),
       });
       onSaved(target);
       setDialog(null);
-      setSwitchedNotice(
-        target === "subscription"
-          ? "Automations in this workspace now use Codex subscriptions."
-          : target === "hosted"
-            ? "Automations in this workspace now use the SuperPlane agent."
-            : target === "custom"
-              ? "Automations in this workspace now use your custom provider."
-              : `Automations in this workspace now use the ${byokProviderProductName(target)} agent.`,
-      );
+      setSwitchedNotice(switchedNoticeFor(target));
       showSuccessToast("Model source saved.");
       return true;
     } catch (switchError) {
       const message = getApiErrorMessage(switchError, "Unable to switch the model source.");
-      if (target === "subscription") setSubscriptionError(message);
+      if (isSubscriptionTarget(target)) setSubscriptionError(message);
       showErrorToast(message);
       return false;
     }
   };
 
   return {
-    dialog,
+    dialog: requiresClaude && !claudeEnabled ? null : requestedDialog,
     setDialog,
-    openDialog: (step: "choose" | "subscription" = "choose", ownerId?: string) => {
+    openDialog: (step: "choose" | SubscriptionSwitchTarget = "choose", ownerId?: string) => {
       setDefaultOwnerId(ownerId ?? savedDefaultOwnerId);
       setSubscriptionError(null);
       setDialog({ step });
