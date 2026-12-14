@@ -996,6 +996,81 @@ steps:
 	require.ErrorContains(t, err, "automation changed")
 }
 
+func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	subscription, owner := true, r.User.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		VCSIntegrationID: &vcsID, CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
+	}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+
+	ctx := onboardingContext(r)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	cases := []struct {
+		level, want string
+		explicit    bool
+		id          uuid.UUID
+	}{
+		{level: "minimal", explicit: true},
+		{level: "xhigh"},
+		{level: "high", want: "high", explicit: true},
+	}
+	for i := range cases {
+		test := &cases[i]
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect task with " + test.level + " thinking\n" +
+			"triggers:\n  - uses: manual\nagent:\n  thinking_level: " + test.level + "\n  skip_setup_commands: false\n"
+		if test.explicit {
+			source += "  harness: codex\n"
+		}
+		source += "steps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}, r.User, source)
+		require.NoError(t, err)
+		test.id = created.ID
+	}
+	changed, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceClaudeSubscription, "", "", "", r.User.String())
+	require.NoError(t, err)
+
+	for _, test := range cases {
+		t.Run(test.level, func(t *testing.T) {
+			require.Contains(t, changed, test.id)
+			live, err := models.FindLiveCanvasVersionInTransaction(db, test.id)
+			require.NoError(t, err)
+			agent := selectCustomAutomationAgent(live.Nodes)
+			assertClaudeSubscriptionAgent(t, agent)
+			require.Equal(t, test.want, configString(agent.Configuration, runner.ThinkingLevelKey), "live agent thinking level")
+
+			reopened, err := service.Read(ctx, r.Organization.ID, test.id)
+			require.NoError(t, err)
+			doc, err := automationspec.Parse(reopened.YAML)
+			require.NoError(t, err)
+			require.NotNil(t, doc.Agent)
+			require.Equal(t, test.want, doc.Agent.ThinkingLevel, "saved YAML thinking level")
+			require.NotNil(t, doc.Agent.SkipSetupCommands)
+			require.False(t, *doc.Agent.SkipSetupCommands)
+			if test.explicit {
+				require.Equal(t, automationspec.ClaudeCode, doc.Agent.Harness)
+				require.Equal(t, &automationspec.Credentials{Source: automationspec.Subscription}, doc.Agent.Credentials)
+			} else {
+				require.Empty(t, doc.Agent.Harness)
+				require.Nil(t, doc.Agent.Credentials)
+			}
+
+			edited := strings.Replace(reopened.YAML, "Inspect the task.", "Review the task.", 1)
+			_, err = service.Update(ctx, r.Organization.ID, test.id, r.User, edited, nil)
+			require.NoError(t, err)
+			saved, err := service.Read(ctx, r.Organization.ID, test.id)
+			require.NoError(t, err)
+			require.Equal(t, edited, saved.YAML)
+		})
+	}
+}
+
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

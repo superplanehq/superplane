@@ -215,7 +215,7 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
 		return &factoryTemplateAgent{
 			requestedModel:   requested,
-			component:        "runnerCodex",
+			component:        agent.component(),
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
 	}
@@ -500,7 +500,7 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		if node.Configuration == nil {
 			node.Configuration = map[string]any{}
 		}
-		node.Component = "runnerCodex"
+		node.Component = agent.component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
 		delete(node.Configuration, "model")
 		delete(node.Configuration, "maxTurns")
@@ -781,8 +781,8 @@ func deriveFactoryInstallParams(nodes []models.Node) map[string]string {
 }
 
 func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *factoryTemplateAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: "subscription"}
+	if agent := subscriptionFactoryTemplateAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return &factoryTemplateAgent{
@@ -793,6 +793,41 @@ func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []mod
 	return deriveFactoryAgent(nodes)
 }
 
+// subscriptionFactoryTemplateAgent runs template agents on the member
+// subscription of the workspace. It is nil when the workspace uses none.
+func subscriptionFactoryTemplateAgent(factory *models.Factory) *factoryTemplateAgent {
+	if factory == nil {
+		return nil
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		return &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: runner.CredentialsSourceSubscription}
+	case models.SubscriptionProviderCodex:
+		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: runner.CredentialsSourceSubscription}
+	default:
+		return nil
+	}
+}
+
+// subscriptionIntakeAgent is the intake agent for the member subscription of
+// the workspace. It is nil when the workspace uses none.
+func subscriptionIntakeAgent(factory *models.Factory) *intakeAgent {
+	if factory == nil {
+		return nil
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderClaude:
+		return &intakeAgent{
+			Component:   "runnerClaudeCode",
+			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
+		}
+	case models.SubscriptionProviderCodex:
+		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": runner.CredentialsSourceSubscription}}
+	default:
+		return nil
+	}
+}
+
 func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	if tx == nil || factory == nil {
 		return nil
@@ -801,8 +836,8 @@ func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 }
 
 func resetFactoryIntakeAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *intakeAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": "subscription"}}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return agent

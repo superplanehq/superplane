@@ -114,7 +114,7 @@ func TestFactorySubscriptionPolicyCombinesConnectedMembersCatalogs(t *testing.T)
 	request.AllowedModels = []string{"gpt-native-b"}
 	_, err = UpdateFactoryLLMModels(ctx, r.Organization.ID.String(), request)
 	require.Error(t, err, "a removed unavailable ID must be validated when added again")
-	request.Provider = "anthropic"
+	request.Provider = "openrouter"
 	_, err = UpdateFactoryLLMModels(ctx, r.Organization.ID.String(), request)
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))

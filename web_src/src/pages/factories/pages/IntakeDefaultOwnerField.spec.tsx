@@ -20,7 +20,7 @@ let eligibleMembers = [
 ];
 let isPending = false;
 let isError = false;
-const refetch = vi.fn(async () => ({}));
+const refetch = vi.fn<() => Promise<{ isSuccess: boolean; data?: { members: typeof eligibleMembers } }>>();
 vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
   useFactoryOwnerEligibility: () => ({
     data: { members: eligibleMembers },
@@ -46,7 +46,8 @@ describe("IntakeDefaultOwnerField", () => {
     ];
     isPending = false;
     isError = false;
-    refetch.mockClear();
+    refetch.mockReset();
+    refetch.mockResolvedValue({ isSuccess: true, data: { members: [{ userId: "alice", eligible: true }] } });
   });
 
   it("requires a connected new owner and preserves a disconnected saved owner", async () => {
@@ -103,6 +104,26 @@ describe("IntakeDefaultOwnerField", () => {
       expect(screen.getByRole("combobox", { name: /Default task owner/ })).toBeEnabled();
       expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Alice");
       expect(screen.queryByText("No members have ChatGPT connected.")).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the saved owner when reconnect does not confirm eligibility (success: %s)",
+    async (success) => {
+      eligibleMembers = [{ userId: "bob", eligible: true }];
+      refetch.mockResolvedValue({ isSuccess: success, data: { members: [{ userId: "alice", eligible: !success }] } });
+      const onChange = vi.fn();
+      render(
+        <IntakeDefaultOwnerField organizationId="org" factoryId="factory" value="bob" required onChange={onChange} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Finish Codex sign-in" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Finish Codex sign-in" })).not.toBeInTheDocument(),
+      );
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole("combobox", { name: /Default task owner/ })).toHaveTextContent("Bob");
+      expect(screen.getByRole("button", { name: "Connect Codex" })).toBeEnabled();
     },
   );
 
