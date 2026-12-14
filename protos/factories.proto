@@ -2431,6 +2431,7 @@ message WorkOrder {
   // Runs with no task, such as webhook runs, that attached to this task
   // while it waited in a stage.
   repeated WorkOrderExecution attached_runs = 32;
+  bool fast_mode = 33;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2720,6 +2721,7 @@ message UpdateWorkOrderRequest {
   optional string title = 3;
   optional string description = 4;
   optional string refinement_model = 5;
+  optional bool fast_mode = 6;
 }
 
 message UpdateWorkOrderResponse {
@@ -3306,6 +3308,7 @@ message ListFactoryLineRunnerModelsResponse {
   bool uses_hosted_funding = 2;
   map<string, FactoryLineRunnerThinking> thinking_by_model = 3;
   FactoryLineRunnerThinking default_thinking = 4;
+  bool default_supports_fast_mode = 5;
 }
 
 // Present when the runner catalog reports the effort levels for a choice.
@@ -3322,6 +3325,7 @@ message ListFactoryLLMModelsRequest {
 message FactoryLLMModel {
   string id = 1;
   string name = 2;
+  bool supports_fast_mode = 3;
 }
 
 message ListFactoryLLMModelsResponse {

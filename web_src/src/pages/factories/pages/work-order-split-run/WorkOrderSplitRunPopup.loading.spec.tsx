@@ -32,6 +32,8 @@ const lookupState = vi.hoisted(() => ({
   artifactsLoading: false,
   artifactsError: null as Error | null,
   ready: false,
+  codexSubscription: false,
+  supportsFastMode: false,
   claudeThinkingLevels: undefined as string[] | undefined,
 }));
 
@@ -41,7 +43,12 @@ vi.mock("@/hooks/useFactoryData", () => {
     ...actual,
     useFactory: () => ({
       data: lookupState.factoryHasData
-        ? { id: "factory-1", planning: lookupState.planning, lines: REFUND_FACTORY_LINES }
+        ? {
+            id: "factory-1",
+            planning: lookupState.planning,
+            lines: REFUND_FACTORY_LINES,
+            onboarding: { codexSubscription: lookupState.codexSubscription },
+          }
         : undefined,
       isPending: lookupState.factoryPending,
       isSuccess: !lookupState.factoryPending && !lookupState.factoryError,
@@ -59,6 +66,7 @@ vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
   useFactoryLineRunnerModels: () => ({
     data: {
       models: [
+        { id: "openai/gpt-6.1-sol", supportsFastMode: lookupState.supportsFastMode },
         { id: "task-model", name: "Task model" },
         { id: "opus", name: "Claude Opus" },
         { id: "sonnet", name: "Claude Sonnet" },
@@ -243,6 +251,8 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     lookupState.artifactsLoading = false;
     lookupState.artifactsError = null;
     lookupState.ready = false;
+    lookupState.codexSubscription = false;
+    lookupState.supportsFastMode = false;
     lookupState.claudeThinkingLevels = undefined;
     window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
   });
@@ -501,6 +511,23 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
       expect(Boolean(screen.queryByTestId("redesign-console-variant"))).toBe(showsConsole);
     },
   );
+
+  it.each([true, false])("uses model support for Fast mode when Planning is off (%s)", async (supportsFastMode) => {
+    lookupState.planning.enabled = false;
+    lookupState.codexSubscription = true;
+    lookupState.supportsFastMode = supportsFastMode;
+
+    renderPopup(undefined, undefined, async () => {});
+
+    const menu = screen.queryByRole("button", { name: "Fast mode" });
+    if (!supportsFastMode) {
+      expect(menu).not.toBeInTheDocument();
+      return;
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "Fast mode" }));
+    expect(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Thinking" })).not.toBeInTheDocument();
+  });
 
   it("keeps a draft on the analysis popup when artifact lookup fails", () => {
     lookupState.artifactsError = new Error("artifacts unavailable");

@@ -24,6 +24,7 @@ import {
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
+import { DraftStartFastModeItem, type TaskFastModeScope } from "../../TaskFastModeMenuItem";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -49,6 +50,7 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
  */
 export function DraftStartModelSelect({
   catalog,
+  task,
   model,
   thinkingLevel,
   defaults,
@@ -57,6 +59,7 @@ export function DraftStartModelSelect({
   appearance = "icon",
 }: {
   catalog?: FactoryLineRunnerModels;
+  task?: TaskFastModeScope;
   model?: string;
   thinkingLevel?: string;
   defaults: DraftStartDefaults;
@@ -125,6 +128,7 @@ export function DraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
+        <DraftStartFastModeItem task={task} model={model} defaults={defaults} catalog={catalog} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

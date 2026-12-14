@@ -48,6 +48,12 @@ func ListFactoryLineRunnerModels(
 		Models:            serializeLineRunnerModels(catalog.ids(), catalog.names),
 		UsesHostedFunding: catalog.usesHostedFunding,
 	}
+	if ownerID != uuid.Nil && factory.SubscriptionProvider() == models.SubscriptionProviderCodex {
+		if err := addCodexFastModeCapabilities(db, factory, ownerID, response); err != nil {
+			return nil, err
+		}
+		return response, nil
+	}
 	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
 		return response, nil
 	}
@@ -84,6 +90,28 @@ func ListFactoryLineRunnerModels(
 		response.DefaultThinking = &pb.FactoryLineRunnerThinking{SupportedEffortLevels: levels}
 	}
 	return response, nil
+}
+
+func addCodexFastModeCapabilities(db *gorm.DB, factory *models.Factory, ownerID uuid.UUID, response *pb.ListFactoryLineRunnerModelsResponse) error {
+	if len(response.Models) == 0 {
+		return nil
+	}
+	connection, err := models.FindCodexConnection(db, factory.OrganizationID, ownerID)
+	if errors.Is(err, models.ErrCodexConnectionNotFound) {
+		return nil
+	}
+	if err != nil {
+		return factoryErrorToStatus(err, "failed to list model capabilities")
+	}
+	defaultModel, err := models.ResolveFactoryCodexSubscriptionModel(db, factory.OrganizationID, factory.ID, ownerID, "")
+	if err != nil && !errors.Is(err, models.ErrSubscriptionModelUnavailable) {
+		return factoryErrorToStatus(err, "failed to resolve the default model")
+	}
+	response.DefaultSupportsFastMode = err == nil && connection.SupportsFastMode(defaultModel)
+	for _, model := range response.Models {
+		model.SupportsFastMode = connection.SupportsFastMode(model.Id)
+	}
+	return nil
 }
 
 func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) ([]string, bool, error) {
