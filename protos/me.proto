@@ -59,6 +59,51 @@ service Me {
     option (google.api.http) = { delete: "/api/v1/me/codex-connection" };
   }
 
+  rpc DescribeClaudeConnection(DescribeClaudeConnectionRequest) returns (DescribeClaudeConnectionResponse) {
+    option (google.api.http) = { get: "/api/v1/me/claude-connection" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe the Claude subscription connection";
+      description: "Returns the calling member's Claude subscription connection in this organization";
+      tags: "Me";
+    };
+  }
+
+  rpc StartClaudeConnection(StartClaudeConnectionRequest) returns (StartClaudeConnectionResponse) {
+    option (google.api.http) = { post: "/api/v1/me/claude-connection" body: "*" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Start Claude sign-in";
+      description: "Starts a runner task that runs claude setup-token for the calling member";
+      tags: "Me";
+    };
+  }
+
+  rpc SubmitClaudeConnectionCode(SubmitClaudeConnectionCodeRequest) returns (SubmitClaudeConnectionCodeResponse) {
+    option (google.api.http) = { post: "/api/v1/me/claude-connection:submit-code" body: "*" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Submit the Claude authorization code";
+      description: "Sends the code that Claude shows after sign-in to the running sign-in task";
+      tags: "Me";
+    };
+  }
+
+  rpc CancelClaudeConnection(CancelClaudeConnectionRequest) returns (CancelClaudeConnectionResponse) {
+    option (google.api.http) = { post: "/api/v1/me/claude-connection:cancel" body: "*" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Cancel Claude sign-in";
+      description: "Stops the calling member's Claude sign-in task";
+      tags: "Me";
+    };
+  }
+
+  rpc DisconnectClaudeConnection(DisconnectClaudeConnectionRequest) returns (DisconnectClaudeConnectionResponse) {
+    option (google.api.http) = { delete: "/api/v1/me/claude-connection" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Disconnect the Claude subscription";
+      description: "Removes the calling member's Claude subscription token from this organization";
+      tags: "Me";
+    };
+  }
+
 
   rpc ListCodexUsage(ListCodexUsageRequest) returns (ListCodexUsageResponse) {
     option (google.api.http) = {
@@ -542,6 +587,47 @@ message CancelCodexConnectionResponse { Superplane.Factories.FactoryCodexConnect
 
 message DisconnectCodexConnectionRequest { }
 message DisconnectCodexConnectionResponse { Superplane.Factories.FactoryCodexConnection connection = 1; }
+
+// One member's Claude subscription connection in an organization.
+message ClaudeConnection {
+  string id = 1;
+  // pending, ready, reconnect_required, or disconnected.
+  string status = 2;
+  // The Claude sign-in link while sign-in waits for a code.
+  string authorize_url = 3;
+  // The last sign-in error.
+  string error = 4;
+  string account_label = 5;
+  string active_task_id = 6;
+  // True when this member can connect a Claude subscription in this organization.
+  bool eligible = 7;
+  // True after the member submits a code and before sign-in finishes.
+  bool code_submitted = 8;
+  google.protobuf.Timestamp connected_at = 9;
+  google.protobuf.Timestamp expires_at = 10;
+  // Latest observed usage windows of the Claude subscription.
+  repeated Superplane.Factories.ClaudeUsageWindow usage = 11;
+  google.protobuf.Timestamp usage_observed_at = 12;
+  // Models available to this Claude subscription.
+  repeated string available_models = 13;
+  map<string, string> model_names = 14;
+  google.protobuf.Timestamp models_loaded_at = 15;
+}
+
+message DescribeClaudeConnectionRequest { }
+message DescribeClaudeConnectionResponse { ClaudeConnection connection = 1; }
+
+message StartClaudeConnectionRequest { bool refresh_catalog = 1; }
+message StartClaudeConnectionResponse { ClaudeConnection connection = 1; }
+
+message SubmitClaudeConnectionCodeRequest { string code = 1; }
+message SubmitClaudeConnectionCodeResponse { ClaudeConnection connection = 1; }
+
+message CancelClaudeConnectionRequest { }
+message CancelClaudeConnectionResponse { ClaudeConnection connection = 1; }
+
+message DisconnectClaudeConnectionRequest { }
+message DisconnectClaudeConnectionResponse { ClaudeConnection connection = 1; }
 
 // Safe personal connection information. Credentials never leave the API.
 message CursorConnection {

@@ -76,7 +76,7 @@ function SetupFooter({ setup, onCreated }: { setup: GitHubIntakeSetupModel; onCr
       <Button
         type="button"
         className="w-full"
-        disabled={setup.createIntake.isPending}
+        disabled={setup.owner.ownerMissing || setup.createIntake.isPending}
         onClick={() => {
           void setup.createGithubIntake().then((created) => {
             if (created) {

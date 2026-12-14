@@ -13,7 +13,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 const STANDARD_LIBRARY_REPOSITORY = "superplanehq/stdlib";
 
-export function WorkspaceTemplates() {
+function useWorkspaceTemplates() {
   const [templates, setTemplates] = useState<FactoriesWorkspaceTemplate[]>([]);
   const [repository, setRepository] = useState(STANDARD_LIBRARY_REPOSITORY);
   const [sha, setSHA] = useState("");
@@ -87,6 +87,37 @@ export function WorkspaceTemplates() {
   const repositories = [
     ...new Set(templates.map((entry) => entry.repository).filter((name): name is string => !!name)),
   ].sort();
+  return {
+    templates,
+    repositories,
+    repository,
+    setRepository,
+    sha,
+    setSHA,
+    error,
+    pending,
+    reload: () => setLoadAttempt((attempt) => attempt + 1),
+    register,
+    refreshStandardLibrary,
+    withdraw,
+  };
+}
+
+export function WorkspaceTemplates() {
+  const {
+    templates,
+    repositories,
+    repository,
+    setRepository,
+    sha,
+    setSHA,
+    error,
+    pending,
+    reload,
+    register,
+    refreshStandardLibrary,
+    withdraw,
+  } = useWorkspaceTemplates();
   return (
     <section className="space-y-6 py-6" aria-labelledby="workspace-templates-heading">
       <div>
@@ -127,7 +158,7 @@ export function WorkspaceTemplates() {
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
           {error}
-          <Button variant="outline" size="sm" onClick={() => setLoadAttempt(loadAttempt + 1)} disabled={pending}>
+          <Button variant="outline" size="sm" onClick={reload} disabled={pending}>
             Reload list
           </Button>
         </div>
