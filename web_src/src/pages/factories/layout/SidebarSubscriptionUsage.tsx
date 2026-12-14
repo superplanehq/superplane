@@ -1,7 +1,8 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import type { FactoriesClaudeUsageWindow, FactoriesCodexUsageWindow, MeCodexUsageConnection } from "@/api-client";
+import { Button } from "@/components/ui/button";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
@@ -66,12 +67,17 @@ function codexGroups(connections: MeCodexUsageConnection[] | undefined): UsageGr
   const ready = (connections ?? []).filter((connection) => connection.status === "ready");
   const groups = ready.map((connection, index) => {
     const id = connection.id ?? String(index);
-    const rows = (connection.limits ?? []).flatMap((limit, limitIndex) => {
+    const limits = connection.limits ?? [];
+    const multipleLimits = limits.filter((limit) => limit.primary || limit.secondary).length > 1;
+    const rows = limits.flatMap((limit, limitIndex) => {
       const prefix = `${id}-${limit.limitId ?? limitIndex}`;
+      const limitName = limit.limitName || limit.limitId || "Codex";
       return [
         limit.primary ? codexWindowRow(`${prefix}-primary`, limit.primary, "Primary window") : undefined,
         limit.secondary ? codexWindowRow(`${prefix}-secondary`, limit.secondary, "Secondary window") : undefined,
-      ].filter((row): row is UsageRowData => row !== undefined);
+      ]
+        .filter((row): row is UsageRowData => row !== undefined)
+        .map((row) => (multipleLimits ? { ...row, label: `${limitName} · ${row.label}` } : row));
     });
     return { key: id, title: connection.accountLabel || "ChatGPT subscription", rows };
   });
@@ -84,6 +90,11 @@ function codexGroups(connections: MeCodexUsageConnection[] | undefined): UsageGr
 
 function UsageRow({ row }: { row: UsageRowData }) {
   const expired = useTimeHasPassed(row.resetsAt);
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setMinute((value) => value + 1), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const remaining = remainingPercent(row.usedPercent);
   const rounded = remaining === undefined ? undefined : Math.round(remaining);
   const timeUntil = expired ? undefined : formatTimeUntil(row.resetsAt);
@@ -159,7 +170,18 @@ function UsageTrigger({
   };
 
   return (
-    <div ref={setContainer} className="relative flex" onPointerEnter={hoverStart} onPointerLeave={hoverEnd}>
+    <div
+      ref={setContainer}
+      className="relative flex"
+      onPointerEnter={hoverStart}
+      onPointerLeave={hoverEnd}
+      onBlur={(event) => {
+        // Keep the panel open while focus moves between the trigger and the panel.
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        skipNextFocus.current = false;
+        setFocused(false);
+      }}
+    >
       <Popover
         open={hovered || focused || pinned}
         onOpenChange={(next) => {
@@ -167,8 +189,10 @@ function UsageTrigger({
         }}
       >
         <PopoverTrigger asChild>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             aria-label={name}
             className={factoriesRailControlClassName}
             onClick={(event) => {
@@ -182,13 +206,9 @@ function UsageTrigger({
               }
               setFocused(true);
             }}
-            onBlur={() => {
-              skipNextFocus.current = false;
-              setFocused(false);
-            }}
           >
             {icon}
-          </button>
+          </Button>
         </PopoverTrigger>
         <PopoverContent
           side="right"
@@ -271,7 +291,8 @@ export function SidebarSubscriptionUsage({
 }) {
   const claudeAccess = useClaudeSubscriptionAccess(organizationId);
   const claude = useClaudeConnection(organizationId, claudeAccess.enabled === true);
-  const claudeVisible = subscriptionUsageVisible(claude.query, claudeConnectionReady(claude.query.data));
+  const claudeVisible =
+    claudeAccess.enabled === true && subscriptionUsageVisible(claude.query, claudeConnectionReady(claude.query.data));
 
   const codex = useFactoryCodexConnection(organizationId, factoryId, true, false);
   const codexConnection = codex.query.data;

@@ -230,6 +230,15 @@ describe("keyboard use", () => {
     expect(trigger).toHaveFocus();
   });
 
+  it("keeps the panel open when tabbing into the settings link", async () => {
+    state.claude = readyClaude([{ id: "five_hour", usedPercent: 10, resetsAt: inHours(2) }]);
+    renderUsage();
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(within(screen.getByLabelText("Usage")).getByRole("link")).toHaveFocus();
+    expect(screen.getByLabelText("Usage")).toBeInTheDocument();
+  });
+
   it("opens on hover", async () => {
     state.claude = readyClaude();
     renderUsage();
