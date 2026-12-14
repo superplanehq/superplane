@@ -44,6 +44,9 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		if cmd.Parent() != nil && cmd.Parent().Name() == "auth" && cmd.Name() == "login" {
+			return nil
+		}
 		return ValidateEnvironmentContext()
 	},
 }
@@ -124,6 +127,14 @@ func defaultBindOptions() core.BindOptions {
 	}
 }
 
+// localBindOptions is for commands that never call the API with the saved
+// credential, so an unreadable credential must not block them.
+func localBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.NewAPIClient = nil
+	return options
+}
+
 func GetAPIURL() string {
 	if context, ok := GetEnvironmentContext(); ok {
 		return context.URL
@@ -142,7 +153,12 @@ func GetAPIToken() string {
 	}
 
 	if currentContext, ok := GetCurrentContext(); ok {
-		return currentContext.APIToken
+		token, err := currentContext.loadCredential()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: could not load saved credentials: %v\n", err)
+			Exit(1)
+		}
+		return token
 	}
 
 	return ""

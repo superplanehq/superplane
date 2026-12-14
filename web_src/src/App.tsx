@@ -1,3 +1,4 @@
+import { CLIAuthorize } from "@/pages/auth/CLIAuthorize";
 import { TeamUpgradeReturn } from "@/pages/organization/settings/TeamUpgradeReturn";
 import { TooltipProvider } from "@/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -289,6 +290,7 @@ function AppRouter() {
               <Route path="login" element={<Login />} />
               <Route path="login/sso/:slug" element={<OrganizationSsoLogin />} />
               <Route path="signup" element={<Login mode="signup" />} />
+              <Route path="cli/authorize/:requestId" element={withAuthOnly(CLIAuthorize)} />
               <Route path="welcome" element={withAuthOnly(WelcomeRedirect)} />
               <Route path="onboarding" element={withAuthOnly(OrganizationOnboardingRoute)} />
               <Route path="setup" element={<OwnerSetup />} />

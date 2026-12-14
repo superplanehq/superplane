@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,14 +17,17 @@ const (
 )
 
 type ConfigContext struct {
-	URL            string  `json:"url" yaml:"url"`
-	Organization   string  `json:"organization" yaml:"organization"`
-	OrganizationID string  `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
-	APIToken       string  `json:"apiToken" yaml:"apiToken"`
-	App            *string `json:"app,omitempty" yaml:"app,omitempty"`
-	Canvas         *string `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
-	Factory        *string `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
-	Workspace      *string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	URL              string  `json:"url" yaml:"url"`
+	Organization     string  `json:"organization" yaml:"organization"`
+	OrganizationID   string  `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
+	APIToken         string  `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
+	CredentialID     string  `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
+	CredentialKind   string  `json:"credentialKind,omitempty" yaml:"credentialKind,omitempty"`
+	CredentialInFile bool    `json:"credentialInFile,omitempty" yaml:"credentialInFile,omitempty"`
+	App              *string `json:"app,omitempty" yaml:"app,omitempty"`
+	Canvas           *string `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
+	Factory          *string `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
+	Workspace        *string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
 func activeAppID(context ConfigContext) string {
@@ -51,6 +55,9 @@ func normalizeContext(context ConfigContext) ConfigContext {
 
 func ContextSelector(context ConfigContext) string {
 	context = normalizeContext(context)
+	if context.CredentialID != "" {
+		return fmt.Sprintf("%s/@%s", context.URL, context.CredentialID)
+	}
 	id := context.OrganizationID
 	if id == "" {
 		id = context.Organization
@@ -81,7 +88,7 @@ func GetContexts() []ConfigContext {
 	normalized := make([]ConfigContext, 0, len(contexts))
 	for _, context := range contexts {
 		context = normalizeContext(context)
-		if context.URL == "" || context.APIToken == "" {
+		if context.URL == "" || (context.APIToken == "" && context.CredentialID == "") {
 			continue
 		}
 		normalized = append(normalized, context)
@@ -174,18 +181,39 @@ func SwitchContext(baseURL, org string) (*ConfigContext, error) {
 		return nil, fmt.Errorf("organization is required")
 	}
 
-	for i, c := range contexts {
-		if c.URL == url && c.OrganizationID != "" && c.OrganizationID == name {
-			return saveCurrent(contexts[i])
+	var matchesByID, matchesByName []ConfigContext
+	for _, context := range contexts {
+		if context.URL != url {
+			continue
+		}
+		if context.OrganizationID == name {
+			matchesByID = append(matchesByID, context)
+		}
+		if context.Organization == name {
+			matchesByName = append(matchesByName, context)
 		}
 	}
-	for i, c := range contexts {
-		if c.URL == url && c.Organization == name {
-			return saveCurrent(contexts[i])
-		}
+	if len(matchesByID) > 0 {
+		return saveDirectContext(matchesByID)
+	}
+	if len(matchesByName) > 0 {
+		return saveDirectContext(matchesByName)
 	}
 
 	return nil, fmt.Errorf("no context found for %s %q", url, name)
+}
+
+func saveDirectContext(matches []ConfigContext) (*ConfigContext, error) {
+	if hasStoredCredential(matches) {
+		return saveCurrent(matches[len(matches)-1])
+	}
+	return saveCurrent(matches[0])
+}
+
+func hasStoredCredential(contexts []ConfigContext) bool {
+	return slices.ContainsFunc(contexts, func(context ConfigContext) bool {
+		return context.CredentialID != ""
+	})
 }
 
 func contextMatchesOrgArg(c ConfigContext, orgOrID string) bool {
@@ -261,6 +289,10 @@ func SwitchContextByOrganization(orgOrID, urlFilter string) (*ConfigContext, err
 
 	urls := distinctBaseURLs(candidates)
 	if len(urls) == 1 {
+		// Repeated sign-ins retain previous credentials as separate contexts.
+		if hasStoredCredential(candidates) {
+			return saveCurrent(candidates[len(candidates)-1])
+		}
 		return nil, fmt.Errorf(
 			"multiple saved contexts match %q at %s; remove duplicate entries from your config",
 			orgOrID,
@@ -289,7 +321,7 @@ func UpsertContext(context ConfigContext) (ConfigContext, error) {
 	if context.URL == "" {
 		return ConfigContext{}, fmt.Errorf("organization URL is required")
 	}
-	if context.APIToken == "" {
+	if context.APIToken == "" && context.CredentialID == "" {
 		return ConfigContext{}, fmt.Errorf("API token is required")
 	}
 
@@ -324,7 +356,7 @@ func findMatchingContextIndex(contexts []ConfigContext, context ConfigContext) i
 	}
 
 	for i, existing := range contexts {
-		if existing.OrganizationID != "" {
+		if existing.OrganizationID != "" || existing.CredentialID != "" {
 			continue
 		}
 		if existing.URL == context.URL && existing.Organization == context.Organization {

@@ -60,6 +60,6 @@ var contextCmd = &cobra.Command{
 
 func init() {
 	contextCmd.Flags().String("url", "", "installation base URL when multiple contexts match")
-	core.Bind(contextCmd, &ContextCommand{}, defaultBindOptions())
+	core.Bind(contextCmd, &ContextCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextCmd)
 }
