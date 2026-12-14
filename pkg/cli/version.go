@@ -84,7 +84,7 @@ func ShouldStartUpdateCheck(args []string) bool {
 		case "--config", "--output", "-o":
 			skipValue = true
 			continue
-		case "-h", "--help", "help", "--version", "version", "completion", "upgrade", "self-update":
+		case "-h", "--help", "help", "--version", "version", "completion", "upgrade", "self-update", "auth":
 			return false
 		}
 

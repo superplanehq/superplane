@@ -44,6 +44,9 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		if cmd.Parent() != nil && cmd.Parent().Name() == "auth" && cmd.Name() == "login" {
+			return nil
+		}
 		return ValidateEnvironmentContext()
 	},
 }
@@ -142,7 +145,8 @@ func GetAPIToken() string {
 	}
 
 	if currentContext, ok := GetCurrentContext(); ok {
-		return currentContext.APIToken
+		token, _ := currentContext.loadCredential()
+		return token
 	}
 
 	return ""
