@@ -56,10 +56,10 @@ function renderCard(order: FactoriesWorkOrder, props: Partial<ComponentProps<typ
 }
 
 describe("WorkOrderCard source icon", () => {
-  it("shows the creator's shield on a recognized origin link", async () => {
+  it.each(["shield", "sparkles"])("shows the creator's %s icon on a recognized origin link", async (icon) => {
     const href = "https://github.com/acme/payments/issues/12";
     const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
-      data: { customAutomation: { settings: { icon: "shield" } } },
+      data: { customAutomation: { settings: { icon } } },
       request: new Request("http://localhost/automation"),
       response: new Response(),
     });
@@ -77,7 +77,7 @@ describe("WorkOrderCard source icon", () => {
       );
 
       const source = screen.getByRole("link", { name: "GitHub issues acme/payments#12" });
-      await waitFor(() => expect(source.querySelector("svg.lucide-shield")).toBeInTheDocument());
+      await waitFor(() => expect(source.querySelector(`svg.lucide-${icon}`)).toBeInTheDocument());
       expect(source).toHaveAttribute("href", href);
       expect(describeAutomation).toHaveBeenCalledWith(
         expect.objectContaining({
