@@ -133,13 +133,23 @@ func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
-func (u *User) UpdateTokenHash(tokenHash string) error {
+func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
 	if u.IsManagedService() {
 		return ErrManagedServiceCredentials
 	}
-	u.UpdatedAt = time.Now()
-	u.TokenHash = tokenHash
-	return database.Conn().Save(u).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if _, err := LockOrganization(tx, u.OrganizationID); err != nil {
+			return err
+		}
+		result := tx.Model(u).Where("id = ? AND organization_id = ?", u.ID, u.OrganizationID).Update("token_hash", tokenHash)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
 
 // ClearTokenHashesForAccountInTransaction wipes the API token hash on every

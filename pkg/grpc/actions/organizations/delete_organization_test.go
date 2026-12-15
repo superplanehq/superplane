@@ -221,7 +221,7 @@ func Test__DeleteOrganization_TransactionRollback(t *testing.T) {
 		key, err := models.CreateAPIKey(db, r.Organization.ID, "Rollback test key", nil, r.User, nil, nil)
 		require.NoError(t, err)
 		keyHash := crypto.HashToken(uuid.NewString())
-		require.NoError(t, key.UpdateTokenHash(keyHash))
+		require.NoError(t, key.UpdateTokenHash(db, keyHash))
 		personalToken := models.NewUserAPIToken(r.User, "Rollback test token", crypto.HashToken(uuid.NewString()))
 		require.NoError(t, models.CreateUserAPIToken(db, personalToken))
 

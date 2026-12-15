@@ -59,7 +59,7 @@ func createOrganizationDeletionCredentials(t *testing.T, db *gorm.DB, member *mo
 	require.NoError(t, err)
 	keyToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
-	require.NoError(t, key.UpdateTokenHash(crypto.HashToken(keyToken)))
+	require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(keyToken)))
 	personalToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
 	require.NoError(t, models.CreateUserAPIToken(db, models.NewUserAPIToken(member.ID, "Deletion test token", crypto.HashToken(personalToken))))

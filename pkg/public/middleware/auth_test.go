@@ -162,7 +162,7 @@ func TestOrganizationAuthMiddleware_BearerAuth(t *testing.T) {
 	t.Run("existing api token still reaches next handler", func(t *testing.T) {
 		rawToken, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 		req.Header.Set("Authorization", "Bearer "+rawToken)
@@ -242,11 +242,11 @@ func TestOrganizationAuthMiddleware_BearerAuth(t *testing.T) {
 	t.Run("personal token for blocked account is rejected", func(t *testing.T) {
 		rawToken, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 		require.NoError(t, r.Account.Block(database.Conn(), time.Now()))
 
 		// Re-set hash after block cleared it so we exercise the blocked-account check.
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 		req.Header.Set("Authorization", "Bearer "+rawToken)
@@ -267,7 +267,7 @@ func TestOrganizationAuthMiddleware_RejectsCredentialsForDeletedOrganization(t *
 	require.NoError(t, err)
 	keyToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
-	require.NoError(t, key.UpdateTokenHash(crypto.HashToken(keyToken)))
+	require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(keyToken)))
 	personalToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
 	require.NoError(t, models.CreateUserAPIToken(db, models.NewUserAPIToken(r.User, "Deletion test token", crypto.HashToken(personalToken))))
@@ -434,7 +434,7 @@ func TestOrganizationAuthMiddleware_APIKeyWithDeletedCreator(t *testing.T) {
 		nil,
 	)
 	require.NoError(t, err)
-	require.NoError(t, apiKey.UpdateTokenHash(crypto.HashToken(rawToken)))
+	require.NoError(t, apiKey.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 	require.NoError(t, r.UserModel.Delete())
 
 	handler := OrganizationAuthMiddleware(signer)(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
