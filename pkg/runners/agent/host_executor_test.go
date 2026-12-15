@@ -71,6 +71,47 @@ func TestHostExecutorArgvUsesTaskEnvironmentWithResultFile(t *testing.T) {
 	}
 }
 
+func TestHostExecutorKeepsDaemonEnvironmentOutOfTasks(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh not on PATH: %v", err)
+	}
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "synthetic-grant")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic-daemon-key")
+	t.Setenv("GITHUB_TOKEN", "synthetic-daemon-token")
+	const check = `test -z "${RUNNER_REGISTRATION_TOKEN+x}${AWS_SECRET_ACCESS_KEY+x}"`
+	workDir := t.TempDir()
+	executor := &HostExecutor{TaskWorkDir: workDir}
+	t.Run("empty inputs", func(t *testing.T) {
+		task := &api.TaskPayload{Command: []string{sh, "-ec", check + `; test -z "${GITHUB_TOKEN+x}"; printf ok`}}
+		exit, output, err := executor.Execute(t.Context(), task, nil, "")
+		if err != nil || exit != 0 || output != "ok" {
+			t.Fatalf("task failed: exit=%d err=%v output=%q", exit, err, output)
+		}
+	})
+	t.Run("script with task credentials and files", func(t *testing.T) {
+		if _, err := exec.LookPath("bash"); err != nil {
+			t.Skipf("bash not on PATH: %v", err)
+		}
+		task := &api.TaskPayload{
+			ID:          "task-env-boundary",
+			RunMode:     string(models.RunModeBash),
+			Script:      "set -e\n" + check + `; test "$GITHUB_TOKEN" = synthetic-task-token; cat "$SUPERPLANE_TASK_DIR/input.json" > "$SUPERPLANE_RESULT_FILE"`,
+			Environment: []api.EnvironmentVariable{{Name: "GITHUB_TOKEN", Value: "synthetic-task-token"}},
+			Files:       []api.TaskFile{{Path: "input.json", Content: `{"ok":true}`}},
+		}
+		resultPath := filepath.Join(workDir, "result.json")
+		exit, output, err := executor.Execute(t.Context(), task, nil, resultPath)
+		if err != nil || exit != 0 {
+			t.Fatalf("task failed: exit=%d err=%v output=%q", exit, err, output)
+		}
+		result, err := os.ReadFile(resultPath)
+		if err != nil || string(result) != `{"ok":true}` {
+			t.Fatalf("result = %q, err = %v", result, err)
+		}
+	})
+}
+
 func TestHostExecutorArgvUsesTaskEnvironment(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

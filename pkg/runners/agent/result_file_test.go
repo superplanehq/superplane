@@ -45,13 +45,13 @@ func TestSetResultEnvAppendsToExistingEnv(t *testing.T) {
 	}
 }
 
-func TestSetResultEnvUsesOsEnvironWhenUnset(t *testing.T) {
+func TestSetResultEnvKeepsDaemonEnvironmentOutWhenUnset(t *testing.T) {
 	t.Setenv("RUNNER_SETRESULTENV_PROBE", "probe-value")
 	cmd := exec.Command("true")
 	setResultEnv(cmd, "/tmp/result.json")
 	joined := strings.Join(cmd.Env, "\n")
-	if !strings.Contains(joined, "RUNNER_SETRESULTENV_PROBE=probe-value") {
-		t.Fatalf("expected os env baseline: %#v", cmd.Env)
+	if strings.Contains(joined, "RUNNER_SETRESULTENV_PROBE=") {
+		t.Fatal("result file helper inherited the daemon environment")
 	}
 	if !strings.Contains(joined, envSuperplaneResultFile+"=/tmp/result.json") {
 		t.Fatalf("expected result env: %#v", cmd.Env)
