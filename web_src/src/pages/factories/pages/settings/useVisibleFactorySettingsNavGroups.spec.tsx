@@ -50,7 +50,7 @@ function SettingsNavigation({ query = "" }: { query?: string }) {
     <nav>
       {groups.flatMap((group) =>
         group.items.map((item) => (
-          <a key={item.id} href={`/${item.scope}/${item.section}`}>
+          <a key={item.id} href={`/${item.scope}/${item.section}`} data-group={group.id}>
             {item.label}
           </a>
         )),
@@ -94,6 +94,39 @@ it.each([
     scenario.visible,
   );
   expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+});
+
+describe("Subscriptions group", () => {
+  it("keeps Codex in Subscriptions when feature and access rules hide the other pages", () => {
+    hosted = true;
+    claudeEnabled = false;
+    cursorEnabled = false;
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsNavigation />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
+    expect(screen.queryByRole("link", { name: "Cursor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Claude Code" })).not.toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+it("lists Codex, Claude Code, and Cursor in order under Subscriptions", () => {
+  hosted = true;
+  claudeEnabled = true;
+  cursorEnabled = true;
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation />
+    </QueryClientProvider>,
+  );
+  const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
+  expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Cursor"]);
+  view.unmount();
+  claudeEnabled = false;
+  cursorEnabled = false;
 });
 
 describe("Model status discovery", () => {

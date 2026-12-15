@@ -27,24 +27,32 @@ type AutomationModelRoute struct {
 
 // PortableAutomationModelID removes legacy routing information. Only known
 // catalog namespaces and explicit spelling aliases identify the same model.
-func PortableAutomationModelID(value, _ string) (string, error) {
+func PortableAutomationModelID(value, providerHint string) (string, error) {
 	model := strings.TrimSpace(value)
+	cursorNative := strings.EqualFold(strings.TrimSpace(providerHint), UsageProviderCursor)
 	if prefix, rest, found := strings.Cut(model, hostedLLMModelKeySeparator); found {
-		_, fundingErr := normalizeLLMFundingSource(prefix)
+		source, fundingErr := normalizeLLMFundingSource(prefix)
 		fundingQualified := fundingErr == nil
 		if fundingQualified {
 			prefix, rest, _ = strings.Cut(rest, hostedLLMModelKeySeparator)
 		}
 		provider := strings.ToLower(strings.TrimSpace(prefix))
-		if provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider) {
+		if source == UsageFundingSourceSubscription && provider == UsageProviderCursor {
+			parsed, err := ParseSelectableLLMModelKey(model)
+			return parsed.Model.ID, err
+		}
+		if !cursorNative && (provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider)) {
 			// A native model ID can itself contain the routing separator.
 			model = strings.TrimSpace(rest)
 			if model == "" {
 				return "", ErrSelectableLLMModelIncomplete
 			}
-		} else if fundingQualified {
+		} else if !cursorNative && fundingQualified {
 			return "", ErrSelectableLLMModelIncomplete
 		}
+	}
+	if cursorNative {
+		return model, nil
 	}
 	if native, found := strings.CutPrefix(model, "openai/"); found && isOpenAICatalogModel(native) {
 		model = native
