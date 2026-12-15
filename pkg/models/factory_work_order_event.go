@@ -25,6 +25,22 @@ type FactoryWorkOrderStart struct {
 	StartedAt time.Time
 }
 
+// ReadablePayload applies plan publication policy to timeline snapshots as well as artifacts.
+func (e FactoryWorkOrderEvent) ReadablePayload() (map[string]any, error) {
+	var payload map[string]any
+	if err := json.Unmarshal(e.Data, &payload); err != nil {
+		return nil, err
+	}
+	if e.Type == factory.EventTypeOrderArtifactAdded {
+		artifact, _ := payload["artifact"].(map[string]any)
+		data, _ := artifact["data"].(map[string]any)
+		if extractArtifactString(data, "title") == PlanningSpecArtifactTitle && extractArtifactString(data, "name") == PlanningSpecArtifactTitle {
+			filterPlanningArtifactData(data, false, payload["user"] != nil)
+		}
+	}
+	return payload, nil
+}
+
 // StartAttribution reads the first start event, independently of later ownership
 // or lifecycle changes. An automated first start has no person to attribute.
 func (o *FactoryWorkOrder) StartAttribution(tx *gorm.DB) (*FactoryWorkOrderStart, error) {

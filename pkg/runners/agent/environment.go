@@ -66,6 +66,21 @@ func processEnvironment(environment []api.EnvironmentVariable) ([]string, error)
 	return append(out, pairs...), nil
 }
 
+func refinementEnvironment(environment []api.EnvironmentVariable) ([]string, error) {
+	pairs, err := environmentPairs(environment)
+	if err != nil {
+		return nil, err
+	}
+	// Use only runtime settings needed to locate tools and validate TLS.
+	env := []string{}
+	for _, name := range []string{"PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return append(env, pairs...), nil
+}
+
 func withHomeEnv(env []string, home string) []string {
 	home = strings.TrimSpace(home)
 	if home == "" {

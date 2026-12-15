@@ -38,15 +38,16 @@ var (
 )
 
 type FactoryWorkOrderArtifact struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	FactoryID      uuid.UUID
-	WorkOrderID    uuid.UUID
-	Type           string
-	Data           datatypes.JSON
-	Key            *string
-	CreatedByID    *uuid.UUID
-	CreatedAt      time.Time
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	FactoryID               uuid.UUID
+	WorkOrderID             uuid.UUID
+	Type                    string
+	Data                    datatypes.JSON
+	Key                     *string
+	CreatedByID             *uuid.UUID
+	CreatedAt               time.Time
+	PlanPublicationVerified bool
 
 	CreatedBy *User `gorm:"foreignKey:CreatedByID"`
 }
@@ -56,12 +57,49 @@ func (FactoryWorkOrderArtifact) TableName() string {
 }
 
 type FactoryWorkOrderArtifactParams struct {
-	Type       string
-	Data       map[string]any
-	Key        string
-	CreatedBy  *uuid.UUID
-	Automation *factory.AutomationRef
-	Run        *factory.RunRef
+	Type          string
+	Data          map[string]any
+	Key           string
+	CreatedBy     *uuid.UUID
+	Automation    *factory.AutomationRef
+	Run           *factory.RunRef
+	publishedPlan bool
+}
+
+// ReadableData withholds historical plan bodies whose publication cannot be verified.
+func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
+	if !a.isPlanningSpec() {
+		return a.Data
+	}
+	var data map[string]any
+	if json.Unmarshal(a.Data, &data) != nil || data == nil {
+		return nil
+	}
+	filterPlanningArtifactData(data, a.PlanPublicationVerified, a.CreatedByID != nil)
+	encoded, _ := encodeArtifactData(data)
+	return encoded
+}
+
+func (a *FactoryWorkOrderArtifact) isPlanningSpec() bool {
+	return a.Key != nil && *a.Key == planningSpecArtifactKey(a.WorkOrderID)
+}
+
+func (a *FactoryWorkOrderArtifact) PublishedPlanBody() string {
+	if a.Type != FactoryWorkOrderArtifactTypeMarkdown {
+		return ""
+	}
+	var data map[string]any
+	if json.Unmarshal(a.ReadableData(), &data) != nil {
+		return ""
+	}
+	return extractArtifactString(data, "body")
+}
+
+func filterPlanningArtifactData(data map[string]any, verified, humanAuthor bool) {
+	_, agentRun := data[PlanningSpecArtifactCanvasRunID]
+	if !verified && (!humanAuthor || agentRun) {
+		delete(data, "body")
+	}
 }
 
 // MapFactoryWorkOrderArtifactKeyUniqueConstraintError maps a violation of
@@ -114,15 +152,16 @@ func (o *FactoryWorkOrder) CreateArtifact(
 
 	now := time.Now()
 	artifact := &FactoryWorkOrderArtifact{
-		ID:             uuid.New(),
-		OrganizationID: o.OrganizationID,
-		FactoryID:      o.FactoryID,
-		WorkOrderID:    o.ID,
-		Type:           artifactType,
-		Data:           dataJSON,
-		Key:            key,
-		CreatedByID:    params.CreatedBy,
-		CreatedAt:      now,
+		ID:                      uuid.New(),
+		OrganizationID:          o.OrganizationID,
+		FactoryID:               o.FactoryID,
+		WorkOrderID:             o.ID,
+		Type:                    artifactType,
+		Data:                    dataJSON,
+		Key:                     key,
+		CreatedByID:             params.CreatedBy,
+		CreatedAt:               now,
+		PlanPublicationVerified: params.publishedPlan,
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -344,10 +383,9 @@ func (o *FactoryWorkOrder) UpdateArtifactData(
 		return nil, err
 	}
 
-	if err := tx.Model(artifact).Update("data", dataJSON).Error; err != nil {
+	if err := artifact.replaceData(tx, dataJSON, FactoryWorkOrderArtifactParams{}); err != nil {
 		return nil, err
 	}
-	artifact.Data = dataJSON
 
 	return artifact, nil
 }
@@ -587,12 +625,29 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 		return nil, err
 	}
 
-	if err := tx.Model(artifact).Update("data", dataJSON).Error; err != nil {
+	if err := artifact.replaceData(tx, dataJSON, params); err != nil {
 		return nil, err
 	}
-	artifact.Data = dataJSON
 
 	return artifact, nil
+}
+
+func (a *FactoryWorkOrderArtifact) replaceData(tx *gorm.DB, data datatypes.JSON, params FactoryWorkOrderArtifactParams) error {
+	updates := map[string]any{"data": data}
+	if a.isPlanningSpec() {
+		updates["created_by_id"] = params.CreatedBy
+		updates["plan_publication_verified"] = params.publishedPlan
+	}
+	if err := tx.Model(a).Updates(updates).Error; err != nil {
+		return err
+	}
+	a.Data = data
+	if a.isPlanningSpec() {
+		a.CreatedByID = params.CreatedBy
+		a.CreatedBy = nil
+		a.PlanPublicationVerified = params.publishedPlan
+	}
+	return nil
 }
 
 func findFactoryWorkOrderArtifactByKey(

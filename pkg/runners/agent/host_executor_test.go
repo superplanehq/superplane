@@ -45,6 +45,20 @@ func TestHostExecutorMaterializesTaskFiles(t *testing.T) {
 	}
 }
 
+func TestHostExecutorRefinementDoesNotInheritHostCredentials(t *testing.T) {
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "fixture-runner-registration")
+	t.Setenv("OPENROUTER_API_KEY", "fixture-host-provider")
+	task := &api.TaskPayload{
+		ID: "refinement-test", IsolateRefinementEnv: true,
+		Environment: []api.EnvironmentVariable{{Name: "OPENROUTER_API_KEY", Value: "fixture-task-provider"}},
+		Commands:    models.CommandList{{Command: `test -z "$RUNNER_REGISTRATION_TOKEN" && test "$OPENROUTER_API_KEY" = fixture-task-provider && printf 'ready'`}},
+	}
+	exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(t.Context(), task, nil, "")
+	if err != nil || exit != 0 || !strings.Contains(output, "ready") {
+		t.Fatalf("refinement task did not start with its isolated environment: exit=%d err=%v", exit, err)
+	}
+}
+
 func TestHostExecutorArgvUsesTaskEnvironmentWithResultFile(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
