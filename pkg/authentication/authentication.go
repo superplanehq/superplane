@@ -16,6 +16,7 @@ import (
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
@@ -23,6 +24,7 @@ import (
 	"github.com/markbates/goth/providers/google"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -1104,7 +1106,7 @@ func (a *Handler) getPostAuthRedirectURL(r *http.Request, wasCreated bool) strin
 		return redirectURL
 	}
 
-	if !a.magicCodeEnabled {
+	if !a.magicCodeEnabled || isCLIAuthorizationRedirect(redirectURL) {
 		return addAuthSignupResult(redirectURL, "created")
 	}
 
@@ -1114,6 +1116,19 @@ func (a *Handler) getPostAuthRedirectURL(r *http.Request, wasCreated bool) strin
 
 	welcomeURL := fmt.Sprintf("/welcome?redirect=%s", url.QueryEscape(redirectURL))
 	return addAuthSignupResult(welcomeURL, "created")
+}
+
+func isCLIAuthorizationRedirect(redirect string) bool {
+	path, err := url.Parse(redirect)
+	if err != nil {
+		return false
+	}
+	id, ok := strings.CutPrefix(path.Path, cliauth.AuthorizePath)
+	if !ok {
+		return false
+	}
+	_, err = uuid.Parse(id)
+	return err == nil
 }
 
 func addAuthSignupResult(redirectURL string, result string) string {

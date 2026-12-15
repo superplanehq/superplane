@@ -25,11 +25,7 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 			return err
 		}
 
-		org := selected.OrganizationID
-		if org == "" {
-			org = selected.Organization
-		}
-		switched, err := SwitchContext(selected.URL, org)
+		switched, err := saveCurrent(*selected)
 		if err != nil {
 			return err
 		}
@@ -50,9 +46,9 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 
 var contextCmd = &cobra.Command{
 	Use:   "context [ORG_OR_ID]",
-	Short: "Switch CLI context by organization id or name",
-	Long: "With ORG_OR_ID, switches to the saved context for that organization (matches id first, then name). " +
-		"If the same id or name exists on multiple installations, pass --url with the installation base URL. " +
+	Short: "Switch CLI context by organization",
+	Long: "With ORG_OR_ID, switches to the saved context for that organization (matches the ID, name, or slug). " +
+		"If the organization matches multiple installations, pass --url with the installation base URL. " +
 		"Without arguments, lists contexts and prompts for a selection (same as \"superplane contexts\"). " +
 		"To switch using an explicit base URL and organization, use \"superplane contexts BASE_URL ORGANIZATION\".",
 	Args: cobra.MaximumNArgs(1),
@@ -60,6 +56,6 @@ var contextCmd = &cobra.Command{
 
 func init() {
 	contextCmd.Flags().String("url", "", "installation base URL when multiple contexts match")
-	core.Bind(contextCmd, &ContextCommand{}, defaultBindOptions())
+	core.Bind(contextCmd, &ContextCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextCmd)
 }
