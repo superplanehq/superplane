@@ -525,10 +525,11 @@ func (c *IntegrationContext) GetSecrets() ([]core.IntegrationSecret, error) {
 
 func (c *IntegrationContext) NewBrowserAction(action core.BrowserAction) {
 	d := datatypes.NewJSONType(models.BrowserAction{
-		URL:         action.URL,
-		Method:      action.Method,
-		FormFields:  action.FormFields,
-		Description: action.Description,
+		OpenInNewTab: action.OpenInNewTab,
+		URL:          action.URL,
+		Method:       action.Method,
+		FormFields:   action.FormFields,
+		Description:  action.Description,
 	})
 
 	c.integration.BrowserAction = &d

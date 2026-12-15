@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 
 import { followBrowserAction } from "./browserAction";
 
@@ -28,7 +28,21 @@ describe("followBrowserAction", () => {
     window.location.assign = previousAssign;
   });
 
-  it("submits a form for a POST action", () => {
+  it("opens a manual GET action in a new tab", () => {
+    const url = "https://api.slack.com/apps";
+    const open = spyOn(window, "open").mockReturnValue(null);
+    const assign = spyOn(window.location, "assign").mockImplementation(() => {});
+    try {
+      expect(followBrowserAction({ method: "GET", url, openInNewTab: true })).toBe(true);
+      expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      expect(assign).not.toHaveBeenCalled();
+    } finally {
+      assign.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it("submits a form for a POST action in the current tab", () => {
     const submit = mock();
     const previousSubmit = HTMLFormElement.prototype.submit;
     HTMLFormElement.prototype.submit = submit;
@@ -44,6 +58,7 @@ describe("followBrowserAction", () => {
     const form = document.querySelector("form");
     expect(form?.getAttribute("method")).toMatch(/post/i);
     expect(form?.action).toContain("https://github.com/settings/apps/new");
+    expect(form?.target).toBe("");
     expect(submit).toHaveBeenCalled();
 
     HTMLFormElement.prototype.submit = previousSubmit;
