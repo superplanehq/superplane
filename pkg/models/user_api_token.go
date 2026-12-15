@@ -122,3 +122,8 @@ func DeleteUserAPITokensForAccount(tx *gorm.DB, accountID uuid.UUID) error {
 		Delete(&UserAPIToken{}).
 		Error
 }
+
+func deleteUserAPITokensForOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	userIDs := tx.Unscoped().Model(&User{}).Select("id").Where("organization_id = ?", orgID)
+	return tx.Where("user_id IN (?)", userIDs).Delete(&UserAPIToken{}).Error
+}

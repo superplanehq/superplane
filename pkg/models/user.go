@@ -727,3 +727,10 @@ func FindUserAccountProviders(users []User) ([]UserAccountProvider, error) {
 
 	return accountProviders, nil
 }
+
+func clearTokenHashesForOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	return tx.Unscoped().Model(&User{}).
+		Where("organization_id = ?", orgID).
+		Update("token_hash", "").
+		Error
+}
