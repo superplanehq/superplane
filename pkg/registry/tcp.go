@@ -70,29 +70,19 @@ func (c *HTTPContext) dialTCP(
 	if err != nil {
 		return nil, err
 	}
-	var allowed []netip.Addr
+	var allowed []netip.AddrPort
 	for _, ip := range ips {
 		ip = ip.Unmap()
 		if c.tcpIPAllowed(policy, ip) {
-			allowed = append(allowed, ip)
+			allowed = append(allowed, netip.AddrPortFrom(ip, uint16(port)))
 		}
 	}
 	if len(allowed) == 0 {
 		return nil, tcpDestinationDenied(host)
 	}
 
-	var dialErr error
-	for i, ip := range allowed {
-		// Use the checked numeric address so the dial cannot resolve the host again.
-		conn, err := dialTCPAddress(ctx, netip.AddrPortFrom(ip, uint16(port)), len(allowed)-i, dial)
-		if err == nil {
-			return conn, nil
-		}
-		if dialErr == nil {
-			dialErr = err
-		}
-	}
-	return nil, dialErr
+	// Dial only the checked numeric addresses, without resolving the host again.
+	return dialTCPWithFallback(ctx, allowed, dial)
 }
 
 func resolveTCPAddresses(ctx context.Context, host string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
@@ -137,10 +127,101 @@ func tcpDestinationDenied(host string) error {
 	return fmt.Errorf("%w: access to %s is not allowed by the installation network policy", core.ErrDestinationPolicy, host)
 }
 
+func dialTCPWithFallback(ctx context.Context, addresses []netip.AddrPort, dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error) {
+	var primary, fallback []netip.AddrPort
+	for _, address := range addresses {
+		if address.Addr().Is4() == addresses[0].Addr().Is4() {
+			primary = append(primary, address)
+			continue
+		}
+		fallback = append(fallback, address)
+	}
+	if len(fallback) == 0 {
+		return dialTCPSerial(ctx, primary, dial)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	start := func(addresses []netip.AddrPort) <-chan result {
+		results := make(chan result)
+		go func() {
+			conn, err := dialTCPSerial(ctx, addresses, dial)
+			select {
+			case results <- result{conn, err}:
+			case <-ctx.Done():
+				if conn != nil {
+					conn.Close()
+				}
+			}
+		}()
+		return results
+	}
+
+	primaryResult := start(primary)
+	var fallbackResult <-chan result
+	// Match Go's default delay before trying the other IP family.
+	timer := time.NewTimer(300 * time.Millisecond)
+	defer timer.Stop()
+	fallbackDelay := timer.C
+	var primaryErr error
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-fallbackDelay:
+			fallbackDelay = nil
+			fallbackResult = start(fallback)
+		case r := <-primaryResult:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			primaryResult, primaryErr = nil, r.err
+			// If the primary family fails early, start fallback immediately.
+			if fallbackDelay != nil {
+				timer.Stop()
+				fallbackDelay = nil
+				fallbackResult = start(fallback)
+			}
+			if fallbackResult == nil {
+				return nil, primaryErr
+			}
+		case r := <-fallbackResult:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			if primaryErr != nil {
+				return nil, primaryErr
+			}
+			fallbackResult = nil
+		}
+	}
+}
+
+func dialTCPSerial(ctx context.Context, addresses []netip.AddrPort, dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error) {
+	var firstErr error
+	for i, address := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dialTCPAddress(ctx, address, len(addresses)-i, dial)
+		if err == nil {
+			return conn, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
+}
+
 func dialTCPAddress(ctx context.Context, address netip.AddrPort, remaining int, dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error) {
 	if deadline, ok := ctx.Deadline(); ok && remaining > 1 {
-		// Leave time for fallback addresses if the first address does not respond.
-		budget := max(time.Until(deadline)/time.Duration(remaining), 2*time.Second)
+		// Reserve an equal share of the remaining time for each address.
+		budget := time.Until(deadline) / time.Duration(remaining)
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()

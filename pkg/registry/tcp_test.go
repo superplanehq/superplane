@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -91,6 +93,55 @@ func TestTCPDialUsesInstallationPolicy(t *testing.T) {
 			}
 			require.ErrorIs(t, err, connectionError)
 			require.Equal(t, []string{tc.wantDial}, attempts)
+		})
+	}
+}
+
+func TestTCPDialReachesWorkingAddressAfterUnresponsiveAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		working string
+		budget  time.Duration
+	}{
+		{name: "same family", working: "2001:db8::6", budget: 10 * time.Second},
+		{name: "other family", working: "192.0.2.6", budget: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				httpCtx, err := NewHTTPContext(HTTPOptions{})
+				require.NoError(t, err)
+				workingIP := netip.MustParseAddr(tc.working)
+				lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:db8::1"),
+						netip.MustParseAddr("2001:db8::2"),
+						netip.MustParseAddr("2001:db8::3"),
+						netip.MustParseAddr("2001:db8::4"),
+						netip.MustParseAddr("2001:db8::5"),
+						workingIP,
+					}, nil
+				}
+				workingConn, peer := net.Pipe()
+				defer peer.Close()
+				defer workingConn.Close()
+				dial := func(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+					if address != netip.AddrPortFrom(workingIP, 22) {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(time.Second):
+						return workingConn, nil
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), tc.budget)
+				defer cancel()
+				conn, err := httpCtx.dialTCP(ctx, nil, "ssh.example:22", lookup, dial)
+				require.NoError(t, err)
+				require.Same(t, workingConn, conn)
+			})
 		})
 	}
 }
