@@ -46,7 +46,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { WORKSPACE_LOADING_COPY } from "@/lib/workspaceLoadingCopy";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_EDITOR, FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { Button } from "@/components/ui/button";
 import { FactoryEditorCanvas, FactoryStageCard } from "./FactoryEditorCanvas";
@@ -458,6 +458,7 @@ export function LinesPage() {
   const configuredIntakes = useMemo(() => intakeSourcesFromFactoryIntakes(factoryIntakes), [factoryIntakes]);
   const showAddIntakeControl = useFactoryPreviewFlag("addIntakeControl");
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
+  const factoryEditorEnabled = hasExperimentalFeature(FEATURE_FACTORY_EDITOR);
   const showPullRequestMerge = hasExperimentalFeature(FEATURE_FACTORY_PULL_REQUEST_MERGE);
   const takenIntakeSourceIds = useMemo(
     (): string[] => configuredIntakes.map((intake) => intake.source.id),
@@ -536,8 +537,12 @@ export function LinesPage() {
     [lines, selectedLineId],
   );
   const pullRequestTarget = useFactoryPullRequestTarget(selectedLineId);
-  const canEditFactory = canUpdate || (canAct("factories", "update") && Boolean(pullRequestTarget?.synced));
-  const stageEditing = canEditFactory && selectedLine?.id && editor?.lineId === selectedLine.id ? editor.mode : null;
+  const canEditFactory =
+    factoryEditorEnabled && (canUpdate || (canAct("factories", "update") && Boolean(pullRequestTarget?.synced)));
+  const stageEditing =
+    selectedLine?.id && editor?.lineId === selectedLine.id && (editor.mode === "canvas" ? canEditFactory : canUpdate)
+      ? editor.mode
+      : null;
   const peekOrder = resolvePeekWorkOrder(
     permalink,
     routeOrderNumber,
@@ -917,8 +922,13 @@ export function LinesPage() {
               colorView={columnColorView}
               onColorViewChange={setColumnColorView}
               onEditStages={
+                canUpdate && !stageEditing && selectedLineId
+                  ? () => setEditor({ lineId: selectedLineId, mode: "board" })
+                  : undefined
+              }
+              onOpenFactoryEditor={
                 canEditFactory && !stageEditing && selectedLineId
-                  ? (mode) => setEditor({ lineId: selectedLineId, mode })
+                  ? () => setEditor({ lineId: selectedLineId, mode: "canvas" })
                   : undefined
               }
             />
@@ -1062,6 +1072,7 @@ function LineDetailHeader({
   colorView,
   onColorViewChange,
   onEditStages,
+  onOpenFactoryEditor,
 }: {
   organizationId: string;
   routeSegment: string;
@@ -1075,7 +1086,8 @@ function LineDetailHeader({
   onAutomationViewChange?: (view: ColumnAutomationView) => void;
   colorView: LineBoardColumnColorView;
   onColorViewChange: (view: LineBoardColumnColorView) => void;
-  onEditStages?: (mode: EditMode) => void;
+  onEditStages?: () => void;
+  onOpenFactoryEditor?: () => void;
 }) {
   const { data: orgUsers = [] } = useOrganizationUsers(organizationId);
   const searchRef = useWorkOrdersHeaderShortcuts(state);
@@ -1145,12 +1157,10 @@ function LineDetailHeader({
               onViewChange={onAutomationViewChange}
               colorView={colorView}
               onColorViewChange={onColorViewChange}
-              onEditStages={
-                onEditStages && !factory?.configurationSource?.enabled ? () => onEditStages("board") : undefined
-              }
+              onEditStages={onEditStages}
             />
-            {onEditStages && (
-              <Button type="button" size="sm" variant="outline" onClick={() => onEditStages("canvas")}>
+            {onOpenFactoryEditor && (
+              <Button type="button" size="sm" variant="outline" onClick={onOpenFactoryEditor}>
                 <Pencil className="size-3.5" aria-hidden />
                 Edit
               </Button>
@@ -1790,12 +1800,15 @@ function PhaseBoard({
   const columnColorsRef = useRef(columnColors);
   const [backlogSize, setBacklogSize] = useState<number | null>(null);
   const [backlogSettingsOpen, setBacklogSettingsOpen] = useState(false);
+  const [showTransitionPaths, setShowTransitionPaths] = useState(true);
+  const [showThirdPartyHooks, setShowThirdPartyHooks] = useState(true);
   const [parallelismByStep, setParallelismByStep] = useState<Record<number, number>>({});
   const [stagePreview, setStagePreview] = useState<LineBoardStage[] | null>(null);
   const stagePreviewRef = useRef<LineBoardStage[] | null>(null);
   const stagePreviewBaselineRef = useRef<string | undefined>(undefined);
   const [draggingStageId, setDraggingStageId] = useState<string | null>(null);
   const [draggingCard, setDraggingCard] = useState<ColumnAutomation | null>(null);
+  const [cardDropStageId, setCardDropStageId] = useState<string | null>(null);
   const dragTargetId = useRef<string | null>(null);
   const [stageDraft, setStageDraft] = useState<{
     lineId: string | undefined;
@@ -1943,9 +1956,13 @@ function PhaseBoard({
       setSavingStages(false);
     }
   };
+  const endCardDrag = () => {
+    setDraggingCard(null);
+    setCardDropStageId(null);
+  };
   const exitStageEditing = () => {
     setStageDraft(null);
-    setDraggingCard(null);
+    endCardDrag();
     setDiscardStagesOpen(false);
     setSaveStagesOpen(false);
     setStageSaveError("");
@@ -2087,6 +2104,16 @@ function PhaseBoard({
     }
   }
   const rowsFor = (key: string) => (showColumnAutomations ? (rowsByStage.get(key) ?? []) : undefined);
+  const canDropCard = (card: ColumnAutomation, stage: LineBoardStage) => {
+    const source = savedSource.get(card.id);
+    return (
+      draftStages !== null &&
+      source !== undefined &&
+      supportsCard(stage, card) &&
+      !rowsByStage.get(stage.key)?.some((entry) => entry.id === card.id) &&
+      cardMove(card, source, stage.key) !== undefined
+    );
+  };
   const moveCard = (card: ColumnAutomation, stage: LineBoardStage) => {
     const source = savedSource.get(card.id);
     if (!draftStages || !source || !supportsCard(stage, card)) return;
@@ -2102,16 +2129,23 @@ function PhaseBoard({
       baseline: currentStageDraft?.baseline ?? savedStagesVersion,
     });
   };
-  const moveCardWithKeyboard = (card: ColumnAutomation, direction: number) => {
-    const stages = visibleStages.filter((stage) => supportsCard(stage, card));
-    const current = moves[card.id]?.destinationKey ?? savedSource.get(card.id);
-    const target = stages[stages.findIndex((stage) => stage.key === current) + direction];
-    if (!target) return;
+  const moveCardAndFocus = (card: ColumnAutomation, target: LineBoardStage) => {
+    if (!canDropCard(card, target)) return;
     flushSync(() => moveCard(card, target));
     stageElements.current
       .get(target.id)
       ?.querySelector<HTMLButtonElement>(`[data-automation-handle="${CSS.escape(card.id)}"]`)
       ?.focus();
+  };
+  const moveCardWithKeyboard = (card: ColumnAutomation, direction: number) => {
+    const current = visibleStages.findIndex((stage) =>
+      rowsByStage.get(stage.key)?.some((entry) => entry.id === card.id),
+    );
+    if (current < 0) return;
+    const target = visibleStages
+      .filter((stage, index) => (index - current) * direction > 0 && canDropCard(card, stage))
+      .at(direction > 0 ? 0 : -1);
+    if (target) moveCardAndFocus(card, target);
   };
   const backlogAutomations = rowsFor("backlog");
   const verifyAutomations = rowsFor("verify");
@@ -2344,11 +2378,11 @@ function PhaseBoard({
 
   // Moving a card changes its display stage. PR closure still closes the task in Done.
   const canvasCards = canvasEditing ? Array.from(rowsByStage.values()).flat() : [];
-  const hasExternalEvents = canvasCards.some((card) => card.externalEvents?.length);
+  const hasExternalEvents = showThirdPartyHooks && canvasCards.some((card) => card.externalEvents?.length);
   const closure = canvasCards.find((card) => card.kind === "pr-closure" && card.health === "healthy");
   const finalStage = visibleStages.find((stage) => stage.kind === "STAGE_KIND_DONE");
   const closureRoute =
-    closure && finalStage
+    showTransitionPaths && closure && finalStage
       ? {
           name: closure.name,
           destination: finalStage.name,
@@ -2356,6 +2390,8 @@ function PhaseBoard({
         }
       : undefined;
   const stageCards = visibleStages.map((stage, index) => {
+    const acceptsCardDrop = draggingCard !== null && canDropCard(draggingCard, stage);
+    const activeCardDrop = acceptsCardDrop && cardDropStageId === stage.id;
     const setAutoAdvance = (autoAdvance: boolean) =>
       setDraftStages(baseStages.map((entry) => (entry.id === stage.id ? { ...entry, autoAdvance } : entry)));
     const editStrip = draftStages ? (
@@ -2377,33 +2413,48 @@ function PhaseBoard({
           else stageElements.current.delete(stage.id);
         }}
         data-testid={`lines-stage-shell-${stage.key}`}
+        data-automation-drop-stage={canvasEditing ? stage.id : undefined}
         className={cn(
           "relative",
           canvasEditing
-            ? "nopan pointer-events-auto w-96 rounded-md"
+            ? "nopan pointer-events-auto w-96 rounded-[10px]"
             : ["flex h-full min-h-0 flex-col self-stretch [&>section]:flex-1", workOrderKanbanLaneSizeClassName],
           draggingStageId === stage.id && "z-10 opacity-60",
-          draggingCard &&
-            supportsCard(stage, draggingCard) &&
-            !rowsFor(stage.key)?.some((card) => card.id === draggingCard.id) &&
-            "ring-2 ring-primary/50",
+          "transition-shadow motion-reduce:transition-none",
+          acceptsCardDrop && "ring-1 ring-primary/30",
+          activeCardDrop && "ring-2 ring-primary ring-offset-2 ring-offset-background",
         )}
         onDragEnter={() => {
           if (draggingStageId) reorderStagePreview(draggingStageId, stage.id);
         }}
         onDragOver={(event) => {
-          if (draggingStageId || (draggingCard && supportsCard(stage, draggingCard))) event.preventDefault();
+          if (draggingStageId || acceptsCardDrop) event.preventDefault();
+          if (!acceptsCardDrop) return;
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+          if (!activeCardDrop) setCardDropStageId(stage.id);
+        }}
+        onDragLeave={(event) => {
+          if (!activeCardDrop) return;
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setCardDropStageId((current) => (current === stage.id ? null : current));
         }}
         onDrop={(event) => {
           if (!draggingCard) return;
           event.preventDefault();
-          moveCard(draggingCard, stage);
-          setDraggingCard(null);
+          if (acceptsCardDrop) moveCard(draggingCard, stage);
+          endCardDrag();
         }}
       >
+        {canvasEditing && activeCardDrop && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 z-10 rounded-[10px] bg-primary/10 ring-2 ring-primary ring-inset"
+          />
+        )}
         {canvasEditing ? (
           <FactoryStageCard
             index={index}
+            showTransitionPaths={showTransitionPaths}
             showClosurePath={Boolean(closureRoute)}
             onAutoAdvanceChange={setAutoAdvance}
             stage={stage}
@@ -2518,13 +2569,19 @@ function PhaseBoard({
           value={{
             ...scheduleRun,
             canvasEditing,
+            showThirdPartyHooks,
             onRun: !canvasEditing && canAct("work_orders", "update") ? scheduleRun.onRun : undefined,
             move:
               editingStages && showColumnAutomations
                 ? {
+                    activeCardId: draggingCard?.id,
+                    targetStageName: visibleStages.find((stage) => stage.id === cardDropStageId)?.name,
                     start: setDraggingCard,
-                    end: () => setDraggingCard(null),
+                    end: endCardDrag,
+                    hover: setCardDropStageId,
                     keyboard: moveCardWithKeyboard,
+                    destinations: (card) => visibleStages.filter((stage) => canDropCard(card, stage)),
+                    toStage: moveCardAndFocus,
                   }
                 : undefined,
           }}
@@ -2534,6 +2591,10 @@ function PhaseBoard({
               stageCount={visibleStages.length}
               closure={closureRoute}
               hasExternalEvents={hasExternalEvents}
+              showTransitionPaths={showTransitionPaths}
+              onShowTransitionPathsChange={setShowTransitionPaths}
+              showThirdPartyHooks={showThirdPartyHooks}
+              onShowThirdPartyHooksChange={setShowThirdPartyHooks}
             >
               {stageCards}
             </FactoryEditorCanvas>

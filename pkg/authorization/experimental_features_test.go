@@ -224,17 +224,17 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
 
-	routes := []struct {
+	type routeAccess struct {
 		method string
 		path   string
 		action string
-	}{
+	}
+	routes := []routeAccess{
 		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
 		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
 		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:plan", "update"},
 		{"POST", "/api/v1/factories/{factory_id}/configuration:apply", "update"},
-		{"POST", "/api/v1/factories/{factory_id}/configuration:openPullRequest", "update"},
 		{"GET", "/api/v1/factories/{factory_id}/webhooks", "read"},
 		{"POST", "/api/v1/factories/{factory_id}/webhooks", "update"},
 		{"PATCH", "/api/v1/factories/{factory_id}/webhooks/{webhook_id}", "update"},
@@ -249,6 +249,15 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+
+	pullRequestRoute := HTTPRoute{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:openPullRequest"}
+	request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+	_, err = NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request, pullRequestRoute, nil)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryEditor))
+	clearOrgExperimentalFeatureCacheForTest()
+	routes = append(routes, routeAccess{pullRequestRoute.Method, pullRequestRoute.Pattern, "update"})
 
 	for _, route := range routes {
 		t.Run(route.method+route.path+" permissions", func(t *testing.T) {

@@ -17,6 +17,7 @@ import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
   FEATURE_FACTORY_DATADOG_INTAKE,
+  FEATURE_FACTORY_EDITOR,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
@@ -2514,7 +2515,16 @@ describe("LinesPage stage editing", () => {
     await user.click(screen.getByRole("menuitem", { name: "Edit stages" }));
   };
 
+  it("keeps board stage editing available when the visual editor is off", async () => {
+    renderLinesBoard();
+
+    expect(screen.queryByRole("button", { name: "Edit" }) === null).toBe(true);
+    await enterStageEditing(userEvent.setup());
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeVisible();
+  });
+
   it("opens a PR for the reviewed draft without updating the live stages", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     const user = userEvent.setup();
     const request = vi
       .spyOn(apiClient, "factoriesOpenFactoryConfigurationPullRequest")
@@ -2562,6 +2572,7 @@ describe("LinesPage stage editing", () => {
   });
 
   it("opens the stage picker without discarding the canvas draft", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     const user = userEvent.setup();
     renderLinesBoard();
     await user.click(screen.getByRole("button", { name: "Edit" }));
@@ -2575,15 +2586,21 @@ describe("LinesPage stage editing", () => {
   });
 
   it("keeps incoming events with their automation and omits stage-triggered work", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
     useFactoryAutomations.mockReturnValue({
       data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
     });
     renderLinesBoard();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Edit" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
     const canvas = within(screen.getByRole("region", { name: "Factory editor" }));
     const incoming = { name: /External event from GitHub/ };
     expect(canvas.getAllByRole("group", incoming)).toHaveLength(2);
+    const incomingEventsSwitch = canvas.getByRole("switch", { name: "Show incoming events" });
+    await user.click(incomingEventsSwitch);
+    expect(canvas.queryAllByRole("group", incoming)).toHaveLength(0);
+    await user.click(incomingEventsSwitch);
     expect(within(canvas.getByTestId("lines-stage-shell-backlog")).getByRole("group", incoming)).toBeVisible();
     const done = within(canvas.getByTestId("lines-stage-shell-done"));
     fireEvent.keyDown(done.getByRole("button", { name: "Move PR Closure" }), { key: "ArrowUp" });
@@ -2592,19 +2609,27 @@ describe("LinesPage stage editing", () => {
   });
 
   it("opens PR Closure from the direct route into the final stage", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     useFactoryAutomations.mockReturnValue({
       data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
     });
     const user = userEvent.setup();
     renderLinesBoard();
     await user.click(screen.getByRole("button", { name: "Edit" }));
-    await user.click(screen.getByRole("button", { name: /any stage.*Done/i }));
+    const paths = screen.getByRole("switch", { name: "Show transitions paths" });
+    const closure = { name: /any stage.*Done/i };
+    expect(screen.getByRole("button", closure)).toBeVisible();
+    await user.click(paths);
+    expect(screen.queryAllByRole("button", closure)).toHaveLength(0);
+    await user.click(paths);
+    await user.click(screen.getByRole("button", closure));
     const dialog = await screen.findByTestId("merge-confidence-config");
     expect(within(dialog).getByRole("heading", { name: "PR Closure" })).toBeVisible();
     expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
   });
 
   it("returns to the unsaved factory draft after editing an automation", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-implementer", name: "Implement" }] });
     const user = userEvent.setup();
     renderLinesBoard();
@@ -2624,7 +2649,54 @@ describe("LinesPage stage editing", () => {
     expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
   });
 
+  it.each(["pointer", "stage picker"])("moves an automation to another stage with the %s", async (interaction) => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+
+    const done = within(screen.getByTestId("lines-stage-shell-done"));
+    const verifyStage = screen.getByTestId("lines-stage-shell-verify");
+    const handle = done.getByRole("button", { name: "Move PR Closure" });
+    if (interaction === "pointer") {
+      const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(verifyStage);
+      const row = done.getByRole("listitem");
+      const bounds = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 180, 240, 30));
+      try {
+        fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0, clientX: 25, clientY: 200 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        const preview = screen.getByTestId("automation-drag-preview");
+        expect(preview).toHaveTextContent("Closes tasks when all linked pull requests merge or close");
+        expect(preview).toHaveTextContent("Drop in Verify");
+        expect(preview.style.width).toBe("240px");
+        expect(preview.style.transform).toBe("translate3d(10px, 80px, 0) scale(1)");
+        hitTest.mockReturnValue(handle);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 200 });
+        expect(preview).toHaveTextContent("No drop target");
+        hitTest.mockReturnValue(verifyStage);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        expect(screen.queryByTestId("automation-drag-preview")).not.toBeInTheDocument();
+      } finally {
+        bounds.mockRestore();
+        hitTest.mockRestore();
+      }
+    } else {
+      await user.click(handle);
+      await user.click(screen.getByRole("button", { name: "Verify" }));
+    }
+
+    const verify = within(verifyStage);
+    expect(verify.getByRole("button", { name: "Move PR Closure" })).toHaveFocus();
+    expect(done.queryAllByRole("button", { name: "Move PR Closure" })).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
   it("edits stage settings and automation placement together from the board header", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
     const user = userEvent.setup();
     updateFactoryLineMutateAsync.mockResolvedValueOnce({});
     renderLinesBoard(undefined, vi.fn(), REFUND_FACTORY, ICON_VIEW);

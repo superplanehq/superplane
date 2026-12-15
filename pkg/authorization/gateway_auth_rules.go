@@ -44,7 +44,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		},
 		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:openPullRequest"}: {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
-			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryEditor},
 		},
 		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:apply"}: {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,

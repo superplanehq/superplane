@@ -1,10 +1,12 @@
 import { GripVertical, Loader2, Pencil, Plus } from "lucide-react";
-import { useContext, useRef, type HTMLAttributes } from "react";
+import { useContext, useRef, type HTMLAttributes, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import type { ExternalEvent } from "../lib/automationExternalEvents";
 import { stageMoveDirection } from "../lib/automationPlacement";
@@ -98,11 +100,15 @@ function EmptyAutomationRow({ title, onAdd, testId }: { title: string; onAdd?: (
   );
 }
 
-function useAutomationRowDrag(automation: ColumnAutomation): HTMLAttributes<HTMLDivElement> {
-  const { move } = useContext(AutomationRowContext);
+type AutomationRowDrag = { handlers: HTMLAttributes<HTMLDivElement>; preview?: ReactNode };
+
+function useAutomationRowDrag(automation: ColumnAutomation): AutomationRowDrag {
+  const { move, canvasEditing } = useContext(AutomationRowContext);
+  const pointerDrag = useCanvasAutomationDrag(automation);
   const dragFromAction = useRef(false);
   const dragging = useRef(false);
-  return {
+  if (canvasEditing) return pointerDrag;
+  const handlers: HTMLAttributes<HTMLDivElement> = {
     draggable: Boolean(move),
     onMouseDownCapture: (event) => {
       // Include the Run wrapper because disabled buttons pass pointer events through.
@@ -126,6 +132,168 @@ function useAutomationRowDrag(automation: ColumnAutomation): HTMLAttributes<HTML
       move?.end();
     },
   };
+  return { handlers };
+}
+
+function useCanvasAutomationDrag(automation: ColumnAutomation): AutomationRowDrag {
+  const { move, canvasEditing } = useContext(AutomationRowContext);
+  const pointer = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    bounds: DOMRect;
+    width: number;
+    height: number;
+    row?: HTMLElement;
+  } | null>(null);
+  const position = useRef({ x: 0, y: 0 });
+  const previewElement = useRef<HTMLDivElement | null>(null);
+  const suppressClick = useRef(false);
+
+  const positionPreview = (element: HTMLDivElement) => {
+    const drag = pointer.current;
+    if (!drag) return;
+    const left = drag.bounds.left + position.current.x - drag.x;
+    const top = drag.bounds.top + position.current.y - drag.y;
+    const scale = drag.width ? drag.bounds.width / drag.width : 1;
+    element.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${scale})`;
+  };
+
+  const destinationAt = ({ clientX, clientY }: PointerEvent) => {
+    const stageId = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-automation-drop-stage]")
+      ?.dataset.automationDropStage;
+    return move?.destinations?.(automation).find((stage) => stage.id === stageId);
+  };
+
+  const end = (event: PointerEvent) => {
+    const drag = pointer.current;
+    if (!drag || drag.id !== event.pointerId) return false;
+    pointer.current = null;
+    if (!drag.row) return false;
+    suppressClick.current = true;
+    move?.end();
+    return true;
+  };
+
+  if (!canvasEditing || !move?.toStage) return { handlers: {} };
+  const handlers: HTMLAttributes<HTMLDivElement> = {
+    onPointerDown: (event) => {
+      suppressClick.current = false;
+      const target = event.target as Element;
+      if (!event.isPrimary || event.button !== 0 || target.closest("[data-automation-action]")) return;
+      const row = event.currentTarget;
+      const bounds = row.getBoundingClientRect();
+      pointer.current = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        bounds,
+        width: row.offsetWidth || bounds.width,
+        height: row.offsetHeight || bounds.height,
+      };
+      target.setPointerCapture(event.pointerId);
+    },
+    onPointerMove: (event) => {
+      const drag = pointer.current;
+      if (!drag || drag.id !== event.pointerId) return;
+      position.current = { x: event.clientX, y: event.clientY };
+      if (!drag.row) {
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+        const row = event.currentTarget.cloneNode(true) as HTMLElement;
+        row.querySelector("[data-automation-incoming-events]")?.remove();
+        row.querySelectorAll("[id], [data-testid]").forEach((element) => {
+          element.removeAttribute("id");
+          element.removeAttribute("data-testid");
+        });
+        row.removeAttribute("data-testid");
+        row.style.height = "100%";
+        drag.row = row;
+        move.start(automation);
+      }
+      if (previewElement.current) positionPreview(previewElement.current);
+      move.hover?.(destinationAt(event)?.id ?? null);
+    },
+    onPointerUp: (event) => {
+      if (!end(event)) return;
+      const stage = destinationAt(event);
+      if (stage) move.toStage?.(automation, stage);
+    },
+    onPointerCancel: end,
+    onLostPointerCapture: end,
+    onClickCapture: (event) => {
+      if (!suppressClick.current || event.detail === 0) return;
+      suppressClick.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
+  const drag = pointer.current;
+  const preview =
+    move.activeCardId === automation.id && drag?.row
+      ? createPortal(
+          <AutomationDragPreview
+            row={drag.row}
+            width={drag.width}
+            height={drag.height}
+            targetStageName={move.targetStageName}
+            onMount={(element) => {
+              previewElement.current = element;
+              if (element) positionPreview(element);
+            }}
+          />,
+          document.body,
+        )
+      : undefined;
+  return { handlers, preview };
+}
+
+function AutomationDragPreview({
+  row,
+  width,
+  height,
+  targetStageName,
+  onMount,
+}: {
+  row: HTMLElement;
+  width: number;
+  height: number;
+  targetStageName?: string;
+  onMount: (element: HTMLDivElement | null) => void;
+}) {
+  return (
+    <div
+      ref={onMount}
+      aria-hidden
+      data-testid="automation-drag-preview"
+      inert
+      style={{
+        position: "fixed",
+        top: 0,
+        left: 0,
+        width,
+        height,
+        transformOrigin: "top left",
+        zIndex: 10000,
+        pointerEvents: "none",
+      }}
+      className="rounded-md bg-popover shadow-xl ring-1 ring-primary/40"
+    >
+      <div
+        className="h-full"
+        ref={(element) => {
+          if (element && element.firstChild !== row) element.replaceChildren(row);
+        }}
+      />
+      <span
+        className={cn(
+          "absolute top-full left-0 mt-2 max-w-full truncate rounded-md border px-2 py-1 text-xs font-medium shadow-sm",
+          targetStageName ? "border-primary bg-primary text-primary-foreground" : "bg-popover text-popover-foreground",
+        )}
+      >
+        {targetStageName ? `Drop in ${targetStageName}` : "No drop target"}
+      </span>
+    </div>
+  );
 }
 
 function ColumnAutomationRow({
@@ -144,7 +312,7 @@ function ColumnAutomationRow({
   const disabled = automation.health === "disabled";
   const board = useContext(AutomationRowContext);
   const drag = useAutomationRowDrag(automation);
-  const events = board.canvasEditing ? automation.externalEvents : undefined;
+  const events = board.canvasEditing && board.showThirdPartyHooks !== false ? automation.externalEvents : undefined;
   const SettingsIcon = board.canvasEditing ? Pencil : AutomationSettings;
   const actionLabel = board.canvasEditing ? COLUMN_AUTOMATIONS_COPY.editLabel : COLUMN_AUTOMATIONS_COPY.rowMenu;
   const run = board.onRun ?? onRun;
@@ -156,7 +324,9 @@ function ColumnAutomationRow({
       : "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
-    board.move && "cursor-grab active:cursor-grabbing",
+    board.move && "cursor-grab select-none transition-colors active:cursor-grabbing",
+    board.canvasEditing && board.move && "touch-none",
+    board.move?.activeCardId === automation.id && "opacity-40",
   );
   const details = <AutomationRowDetails automation={automation} testId={testId} />;
   const showRun = Boolean(run && automation.canRunNow);
@@ -168,9 +338,10 @@ function ColumnAutomationRow({
       title={`${automation.name}: ${automation.trigger} → ${automation.action}`}
       className={className}
       data-testid={`${testId}-row-${automation.id}`}
-      {...drag}
+      {...drag.handlers}
       onClick={onRowAction ? () => onRowAction(automation, "settings") : undefined}
     >
+      {drag.preview}
       {events && events.length > 0 && <IncomingEvents events={events} />}
       <AutomationMoveHandle automation={automation} />
       {onRowAction ? (
@@ -267,17 +438,18 @@ function AutomationMoveHandle({ automation }: { automation: ColumnAutomation }) 
   const { move, canvasEditing = false } = useContext(AutomationRowContext);
   if (!move) return null;
 
-  return (
+  const destinations = canvasEditing ? move.destinations?.(automation) : undefined;
+  const handle = (
     <Button
       type="button"
       variant="ghost"
       size="icon-xs"
-      className="size-4 shrink-0"
+      className={cn("size-4 shrink-0", canvasEditing && "size-6 text-muted-foreground")}
       style={{ cursor: "inherit" }}
       aria-label={`Move ${automation.name}`}
       title={
         canvasEditing
-          ? "Drag to another stage, or use the up and down arrow keys."
+          ? "Drag to move, or click to choose a stage."
           : "Drag to another stage, or use the left and right arrow keys."
       }
       data-automation-handle={automation.id}
@@ -293,12 +465,42 @@ function AutomationMoveHandle({ automation }: { automation: ColumnAutomation }) 
       <GripVertical aria-hidden />
     </Button>
   );
+
+  if (!destinations?.length) return handle;
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>{handle}</PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-label="Move automation"
+        className="max-h-64 w-52 overflow-y-auto p-1"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {destinations.map((stage) => (
+          <Button
+            key={stage.id}
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-auto min-h-8 w-full justify-start whitespace-normal text-left"
+            onClick={() => move.toStage?.(automation, stage)}
+          >
+            {stage.name}
+          </Button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 // A negative margin keeps the source outside the stage while its height sizes the matching row.
 function IncomingEvents({ events }: { events: ExternalEvent[] }) {
   return (
-    <div className="pointer-events-none relative -ml-[373px] -mr-2.5 flex w-[373px] shrink-0 flex-col gap-1 pr-[85px]">
+    <div
+      data-automation-incoming-events
+      className="pointer-events-none relative -ml-[373px] -mr-2.5 flex w-[373px] shrink-0 flex-col gap-1 pr-[85px]"
+    >
       {events.map(({ source, event, icon }) => (
         <div
           key={source + event}

@@ -1,6 +1,7 @@
 import { userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
+import { FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
 import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
 import { refundLineCanvasFixture } from "../__fixtures__/factoryOwnedCanvasFixture";
 import {
@@ -278,6 +279,7 @@ export const FactoryEditor: Story = {
   render: () => (
     <FactoriesHarness
       mode="app"
+      experimentalFeatures={[FEATURE_FACTORY_EDITOR]}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}`}
       factoriesFixture={{
         ...columnAutomationsFixture,

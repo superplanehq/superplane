@@ -1,4 +1,4 @@
-import { ControlButton, Controls, ReactFlow, useReactFlow, useStore, ViewportPortal } from "@xyflow/react";
+import { Background, ControlButton, Controls, ReactFlow, useReactFlow, useStore, ViewportPortal } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Box, CircleCheck, GitPullRequestClosed, Inbox, Maximize, Pencil, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
@@ -13,7 +13,7 @@ import { lineStageNameError, stageAutoAdvances, type LineBoardStage } from "../l
 import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
 import { ColumnAutomationRows } from "./ColumnAutomationRows";
 
-const STAGE_GAP = 64;
+const STAGE_GAP = 96;
 
 type CanvasProps = {
   children: ReactNode;
@@ -22,12 +22,23 @@ type CanvasProps = {
   closure?: { name: string; destination: string; onEdit: () => void };
 };
 
-export function FactoryEditorCanvas(props: CanvasProps) {
+export function FactoryEditorCanvas({
+  showTransitionPaths,
+  onShowTransitionPathsChange,
+  showThirdPartyHooks,
+  onShowThirdPartyHooksChange,
+  ...flow
+}: CanvasProps & {
+  showTransitionPaths: boolean;
+  onShowTransitionPathsChange: (show: boolean) => void;
+  showThirdPartyHooks: boolean;
+  onShowThirdPartyHooksChange: (show: boolean) => void;
+}) {
   const { resolvedTheme } = useTheme();
   return (
     <section aria-label="Factory editor" className="relative min-h-0 flex-1 overflow-hidden rounded-xl border">
       <ReactFlow
-        className="!bg-neutral-200 dark:!bg-neutral-900"
+        className="!bg-neutral-100 dark:!bg-neutral-950"
         colorMode={resolvedTheme}
         panOnScroll
         minZoom={0.1}
@@ -35,8 +46,24 @@ export function FactoryEditorCanvas(props: CanvasProps) {
         zoomOnDoubleClick={false}
         proOptions={{ hideAttribution: true }}
       >
-        <StageFlow {...props} />
+        <Background
+          gap={24}
+          size={1.25}
+          bgColor="transparent"
+          className="[--xy-background-pattern-color:var(--color-neutral-300)] dark:[--xy-background-pattern-color:var(--color-neutral-700)]"
+        />
+        <StageFlow {...flow} />
       </ReactFlow>
+      <div className="absolute right-3 bottom-3 z-10 grid gap-2 rounded-[10px] border bg-background/95 px-3 py-2.5 shadow-sm">
+        <Label className="cursor-pointer gap-2.5">
+          <Switch checked={showTransitionPaths} onCheckedChange={onShowTransitionPathsChange} />
+          Show transitions paths
+        </Label>
+        <Label className="cursor-pointer gap-2.5">
+          <Switch checked={showThirdPartyHooks} onCheckedChange={onShowThirdPartyHooksChange} />
+          Show incoming events
+        </Label>
+      </div>
     </section>
   );
 }
@@ -80,7 +107,7 @@ function StageFlow({ children, stageCount, closure, hasExternalEvents }: CanvasP
                 type="button"
                 variant="outline"
                 onClick={closure.onEdit}
-                className="nopan pointer-events-auto h-auto w-full flex-col items-start gap-1.5 rounded-lg border-blue-400 bg-blue-50 p-4 text-left whitespace-normal hover:bg-blue-100 dark:border-blue-600 dark:bg-blue-950 dark:hover:bg-blue-900"
+                className="nopan pointer-events-auto h-auto w-full flex-col items-start gap-1.5 rounded-[10px] border-blue-300 bg-blue-50 p-4 text-left whitespace-normal shadow-sm hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-950 dark:hover:bg-blue-900"
               >
                 <span className="flex w-full items-center gap-2 text-sm font-medium text-blue-700 dark:text-blue-300">
                   <GitPullRequestClosed aria-hidden />
@@ -108,6 +135,7 @@ function StageFlow({ children, stageCount, closure, hasExternalEvents }: CanvasP
 export function FactoryStageCard({
   stage,
   index,
+  showTransitionPaths,
   showClosurePath,
   onAutoAdvanceChange,
   stages,
@@ -119,6 +147,7 @@ export function FactoryStageCard({
 }: {
   stage: LineBoardStage;
   index: number;
+  showTransitionPaths: boolean;
   showClosurePath: boolean;
   onAutoAdvanceChange: (enabled: boolean) => void;
   stages: LineBoardStage[];
@@ -130,18 +159,22 @@ export function FactoryStageCard({
 }) {
   const isBacklog = stage.kind === "STAGE_KIND_BACKLOG";
   const isDone = stage.kind === "STAGE_KIND_DONE";
+  const autoAdvances = stageAutoAdvances(stage);
   const Icon = isBacklog ? Inbox : isDone ? CircleCheck : Box;
   const colors = ["text-blue-500", "text-amber-500", "text-pink-500", "text-violet-500"];
   return (
     <section
       aria-label={stage.name}
-      className="group/stage relative rounded-md border border-neutral-400 bg-neutral-50 px-5 py-4 text-neutral-900 hover:border-neutral-600 focus-within:border-neutral-600 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:border-neutral-400"
+      className="group/stage relative rounded-[10px] border border-neutral-300 bg-linear-to-b from-white to-neutral-50 px-5 py-4 text-neutral-900 shadow-md shadow-neutral-950/8 hover:border-neutral-400 focus-within:border-neutral-500 dark:border-neutral-700 dark:from-neutral-800 dark:to-neutral-900 dark:text-neutral-100 dark:shadow-black/30 dark:hover:border-neutral-500 dark:focus-within:border-neutral-400"
     >
       {showClosurePath && <ClosureConnector isDone={isDone} />}
-      {!isDone && (
+      {showTransitionPaths && !isDone && (
         <svg
           aria-hidden
-          className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 overflow-visible text-neutral-500 dark:text-neutral-400"
+          className={cn(
+            "pointer-events-none absolute top-full left-1/2 -translate-x-1/2 overflow-visible",
+            autoAdvances ? "text-emerald-600 dark:text-emerald-400" : "text-neutral-500 dark:text-neutral-400",
+          )}
           width={12}
           height={STAGE_GAP + 2}
           fill="currentColor"
@@ -153,17 +186,16 @@ export function FactoryStageCard({
             y1="1"
             y2={STAGE_GAP - 4}
             stroke="currentColor"
-            strokeDasharray={stageAutoAdvances(stage) ? undefined : "4 3"}
+            strokeDasharray={autoAdvances ? undefined : "4 3"}
           />
           <path d={`M2 ${STAGE_GAP - 5}h8l-4 6z`} />
         </svg>
       )}
       {!isBacklog && !isDone && <AdvanceControl stage={stage} onChange={onAutoAdvanceChange} />}
       <header className="flex h-8 items-center gap-2.5">
-        <Icon
-          aria-hidden
-          className={cn("size-5 shrink-0", !isBacklog && !isDone && colors[(index - 1) % colors.length])}
-        />
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-neutral-100 ring-1 ring-neutral-200 dark:bg-neutral-800 dark:ring-neutral-700">
+          <Icon aria-hidden className={cn("size-4", !isBacklog && !isDone && colors[(index - 1) % colors.length])} />
+        </span>
         <h2 className="min-w-0 flex-1 text-lg font-semibold">
           <ClickToRename
             value={stage.name}

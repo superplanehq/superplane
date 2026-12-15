@@ -1,5 +1,4 @@
 import { orderedLineBoardStages } from "../lib/lineBoardStages";
-import { automationNameForLineStep } from "../lib/factoryLineFormShared";
 import { dump } from "js-yaml";
 import { factoryModelSettingsRoutes } from "./factoryModelSettingsHandlers";
 import { organizationFleetRoutes } from "./organizationFleetHandlers";

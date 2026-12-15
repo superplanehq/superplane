@@ -60,14 +60,14 @@ export function LineStageEditToolbar({
             </span>
           ) : null}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {canvasEditing
-            ? "Select an automation to edit it. Save its settings separately. Drag stages or automations to move them."
-            : canMoveCards
+        {!canvasEditing && (
+          <p className="text-xs text-muted-foreground">
+            {canMoveCards
               ? "Drag stages to reorder them or move automation cards between stages."
               : "Drag stages to reorder."}{" "}
-          Backlog and Done stay in place.
-        </p>
+            Backlog and Done stay in place.
+          </p>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onAddStage} disabled={saving}>
