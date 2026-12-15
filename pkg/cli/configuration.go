@@ -225,6 +225,17 @@ func hasStoredCredential(contexts []ConfigContext) bool {
 	})
 }
 
+// sameOrganization reports whether all contexts share one non-empty organization ID.
+func sameOrganization(contexts []ConfigContext) bool {
+	id := contexts[0].OrganizationID
+	if id == "" {
+		return false
+	}
+	return !slices.ContainsFunc(contexts, func(c ConfigContext) bool {
+		return c.OrganizationID != id
+	})
+}
+
 func contextMatchesOrgArg(c ConfigContext, orgOrID string) bool {
 	if c.OrganizationID != "" && c.OrganizationID == orgOrID {
 		return true
@@ -299,7 +310,7 @@ func SwitchContextByOrganization(orgOrID, urlFilter string) (*ConfigContext, err
 	urls := distinctBaseURLs(candidates)
 	if len(urls) == 1 {
 		// Repeated sign-ins retain previous credentials as separate contexts.
-		if hasStoredCredential(candidates) {
+		if hasStoredCredential(candidates) && sameOrganization(candidates) {
 			return saveCurrent(candidates[len(candidates)-1])
 		}
 		return nil, fmt.Errorf(
