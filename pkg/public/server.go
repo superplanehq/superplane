@@ -603,6 +603,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/widgets").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/api-keys").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
+	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
+		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
+	).Methods(http.MethodPost)
 	s.Router.PathPrefix("/api/v1/factories").Handler(protectedGRPCHandler)
 
 	return nil
@@ -1892,21 +1895,24 @@ func (s *Server) Serve(host string, port int) error {
 	log.Info("Starting WebSocket hub")
 	s.wsHub.Run()
 
-	handler := http.Handler(s.Router)
-	if os.Getenv("REDIRECT_HTTP_REQUESTS") == "yes" {
-		handler = middleware.RedirectInsecureForwardedHTTP(handler, s.BaseURL)
-	}
-
 	s.httpServer = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", host, port),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Minute,
 		WriteTimeout:      15 * time.Minute,
 		IdleTimeout:       60 * time.Second,
-		Handler:           handler,
+		Handler:           s.httpHandler(),
 	}
 
 	return s.httpServer.ListenAndServe()
+}
+
+func (s *Server) httpHandler() http.Handler {
+	handler := http.Handler(s.Router)
+	if os.Getenv("REDIRECT_HTTP_REQUESTS") == "yes" {
+		handler = middleware.RedirectInsecureForwardedHTTP(handler, s.BaseURL)
+	}
+	return middleware.DenyFraming(handler)
 }
 
 func (s *Server) Close() {
@@ -2599,6 +2605,9 @@ func (s *Server) setupDevProxy(webBasePath string) {
 	proxy := httputil.NewSingleHostReverseProxy(target) // #nosec G704 -- the proxy target comes only from trusted development configuration.
 
 	proxy.ModifyResponse = func(res *http.Response) error {
+		// The public listener sets the only X-Frame-Options value.
+		res.Header.Del("X-Frame-Options")
+
 		contentType := res.Header.Get("Content-Type")
 		if !strings.HasPrefix(contentType, "text/html") {
 			return nil

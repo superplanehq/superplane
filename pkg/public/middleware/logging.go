@@ -207,7 +207,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(r)
+		scope.SetRequest(requestForSentry(r))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -231,9 +231,9 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := r
+		request := requestForSentry(r)
 		if noted.OmitRequestBody {
-			request = requestWithoutBody(r)
+			request = requestWithoutBody(request)
 			scope.SetRequestBody(nil)
 		}
 		scope.SetRequest(request)
@@ -249,6 +249,21 @@ func captureHTTPError(r *http.Request, status int) {
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func requestForSentry(r *http.Request) *http.Request {
+	if !strings.HasSuffix(r.URL.Path, "/mcp-oauth/callback") {
+		return r
+	}
+	// The callback query carries the authorization code.
+	clone := r.Clone(r.Context())
+	clone.URL.RawQuery = ""
+	clone.URL.ForceQuery = false
+	clone.RequestURI = clone.URL.RequestURI()
+	clone.Header.Del("Authorization")
+	clone.Header.Del("Cookie")
+	clone.Header.Del("Referer")
+	return clone
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
