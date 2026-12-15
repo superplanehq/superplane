@@ -46,7 +46,7 @@ export function findPendingLinearConnection(connected: LinearConnectionSummary[]
     (item) =>
       item.metadata?.integrationName === "linear" &&
       item.status?.state !== "ready" &&
-      isRedirectBrowserAction(item.status?.browserAction),
+      isRedirectBrowserAction(item.status?.browserAction, "linear"),
   );
 }
 
@@ -93,7 +93,7 @@ export async function startDirectLinearConnect(args: StartDirectLinearConnectArg
   });
 
   const action = result.integration?.status?.browserAction;
-  if (!isRedirectBrowserAction(action)) {
+  if (!isRedirectBrowserAction(action, "linear")) {
     throw new Error("The Linear authorization page did not open.");
   }
   rememberIntegrationSetupReturn(args.organizationId, args.returnTo);

@@ -38,7 +38,7 @@ function SetupActionButton({
     <Button
       type="button"
       variant={actionLaunched ? "link" : "default"}
-      onClick={onFollowAction ?? (() => followBrowserAction(browserAction))}
+      onClick={onFollowAction ?? (() => followBrowserAction(browserAction, providerName))}
     >
       {isDownload ? <Download className="size-4" /> : <ExternalLink className="size-4" />}
       {isDownload ? "Download Teams manifest" : `Open ${provider || "provider"}`}

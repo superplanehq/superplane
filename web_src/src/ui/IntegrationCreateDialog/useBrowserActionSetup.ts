@@ -11,6 +11,7 @@ interface UseBrowserActionSetupParams {
   organizationId: string;
   integrationId: string | undefined;
   integrationName: string;
+  providerName?: string;
   /** Where to send the browser after the external provider redirects back. */
   returnTo?: string;
   onCreated?: (integrationId: string, instanceName: string) => void;
@@ -32,6 +33,7 @@ export function useBrowserActionSetup({
   organizationId,
   integrationId,
   integrationName,
+  providerName,
   returnTo,
   onCreated,
   handleClose,
@@ -47,9 +49,9 @@ export function useBrowserActionSetup({
   }, []);
 
   const launchBrowserAction = () => {
-    const redirects = isRedirectBrowserAction(browserAction);
+    const redirects = isRedirectBrowserAction(browserAction, providerName);
     if (redirects) rememberIntegrationSetupReturn(organizationId, returnTo, integrationId);
-    if (followBrowserAction(browserAction) && !redirects) setActionLaunched(true);
+    if (followBrowserAction(browserAction, providerName) && !redirects) setActionLaunched(true);
   };
 
   const applySetupResult = (status: OrganizationsIntegration["status"], confirmsTeamsInstallation: boolean) => {

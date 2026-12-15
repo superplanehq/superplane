@@ -206,6 +206,7 @@ export function IntegrationCreateDialog({
     organizationId,
     integrationId: resolvedIntegrationId,
     integrationName: effectiveIntegrationName,
+    providerName: integrationDefinition?.name,
     returnTo: setupReturnTo,
     onCreated,
     handleClose,

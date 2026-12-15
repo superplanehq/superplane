@@ -4,11 +4,47 @@ export function isTeamsManifestDownload(action: OrganizationsBrowserAction | und
   return action?.url?.startsWith("data:application/zip;base64,") ?? false;
 }
 
-export function isRedirectBrowserAction(action: OrganizationsBrowserAction | undefined): boolean {
-  return !!action?.url && !action.openInNewTab && !isTeamsManifestDownload(action);
+export function isRedirectBrowserAction(
+  action: OrganizationsBrowserAction | undefined,
+  providerName?: string,
+): boolean {
+  return !!action?.url && !opensInNewTab(action, providerName) && !isTeamsManifestDownload(action);
 }
 
-export function followBrowserAction(action: OrganizationsBrowserAction | undefined): boolean {
+function opensInNewTab(action: OrganizationsBrowserAction, providerName?: string): boolean {
+  if (action.openInNewTab) return true;
+  if (!action.url || action.method?.toUpperCase() === "POST" || !providerName) return false;
+
+  // Older saved actions lack the flag. Match manual setup URLs without matching OAuth redirects.
+  try {
+    return isManualSetupURL(new URL(action.url), providerName);
+  } catch {
+    return false;
+  }
+}
+
+function isManualSetupURL(url: URL, providerName: string): boolean {
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+
+  switch (providerName) {
+    case "slack":
+      return url.hostname === "api.slack.com" && url.pathname === "/apps" && url.searchParams.get("new_app") === "1";
+    case "gitlab":
+      return url.pathname.endsWith("/-/user_settings/applications");
+    case "linear":
+      return url.hostname === "linear.app" && url.pathname === "/settings/api/applications/new";
+    case "sentry":
+      return /\/settings\/(?:[^/]+\/developer-settings\/(?:new-internal\/)?)?$/.test(url.pathname);
+    case "teams":
+      return (
+        url.hostname === "portal.azure.com" && url.hash === "#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+      );
+    default:
+      return false;
+  }
+}
+
+export function followBrowserAction(action: OrganizationsBrowserAction | undefined, providerName?: string): boolean {
   if (!action?.url) return false;
 
   if (isTeamsManifestDownload(action)) {
@@ -38,7 +74,7 @@ export function followBrowserAction(action: OrganizationsBrowserAction | undefin
     return true;
   }
 
-  if (action.openInNewTab) {
+  if (opensInNewTab(action, providerName)) {
     window.open(action.url, "_blank", "noopener,noreferrer");
     return true;
   }

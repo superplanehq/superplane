@@ -79,10 +79,11 @@ describe("IntegrationCreateDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("advances from a manual page to same-tab OAuth", async () => {
+  it("resumes a saved manual action without a new-tab flag and advances to same-tab OAuth", async () => {
     const user = userEvent.setup();
-    spyOn(window, "open").mockReturnValue(null);
+    const launch = spyOn(window, "open").mockReturnValue(null);
     const assign = spyOn(window.location, "assign").mockImplementation(() => {});
+    const applicationForm = "https://linear.app/settings/api/applications/new?distribution=private";
     const authorize = "https://linear.app/oauth/authorize";
     updateIntegration.mockResolvedValueOnce({
       data: { integration: { status: { state: "pending", browserAction: { url: authorize } } } },
@@ -96,7 +97,7 @@ describe("IntegrationCreateDialog", () => {
           defaultName="linear"
           integrationDefinition={{ name: "linear" }}
           initialCreatedIntegrationId="linear-1"
-          initialBrowserAction={{ url: "https://linear.app/settings/api", openInNewTab: true }}
+          initialBrowserAction={{ url: applicationForm, method: "GET" }}
           onCreateIntegration={vi.fn()}
           onOpenChange={onOpenChange}
         />
@@ -104,6 +105,8 @@ describe("IntegrationCreateDialog", () => {
     );
     await user.click(screen.getByRole("button", { name: "Open Linear" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(launch).toHaveBeenCalledWith(applicationForm, "_blank", "noopener,noreferrer");
+    expect(assign).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Open Linear" }));

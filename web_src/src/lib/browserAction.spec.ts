@@ -42,6 +42,39 @@ describe("followBrowserAction", () => {
     }
   });
 
+  it.each([
+    ["slack", "https://api.slack.com/apps?new_app=1&manifest_json=%7B%7D"],
+    ["gitlab", "https://gitlab.example.com/gitlab/-/user_settings/applications"],
+    ["sentry", "https://sentry.example.com/settings/"],
+    ["sentry", "https://sentry.io/settings/example/developer-settings/"],
+    ["sentry", "https://sentry.io/settings/example/developer-settings/new-internal/"],
+    ["teams", "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"],
+  ])("opens a saved %s setup page in a new tab: %s", (provider, url) => {
+    const open = spyOn(window, "open").mockReturnValue(null);
+    const assign = spyOn(window.location, "assign").mockImplementation(() => {});
+    try {
+      followBrowserAction({ method: "GET", url }, provider);
+      expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      expect(assign).not.toHaveBeenCalled();
+    } finally {
+      assign.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it.each([
+    ["gitlab", "https://gitlab.example.com/gitlab/oauth/authorize?state=abc"],
+    ["sentry", "https://superplane.example.com/api/v1/sentry/app/install?state=abc"],
+  ])("keeps a %s authorization action in the current tab: %s", (provider, url) => {
+    const assign = spyOn(window.location, "assign").mockImplementation(() => {});
+    try {
+      followBrowserAction({ method: "GET", url }, provider);
+      expect(assign).toHaveBeenCalledWith(url);
+    } finally {
+      assign.mockRestore();
+    }
+  });
+
   it("submits a form for a POST action in the current tab", () => {
     const submit = mock();
     const previousSubmit = HTMLFormElement.prototype.submit;
