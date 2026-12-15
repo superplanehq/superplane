@@ -44,6 +44,7 @@ export function IntegrationCatalog({
         <CatalogList appearance={appearance} catalog={catalog} styles={styles} />
       )}
       <IntegrationCreateDialog
+        appearance={appearance}
         open={Boolean(catalog.selectedIntegration)}
         onOpenChange={(open) => !open && catalog.handleCloseModal()}
         integrationDefinition={catalog.selectedIntegration}

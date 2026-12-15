@@ -15,6 +15,7 @@ import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { getApiErrorMessage } from "@/lib/errors";
 import { getIntegrationWebhookUrl } from "@/lib/integrationUtils";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { useUpdateIntegration } from "@/hooks/useIntegrations";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
 import {
@@ -25,6 +26,7 @@ import {
 } from "./configurationFields";
 import { createWithGeneratedName, useGeneratedIntegrationName } from "./generatedName";
 import { IntegrationCreateDialogFooter } from "./IntegrationCreateDialogFooter";
+import { IntegrationNameField } from "./IntegrationNameField";
 import { useBrowserActionSetup } from "./useBrowserActionSetup";
 import type {
   ConfigurationField,
@@ -41,6 +43,7 @@ export type IntegrationCreatePayload = {
 
 export interface IntegrationCreateDialogProps {
   open: boolean;
+  appearance?: "legacy" | "factories";
   onOpenChange: (open: boolean) => void;
   integrationDefinition: IntegrationsIntegrationDefinition | null | undefined;
   organizationId: string;
@@ -108,6 +111,7 @@ function legacySetupForm(
 
 export function IntegrationCreateDialog({
   open,
+  appearance = "legacy",
   onOpenChange,
   integrationDefinition,
   organizationId,
@@ -379,7 +383,10 @@ export function IntegrationCreateDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="sm:max-w-2xl max-h-[80vh] overflow-y-auto border-0 dark:border dark:border-gray-700/70"
+        className={cn(
+          "max-h-[80vh] overflow-y-auto",
+          appearance === "legacy" && "sm:max-w-2xl border-0 dark:border dark:border-gray-700/70",
+        )}
         showCloseButton={!isCreatePending && !updateIntegrationMutation.isPending}
       >
         <DialogHeader>
@@ -390,7 +397,11 @@ export function IntegrationCreateDialog({
               className="h-6 w-6 text-gray-500 dark:text-gray-400"
             />
             <div className="flex items-center gap-2">
-              <DialogTitle>{pendingWebhookSetup ? "Complete webhook setup" : `Configure ${displayName}`}</DialogTitle>
+              <DialogTitle>
+                {pendingWebhookSetup
+                  ? "Complete webhook setup"
+                  : `${appearance === "factories" ? "Connect" : "Configure"} ${displayName}`}
+              </DialogTitle>
               {resolvedHomeHref && (
                 <a
                   href={resolvedHomeHref}
@@ -465,19 +476,7 @@ export function IntegrationCreateDialog({
           ) : (
             <>
               {!browserAction && !isGitHub && (
-                <div>
-                  <Label className="text-gray-800 dark:text-gray-100 mb-2">
-                    Integration Name
-                    <span className="text-gray-800 ml-1">*</span>
-                  </Label>
-                  <Input
-                    type="text"
-                    value={integrationName}
-                    onChange={(e) => setIntegrationName(e.target.value)}
-                    placeholder="e.g., my-app-integration"
-                  />
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">A unique name for this integration</p>
-                </div>
+                <IntegrationNameField value={integrationName} onChange={setIntegrationName} />
               )}
               {setupFields.length > 0 && (
                 <div className="space-y-4">
@@ -506,6 +505,7 @@ export function IntegrationCreateDialog({
         </div>
 
         <IntegrationCreateDialogFooter
+          appearance={appearance}
           pendingWebhookSetup={pendingWebhookSetup}
           hasBrowserAction={!!browserAction}
           canSaveBrowserAction={!browserAction?.url || actionLaunched}

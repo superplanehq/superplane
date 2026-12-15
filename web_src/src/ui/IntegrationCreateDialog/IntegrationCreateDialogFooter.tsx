@@ -1,8 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { DialogFooter } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
+import type { IntegrationCreateDialogProps } from ".";
 
 interface IntegrationCreateDialogFooterProps {
+  appearance: NonNullable<IntegrationCreateDialogProps["appearance"]>;
   pendingWebhookSetup: { id: string; webhookUrl: string; config: Record<string, unknown> } | null;
   hasBrowserAction: boolean;
   canSaveBrowserAction: boolean;
@@ -16,6 +19,7 @@ interface IntegrationCreateDialogFooterProps {
 }
 
 export function IntegrationCreateDialogFooter({
+  appearance,
   pendingWebhookSetup,
   hasBrowserAction,
   canSaveBrowserAction,
@@ -27,11 +31,11 @@ export function IntegrationCreateDialogFooter({
   onSubmit,
   onClose,
 }: IntegrationCreateDialogFooterProps) {
+  const footerClass = cn("mt-6 gap-2 sm:justify-start", appearance === "factories" && "sm:gap-3");
   if (pendingWebhookSetup) {
     return (
-      <DialogFooter className="gap-2 sm:justify-start mt-6">
+      <DialogFooter className={footerClass}>
         <LoadingButton
-          color="blue"
           onClick={() => void onCompleteWebhookSetup()}
           loading={mutationPending}
           loadingText="Completing..."
@@ -48,10 +52,9 @@ export function IntegrationCreateDialogFooter({
 
   if (hasBrowserAction) {
     return (
-      <DialogFooter className="gap-2 sm:justify-start mt-6">
+      <DialogFooter className={footerClass}>
         {canSaveBrowserAction && (
           <LoadingButton
-            color="blue"
             onClick={() => void onBrowserActionConfigSave()}
             disabled={!canSubmit}
             loading={mutationPending}
@@ -68,9 +71,8 @@ export function IntegrationCreateDialogFooter({
   }
 
   return (
-    <DialogFooter className="gap-2 sm:justify-start mt-6">
+    <DialogFooter className={footerClass}>
       <LoadingButton
-        color="blue"
         onClick={() => void onSubmit()}
         disabled={!canSubmit}
         loading={isCreatePending}
