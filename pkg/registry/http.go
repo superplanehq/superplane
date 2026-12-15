@@ -361,7 +361,7 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	//
 	hostLower := strings.ToLower(host)
 	for _, blocked := range policy.blockedHosts {
-		if hostLower == blocked || strings.HasSuffix(hostLower, "."+blocked) {
+		if matchesBlockedHost(hostLower, blocked) {
 			return fmt.Errorf("access to %s is not allowed", host)
 		}
 	}
@@ -377,6 +377,10 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	}
 
 	return nil
+}
+
+func matchesBlockedHost(host, blocked string) bool {
+	return host == blocked || strings.HasSuffix(host, "."+blocked)
 }
 
 func (c *HTTPContext) validateIP(ip net.IP) error {
