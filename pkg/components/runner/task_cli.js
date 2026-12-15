@@ -66,8 +66,8 @@ const COMMANDS = [
   },
   {
     words: ["task", "close"],
-    usage: "superplane task close [--result completed|rejected|failed]",
-    flags: ["result"],
+    usage: "superplane task close [--task KEY] [--result completed|rejected|failed|archived]",
+    flags: ["task", "result"],
     tool: "close_task",
   },
   {
