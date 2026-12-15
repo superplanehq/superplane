@@ -50,7 +50,7 @@ func Test_RemoveUser(t *testing.T) {
 		newUser := support.CreateUser(t, r, r.Organization.ID)
 		plainToken, err := crypto.Base64String(64)
 		require.NoError(t, err)
-		require.NoError(t, newUser.UpdateTokenHash(crypto.HashToken(plainToken)))
+		require.NoError(t, newUser.UpdateTokenHash(db, crypto.HashToken(plainToken)))
 		var personalTokens []*models.UserAPIToken
 		for _, name := range []string{"Deploy", "Local development"} {
 			token := models.NewUserAPIToken(newUser.ID, name, crypto.HashToken(uuid.NewString()))

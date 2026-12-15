@@ -524,7 +524,8 @@ func SoftDeleteOrganizationInTransaction(tx *gorm.DB, id string) error {
 	})
 }
 
-// SoftDelete validates the prepared billing snapshot under the organization lock.
+// SoftDelete validates the prepared billing snapshot under the organization lock
+// and revokes stored API credentials in the same transaction.
 // The caller prepares provider verification before it opens the transaction.
 func (o *Organization) SoftDelete(tx *gorm.DB, guard billing.DeletionGuard) error {
 	if guard == nil {
@@ -537,7 +538,13 @@ func (o *Organization) SoftDelete(tx *gorm.DB, guard billing.DeletionGuard) erro
 		if err := guard.Validate(inner, o.ID); err != nil {
 			return err
 		}
-		return inner.Delete(o).Error
+		if err := inner.Delete(o).Error; err != nil {
+			return err
+		}
+		if err := clearTokenHashesForOrganization(inner, o.ID); err != nil {
+			return err
+		}
+		return deleteUserAPITokensForOrganization(inner, o.ID)
 	})
 }
 

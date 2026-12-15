@@ -22,7 +22,7 @@ func TestAccountBlockAndUnblock(t *testing.T) {
 
 	human, err := CreateUser(org.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
-	require.NoError(t, human.UpdateTokenHash("human-token-hash"))
+	require.NoError(t, human.UpdateTokenHash(database.DB(t.Context()), "human-token-hash"))
 
 	personalToken := NewUserAPIToken(human.ID, "CI token", "personal-token-hash")
 	require.NoError(t, CreateUserAPIToken(database.Conn(), personalToken))
@@ -30,7 +30,7 @@ func TestAccountBlockAndUnblock(t *testing.T) {
 	description := "org key"
 	apiKey, err := CreateAPIKey(database.Conn(), org.ID, "org-key", &description, human.ID, nil, nil)
 	require.NoError(t, err)
-	require.NoError(t, apiKey.UpdateTokenHash("api-key-token-hash"))
+	require.NoError(t, apiKey.UpdateTokenHash(database.DB(t.Context()), "api-key-token-hash"))
 	require.NoError(t, human.Delete())
 
 	require.NoError(t, database.Conn().Transaction(func(tx *gorm.DB) error {

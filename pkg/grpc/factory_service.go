@@ -3,9 +3,11 @@ package grpc
 import (
 	"context"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	actions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
@@ -510,9 +512,22 @@ func (s *FactoryService) DeleteFactoryAgentResource(ctx context.Context, req *pb
 	return actions.DeleteFactoryAgentResource(ctx, s.intakeDeps, organizationID, req)
 }
 
+type mcpOAuthStartKey struct{}
+
+// WithMCPOAuthStart binds the local gateway call to a validated browser session.
+func WithMCPOAuthStart(ctx context.Context, session authentication.AccountSession, redirectURI, clientMetadataURL string) context.Context {
+	return context.WithValue(ctx, mcpOAuthStartKey{}, actions.MCPOAuthStart{
+		Session: session, RedirectURI: redirectURI, ClientMetadataURL: clientMetadataURL,
+	})
+}
+
 func (s *FactoryService) StartFactoryAgentResourceOAuth(ctx context.Context, req *pb.StartFactoryAgentResourceOAuthRequest) (*pb.StartFactoryAgentResourceOAuthResponse, error) {
+	start, ok := ctx.Value(mcpOAuthStartKey{}).(actions.MCPOAuthStart)
+	if !ok {
+		return nil, grpcerrors.Unauthenticated(nil, "browser session required")
+	}
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.StartFactoryAgentResourceOAuth(ctx, s.intakeDeps, organizationID, req)
+	return actions.StartFactoryAgentResourceOAuth(ctx, s.intakeDeps, organizationID, req, start)
 }
 
 func (s *FactoryService) DisconnectFactoryAgentResourceOAuth(ctx context.Context, req *pb.DisconnectFactoryAgentResourceOAuthRequest) (*pb.DisconnectFactoryAgentResourceOAuthResponse, error) {
