@@ -21,24 +21,22 @@ const (
 var ErrCLIDeviceStartLimit = errors.New("CLI sign-in start rate limit reached")
 
 type CLIDeviceSession struct {
-	ID                  uuid.UUID
-	DeviceHash          string
-	UserCode            string
-	State               string
-	StartedFrom         string
-	CreatedAt           time.Time
-	ExpiresAt           time.Time
-	NextPollAt          *time.Time
-	PollIntervalSeconds int
-	FailedCodeAttempts  int
-	AccountID           *uuid.UUID
-	UserID              *uuid.UUID
-	OrganizationID      *uuid.UUID
-	PasswordVersion     string
-	SSO                 string
-	TokenHash           *string
-	SessionStartedAt    *time.Time
-	SessionExpiresAt    *time.Time
+	ID                 uuid.UUID
+	DeviceHash         string
+	UserCode           string
+	State              string
+	StartedFrom        string
+	CreatedAt          time.Time
+	ExpiresAt          time.Time
+	FailedCodeAttempts int
+	AccountID          *uuid.UUID
+	UserID             *uuid.UUID
+	OrganizationID     *uuid.UUID
+	PasswordVersion    string
+	SSO                string
+	TokenHash          *string
+	SessionStartedAt   *time.Time
+	SessionExpiresAt   *time.Time
 }
 
 func (CLIDeviceSession) TableName() string { return "cli_device_sessions" }
@@ -75,6 +73,12 @@ func FindCLIDeviceSession(tx *gorm.DB, id uuid.UUID) (*CLIDeviceSession, error) 
 
 func LockCLIDeviceSession(tx *gorm.DB, id uuid.UUID) (*CLIDeviceSession, error) {
 	return FindCLIDeviceSession(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id)
+}
+
+func FindCLIDeviceSessionByProof(tx *gorm.DB, hash string) (*CLIDeviceSession, error) {
+	var session CLIDeviceSession
+	err := tx.First(&session, "device_hash = ?", hash).Error
+	return &session, err
 }
 
 func LockCLIDeviceSessionByProof(tx *gorm.DB, hash string) (*CLIDeviceSession, error) {

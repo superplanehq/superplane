@@ -408,8 +408,6 @@ CREATE TABLE public.cli_device_sessions (
     started_from text NOT NULL,
     created_at timestamp with time zone NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    next_poll_at timestamp with time zone,
-    poll_interval_seconds integer NOT NULL,
     account_id uuid,
     user_id uuid,
     organization_id uuid,

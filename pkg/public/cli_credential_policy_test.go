@@ -106,7 +106,7 @@ func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) st
 	require.NoError(t, database.DB(t.Context()).Create(&models.CLIDeviceSession{
 		ID: uuid.New(), DeviceHash: crypto.HashToken(uuid.NewString()), State: models.CLIDeviceRedeemed,
 		UserCode: "ABCD-EFGH", StartedFrom: "192.0.2.5", CreatedAt: now, ExpiresAt: expires,
-		PollIntervalSeconds: 5, AccountID: &r.Account.ID, UserID: &r.User,
+		AccountID: &r.Account.ID, UserID: &r.User,
 		OrganizationID: &r.Organization.ID, PasswordVersion: r.Account.PasswordVersion(),
 		TokenHash: new(crypto.HashToken(token)), SessionStartedAt: &now, SessionExpiresAt: &expires,
 	}).Error)

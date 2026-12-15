@@ -72,12 +72,11 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 
 	proof := cliRandomSecret()
 	session := &models.CLIDeviceSession{
-		ID:                  uuid.New(),
-		DeviceHash:          crypto.HashToken(proof),
-		UserCode:            cliUserCode(),
-		State:               models.CLIDevicePending,
-		StartedFrom:         cliClientIP(r),
-		PollIntervalSeconds: cliPollInterval,
+		ID:          uuid.New(),
+		DeviceHash:  crypto.HashToken(proof),
+		UserCode:    cliUserCode(),
+		State:       models.CLIDevicePending,
+		StartedFrom: cliClientIP(r),
 	}
 	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {
@@ -104,7 +103,23 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject excess polls before any database access.
+	now := time.Now()
+	if cliPolls.throttle(hash, now) {
+		writeCLIError(w, cliError(http.StatusTooManyRequests, cliauth.SlowDown))
+		return
+	}
+
 	ctx := r.Context()
+	// Ordinary pending polls only read the session, so they neither write nor
+	// compete with the browser approval for the row lock.
+	if session, err := models.FindCLIDeviceSessionByProof(database.DB(ctx), hash); err == nil &&
+		session.State == models.CLIDevicePending && now.Before(session.ExpiresAt) {
+		cliPolls.pending(hash, now)
+		writeCLIError(w, cliError(http.StatusBadRequest, cliauth.Pending))
+		return
+	}
+
 	var grant cliauth.TokenGrant
 	var pending *cliRequestError
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -119,18 +134,10 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 		if err := checkCLIDeviceGrant(session, now); err != nil {
 			return err
 		}
-		if session.NextPollAt != nil && now.Before(*session.NextPollAt) {
-			session.PollIntervalSeconds += cliPollInterval
-			// Keep the backoff bounded by the lifetime of the request.
-			session.PollIntervalSeconds = min(session.PollIntervalSeconds, int(cliDeviceLifetime.Seconds()))
-			pending = cliError(http.StatusTooManyRequests, cliauth.SlowDown)
-		} else if session.State == models.CLIDevicePending {
+		if session.State == models.CLIDevicePending {
+			// Approval was not visible to the unlocked read above.
 			pending = cliError(http.StatusBadRequest, cliauth.Pending)
-		}
-		if pending != nil {
-			nextPoll := now.Add(time.Duration(session.PollIntervalSeconds) * time.Second)
-			session.NextPollAt = &nextPoll
-			return session.Save(tx)
+			return nil
 		}
 
 		// Read the active membership without another row lock. Removal takes
@@ -165,6 +172,7 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending != nil {
+		cliPolls.pending(hash, time.Now())
 		writeCLIError(w, pending)
 		return
 	}

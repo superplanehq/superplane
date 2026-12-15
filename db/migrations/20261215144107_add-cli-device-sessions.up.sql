@@ -7,8 +7,6 @@ CREATE TABLE cli_device_sessions (
     started_from text NOT NULL,
     created_at timestamp with time zone NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    next_poll_at timestamp with time zone,
-    poll_interval_seconds integer NOT NULL,
     account_id uuid REFERENCES accounts(id) ON DELETE CASCADE,
     user_id uuid REFERENCES users(id) ON DELETE CASCADE,
     organization_id uuid REFERENCES organizations(id) ON DELETE CASCADE,

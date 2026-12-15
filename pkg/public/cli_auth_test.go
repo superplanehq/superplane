@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
 )
 
 func TestCLIDeviceApprovalCanOnlyBeRedeemedOnce(t *testing.T) {
@@ -459,4 +461,36 @@ func (policy *cliApprovalSSO) CheckOrganizationAccess(context.Context, *models.U
 		return &enterprise.SSORequired{StartURL: "/auth/sso/example/start"}, nil
 	}
 	return nil, nil
+}
+
+func TestCLIDeviceThrottledPollsNeverReachTheDatabase(t *testing.T) {
+	resources := support.Setup(t)
+	server, _, _ := setupTestServer(resources, t)
+	grant := startCLIDeviceForTest(t, server)
+	proof := cliProofForTest(t, grant)
+
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", proof), http.StatusBadRequest, cliauth.Pending)
+
+	var before models.CLIDeviceSession
+	require.NoError(t, database.DB(t.Context()).First(&before, "id = ?", grant.RequestID).Error)
+
+	db := database.DB(t.Context())
+	var queries atomic.Int32
+	require.NoError(t, db.Callback().Query().Register("test:count_cli_poll_queries", func(*gorm.DB) { queries.Add(1) }))
+	require.NoError(t, db.Callback().Row().Register("test:count_cli_poll_rows", func(*gorm.DB) { queries.Add(1) }))
+	require.NoError(t, db.Callback().Update().Register("test:count_cli_poll_updates", func(*gorm.DB) { queries.Add(1) }))
+	t.Cleanup(func() {
+		_ = db.Callback().Query().Remove("test:count_cli_poll_queries")
+		_ = db.Callback().Row().Remove("test:count_cli_poll_rows")
+		_ = db.Callback().Update().Remove("test:count_cli_poll_updates")
+	})
+
+	for range 3 {
+		requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", proof), http.StatusTooManyRequests, cliauth.SlowDown)
+	}
+	require.Zero(t, queries.Load())
+
+	var after models.CLIDeviceSession
+	require.NoError(t, database.DB(t.Context()).First(&after, "id = ?", grant.RequestID).Error)
+	require.Equal(t, before, after)
 }
