@@ -70,7 +70,6 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
 	proof := cliRandomSecret()
 	session := &models.CLIDeviceSession{
 		ID:                  uuid.New(),
@@ -78,11 +77,9 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		UserCode:            cliUserCode(),
 		State:               models.CLIDevicePending,
 		StartedFrom:         cliClientIP(r),
-		CreatedAt:           now,
-		ExpiresAt:           now.Add(cliDeviceLifetime),
 		PollIntervalSeconds: cliPollInterval,
 	}
-	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceStartLimit)
+	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {
 		w.Header().Set("Retry-After", "60")
 		writeCLIError(w, cliError(http.StatusTooManyRequests, "rate_limited"))
@@ -301,6 +298,12 @@ func loadCLIApprovalView(db *gorm.DB, account *models.Account, id uuid.UUID) (*c
 	if err != nil {
 		return nil, err
 	}
+	if len(organizations) == 0 {
+		return view, nil
+	}
+	if err := requireCLIOrganizationBefore(db, account.ID, session.CreatedAt); err != nil {
+		return nil, err
+	}
 	for _, organization := range organizations {
 		view.Organizations = append(view.Organizations, cliOrganizationChoice{ID: organization.ID, Name: organization.Name, Slug: organization.Slug})
 	}
@@ -374,10 +377,24 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 	if member == nil {
 		return nil, cliError(http.StatusForbidden, "organization_unavailable")
 	}
+	if err := requireCLIOrganizationBefore(tx, current.ID, session.CreatedAt); err != nil {
+		return nil, err
+	}
 	if err := s.approveCLIDevice(r, session, current, member); err != nil {
 		return nil, err
 	}
 	return nil, session.Save(tx)
+}
+
+func requireCLIOrganizationBefore(db *gorm.DB, accountID uuid.UUID, requestedAt time.Time) error {
+	eligible, err := models.HasCLIOrganizationBefore(db, accountID, requestedAt)
+	if err != nil {
+		return err
+	}
+	if !eligible {
+		return cliError(http.StatusConflict, "new_request_required")
+	}
+	return nil
 }
 
 func (s *Server) approveCLIDevice(r *http.Request, session *models.CLIDeviceSession, account *models.Account, member *models.User) error {

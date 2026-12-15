@@ -188,6 +188,88 @@ func TestCLIDeviceApprovalRequiresAMembership(t *testing.T) {
 	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, grant)), http.StatusBadRequest, cliauth.Pending)
 }
 
+func TestCLIDeviceApprovalRequiresARequestStartedAfterFirstMembership(t *testing.T) {
+	resources := support.Setup(t)
+	server, existing, existingCookie := setupTestServer(resources, t)
+	account, err := models.CreateAccount("New Member", support.RandomName("new-member")+"@test.com")
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+
+	grant := startCLIDeviceForTest(t, server)
+	path := cliauth.ApprovalAPIPath + grant.RequestID.String()
+	view := cliAuthRequest(server, http.MethodGet, path, cookie, "", nil)
+	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
+	var approval struct {
+		Organizations []json.RawMessage `json:"organizations"`
+	}
+	require.NoError(t, json.Unmarshal(view.Body.Bytes(), &approval))
+	require.Empty(t, approval.Organizations)
+
+	_, err = models.CreateUser(resources.Organization.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	requireCLICode(t, cliAuthRequest(server, http.MethodGet, path, cookie, "", nil), http.StatusConflict, "new_request_required")
+	body := cliDecisionForTest(t, "approve", account.ID, &resources.Organization.ID, grant.UserCode)
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, path, cookie, "", body), http.StatusConflict, "new_request_required")
+
+	// The first account's membership changes do not close the request for
+	// another eligible account that can confirm the terminal code.
+	body = cliDecisionForTest(t, "approve", existing.ID, &resources.Organization.ID, grant.UserCode)
+	approved := cliAuthRequest(server, http.MethodPost, path, existingCookie, "", body)
+	require.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+
+	restarted := approveCLIDeviceForTest(t, server, account.ID, resources.Organization.ID, cookie)
+	redeemCLIDeviceForTest(t, server, restarted)
+}
+
+func TestCLIDeviceApprovalRequiresARequestStartedAfterRejoining(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	db := database.DB(t.Context())
+
+	grant := startCLIDeviceForTest(t, server)
+	path := cliauth.ApprovalAPIPath + grant.RequestID.String()
+
+	require.NoError(t, resources.UserModel.SoftDelete(db, time.Now(), ""))
+	view := cliAuthRequest(server, http.MethodGet, path, cookie, "", nil)
+	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
+	require.NoError(t, resources.UserModel.RestoreInTransaction(db))
+
+	requireCLICode(t, cliAuthRequest(server, http.MethodGet, path, cookie, "", nil), http.StatusConflict, "new_request_required")
+	body := cliDecisionForTest(t, "approve", account.ID, &resources.Organization.ID, grant.UserCode)
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, path, cookie, "", body), http.StatusConflict, "new_request_required")
+	restarted := approveCLIDeviceForTest(t, server, account.ID, resources.Organization.ID, cookie)
+	redeemCLIDeviceForTest(t, server, restarted)
+}
+
+func TestCLIDeviceApprovalKeepsExistingMembershipEligibility(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(resources.UserModel).UpdateColumn("membership_started_at", nil).Error)
+
+	grant := startCLIDeviceForTest(t, server)
+	path := cliauth.ApprovalAPIPath + grant.RequestID.String()
+	require.NoError(t, db.Model(resources.UserModel).Update("name", "Updated Name").Error)
+	require.NoError(t, resources.UserModel.RestoreInTransaction(db))
+	other, err := models.CreateOrganization(support.RandomName("other-org"), "")
+	require.NoError(t, err)
+	_, err = models.CreateUser(other.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+
+	view := cliAuthRequest(server, http.MethodGet, path, cookie, "", nil)
+	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
+	body := cliDecisionForTest(t, "approve", account.ID, &other.ID, grant.UserCode)
+	approved := cliAuthRequest(server, http.MethodPost, path, cookie, "", body)
+	require.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+
+	response := cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, grant))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var credential cliauth.TokenGrant
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &credential))
+	require.Equal(t, &other.ID, credential.OrganizationID)
+}
+
 func TestCLIDeviceMembershipRemovalRevokesApprovedAndRedeemedSessions(t *testing.T) {
 	resources := support.Setup(t)
 	server, account, cookie := setupTestServer(resources, t)

@@ -47,7 +47,9 @@ async function fetchApproval(requestId: string, signal?: AbortSignal, decision?:
 }
 
 function isClosedRequest(error: Error | null): boolean {
-  return error instanceof ApprovalError && (error.code === "expired_token" || error.code === "request_closed");
+  return (
+    error instanceof ApprovalError && ["expired_token", "request_closed", "new_request_required"].includes(error.code)
+  );
 }
 
 function requiresFreshApproval(error: Error): boolean {

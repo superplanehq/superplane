@@ -132,6 +132,33 @@ describe("CLI browser approval", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("requires a fresh terminal request when loading the approval", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: "new_request_required" }, { status: 409 })),
+    );
+    renderApproval();
+
+    expect(await screen.findByText(/Run superplane auth login again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("requires a fresh terminal request if membership changed before approval", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(pendingApproval))
+      .mockResolvedValueOnce(Response.json({ error: "new_request_required" }, { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderApproval();
+
+    const approve = await approvalButton();
+    fireEvent.change(screen.getByRole("textbox", { name: "Terminal code" }), { target: { value: terminalCode } });
+    fireEvent.click(approve);
+
+    expect(await screen.findByText(/Run superplane auth login again/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Terminal code" })).not.toBeInTheDocument();
+  });
+
   it.each([
     ["expired_token", 404],
     ["request_closed", 409],
