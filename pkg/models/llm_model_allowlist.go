@@ -15,7 +15,6 @@ import (
 
 // CustomLLMAppName is the integration app for an organization custom provider.
 const CustomLLMAppName = "customLlm"
-const UsageProviderCursor = "cursor"
 
 var byokIntegrationAppNames = map[string]string{
 	UsageProviderAnthropic:  "claude",
