@@ -290,42 +290,58 @@ func (c *UpdateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, IssuePayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.update(call, false)
+	})
+}
+
+func (c *UpdateIssue) Call(ctx core.ActionCallContext) (any, error) {
+	return c.update(ctx, true)
+}
+
+func (c *UpdateIssue) update(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := UpdateIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid issue input")
 	}
 
 	issueID := strings.TrimSpace(spec.Issue)
 	if issueID == "" {
-		return fmt.Errorf("issue is required")
+		return nil, inputError("issue is required")
 	}
 
 	raw, _ := ctx.Configuration.(map[string]any)
 	toggles := newUpdateIssueToggles(raw)
 	if !toggles.hasUpdates() {
-		return fmt.Errorf("at least one field must be enabled to update")
+		return nil, inputError("at least one field must be enabled to update")
 	}
 
 	input, err := buildUpdateIssueInput(spec, toggles)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
+	if validateScope {
+		issue, err := client.scopedIssue(issueID, IssueScope{TeamID: spec.Team})
+		if err != nil {
+			return nil, err
+		}
+		issueID = issue.ID
+		if err := client.requireProjectTeam(spec.Project, spec.Team); err != nil {
+			return nil, err
+		}
+	}
 	issue, err := client.UpdateIssue(issueID, input)
 	if err != nil {
-		return fmt.Errorf("failed to update issue: %v", err)
+		return nil, fmt.Errorf("failed to update issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		IssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 // buildUpdateIssueInput turns the enabled toggles into an IssueUpdateInput. Only

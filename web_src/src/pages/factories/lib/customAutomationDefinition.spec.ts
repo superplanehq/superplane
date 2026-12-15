@@ -71,7 +71,7 @@ steps:
 
   it.each([
     ["harness: superplane\n  credentials: {source: hosted}", "agent.credentials"],
-    ["harness: claude-code\n  credentials: {source: subscription}", "agent.credentials.source"],
+    ["harness: openrouter\n  credentials: {source: subscription}", "agent.credentials.source"],
     ["harness: codex\n  credentials: {source: subscription, name: team}", "agent.credentials.name"],
     ["harness: openrouter\n  credentials: {source: hosted, name: team}", "agent.credentials.name"],
     ["harness: claude-code\n  credentials: {source: integration, name: team}", "workspace settings"],
@@ -93,6 +93,7 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "codex", credentials: { source: "subscription" } },
+    { harness: "claude-code", credentials: { source: "subscription" } },
     { harness: "openrouter", credentials: { source: "hosted" } },
   ] as const)("preserves credentials for $harness", (agent) => {
     const definition = { ...newAutomationDefinition("backlog"), agent };
@@ -101,7 +102,7 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "superplane", credentials: { source: "integration", name: "team" } },
-    { harness: "claude-code", credentials: { source: "subscription" } },
+    { harness: "openrouter", credentials: { source: "subscription" } },
     { harness: "codex", credentials: { source: "subscription", name: "team" } },
     { harness: "openrouter", credentials: { source: "hosted", name: "team" } },
     { harness: "codex", credentials: { source: "unknown" } },
@@ -423,6 +424,9 @@ name: Read issues
 integrations:
   github: {uses: engineering-github}
   jira: {uses: engineering-jira}
+  slack: {uses: engineering-slack}
+  gitlab: {uses: engineering-gitlab}
+  sentry: {uses: engineering-sentry}
 triggers: [{uses: manual}]
 steps: [{name: Read, javascript: 'console.log("ready")'}]
 `;
@@ -431,8 +435,17 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
   expect(parseAutomationForCanvas(automationDefinitionYaml(edited), "verify").integrations).toEqual({
     github: { uses: "engineering-github" },
     jira: { uses: "engineering-jira" },
+    slack: { uses: "engineering-slack" },
+    gitlab: { uses: "engineering-gitlab" },
+    sentry: { uses: "engineering-sentry" },
   });
   expect(() =>
     parseAutomationForCanvas(source.replace("github: {uses: engineering-github}", "github: {id: wrong}"), "verify"),
+  ).toThrow();
+  expect(() =>
+    parseAutomationForCanvas(
+      source.replace("slack: {uses: engineering-slack}", "unknown: {uses: engineering-slack}"),
+      "verify",
+    ),
   ).toThrow();
 });

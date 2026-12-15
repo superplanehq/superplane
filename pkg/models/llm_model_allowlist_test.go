@@ -236,8 +236,30 @@ func Test__FactoryLLMModelPolicy__InheritanceAndExplicitEmpty(t *testing.T) {
 
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, datatypes.JSONSlice[string]{"native-model"}, boolPointer(true))
 	require.ErrorIs(t, err, models.ErrInheritedModelSelection)
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, nil, boolPointer(false))
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceSubscription, nil, boolPointer(false))
 	require.Error(t, err)
+}
+
+func TestFactoryLLMAllowlistRejectsCursorOutsideSubscriptions(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	for _, source := range []string{models.UsageFundingSourceHosted, models.UsageFundingSourceBYOK} {
+		_, err := models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderCursor, source, nil)
+		require.Error(t, err)
+		_, err = models.ParseSelectableLLMModelKey(source + "::cursor::native-model")
+		require.Error(t, err)
+	}
+	parsed, err := models.ParseSelectableLLMModelKey("subscription::cursor::openai/gpt-5")
+	require.NoError(t, err)
+	require.Equal(t, "openai/gpt-5", parsed.Model.ID)
+	portable, err := models.PortableAutomationModelID(parsed.Key, "cursor")
+	require.NoError(t, err)
+	require.Equal(t, "openai/gpt-5", portable)
+	portable, err = models.PortableAutomationModelID(parsed.Model.ID, "cursor")
+	require.NoError(t, err)
+	require.Equal(t, "openai/gpt-5", portable)
 }
 
 func Test__CompactModelIDs(t *testing.T) {

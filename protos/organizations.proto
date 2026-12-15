@@ -667,6 +667,7 @@ message DescribeOrganizationWorkspaceUsageResponse {
   string default_hosted_provider = 16;
   string default_hosted_model = 17;
   google.protobuf.Timestamp welcome_credit_expires_at = 18;
+  bool self_hosted = 19;
 }
 
 message DescribeOrganizationSpendingReportRequest {
@@ -778,11 +779,18 @@ message ListSelectableLLMModelsRequest {
   string id = 1;
   string factory_id = 2;
   string order_id = 3;
+  string provider = 4;
+  string funding_source = 5;
 }
 
 message SelectableLLMNamedID {
   string id = 1;
   string name = 2;
+}
+
+// Present when the provider reports the effort levels a model accepts.
+message SelectableLLMThinking {
+  repeated string supported_effort_levels = 1;
 }
 
 message SelectableLLMModel {
@@ -792,10 +800,16 @@ message SelectableLLMModel {
   string key = 4;
   string label = 5;
   string portable_id = 6;
+  SelectableLLMThinking thinking = 7;
 }
 
 message ListSelectableLLMModelsResponse {
   repeated SelectableLLMModel models = 1;
+  SelectableLLMThinking default_thinking = 2;
+  // Native model ID, when the selected catalog has a usable default.
+  string effective_default_model_id = 3;
+  // For Cursor: ready, refresh_required, refreshing, retry_later, or unavailable.
+  string catalog_status = 4;
 }
 
 message ListBYOKLLMModelsRequest {
@@ -987,6 +1001,8 @@ message ListRunnerFleetTasksResponse {
 
 message ListManagedRunnerFleetsResponse {
   repeated Fleet fleets = 1;
+  // Omitted if runner access could not be determined. Existing fleets remain visible.
+  optional bool runner_access_enabled = 2;
 }
 
 message CreateRunnerFleetRequest {

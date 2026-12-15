@@ -12,14 +12,14 @@ func TestWorkspaceSourceSwitchPreservesModelOnlyYAML(t *testing.T) {
 	switched := &automationspec.Agent{
 		Harness: automationspec.Codex, Credentials: &automationspec.Credentials{Source: automationspec.Subscription},
 	}
-	updated, err := automationspec.ReplaceExplicitAgent(source, switched)
+	updated, err := automationspec.ReplaceExplicitAgent(source, switched, nil)
 	require.NoError(t, err)
 	document, err := automationspec.Parse(updated)
 	require.NoError(t, err)
 	require.Nil(t, document.Agent)
 
 	switched.Model = "new-model"
-	updated, err = automationspec.ReplaceExplicitAgent(source, switched)
+	updated, err = automationspec.ReplaceExplicitAgent(source, switched, nil)
 	require.NoError(t, err)
 	document, err = automationspec.Parse(updated)
 	require.NoError(t, err)
@@ -28,7 +28,7 @@ func TestWorkspaceSourceSwitchPreservesModelOnlyYAML(t *testing.T) {
 
 func TestAgentSourceSwitchPreservesExecutionOptions(t *testing.T) {
 	source := definitionHeader + manualTrigger + bashStep + "agent: {skip_setup_commands: false, skip_repository_checkout: true}\n"
-	updated, err := automationspec.ReplaceExplicitAgent(source, &automationspec.Agent{Harness: automationspec.Codex, Model: "gpt-5"})
+	updated, err := automationspec.ReplaceExplicitAgent(source, &automationspec.Agent{Harness: automationspec.Codex, Model: "gpt-5"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, source, updated, "execution options must keep inheriting the workspace agent")
 	document, err := automationspec.Parse(updated)

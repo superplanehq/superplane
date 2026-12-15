@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -148,7 +149,7 @@ func (t *OnAppMention) validateChannel(ctx core.TriggerContext, config OnAppMent
 		return metadata.Channel, nil
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Slack client: %w", err)
 	}

@@ -326,11 +326,8 @@ func validateFactoryConfigurationAgentField(node *models.Node, field string, val
 			return &factoryConfigurationSettingError{Field: field, Message: "Use an explicit string value."}
 		}
 		if field == "thinking_level" {
-			normalize := runner.NormalizeThinkingLevel
-			if node.ComponentName() == "runnerCodex" {
-				normalize = runner.NormalizeCodexThinkingLevel
-			}
-			if _, err := normalize(text); err != nil {
+			credentials, _ := node.Configuration["credentials"].(map[string]any)
+			if _, err := normalizeFactoryAgentThinking(node.ComponentName(), configString(credentials, "source"), text); err != nil {
 				return &factoryConfigurationSettingError{Field: field, Message: err.Error()}
 			}
 		}
@@ -350,7 +347,7 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 			return configurationSettingError("agent.model", err.Error())
 		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
-		inheritsSubscription := requested == "" && node.ComponentName() == "runnerCodex" && credentials["source"] == "subscription"
+		inheritsSubscription := requested == "" && models.SubscriptionProviderForRunner(node.ComponentName()) != "" && credentials["source"] == "subscription"
 		var route models.AutomationModelRoute
 		if !inheritsSubscription {
 			route, err = resolveFactoryAutomationModel(tx, factory, node.ComponentName(), node.Configuration, requested, ownerID)

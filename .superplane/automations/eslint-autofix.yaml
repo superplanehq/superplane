@@ -3,6 +3,8 @@ kind: Automation
 name: ESLint AutoFix
 max_simultaneous_runs: 1
 fleet: e1-large-amd64
+agent:
+  model: gpt-6.2-sol
 triggers:
   - uses: manual
     run_context: [workspace]

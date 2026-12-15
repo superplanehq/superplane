@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	runneractions "github.com/superplanehq/superplane/pkg/grpc/actions/runners"
@@ -69,7 +70,8 @@ func (s *RunnerService) ListManagedRunnerFleets(ctx context.Context, req *pb.Lis
 	if err != nil {
 		return nil, err
 	}
-	fleets, err := models.ListOrganizationRunnerFleets(database.DB(ctx), organizationID)
+	db := database.DB(ctx)
+	fleets, err := models.ListOrganizationRunnerFleets(db, organizationID)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to list fleets")
 	}
@@ -77,6 +79,12 @@ func (s *RunnerService) ListManagedRunnerFleets(ctx context.Context, req *pb.Lis
 	for i := range fleets {
 		out.Fleets = append(out.Fleets, managedFleet(&fleets[i]))
 	}
+	allowed, err := models.OrganizationRunnerAccess(db, organizationID)
+	if err != nil {
+		log.WithError(err).WithField("organization_id", organizationID).Warn("could not resolve organization runner access")
+		return out, nil
+	}
+	out.RunnerAccessEnabled = new(allowed)
 	return out, nil
 }
 
