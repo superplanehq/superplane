@@ -87,6 +87,18 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 				password, _ := endpoint.User.Password()
 				secrets = append(secrets, password)
 			}
+			// Any query value can carry a credential, even under a custom parameter name.
+			query, err := url.ParseQuery(endpoint.RawQuery)
+			if err != nil {
+				return nil
+			}
+			for _, values := range query {
+				secrets = append(secrets, values...)
+			}
+			for parameter := range strings.SplitSeq(endpoint.RawQuery, "&") {
+				_, encodedValue, _ := strings.Cut(parameter, "=")
+				secrets = append(secrets, encodedValue)
+			}
 			for _, value := range server.Headers {
 				secrets = append(secrets, value)
 				if scheme, credential, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {

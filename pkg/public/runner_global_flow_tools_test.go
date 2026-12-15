@@ -65,12 +65,12 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 
 	rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{
 		"scores": {
-			"clarity": {"score": 3, "summary": "Outcome defined. fixture-provider-credential"},
+			"clarity": {"score": 3, "summary": "Outcome defined. fixture-provider-credential fixture-mcp+query"},
 			"complexity": {"score": 2, "summary": "One agent can finish this in one run."},
 			"verifiability": {"score": 3, "summary": "Existing tests cover the change."}
 		},
-		"spec": "# Retry refunds\n\nStop double charges. fixture-github-credential fixture-provider-credential fixture-custom-value\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
-		"survey": {"questions": [{"prompt":"Choose a service. fixture-provider-credential","options":["Payments fixture-provider-credential","Billing"],"recommended_option":"Payments fixture-provider-credential"}]}
+		"spec": "# Retry refunds\n\nStop double charges. fixture-github-credential fixture-provider-credential fixture-custom-value fixture-mcp%2Bquery fixture-other-query\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
+		"survey": {"questions": [{"prompt":"Choose a service. fixture-mcp+query","options":["Payments fixture-provider-credential","Billing"],"recommended_option":"Payments fixture-provider-credential"}]}
 	}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"status":"shown"}`, rec.Body.String())
@@ -83,6 +83,7 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	assert.Len(t, checks, 3)
 	for _, check := range checks {
 		assert.NotContains(t, check.Summary, "fixture-provider-credential")
+		assert.NotContains(t, check.Summary, "fixture-mcp+query")
 	}
 	reloaded, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
@@ -97,6 +98,8 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-github-credential")
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-provider-credential")
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-custom-value")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-mcp%2Bquery")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-other-query")
 	assert.Contains(t, artifacts[0].PublishedPlanBody(), "[Notes](sp-file://10000000-0000-4000-8000-000000000001)")
 
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
@@ -364,6 +367,10 @@ func bindPlanningPublicationTask(t *testing.T, r *support.ResourceRegistry, toke
 			{Name: "DESIGN_ACCESS", Value: "fixture-custom-value"},
 			{Name: runner.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
 		},
+		Files: []api.TaskFile{{
+			Path:    runner.WorkspaceMCPConfigPath,
+			Content: `{"servers":[{"url":"https://example.com/mcp?auth=fixture-mcp%2Bquery&auth=fixture-other-query"}]}`,
+		}},
 	})
 	require.NoError(t, err)
 	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(id.String()))
