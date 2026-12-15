@@ -148,6 +148,9 @@ type ConsentClaims struct {
 	CodeChallengeMethod string
 	Resource            string
 	ResponseType        string
+	RequestedScopes     []string
+	ReviewedOrgID       string
+	ReviewedScopes      []string
 }
 
 func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) {
@@ -163,6 +166,9 @@ func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) 
 		"code_challenge_method": claims.CodeChallengeMethod,
 		"resource":              claims.Resource,
 		"response_type":         claims.ResponseType,
+		"requested_scope":       strings.Join(claims.RequestedScopes, " "),
+		"reviewed_org_id":       claims.ReviewedOrgID,
+		"reviewed_scope":        strings.Join(claims.ReviewedScopes, " "),
 	})
 }
 
@@ -178,14 +184,22 @@ func ParseConsentToken(signer *jwt.Signer, token string) (*ConsentClaims, error)
 	if purpose != ConsentPurpose {
 		return nil, fmt.Errorf("invalid consent token purpose")
 	}
+	requested, scopeErr := parseScopes([]string{stringClaim(claims, "requested_scope")})
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	state, _ := claims["state"].(string)
 	return &ConsentClaims{
 		ClientID:            stringClaim(claims, "client_id"),
 		RedirectURI:         stringClaim(claims, "redirect_uri"),
-		State:               stringClaim(claims, "state"),
+		State:               state,
 		CodeChallenge:       stringClaim(claims, "code_challenge"),
 		CodeChallengeMethod: stringClaim(claims, "code_challenge_method"),
 		Resource:            stringClaim(claims, "resource"),
 		ResponseType:        stringClaim(claims, "response_type"),
+		RequestedScopes:     requested,
+		ReviewedOrgID:       stringClaim(claims, "reviewed_org_id"),
+		ReviewedScopes:      strings.Fields(stringClaim(claims, "reviewed_scope")),
 	}, nil
 }
 
