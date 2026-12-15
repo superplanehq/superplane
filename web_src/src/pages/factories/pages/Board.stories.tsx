@@ -1,3 +1,4 @@
+import { userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
 import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
@@ -270,6 +271,27 @@ export const LineBoardColumnAutomations: Story = {
         factoriesFixture={columnAutomationsFixture}
       />
     );
+  },
+};
+
+export const FactoryEditor: Story = {
+  render: () => (
+    <FactoriesHarness
+      mode="app"
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}`}
+      factoriesFixture={{
+        ...columnAutomationsFixture,
+        factories: columnAutomationsFixture.factories.map((factory) => ({
+          ...factory,
+          onboarding: { ...factory.onboarding, appRepository: "acme/payments", defaultBranch: "main" },
+        })),
+      }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
+    await canvas.findByRole("region", { name: "Factory editor" });
   },
 };
 

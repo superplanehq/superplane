@@ -71,6 +71,11 @@ func (s *FactoryService) ExportFactoryConfiguration(ctx context.Context, req *pb
 	return actions.ExportFactoryConfiguration(ctx, organizationID, req)
 }
 
+func (s *FactoryService) OpenFactoryConfigurationPullRequest(ctx context.Context, req *pb.OpenFactoryConfigurationPullRequestRequest) (*pb.OpenFactoryConfigurationPullRequestResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.OpenFactoryConfigurationPullRequest(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) PlanFactoryConfiguration(ctx context.Context, req *pb.PlanFactoryConfigurationRequest) (*pb.PlanFactoryConfigurationResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.PlanFactoryConfiguration(ctx, s.intakeDeps, organizationID, req)

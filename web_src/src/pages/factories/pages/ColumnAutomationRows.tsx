@@ -1,4 +1,4 @@
-import { GripVertical, Loader2, Plus } from "lucide-react";
+import { GripVertical, Loader2, Pencil, Plus } from "lucide-react";
 import { useContext, useRef, type HTMLAttributes } from "react";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
@@ -6,6 +6,8 @@ import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stag
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import type { ExternalEvent } from "../lib/automationExternalEvents";
+import { stageMoveDirection } from "../lib/automationPlacement";
 import { columnAutomationHeadline } from "../lib/columnAutomationHeadline";
 import { COLUMN_AUTOMATIONS_COPY, type ColumnAutomation } from "../lib/columnAutomations";
 import type { ColumnAutomationRowAction } from "./ColumnAutomationsPopup";
@@ -142,11 +144,16 @@ function ColumnAutomationRow({
   const disabled = automation.health === "disabled";
   const board = useContext(AutomationRowContext);
   const drag = useAutomationRowDrag(automation);
+  const events = board.canvasEditing ? automation.externalEvents : undefined;
+  const SettingsIcon = board.canvasEditing ? Pencil : AutomationSettings;
+  const actionLabel = board.canvasEditing ? COLUMN_AUTOMATIONS_COPY.editLabel : COLUMN_AUTOMATIONS_COPY.rowMenu;
   const run = board.onRun ?? onRun;
   const className = cn(
     ROW_CLASSNAME,
     "stage-automation-row",
-    "text-foreground",
+    board.canvasEditing
+      ? "relative h-auto min-h-9 gap-2.5 py-1 text-muted-foreground hover:text-foreground"
+      : "text-foreground",
     disabled && "line-through opacity-60",
     onRowAction && ROW_HOVER_CLASSNAME,
     board.move && "cursor-grab active:cursor-grabbing",
@@ -164,15 +171,21 @@ function ColumnAutomationRow({
       {...drag}
       onClick={onRowAction ? () => onRowAction(automation, "settings") : undefined}
     >
+      {events && events.length > 0 && <IncomingEvents events={events} />}
       <AutomationMoveHandle automation={automation} />
       {onRowAction ? (
         <Button
           variant="ghost"
           size="xs"
           type="button"
-          aria-label={`${COLUMN_AUTOMATIONS_COPY.rowMenu}: ${automation.name}`}
+          aria-label={`${actionLabel}: ${automation.name}`}
           style={board.move ? { cursor: "inherit" } : undefined}
-          className="h-auto min-w-0 flex-1 justify-start gap-1.5 rounded-none p-0 text-left text-[12px] font-normal hover:bg-transparent dark:hover:bg-transparent"
+          className={cn(
+            "h-auto min-w-0 flex-1 justify-start rounded-none p-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent",
+            board.canvasEditing
+              ? "gap-2.5 text-[15px] leading-5 [&_.truncate]:whitespace-normal"
+              : "gap-1.5 text-[12px]",
+          )}
         >
           {details}
         </Button>
@@ -211,6 +224,7 @@ function ColumnAutomationRow({
           size="icon-xs"
           type="button"
           tabIndex={-1}
+          title={actionLabel}
           aria-hidden
           data-automation-action
           onClick={(event) => {
@@ -219,7 +233,7 @@ function ColumnAutomationRow({
           }}
           className="size-4 shrink-0 p-0 text-muted-foreground"
         >
-          <AutomationSettings className="size-[13px]" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
+          <SettingsIcon className="size-[13px]" aria-hidden data-testid={`${testId}-settings-${automation.id}`} />
         </Button>
       ) : null}
     </div>
@@ -227,12 +241,17 @@ function ColumnAutomationRow({
 }
 
 function AutomationRowDetails({ automation, testId }: { automation: ColumnAutomation; testId: string }) {
+  const { canvasEditing } = useContext(AutomationRowContext);
+  const headline =
+    canvasEditing && automation.kind === "pr-closure"
+      ? "Closes tasks when all linked pull requests merge or close"
+      : columnAutomationHeadline(automation);
   return (
     <>
       <span className={cn(ICON_SLOT_CLASSNAME, "pointer-events-none")}>
         <StageAutomationGlyph automation={automation} />
       </span>
-      <span className="min-w-0 flex-1 truncate">{columnAutomationHeadline(automation)}</span>
+      <span className="min-w-0 flex-1 truncate">{headline}</span>
       {automation.health === "needs-repair" ? (
         <span
           className="size-1.5 shrink-0 rounded-full bg-amber-500"
@@ -245,7 +264,7 @@ function AutomationRowDetails({ automation, testId }: { automation: ColumnAutoma
 }
 
 function AutomationMoveHandle({ automation }: { automation: ColumnAutomation }) {
-  const { move } = useContext(AutomationRowContext);
+  const { move, canvasEditing = false } = useContext(AutomationRowContext);
   if (!move) return null;
 
   return (
@@ -256,17 +275,52 @@ function AutomationMoveHandle({ automation }: { automation: ColumnAutomation }) 
       className="size-4 shrink-0"
       style={{ cursor: "inherit" }}
       aria-label={`Move ${automation.name}`}
-      title="Drag to another stage, or use the left and right arrow keys."
+      title={
+        canvasEditing
+          ? "Drag to another stage, or use the up and down arrow keys."
+          : "Drag to another stage, or use the left and right arrow keys."
+      }
       data-automation-handle={automation.id}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const direction = stageMoveDirection(event.key, canvasEditing);
+        if (direction) {
           event.preventDefault();
-          move.keyboard(automation, event.key === "ArrowLeft" ? -1 : 1);
+          move.keyboard(automation, direction);
         }
       }}
     >
       <GripVertical aria-hidden />
     </Button>
+  );
+}
+
+// A negative margin keeps the source outside the stage while its height sizes the matching row.
+function IncomingEvents({ events }: { events: ExternalEvent[] }) {
+  return (
+    <div className="pointer-events-none relative -ml-[373px] -mr-2.5 flex w-[373px] shrink-0 flex-col gap-1 pr-[85px]">
+      {events.map(({ source, event, icon }) => (
+        <div
+          key={source + event}
+          role="group"
+          aria-label={`External event from ${source}: ${event}`}
+          className="flex min-h-9 items-center gap-2 rounded-md border border-teal-400 bg-teal-50 px-3 py-1.5 text-[13px] text-teal-950 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-50"
+        >
+          <img className="size-4 shrink-0 dark:rounded-sm dark:bg-white" src={icon} alt="" draggable={false} />
+          <span className="font-semibold">{source}</span>
+          <span className="border-l border-teal-600/40 pl-2">{event}</span>
+        </div>
+      ))}
+      <svg
+        aria-hidden
+        className="absolute top-1/2 right-[21px] -translate-y-1/2 text-teal-600 dark:text-teal-400"
+        width="64"
+        height="12"
+        fill="currentColor"
+      >
+        <path d="M0 6H59" stroke="currentColor" strokeWidth="2" />
+        <path d="M56 1v10l8-5z" />
+      </svg>
+    </div>
   );
 }
