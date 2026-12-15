@@ -9,7 +9,7 @@ import {
   fleetLinkClass,
 } from "./fleetStyles";
 import { ChevronLeft } from "lucide-react";
-import { FleetEnabledButton } from "./FleetEnabledButton";
+import { FleetActionsMenu } from "./FleetActionsMenu";
 import { FleetRunners } from "./FleetRunners";
 import { LoadError } from "./LoadError";
 import {
@@ -181,17 +181,17 @@ function FleetDetails({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <FleetStatus enabled={!!record.enabled} />
-          <h2 className="text-base font-medium">{fleetId}</h2>
+          <h1 className="text-base font-medium">{fleetId}</h1>
         </div>
-        {access.canConfigure && (
-          <div className="flex items-center gap-2">
-            <FleetEnabledButton organizationId={organizationId} fleet={record} refresh={refresh} />
-            {record.enabled && (
-              <Button size="sm" onClick={() => setConnecting(true)}>
-                Connect runner
-              </Button>
-            )}
-          </div>
+        {access.canManageRunners && (
+          <FleetActionsMenu
+            organizationId={organizationId}
+            fleet={record}
+            basePath={basePath}
+            refresh={refresh}
+            canConfigure={access.canConfigure}
+            onConnect={() => setConnecting(true)}
+          />
         )}
       </div>
       {!record.enabled && (

@@ -35,7 +35,7 @@ export function useOrganizationFleetAccess(organizationId: string) {
   return {
     catalog,
     canConfigure: canAct("org", "update") && enabled,
-    canTerminate: canAct("org", "update"),
+    canManageRunners: canAct("org", "update"),
     showNavigation: readable && (enabled || (catalog.data?.fleets.length ?? 0) > 0),
   };
 }

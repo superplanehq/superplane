@@ -58,6 +58,12 @@ service Organizations {
     };
   }
 
+  rpc DeleteRunnerFleet(DeleteRunnerFleetRequest) returns (DeleteRunnerFleetResponse) {
+    option (google.api.http) = {
+      delete: "/api/v1/organizations/{id}/fleets/{fleet_id}"
+    };
+  }
+
   rpc GetRunnerFleetCapacity(GetRunnerFleetCapacityRequest) returns (GetRunnerFleetCapacityResponse) {
     option (google.api.http) = {
       get: "/api/v1/organizations/{id}/fleets/{fleet_id}/capacity"
@@ -1037,6 +1043,13 @@ message UpdateRunnerFleetRequest {
 message UpdateRunnerFleetResponse {
   Fleet fleet = 1;
 }
+
+message DeleteRunnerFleetRequest {
+  string id = 1;
+  string fleet_id = 2;
+}
+
+message DeleteRunnerFleetResponse {}
 
 message GetRunnerFleetCapacityRequest {
   string id = 1;
