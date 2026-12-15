@@ -46,9 +46,10 @@ func (c CommandContext) IsInteractive() bool {
 }
 
 type BindOptions struct {
-	NewAPIClient        func() *openapi_client.APIClient
-	NewConfigContext    func() ConfigContext
-	DefaultOutputFormat func() string
+	NewAPIClient             func() *openapi_client.APIClient
+	NewConfigContext         func() ConfigContext
+	DefaultOutputFormat      func() string
+	SaveWorkspaceInitContext func(baseURL, organizationID, organizationName, token string) error
 }
 
 func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (CommandContext, error) {
