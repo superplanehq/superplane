@@ -23,6 +23,7 @@ const (
 
 	UsageProviderAnthropic  = "anthropic"
 	UsageProviderOpenAI     = "openai"
+	UsageProviderCursor     = "cursor"
 	UsageProviderOpenRouter = "openrouter"
 	UsageProviderCustom     = "custom"
 	UsageProviderPerplexity = "perplexity"

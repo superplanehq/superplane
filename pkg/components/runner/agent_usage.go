@@ -46,7 +46,11 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 		model = "unknown"
 	}
 
-	source := configurationCredentialsSource(configuration)
+	fundingSource := FundingSourceForCredentials(configurationCredentialsSource(configuration))
+	if provider == models.UsageProviderCursor {
+		// Cursor runs only use the assigned member's Cursor subscription.
+		fundingSource = models.UsageFundingSourceSubscription
+	}
 	total := parsed.InputTokens + parsed.OutputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens + parsed.ReasoningTokens
 	return core.UsageRecord{
 		Provider:         provider,
@@ -58,7 +62,7 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 		ReasoningTokens:  parsed.ReasoningTokens,
 		TotalTokens:      total,
 		CostMicros:       parsed.CostMicros,
-		FundingSource:    FundingSourceForCredentials(source),
+		FundingSource:    fundingSource,
 	}, true
 }
 
@@ -68,6 +72,8 @@ func providerForFinishedEvent(finishedEventType string, configuration any) (stri
 		return models.UsageProviderAnthropic, true
 	case "runnerCodex.finished":
 		return models.UsageProviderOpenAI, true
+	case "runnerCursor.finished":
+		return models.UsageProviderCursor, true
 	case "runnerOpenRouter.finished":
 		if configurationString(configuration, "llmProvider") == models.UsageProviderCustom {
 			return models.UsageProviderCustom, true
