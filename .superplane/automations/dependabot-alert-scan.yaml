@@ -52,7 +52,14 @@ steps:
         cat "$out/alerts.log" >&2
         exit 1
       fi
-      jq -s . "$out/alerts.jsonl" > "$out/alerts.json"
+      # The retired intake used Go query escaping and tracked the vulnerable package.
+      jq -s --arg repository "$repository" '
+        map(. + {legacy_origin: (
+          "https://github.com/\($repository)/security/dependabot?q=" +
+          (["is:open", "package:\(.package)"] +
+            (if (.ecosystem // "") == "" then [] else ["ecosystem:\(.ecosystem | ascii_downcase)"] end)
+            | map(@uri) | join("+"))
+        )})' "$out/alerts.jsonl" > "$out/alerts.json"
 
       gh api --paginate "repos/$repository/pulls?state=open&per_page=100" \
         --jq '.[] | select(.user.login == "dependabot[bot]") | {number, url: .html_url, title, branch: .head.ref}' \
@@ -80,7 +87,7 @@ steps:
       The previous step wrote these files to `$SUPERPLANE_TASK_DIR/dependabot/`:
       - `scan.json`: repository, branch, commit, and scan time.
       - `alerts.json`: every open Dependabot alert with its number, link, manifest, package, relationship, scope,
-        advisory IDs, severity, vulnerable range, and first patched version. The list is complete.
+        advisory IDs, severity, vulnerable range, first patched version, and `legacy_origin`. The list is complete.
       - `pull-requests.json`: open pull requests from Dependabot, with number, link, title, and branch.
 
       If `alerts.json` is empty, create no tasks. Archive stale tasks (step 5) and report a clean scan.
@@ -108,11 +115,13 @@ steps:
       URL-encode the `package` value. Do not add dates, versions, or alert numbers, so each scan computes the same origin.
 
       Call `get_task` with the group origin and with the origin of each companion dependency.
+      Also call `get_task` for each distinct `legacy_origin` among the group's alerts, including transitive alerts.
+      Use those origins only to find draft or open tasks from the retired intake. Use the group origin for new tasks.
       Apply the first rule that matches:
 
       1. An open pull request in `pull-requests.json` upgrades the same dependency in the same directory:
          do not create a task. Report it as covered by that pull request.
-      2. A draft or open task exists for the group or a companion: do not create a task. Report it as tracked.
+      2. A draft or open task exists for the group, a companion, or a legacy origin: do not create a task. Report it as tracked.
          If its description does not list some current alert numbers, report them as missing scope.
       3. The latest task is closed as `rejected` and its description lists every current alert number:
          do not create a task. Report it as suppressed and suggest that a maintainer dismisses the alerts in GitHub.
