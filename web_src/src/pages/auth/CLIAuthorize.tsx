@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LoginLayout } from "./LoginLayout";
+import "./CLIAuthorize.css";
 
 type Approval = {
   email: string;
@@ -66,7 +67,6 @@ export function CLIAuthorize() {
 
 function CLIApproval({ requestId }: { requestId: string }) {
   const location = useLocation();
-  const [organizationId, setOrganizationId] = useState("");
   const approval = useQuery({
     queryKey: ["cli-approval", requestId],
     queryFn: ({ signal }) => fetchApproval(requestId, signal),
@@ -114,62 +114,108 @@ function CLIApproval({ requestId }: { requestId: string }) {
     return <LoginLayout heading="CLI sign-in ended" subheading="Return to your terminal." />;
   }
 
-  const organizations = view.organizations ?? [];
-  const selected = organizations.length === 1 ? organizations[0].id : organizationId;
   return (
-    <LoginLayout heading="Approve CLI sign-in" subheading="Confirm that this code matches the code in your terminal.">
-      <p className="rounded-md border px-4 py-3 text-center font-mono text-2xl tracking-widest">{view.user_code}</p>
-      <dl className="space-y-3 text-sm">
-        <div>
-          <dt className="font-medium">Account</dt>
-          <dd className="break-words">{view.email}</dd>
-        </div>
-        {organizations.length === 1 && (
-          <div>
-            <dt className="font-medium">Organization</dt>
-            <dd>{organizations[0].name}</dd>
-          </div>
-        )}
-      </dl>
+    <CLIApprovalForm
+      approval={view}
+      error={decision.isError ? approvalErrorMessage(decision.error) : null}
+      isPending={decision.isPending}
+      onDecision={decision.mutate}
+    />
+  );
+}
 
-      {organizations.length > 1 && (
-        <div className="space-y-2">
-          <Label htmlFor="cli-organization">Organization</Label>
-          <Select value={organizationId} onValueChange={setOrganizationId}>
-            <SelectTrigger id="cli-organization" className="w-full">
-              <SelectValue placeholder="Select an organization" />
-            </SelectTrigger>
-            <SelectContent>
-              {organizations.map((organization) => (
-                <SelectItem key={organization.id} value={organization.id}>
-                  {organization.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-
-      <p className="text-sm">
-        {organizations.length === 0
-          ? "The CLI can access your SuperPlane account."
-          : "The CLI can use your permissions in the selected organization. Create access credentials in the browser."}
-      </p>
-      {decision.isError && (
-        <p role="alert" className="text-sm text-destructive">
-          {approvalErrorMessage(decision.error)}
+function CLIApprovalForm({
+  approval,
+  error,
+  isPending,
+  onDecision,
+}: {
+  approval: Approval;
+  error: string | null;
+  isPending: boolean;
+  onDecision: (decision: Decision) => void;
+}) {
+  const [organizationId, setOrganizationId] = useState("");
+  const organizations = approval.organizations ?? [];
+  const onlyOrganization = organizations.length === 1 ? organizations[0] : undefined;
+  const selected = onlyOrganization?.id ?? organizationId;
+  return (
+    <LoginLayout heading="Approve CLI sign-in" subheading="Approve only if this code matches your terminal code.">
+      <div className="space-y-5">
+        <p className="rounded-lg bg-muted px-3 py-3 text-center">
+          <code className="font-mono text-2xl font-medium tracking-widest">{approval.user_code}</code>
         </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={decision.isPending || (organizations.length > 0 && !selected)}
-          onClick={() => decision.mutate({ decision: "approve", organization_id: selected || undefined })}
-        >
-          Approve sign-in
-        </Button>
-        <Button variant="outline" disabled={decision.isPending} onClick={() => decision.mutate({ decision: "deny" })}>
-          Deny sign-in
-        </Button>
+
+        <div className="space-y-4">
+          <dl className="space-y-4 text-sm">
+            <div className="space-y-1">
+              <dt className="font-mono text-xs font-medium text-muted-foreground">Account</dt>
+              <dd className="wrap-anywhere font-medium">{approval.email}</dd>
+            </div>
+            {onlyOrganization && (
+              <div className="space-y-1">
+                <dt className="font-mono text-xs font-medium text-muted-foreground">Organization</dt>
+                <dd className="wrap-anywhere font-medium">{onlyOrganization.name}</dd>
+              </div>
+            )}
+          </dl>
+
+          {organizations.length > 1 && (
+            <div className="space-y-2">
+              <Label htmlFor="cli-organization" className="text-muted-foreground dark:text-muted-foreground">
+                Organization
+              </Label>
+              <Select value={organizationId} onValueChange={setOrganizationId}>
+                <SelectTrigger
+                  id="cli-organization"
+                  className="cli-organization-trigger min-h-11 w-full border-border bg-card px-3 text-left text-inherit whitespace-normal focus-visible:ring-0 data-[size=default]:h-auto dark:border-border dark:bg-card dark:text-inherit"
+                >
+                  <SelectValue placeholder="Select an organization" />
+                </SelectTrigger>
+                <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
+                  {organizations.map((organization) => (
+                    <SelectItem key={organization.id} value={organization.id} className="wrap-anywhere">
+                      {organization.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
+          <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
+            {organizations.length === 0
+              ? "The CLI can access your SuperPlane account."
+              : "The CLI can use your permissions in the selected organization. Create access credentials in the browser."}
+          </p>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 gap-3 border-t border-border pt-4">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 px-2"
+            disabled={isPending}
+            onClick={() => onDecision({ decision: "deny" })}
+          >
+            Deny sign-in
+          </Button>
+          <Button
+            type="button"
+            className="cli-approve-button h-11 px-2"
+            aria-describedby="cli-approval-permissions"
+            disabled={isPending || (organizations.length > 0 && !selected)}
+            onClick={() => onDecision({ decision: "approve", organization_id: selected || undefined })}
+          >
+            Approve sign-in
+          </Button>
+        </div>
       </div>
     </LoginLayout>
   );
