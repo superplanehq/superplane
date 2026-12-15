@@ -4262,7 +4262,6 @@ message SelectWorkspaceSetupRepositoryResponse {
 }
 
 message WorkspaceSetupRequest {
-  string idempotency_key = 1;
   string template = 2;
   string repository = 3;
   string source_sha = 4;
@@ -4275,7 +4274,6 @@ message WorkspaceSetupFile {
 }
 
 message WorkspaceSetupResult {
-  string id = 1;
   string template = 2;
   string source_sha = 3;
   string repository = 4;
@@ -4288,5 +4286,4 @@ message WorkspaceSetupResult {
   string workspace_url = 11;
   string organization_name = 12;
   string organization_id = 13;
-  bool recovered = 14;
 }

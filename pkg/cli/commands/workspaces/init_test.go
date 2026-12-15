@@ -14,20 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const setupID = "2301fe4a-93f1-426e-a63e-a17b94e1141f"
-
-const setupManifestWithAutomation = `apiVersion: v2
-kind: Factory
-name: Audit
-stages:
-  - id: review
-    name: Review
-    run: review
-    automations:
-      - id: review
-        uses: ./automations/review.yml
-`
-
 func TestInitReportsMissingOptionsBeforeCallingAPI(t *testing.T) {
 	root, stdout := configurationCLI(t, func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -51,18 +37,18 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 		requests = append(requests, r.URL.Path)
 		var body map[string]string
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		require.Equal(t, setupID, body["idempotencyKey"])
+		require.NotContains(t, body, "idempotencyKey")
 		require.Equal(t, "acme/widget", body["repository"])
 		require.Equal(t, "@acme/audit", body["template"])
 		if r.URL.Path == "/api/v1/workspace-setups" {
 			require.Equal(t, "pinned", body["sourceSha"])
 			require.Equal(t, "Audit", body["workspaceName"])
 		}
-		writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups", false)
+		writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups")
 	})
 	root.SetErr(os.Stderr)
 	root.PersistentFlags().StringP("output", "o", "", "Output format")
-	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--idempotency-key", setupID, "-o", "json"})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "-o", "json"})
 
 	require.NoError(t, root.Execute())
 
@@ -73,7 +59,7 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	require.Equal(t, "acme/widget", result["repository"])
 	require.Equal(t, "pinned", result["template_revision"])
 	require.Equal(t, ".superplane/main.yml", result["manifest_path"])
-	require.Equal(t, setupID, result["setup_id"])
+	require.NotContains(t, result, "setup_id")
 	require.Equal(t, []any{
 		"superplane workspace plan --workspace AUDIT",
 		"superplane workspace apply --workspace AUDIT",
@@ -97,37 +83,37 @@ func TestInitRejectsConflictingFilesBeforeCreatingWorkspace(t *testing.T) {
 			}
 			root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
-				writeInitFixture(t, w, false, false)
+				writeInitFixture(t, w, false)
 			})
-			root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--idempotency-key", setupID})
+			root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
 
 			require.ErrorContains(t, root.Execute(), ".superplane/main.yml")
 		})
 	}
 }
 
-func TestInitRecoversMissingFileWithoutOverwritingEdits(t *testing.T) {
+func TestInitNamesTheCreatedWorkspaceWhenTheDownloadFails(t *testing.T) {
 	t.Chdir(t.TempDir())
-	require.NoError(t, os.Mkdir(".superplane", 0755))
-	require.NoError(t, os.WriteFile(".superplane/main.yml", []byte("my edits"), 0600))
-	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
-		var body map[string]string
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		require.Equal(t, map[string]string{"idempotencyKey": setupID}, body)
-		writeInitFixture(t, w, true, true)
+	var requests []string
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path == "/api/v1/workspace-setups" {
+			// A file appearing after the preview makes the download fail.
+			require.NoError(t, os.MkdirAll(".superplane", 0755))
+			require.NoError(t, os.WriteFile(".superplane/main.yml", []byte("my edits"), 0600))
+		}
+		writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups")
 	})
-	root.SetArgs([]string{"init", "--idempotency-key", setupID})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
 
-	require.NoError(t, root.Execute())
+	err := root.Execute()
 
-	require.Contains(t, stdout.String(), "AUDIT")
-	manifest, err := os.ReadFile(".superplane/main.yml")
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "created empty workspace Audit (key AUDIT, https://example.test/workspaces/factory)")
+	require.ErrorContains(t, err, "could not download the template")
+	require.Equal(t, []string{"/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}, requests)
+	manifest, readErr := os.ReadFile(".superplane/main.yml")
+	require.NoError(t, readErr)
 	require.Equal(t, "my edits", string(manifest))
-	automation, err := os.ReadFile(".superplane/automations/review.yml")
-	require.NoError(t, err)
-	require.Equal(t, customAutomationSource, string(automation))
 }
 
 func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
@@ -146,7 +132,7 @@ func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			require.Equal(t, "acme/widget", body["repository"])
 			require.Equal(t, "@acme/audit", body["template"])
-			writeInitFixture(t, w, false, false)
+			writeInitFixture(t, w, false)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -160,7 +146,7 @@ func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	root.SetErr(terminal)
 	root.SetIn(terminal)
-	root.SetArgs([]string{"init", "--idempotency-key", setupID, "--template", "@acme/unrelated"})
+	root.SetArgs([]string{"init", "--template", "@acme/unrelated"})
 
 	updates := make(chan string, 64)
 	go func() {
@@ -230,20 +216,13 @@ func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func writeInitFixture(t *testing.T, w http.ResponseWriter, created, recovered bool) {
+func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool) {
 	t.Helper()
-	manifest := configurationManifest
-	if recovered {
-		manifest = setupManifestWithAutomation
-	}
-	files := []map[string]string{{"path": ".superplane/main.yml", "content": manifest}}
-	if recovered {
-		files = append(files, map[string]string{"path": ".superplane/automations/review.yml", "content": customAutomationSource})
-	}
+	files := []map[string]string{{"path": ".superplane/main.yml", "content": configurationManifest}}
 	result := map[string]any{
-		"id": setupID, "sourceSha": "pinned", "repository": "acme/widget", "template": "@acme/audit",
+		"sourceSha": "pinned", "repository": "acme/widget", "template": "@acme/audit",
 		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
-		"workspaceName": "Audit", "organizationName": "acme", "recovered": recovered,
+		"workspaceName": "Audit", "organizationName": "acme",
 	}
 	if created {
 		result["workspaceKey"] = "AUDIT"

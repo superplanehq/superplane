@@ -2749,21 +2749,6 @@ CREATE TABLE public.workflows (
 
 
 --
--- Name: workspace_setups; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.workspace_setups (
-    id uuid NOT NULL,
-    organization_id uuid NOT NULL,
-    user_id uuid NOT NULL,
-    repository_id bigint NOT NULL,
-    installation_id bigint NOT NULL,
-    plan jsonb NOT NULL,
-    factory_id uuid
-);
-
-
---
 -- Name: workspace_templates; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4253,14 +4238,6 @@ ALTER TABLE ONLY public.workflow_versions
 
 ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_pkey PRIMARY KEY (id);
-
-
---
--- Name: workspace_setups workspace_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setups
-    ADD CONSTRAINT workspace_setups_pkey PRIMARY KEY (id);
 
 
 --
@@ -7827,30 +7804,6 @@ ALTER TABLE ONLY public.workflows
 
 
 --
--- Name: workspace_setups workspace_setups_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setups
-    ADD CONSTRAINT workspace_setups_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
-
-
---
--- Name: workspace_setups workspace_setups_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setups
-    ADD CONSTRAINT workspace_setups_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: workspace_setups workspace_setups_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_setups
-    ADD CONSTRAINT workspace_setups_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
 -- PostgreSQL database dump complete
 --
 
@@ -7882,7 +7835,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261215150002	f
+20261215150001	f
 \.
 
 

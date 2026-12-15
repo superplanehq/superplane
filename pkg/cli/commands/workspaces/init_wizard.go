@@ -63,7 +63,6 @@ type workspaceInitWizard struct {
 	ctx         core.CommandContext
 	request     openapi_client.FactoriesWorkspaceSetupRequest
 	remotes     []string
-	recoverID   bool
 	saveContext func(baseURL, organizationID, organizationName, token string) error
 	notify      func(string)
 
@@ -105,9 +104,8 @@ type initTemplatesMsg struct {
 }
 
 type initPreviewMsg struct {
-	preview  workspaceSetupPreview
-	notFound bool
-	err      error
+	preview workspaceSetupPreview
+	err     error
 }
 
 type initBrowserMsg struct{ err error }
@@ -118,13 +116,13 @@ type initAuthMsg struct {
 }
 type initRefreshTick struct{}
 
-func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, recoverID bool, saveContext func(string, string, string, string) error) (workspaceSetupPreview, error) {
+func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, saveContext func(string, string, string, string) error) (workspaceSetupPreview, error) {
 	wizardCtx, cancel := context.WithCancel(ctx.Context)
 	defer cancel()
 	ctx.Context = wizardCtx
 
 	model := &workspaceInitWizard{
-		ctx: ctx, request: *request, remotes: localGitHubRepositories(wizardCtx), recoverID: recoverID,
+		ctx: ctx, request: *request, remotes: localGitHubRepositories(wizardCtx),
 		saveContext: saveContext, refreshing: true,
 	}
 	program := tea.NewProgram(model, tea.WithContext(wizardCtx),
@@ -151,10 +149,8 @@ func (m *workspaceInitWizard) fetchRepositories() tea.Msg {
 func (m *workspaceInitWizard) prepareWorkspace() tea.Cmd {
 	request := m.request
 	return func() tea.Msg {
-		preview, response, err := previewWorkspaceSetup(m.ctx.Context, m.ctx.API, &request)
-		return initPreviewMsg{
-			preview: preview, notFound: response != nil && response.StatusCode == http.StatusNotFound, err: err,
-		}
+		preview, _, err := previewWorkspaceSetup(m.ctx.Context, m.ctx.API, &request)
+		return initPreviewMsg{preview: preview, err: err}
 	}
 }
 
@@ -200,9 +196,6 @@ func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.ctx.API.GetConfig().AddDefaultHeader("Authorization", "Bearer "+message.token)
 		m.browserAuthorized = true
-		if m.recoverID {
-			return m, m.prepareWorkspace()
-		}
 		m.busy = false
 		m.refreshing = true
 		return m, m.fetchRepositories
@@ -349,19 +342,10 @@ func (m *workspaceInitWizard) updateTemplates(message initTemplatesMsg) tea.Cmd 
 
 func (m *workspaceInitWizard) updatePreview(message initPreviewMsg) tea.Cmd {
 	m.busy = false
-	if m.recoverID && message.notFound {
-		m.recoverID = false
-		m.refreshing = true
-		return m.fetchRepositories
-	}
 	if message.err != nil {
 		return m.fail(message.err)
 	}
 	m.preview = message.preview
-	if message.preview.result.GetRecovered() || m.recoverID {
-		m.confirmed = true
-		return tea.Quit
-	}
 	if err := checkWorkspaceSetupDestinations(message.preview.files); err != nil {
 		m.message = err.Error()
 		return nil

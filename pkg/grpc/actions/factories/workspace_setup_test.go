@@ -58,7 +58,7 @@ steps:
     bash: echo clean
 `
 
-func TestWorkspaceSetupCreatesAnEmptyWorkspaceAndRecoversPinnedFiles(t *testing.T) {
+func TestWorkspaceSetupCreatesAnEmptyWorkspaceAnd(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	org := r.Organization.ID.String()
@@ -71,13 +71,12 @@ func TestWorkspaceSetupCreatesAnEmptyWorkspaceAndRecoversPinnedFiles(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, []string{"config/workspaces"}, list.Repositories)
 	deps := testIntakeDependencies(r)
-	request := &pb.WorkspaceSetupRequest{IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: "config/workspaces"}
+	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
 	preview, err := PreviewWorkspaceSetup(ctx, deps, org, request)
 	require.NoError(t, err)
 	require.Equal(t, "trunk", preview.Branch)
 	require.Equal(t, template.SHA, preview.SourceSha)
 	require.Empty(t, preview.FactoryId)
-	require.False(t, preview.Recovered)
 	require.Equal(t, ".superplane/main.yml", preview.ManifestPath)
 	require.Len(t, preview.Files, 2)
 	require.Equal(t, ".superplane/template-files/shared/scan.yml", preview.Files[1].Path)
@@ -107,19 +106,87 @@ func TestWorkspaceSetupCreatesAnEmptyWorkspaceAndRecoversPinnedFiles(t *testing.
 	require.Error(t, err)
 
 	other, err := PreviewWorkspaceSetup(ctx, deps, org, &pb.WorkspaceSetupRequest{
-		IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: request.Repository,
+		Template: template.Handle, Repository: request.Repository,
 	})
 	require.NoError(t, err)
 	require.Equal(t, result.WorkspaceName+" 2", other.WorkspaceName)
 	require.Contains(t, other.Files[0].Content, "name: "+other.WorkspaceName)
 
-	require.NoError(t, models.ReplaceWorkspaceTemplateRepository(db, template.Repository, nil))
-	recovered, err := CreateWorkspaceSetup(ctx, deps, org, &pb.WorkspaceSetupRequest{IdempotencyKey: result.Id})
+}
+
+const setupEditableManifest = `apiVersion: v2
+kind: Factory
+name: Dependency review
+stages:
+  - id: backlog
+    name: Backlog
+    automations: []
+  - id: done
+    name: Done
+    automations:
+      - {id: scan, name: Scan dependencies, uses: automations/scan.yml}
+`
+
+func TestWorkspaceSetupFirstApplyUsesFilesEditedAfterDownload(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	org := r.Organization.ID.String()
+	db := database.DB(ctx)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	template := seedWorkspaceSetupCatalog(t)
+	template.ManifestPath = "scan.yml"
+	template.Files = map[string]string{"scan.yml": setupEditableManifest, "automations/scan.yml": setupTestAutomation}
+	require.NoError(t, models.ReplaceWorkspaceTemplateRepository(db, template.Repository, []models.WorkspaceTemplate{template}))
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(r.Account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
+
+	deps := testIntakeDependencies(r)
+	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
+	preview, err := PreviewWorkspaceSetup(ctx, deps, org, request)
 	require.NoError(t, err)
-	require.True(t, recovered.Recovered)
-	require.Equal(t, result.FactoryId, recovered.FactoryId)
-	require.Equal(t, result.SourceSha, recovered.SourceSha)
-	require.Equal(t, result.Files[0].Content, recovered.Files[0].Content)
+	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+	created, err := CreateWorkspaceSetup(ctx, deps, org, request)
+	require.NoError(t, err)
+	factory, err := models.FindFactory(db, r.Organization.ID, uuid.MustParse(created.FactoryId))
+	require.NoError(t, err)
+	require.True(t, factory.IsAwaitingFirstApply())
+
+	// The user edits one downloaded file before the first apply.
+	bundle := &pb.FactoryConfigurationBundle{ManifestPath: created.ManifestPath}
+	for _, file := range created.Files {
+		content := file.Content
+		if strings.HasSuffix(file.Path, "scan.yml") && !strings.HasSuffix(file.Path, "main.yml") {
+			require.Contains(t, content, "echo clean")
+			content = strings.Replace(content, "echo clean", "echo edited locally", 1)
+		}
+		bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: file.Path, Content: content})
+	}
+	plan, err := PlanFactoryConfiguration(ctx, deps, org, &pb.PlanFactoryConfigurationRequest{FactoryId: created.WorkspaceKey, Bundle: bundle})
+	require.NoError(t, err)
+	require.Empty(t, plan.Diagnostics)
+	_, err = models.FindCanvasByName(db, r.Organization.ID, &factory.ID, "Scan dependencies")
+	require.Error(t, err)
+	_, err = ApplyFactoryConfiguration(ctx, deps, org, &pb.ApplyFactoryConfigurationRequest{FactoryId: created.WorkspaceKey, Bundle: bundle, BaseStateToken: plan.BaseStateToken})
+	require.NoError(t, err)
+
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.False(t, saved.IsAwaitingFirstApply())
+	require.True(t, saved.IsOnboardingComplete())
+	canvas, err := models.FindCanvasByName(db, r.Organization.ID, &factory.ID, "Scan dependencies")
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	var scriptFound bool
+	for _, node := range live.Nodes {
+		if models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+			require.Contains(t, fmt.Sprint(node.Configuration), "echo edited locally")
+			require.NotContains(t, fmt.Sprint(node.Configuration), "echo clean")
+			scriptFound = true
+		}
+	}
+	require.True(t, scriptFound)
 }
 
 func TestWorkspaceSetupCreatesFirstOrganizationAtSelectionAndKeepsItWhenBillingBlocksSetup(t *testing.T) {
@@ -159,7 +226,7 @@ func TestWorkspaceSetupCreatesFirstOrganizationAtSelectionAndKeepsItWhenBillingB
 	require.Empty(t, factories)
 
 	_, err = CreateWorkspaceSetup(ctx, deps, "", &pb.WorkspaceSetupRequest{
-		IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: "config/workspaces",
+		Template: template.Handle, Repository: "config/workspaces",
 	})
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 	organization, findErr := models.FindOrganizationByIDInTransaction(db, selection.OrganizationId)
@@ -237,7 +304,7 @@ func TestWorkspaceSetupUsesRepositoryGrantsForOrganizationAPIKey(t *testing.T) {
 
 	deps := testIntakeDependencies(r)
 	request := &pb.WorkspaceSetupRequest{
-		IdempotencyKey: uuid.NewString(), Template: template.Handle, Repository: "config/workspaces",
+		Template: template.Handle, Repository: "config/workspaces",
 	}
 	preview, err := PreviewWorkspaceSetup(ctx, deps, orgID.String(), request)
 	require.NoError(t, err)
@@ -248,7 +315,6 @@ func TestWorkspaceSetupUsesRepositoryGrantsForOrganizationAPIKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, integration.ID.String(), factory.OnboardingConfigValue().VCSIntegrationID)
 
-	request.IdempotencyKey = uuid.NewString()
 	request.Repository = "config/other"
 	_, err = PreviewWorkspaceSetup(ctx, deps, orgID.String(), request)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))

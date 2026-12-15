@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
@@ -22,7 +21,6 @@ import (
 type initCommand struct {
 	template    string
 	repository  string
-	key         string
 	saveContext func(string, string, string, string) error
 }
 
@@ -31,13 +29,12 @@ func newInitCommand(options core.BindOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create an empty workspace and download its template",
-		Long:  "Create an empty workspace and download its template to .superplane/. Run with --repo and --template to skip the wizard. To recover an interrupted download, pass its setup ID with --idempotency-key.",
+		Long:  "Create an empty workspace and download its template to .superplane/. Run with --repo and --template to skip the wizard. Retrying an interrupted init creates another empty workspace.",
 		Args:  cobra.NoArgs,
 	}
 	f := cmd.Flags()
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
 	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name)")
-	f.StringVar(&c.key, "idempotency-key", "", "setup ID (UUID) to use or recover")
 	core.Bind(cmd, c, options)
 	return cmd
 }
@@ -59,14 +56,6 @@ type workspaceSetupPreview struct {
 
 func (c *initCommand) run(ctx core.CommandContext) error {
 	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
-	request.SetIdempotencyKey(uuid.NewString())
-	if ctx.Cmd.Flags().Changed("idempotency-key") {
-		key, err := uuid.Parse(c.key)
-		if err != nil {
-			return fmt.Errorf("--idempotency-key must be a UUID")
-		}
-		request.SetIdempotencyKey(key.String())
-	}
 	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)
 	if repository != "" {
 		repository = githubRepository(repository)
@@ -77,16 +66,6 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	}
 	if template != "" {
 		request.SetTemplate(template)
-	}
-	recoverByID := c.key != "" && repository == "" && template == ""
-	if recoverByID {
-		preview, response, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
-		if err == nil {
-			return finishWorkspaceSetup(ctx, request, preview)
-		}
-		if response == nil || (response.StatusCode != http.StatusNotFound && (!ctx.IsInteractive() || response.StatusCode != http.StatusUnauthorized)) {
-			return err
-		}
 	}
 	if repository != "" && template != "" {
 		preview, _, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
@@ -106,7 +85,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		return fmt.Errorf("supply %s for unattended workspace setup", strings.Join(missing, " and "))
 	}
 
-	preview, err := runWorkspaceInitWizard(ctx, request, recoverByID, c.saveContext)
+	preview, err := runWorkspaceInitWizard(ctx, request, c.saveContext)
 	if err != nil || preview.result == nil {
 		return err
 	}
@@ -120,8 +99,8 @@ func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, r
 	if err != nil {
 		return workspaceSetupPreview{}, response, err
 	}
-	if result.GetId() != request.GetIdempotencyKey() || result.GetSourceSha() == "" || result.GetWorkspaceName() == "" {
-		return workspaceSetupPreview{}, response, fmt.Errorf("workspace setup preview is missing its setup ID, template revision, or workspace name")
+	if result.GetSourceSha() == "" || result.GetWorkspaceName() == "" {
+		return workspaceSetupPreview{}, response, fmt.Errorf("workspace setup preview is missing its template revision, or workspace name")
 	}
 	files, err := validateSetupBundle(result)
 	if err != nil {
@@ -149,46 +128,38 @@ func validateSetupBundle(result *openapi_client.FactoriesWorkspaceSetupResult) (
 }
 
 func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, preview workspaceSetupPreview) error {
-	result := preview.result
-	if !result.GetRecovered() {
-		if err := checkWorkspaceSetupDestinations(preview.files); err != nil {
-			return err
-		}
-		key := request.GetIdempotencyKey()
-		if _, err := fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Setup ID: %s\nRecover with: superplane workspace init --idempotency-key %s\n", key, key); err != nil {
-			return err
-		}
-		request.SetSourceSha(result.GetSourceSha())
-		request.SetWorkspaceName(result.GetWorkspaceName())
-		created, _, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
-		if err != nil {
-			return err
-		}
-		createdFiles, err := validateSetupBundle(created)
-		if err != nil {
-			return err
-		}
-		if !matchesWorkspaceSetup(preview, created, createdFiles) {
-			return fmt.Errorf("the created workspace does not match the preview. Recover with --idempotency-key %s", key)
-		}
-		result = created
+	if err := checkWorkspaceSetupDestinations(preview.files); err != nil {
+		return err
 	}
-	if result.GetFactoryId() == "" || result.GetWorkspaceKey() == "" || result.GetWorkspaceUrl() == "" {
+	request.SetSourceSha(preview.result.GetSourceSha())
+	request.SetWorkspaceName(preview.result.GetWorkspaceName())
+	created, _, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
+	if err != nil {
+		return err
+	}
+	if created.GetFactoryId() == "" || created.GetWorkspaceKey() == "" || created.GetWorkspaceUrl() == "" {
 		return fmt.Errorf("workspace setup response is missing the workspace ID, key, or URL")
 	}
-	conflicts := rejectConfigurationConflicts
-	if result.GetRecovered() {
-		conflicts = preserveConfigurationFiles
+	createdFiles, err := validateSetupBundle(created)
+	if err != nil {
+		return createdWorkspaceError(created, err)
 	}
-	if err := writeConfigurationFiles(".", preview.files, conflicts); err != nil {
-		return fmt.Errorf("could not download the template. Recover with --idempotency-key %s: %w", result.GetId(), err)
+	if !matchesWorkspaceSetup(preview, created, createdFiles) {
+		return createdWorkspaceError(created, fmt.Errorf("the created workspace does not match the preview"))
 	}
-	return renderWorkspaceSetup(ctx, result)
+	if err := writeConfigurationFiles(".", preview.files, rejectConfigurationConflicts); err != nil {
+		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w", err))
+	}
+	return renderWorkspaceSetup(ctx, created)
+}
+
+// createdWorkspaceError tells the user which workspace exists when the download failed afterwards.
+func createdWorkspaceError(result *openapi_client.FactoriesWorkspaceSetupResult, err error) error {
+	return fmt.Errorf("created empty workspace %s (key %s, %s), but %w", terminalText(result.GetWorkspaceName()), terminalText(result.GetWorkspaceKey()), terminalText(result.GetWorkspaceUrl()), err)
 }
 
 func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client.FactoriesWorkspaceSetupResult, files []openapi_client.FactoriesFactoryConfigurationFile) bool {
-	return preview.result.GetId() == result.GetId() &&
-		preview.result.GetSourceSha() == result.GetSourceSha() &&
+	return preview.result.GetSourceSha() == result.GetSourceSha() &&
 		strings.EqualFold(preview.result.GetRepository(), result.GetRepository()) &&
 		preview.result.GetWorkspaceName() == result.GetWorkspaceName() &&
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
@@ -229,7 +200,6 @@ type workspaceSetupOutput struct {
 	Repository       string   `json:"repository" yaml:"repository"`
 	TemplateRevision string   `json:"template_revision" yaml:"template_revision"`
 	ManifestPath     string   `json:"manifest_path" yaml:"manifest_path"`
-	SetupID          string   `json:"setup_id" yaml:"setup_id"`
 	NextCommands     []string `json:"next_commands" yaml:"next_commands"`
 }
 
@@ -240,7 +210,6 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 		Repository:       result.GetRepository(),
 		TemplateRevision: result.GetSourceSha(),
 		ManifestPath:     result.GetManifestPath(),
-		SetupID:          result.GetId(),
 		NextCommands: []string{
 			"superplane workspace plan --workspace " + result.GetWorkspaceKey(),
 			"superplane workspace apply --workspace " + result.GetWorkspaceKey(),
@@ -250,12 +219,8 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 		return ctx.Renderer.Render(output)
 	}
 	return ctx.Renderer.RenderText(func(out io.Writer) error {
-		action := "Created"
-		if result.GetRecovered() {
-			action = "Recovered"
-		}
-		_, err := fmt.Fprintf(out, "✓ %s workspace %s\n  Workspace key: %s\n  Repository:    %s\n  Template:      %s\n\nEdit the files in .superplane/ if needed.\n\nPreview your changes:\n  %s\n\nApply your changes:\n  %s\n",
-			action, terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
+		_, err := fmt.Fprintf(out, "✓ Created workspace %s\n  Workspace key: %s\n  Repository:    %s\n  Template:      %s\n\nEdit the files in .superplane/ if needed.\n\nPreview your changes:\n  %s\n\nApply your changes:\n  %s\n",
+			terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
 		return err
 	})
 }
