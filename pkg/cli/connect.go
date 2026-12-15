@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 )
 
 type ConnectCommand struct{}
@@ -19,6 +20,9 @@ func (c *ConnectCommand) Execute(ctx core.CommandContext) error {
 	}
 	if apiToken == "" {
 		return fmt.Errorf("API token is required")
+	}
+	if cliauth.IsCredential(apiToken) {
+		return fmt.Errorf("use an API token, or run superplane auth login for browser sign-in")
 	}
 
 	api := NewAPIClient(&ClientConfig{BaseURL: baseURL, APIToken: apiToken})
@@ -37,13 +41,15 @@ func (c *ConnectCommand) Execute(ctx core.CommandContext) error {
 		return fmt.Errorf("failed to describe organization %s: %w", orgID, err)
 	}
 
-	orgName := *organizationResponse.Organization.Metadata.Name
-
+	metadata := organizationResponse.Organization.GetMetadata()
+	orgName := metadata.GetName()
 	saved, err := UpsertContext(ConfigContext{
-		URL:            baseURL,
-		Organization:   orgName,
-		OrganizationID: orgID,
-		APIToken:       apiToken,
+		URL:              baseURL,
+		Organization:     orgName,
+		OrganizationID:   orgID,
+		OrganizationSlug: metadata.GetSlug(),
+		Email:            me.User.GetEmail(),
+		APIToken:         apiToken,
 	})
 	if err != nil {
 		return err
@@ -75,6 +81,6 @@ var connectCmd = &cobra.Command{
 }
 
 func init() {
-	core.Bind(connectCmd, &ConnectCommand{}, defaultBindOptions())
+	core.Bind(connectCmd, &ConnectCommand{}, localBindOptions())
 	RootCmd.AddCommand(connectCmd)
 }
