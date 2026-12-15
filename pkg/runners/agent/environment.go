@@ -48,22 +48,27 @@ func processEnvironment(environment []api.EnvironmentVariable) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	if len(pairs) == 0 {
-		return nil, nil
-	}
 	overrides := make(map[string]struct{}, len(environment))
 	for _, variable := range environment {
 		overrides[variable.Name] = struct{}{}
 	}
-	out := make([]string, 0, len(os.Environ())+len(pairs))
-	for _, pair := range os.Environ() {
-		name, _, _ := strings.Cut(pair, "=")
+	out := runtimeEnvironment(overrides)
+	return append(out, pairs...), nil
+}
+
+// Only inherit runtime settings. Task credentials must come from the task payload.
+func runtimeEnvironment(overrides map[string]struct{}) []string {
+	names := [...]string{"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "PLAYWRIGHT_BROWSERS_PATH", "WHISPER_MODEL"}
+	out := make([]string, 0, len(names))
+	for _, name := range names {
 		if _, ok := overrides[name]; ok {
 			continue
 		}
-		out = append(out, pair)
+		if value, ok := os.LookupEnv(name); ok {
+			out = append(out, name+"="+value)
+		}
 	}
-	return append(out, pairs...), nil
+	return out
 }
 
 func withHomeEnv(env []string, home string) []string {
@@ -72,7 +77,7 @@ func withHomeEnv(env []string, home string) []string {
 		return env
 	}
 	if env == nil {
-		env = append([]string{}, os.Environ()...)
+		env = runtimeEnvironment(nil)
 	}
 	out := make([]string, 0, len(env)+1)
 	for _, pair := range env {
