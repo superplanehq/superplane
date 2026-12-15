@@ -93,8 +93,7 @@ func TestSCIMUsers(t *testing.T) {
 		member, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.NoError(t, err)
 		sessionRequest := redeemedCLISessionRequest(t, member, "")
-		_, err = middleware.AuthenticateCLISession(sessionRequest, f.service)
-		require.NoError(t, err)
+		requireCLIMembership(t, f, sessionRequest)
 
 		patch := `{"Operations":[{"op":"replace","value":{"active":"false"}}]}`
 		response := f.scim(http.MethodPatch, conn, secret, "/Users/"+userID, patch)
@@ -108,8 +107,9 @@ func TestSCIMUsers(t *testing.T) {
 		restored, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.NoError(t, err)
 		require.Equal(t, member.ID, restored.ID)
-		_, err = middleware.AuthenticateCLISession(sessionRequest, f.service)
-		require.True(t, middleware.IsCLISessionRejection(err), "expected credential rejection, got %v", err)
+		_, err = middleware.AuthenticateCLISession(sessionRequest)
+		require.NoError(t, err, "the account session survives a membership change")
+		requireCLIMembership(t, f, sessionRequest)
 	})
 
 	t.Run("rolls back deactivation when membership removal fails", func(t *testing.T) {

@@ -48,7 +48,7 @@ func (e *cliAuthError) Error() string {
 	case "organization_unavailable":
 		return "your account is not a member of that organization. Join it in the browser, then try again"
 	case "sso_required":
-		return "this organization requires SSO. Sign in through the organization in your browser, then try again"
+		return "this organization requires SSO. Sign in through the organization in your browser, then run superplane auth login again"
 	default:
 		return fmt.Sprintf("SuperPlane could not complete the CLI authentication request (HTTP %d)", e.status)
 	}

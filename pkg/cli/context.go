@@ -37,6 +37,18 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
+	// A fresh browser sign-in has no organization. Prefer its credential, so
+	// that signing in again replaces an expired credential saved earlier for
+	// the same organization.
+	if current, ok := GetCurrentContext(); ok && current.credentialType() == deviceCredential && current.OrganizationID == "" {
+		if joined, handled, joinErr := selectDeviceOrganization(ctx.Context, ctx.Args[0], urlFlag); handled {
+			if joinErr != nil {
+				return joinErr
+			}
+			return renderContextOutput(ctx, *joined)
+		}
+	}
+
 	selected, err := SwitchContextByOrganization(ctx.Args[0], urlFlag)
 	if err != nil {
 		// A newly joined organization has no saved context yet. A browser

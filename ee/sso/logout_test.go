@@ -51,8 +51,7 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 		}}),
 	}
 	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
-	_, err = middleware.AuthenticateCLISession(cliRequest, f.service)
-	require.NoError(t, err)
+	requireCLIMembership(t, f, cliRequest)
 
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
 	require.True(t, ok)
@@ -75,11 +74,28 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	identity, err := models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
 	require.NoError(t, err)
 	require.NotNil(t, identity.SessionsRevokedAt)
-	_, err = middleware.AuthenticateCLISession(cliRequest, f.service)
+	err = resolveCLIMembership(f, cliRequest)
 	require.True(t, middleware.IsCLISessionRejection(err), "expected credential rejection, got %v", err)
 	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logoutToken).Code)
 
 	require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, "not-a-token").Code)
+}
+
+// resolveCLIMembership authenticates the account session, then checks the
+// membership in the fixture organization and its SSO state.
+func resolveCLIMembership(f *flow, request *http.Request) error {
+	session, err := middleware.AuthenticateCLISession(request)
+	if err != nil {
+		return err
+	}
+	_, err = middleware.ResolveCLIMembership(request.Context(), database.DB(request.Context()), session.Account, session.Session,
+		f.r.Organization.ID.String(), f.service)
+	return err
+}
+
+func requireCLIMembership(t *testing.T, f *flow, request *http.Request) {
+	t.Helper()
+	require.NoError(t, resolveCLIMembership(f, request))
 }
 
 func redeemedCLISessionRequest(t *testing.T, member *models.User, sso string) *http.Request {
@@ -100,8 +116,6 @@ func redeemedCLISessionRequest(t *testing.T, member *models.User, sso string) *h
 		CreatedAt:        now,
 		ExpiresAt:        expiresAt,
 		AccountID:        &account.ID,
-		UserID:           &member.ID,
-		OrganizationID:   &member.OrganizationID,
 		PasswordVersion:  account.PasswordVersion(),
 		SSO:              sso,
 		TokenHash:        &hash,
