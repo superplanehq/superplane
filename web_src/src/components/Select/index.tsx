@@ -21,6 +21,30 @@ export interface SelectProps {
   disabled?: boolean;
 }
 
+function SelectedOptionPreview({
+  selectedOption,
+  placeholder,
+}: {
+  selectedOption: SelectOption | undefined;
+  placeholder: string;
+}) {
+  return (
+    <div className="flex items-center min-w-0 flex-1">
+      {(selectedOption?.image || selectedOption?.icon) && (
+        <div className="w-4 h-4 mr-2 flex-shrink-0 flex items-center justify-center">
+          {selectedOption?.image && (
+            <img src={selectedOption.image} alt="" className="w-4 h-4 dark:bg-white dark:rounded-sm dark:p-0.5" />
+          )}
+          {selectedOption?.icon && !selectedOption?.image && <Icon name={selectedOption.icon} size="sm" />}
+        </div>
+      )}
+      <span className={twMerge("block truncate", !selectedOption && "text-gray-500 dark:text-gray-400")}>
+        {selectedOption ? selectedOption.label : placeholder}
+      </span>
+    </div>
+  );
+}
+
 export function Select({
   options,
   value = "",
@@ -148,19 +172,7 @@ export function Select({
           className,
         )}
       >
-        <div className="flex items-center min-w-0 flex-1">
-          {(selectedOption?.image || selectedOption?.icon) && (
-            <div className="w-4 h-4 mr-2 flex-shrink-0 flex items-center justify-center">
-              {selectedOption?.image && (
-                <img src={selectedOption.image} alt="" className="w-4 h-4 dark:bg-white dark:rounded-sm dark:p-0.5" />
-              )}
-              {selectedOption?.icon && !selectedOption?.image && <Icon name={selectedOption.icon} size="sm" />}
-            </div>
-          )}
-          <span className={twMerge("block truncate", !selectedOption && "text-gray-500 dark:text-gray-400")}>
-            {selectedOption ? selectedOption.label : placeholder}
-          </span>
-        </div>
+        <SelectedOptionPreview selectedOption={selectedOption} placeholder={placeholder} />
         <Icon
           name={isOpen ? "expand_less" : "expand_more"}
           size="sm"
