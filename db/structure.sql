@@ -396,6 +396,34 @@ ALTER SEQUENCE public.casbin_rule_id_seq OWNED BY public.casbin_rule.id;
 
 
 --
+-- Name: cli_device_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_device_sessions (
+    id uuid NOT NULL,
+    device_hash text NOT NULL,
+    user_code text NOT NULL,
+    failed_code_attempts integer DEFAULT 0 NOT NULL,
+    state text NOT NULL,
+    started_from text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    account_id uuid,
+    user_id uuid,
+    organization_id uuid,
+    password_version text DEFAULT ''::text NOT NULL,
+    sso text DEFAULT ''::text NOT NULL,
+    token_hash text,
+    session_started_at timestamp with time zone,
+    session_expires_at timestamp with time zone,
+    CONSTRAINT cli_device_sessions_check CHECK (((user_id IS NULL) = (organization_id IS NULL))),
+    CONSTRAINT cli_device_sessions_check1 CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (user_id IS NOT NULL) AND (organization_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
+    CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
+    CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
+);
+
+
+--
 -- Name: credit_packs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2340,6 +2368,7 @@ CREATE TABLE public.users (
     api_key_canvas_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     is_owner boolean DEFAULT false NOT NULL,
     provisioned_by text,
+    membership_started_at timestamp with time zone DEFAULT clock_timestamp(),
     CONSTRAINT users_provisioned_by_check CHECK ((provisioned_by = ANY (ARRAY['jit'::text, 'scim'::text])))
 );
 
@@ -3015,6 +3044,30 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 ALTER TABLE ONLY public.casbin_rule
     ADD CONSTRAINT casbin_rule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_device_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_device_hash_key UNIQUE (device_hash);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
 
 
 --
@@ -4589,6 +4642,41 @@ CREATE INDEX idx_casbin_rule_v1 ON public.casbin_rule USING btree (v1);
 --
 
 CREATE INDEX idx_casbin_rule_v2 ON public.casbin_rule USING btree (v2);
+
+
+--
+-- Name: idx_cli_device_sessions_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions USING btree (account_id);
+
+
+--
+-- Name: idx_cli_device_sessions_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
+
+
+--
+-- Name: idx_cli_device_sessions_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_organization_id ON public.cli_device_sessions USING btree (organization_id);
+
+
+--
+-- Name: idx_cli_device_sessions_start_rate; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
+
+
+--
+-- Name: idx_cli_device_sessions_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_user_id ON public.cli_device_sessions USING btree (user_id);
 
 
 --
@@ -6222,6 +6310,30 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: cursor_connections cursor_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7806,6 +7918,7 @@ SET row_security = off;
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
 20261215144535	f
+20261215145854	f
 \.
 
 
