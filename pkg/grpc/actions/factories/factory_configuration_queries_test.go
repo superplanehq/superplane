@@ -237,7 +237,7 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 			}
 			if source == "hosted" {
 				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-					Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("test-hosted-key"),
+					Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-provisioning-key"),
 					AllowedModels: datatypes.JSONSlice[string]{"sonnet", "opus"},
 				})
 				require.NoError(t, err)
@@ -258,7 +258,7 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 				result, err := f.apply(desired, planned.BaseStateToken)
 				require.NoError(t, err)
 				require.True(t, result.Changed)
-				for i, expectedModel := range []string{"hosted::anthropic::opus", ""} {
+				for i, expectedModel := range []string{"hosted::openrouter::opus", ""} {
 					canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, fmt.Sprintf("Audit %d", i))
 					require.NoError(t, err)
 					agent := selectCustomAutomationAgent(resetTestLiveVersion(t, canvas).Nodes)
