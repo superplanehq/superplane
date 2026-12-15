@@ -31,7 +31,8 @@ func DescribeVCSProviderOnboarding(ctx context.Context, provider string) (*pb.De
 		return describeBitbucketOnboarding(ctx)
 	}
 
-	accountConnectionRequired := provider == models.ProviderGitHub && githubapp.AccountConnectionRequired(ctx)
+	_, hasOrganization := authentication.GetOrganizationIdFromMetadata(ctx)
+	accountConnectionRequired := !hasOrganization || githubapp.AccountConnectionRequired(ctx)
 	response := &pb.DescribeVCSProviderOnboardingResponse{
 		ProviderConfigured:        vcsProviderConfigured(ctx, provider),
 		AccountConnectionRequired: accountConnectionRequired,
@@ -95,9 +96,12 @@ func DescribeVCSProviderOnboarding(ctx context.Context, provider string) (*pb.De
 		})
 	}
 
-	organizationID, err := currentOrganizationID(ctx)
-	if err != nil {
-		return nil, err
+	organizationID := uuid.Nil
+	if hasOrganization {
+		organizationID, err = currentOrganizationID(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	response.Synchronizing, err = models.VCSProviderCatalogSynchronizing(
 		database.DB(ctx),
@@ -200,7 +204,8 @@ func ConfigureVCSProviderInstallation(
 	if installationID <= 0 {
 		return nil, grpcerrors.InvalidArgument(nil, "installation id is required")
 	}
-	if githubapp.AccountConnectionRequired(ctx) {
+	_, hasOrganization := authentication.GetOrganizationIdFromMetadata(ctx)
+	if !hasOrganization || githubapp.AccountConnectionRequired(ctx) {
 		identity, err := currentVCSProviderIdentity(ctx, provider)
 		if err != nil {
 			return nil, vcsProviderIdentityError(err)
@@ -228,6 +233,34 @@ func ConfigureVCSProviderInstallation(
 		return nil, grpcerrors.FailedPrecondition(nil, "provider installation settings are still synchronizing")
 	}
 	return &pb.ConfigureVCSProviderInstallationResponse{Url: installation.HTMLURL}, nil
+}
+
+func StartWorkspaceInitGitHubInstallation(ctx context.Context) (*pb.StartVCSProviderInstallationResponse, error) {
+	cfg, err := githubapp.ResolveProcess(ctx)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to load public GitHub App")
+	}
+	if !cfg.Enabled() {
+		return nil, grpcerrors.FailedPrecondition(nil, "public GitHub App is not configured")
+	}
+
+	organizationID := uuid.Nil
+	if _, hasOrganization := authentication.GetOrganizationIdFromMetadata(ctx); hasOrganization {
+		organizationID, err = currentOrganizationID(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if organizationID == uuid.Nil || githubapp.AccountConnectionRequired(ctx) {
+		if _, err := currentVCSProviderIdentity(ctx, models.ProviderGitHub); err != nil {
+			return nil, vcsProviderIdentityError(err)
+		}
+	}
+	state, err := githubcommon.SignWorkspaceInitInstallState(cfg.WebhookSecret, organizationID)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to create GitHub App setup state")
+	}
+	return &pb.StartVCSProviderInstallationResponse{Url: githubcommon.HostedAppInstallURL(cfg.Slug, state)}, nil
 }
 
 func RefreshVCSProviderOnboarding(
@@ -329,6 +362,11 @@ func currentAccountID(ctx context.Context) (uuid.UUID, error) {
 	userID, userSet := authentication.GetUserIdFromMetadata(ctx)
 	organizationID, organizationSet := authentication.GetOrganizationIdFromMetadata(ctx)
 	if !userSet || !organizationSet {
+		if accountID, ok := authentication.GetAccountIDFromMetadata(ctx); ok && !userSet && !organizationSet {
+			if id, err := uuid.Parse(accountID); err == nil && id != uuid.Nil {
+				return id, nil
+			}
+		}
 		return uuid.Nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
 	}
 	user, err := loadUser(ctx, organizationID, userID)

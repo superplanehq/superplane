@@ -440,7 +440,8 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 						}
 					}
 				}
-				if !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
+				firstPhaseRunner := target.factory.IsAwaitingFirstApply() && stage.Run == automation.ID
+				if !firstPhaseRunner && !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
 					return configurationDiagnostic(automationPath, "New automations cannot attach to this phase. Use a board stage."), nil
 				}
 				if !strings.HasPrefix(automation.Uses, "@superplane/") {

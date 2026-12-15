@@ -13,6 +13,9 @@ import (
 )
 
 func resolveFactoryConfigurationStages(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) *pb.FactoryConfigurationDiagnostic {
+	if target.factory.IsAwaitingFirstApply() {
+		return resolveFirstApplyConfigurationStages(target, manifest)
+	}
 	if len(manifest.Stages) > factoryLineStageMaxCount {
 		return configurationDiagnostic("stages", "A line cannot have more than 64 stages.")
 	}

@@ -180,6 +180,11 @@ build {
   }
 
   provisioner "shell" {
+    script          = "${path.root}/../aws/scripts/install-osv-scanner.sh"
+    execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
     inline = [
       "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog logrotate",
       "sudo install -d -m 0755 /etc/systemd/journald.conf.d",

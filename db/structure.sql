@@ -1879,7 +1879,8 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL,
+    workspace_setup_bootstrapped boolean DEFAULT false NOT NULL
 );
 
 
@@ -2744,6 +2745,35 @@ CREATE TABLE public.workflows (
     factory_id uuid,
     column_key text,
     display_column_key text DEFAULT ''::text NOT NULL
+);
+
+
+--
+-- Name: workspace_setups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_setups (
+    id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    repository_id bigint NOT NULL,
+    installation_id bigint NOT NULL,
+    plan jsonb NOT NULL,
+    factory_id uuid
+);
+
+
+--
+-- Name: workspace_templates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_templates (
+    handle text NOT NULL,
+    description text NOT NULL,
+    repository text NOT NULL,
+    sha text NOT NULL,
+    manifest_path text NOT NULL,
+    files jsonb NOT NULL
 );
 
 
@@ -4223,6 +4253,22 @@ ALTER TABLE ONLY public.workflow_versions
 
 ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: workspace_setups workspace_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_setups
+    ADD CONSTRAINT workspace_setups_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: workspace_templates workspace_templates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_templates
+    ADD CONSTRAINT workspace_templates_pkey PRIMARY KEY (handle);
 
 
 --
@@ -6062,6 +6108,13 @@ CREATE UNIQUE INDEX workflows_organization_id_name_active_key ON public.workflow
 
 
 --
+-- Name: workspace_templates_repository_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_templates_repository_index ON public.workspace_templates USING btree (repository);
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7774,6 +7827,30 @@ ALTER TABLE ONLY public.workflows
 
 
 --
+-- Name: workspace_setups workspace_setups_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_setups
+    ADD CONSTRAINT workspace_setups_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: workspace_setups workspace_setups_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_setups
+    ADD CONSTRAINT workspace_setups_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: workspace_setups workspace_setups_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_setups
+    ADD CONSTRAINT workspace_setups_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- PostgreSQL database dump complete
 --
 
@@ -7805,7 +7882,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261215144535	f
+20261215150002	f
 \.
 
 
