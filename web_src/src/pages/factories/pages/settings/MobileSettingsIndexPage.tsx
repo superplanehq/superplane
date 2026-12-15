@@ -44,8 +44,8 @@ function MobileSettingsIndexPage() {
   const { organizationId, factory } = useFactorySettingsLayout();
   const { factoryKey: routeFactoryKey } = useParams<{ factoryKey: string }>();
   const factoryKey = routeFactoryKey ?? factory.key ?? "";
-  const { navGroups, searchableGroups } = useVisibleFactorySettingsNavGroups(organizationId, factory.id ?? "");
-  const searchIndex = useFactorySettingsSearchIndex(searchableGroups);
+  const navGroups = useVisibleFactorySettingsNavGroups(organizationId);
+  const searchIndex = useFactorySettingsSearchIndex(navGroups);
   const headingLabels = useFactorySettingsNavHeadingLabels(organizationId, factory, factoryKey);
   const [query, setQuery] = useState("");
   const searchResults = useMemo(() => searchFactorySettings(searchIndex, query), [query, searchIndex]);
