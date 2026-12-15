@@ -43,7 +43,7 @@ func (CLIDeviceSession) TableName() string { return "cli_device_sessions" }
 // the limit also applies across API replicas.
 func CreateCLIDeviceSession(db *gorm.DB, session *CLIDeviceSession, lifetime time.Duration, limit int) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-				var now time.Time
+		var now time.Time
 		err := tx.Raw("SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended(?, 0))", "cli-device:"+session.StartedFrom).
 			Row().Scan(&now)
 		if err != nil {
