@@ -98,6 +98,9 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 			return err
 		}
 
+		if err := revokeCLIDeviceSessionsForMember(tx, u.ID); err != nil {
+			return err
+		}
 		if err := u.RevokeCodexConnections(tx, now); err != nil {
 			return err
 		}
@@ -120,7 +123,11 @@ func (u *User) Restore() error {
 func (u *User) RestoreInTransaction(tx *gorm.DB) error {
 	return tx.Unscoped().
 		Model(u).
-		Update("deleted_at", nil).
+		Where("deleted_at IS NOT NULL").
+		Updates(map[string]any{
+			"deleted_at":            nil,
+			"membership_started_at": gorm.Expr("clock_timestamp()"),
+		}).
 		Error
 }
 

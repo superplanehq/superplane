@@ -245,6 +245,25 @@ func TestSwitchContextByOrganizationDuplicateSameURLError(t *testing.T) {
 	require.Contains(t, err.Error(), "multiple saved contexts")
 }
 
+func TestSwitchContextUsesLatestSavedCredential(t *testing.T) {
+	setupViper(t)
+
+	const url = "https://app.superplane.com"
+	legacy := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", APIToken: "existing-token"}
+	first := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", CredentialID: "first"}
+	latest := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", CredentialID: "latest"}
+	require.NoError(t, SaveContexts([]ConfigContext{legacy, first, latest}))
+
+	selected, err := SwitchContextByOrganization("Shared", "")
+	require.NoError(t, err)
+	require.Equal(t, latest.CredentialID, selected.CredentialID)
+
+	selected, err = SwitchContext(url, "org-id")
+	require.NoError(t, err)
+	require.Equal(t, latest.CredentialID, selected.CredentialID)
+	require.Len(t, GetContexts(), 3)
+}
+
 func TestSwitchContextByOrganizationUnknown(t *testing.T) {
 	setupViper(t)
 
