@@ -34,7 +34,7 @@ let expired: boolean;
 let createFailure: boolean;
 let terminateConflict: boolean;
 let capacityFailure: boolean;
-let registryFailure: boolean;
+let accessUnavailable: boolean;
 let requests: Request[];
 let bodies: Record<string, unknown>[];
 let queryClient: QueryClient;
@@ -113,12 +113,7 @@ beforeEach(() => {
   createFailure = false;
   terminateConflict = false;
   capacityFailure = false;
-  registryFailure = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    registryFailure
-      ? Response.json({}, { status: 503 })
-      : Response.json({ features: [{ id: "organization_runners", released: false }] }),
-  );
+  accessUnavailable = false;
   requests = [];
   bodies = [];
   client.setConfig({
@@ -135,6 +130,7 @@ beforeEach(() => {
         ...runnerHost(),
       };
       const json = (body: unknown, status = 200) => Response.json(body, { status });
+      if (url.pathname.endsWith("/billing")) return json({}, 503);
       if (url.pathname.endsWith("/capacity")) return fleetCapacityResponse(capacityFailure);
       if (url.pathname.endsWith("/fleets")) {
         if (request.method === "POST") {
@@ -142,7 +138,7 @@ beforeEach(() => {
           bodies.push(body);
           return json({ fleet: { ...fleet, id: body.fleetId } });
         }
-        return json({ fleets });
+        return json({ fleets, runnerAccessEnabled: accessUnavailable ? undefined : enabled });
       }
       if (url.pathname.endsWith("/fleets/self-hosted")) {
         if (request.method === "PATCH") bodies.push(await request.json());
@@ -176,7 +172,7 @@ beforeEach(() => {
       return json({
         organization: {
           metadata: { id: "org-1" },
-          spec: { enabledExperimentalFeatures: enabled ? ["organization_runners"] : [] },
+          spec: {},
         },
       });
     },
@@ -191,12 +187,13 @@ afterEach(() => {
 });
 
 describe("organization fleet management", () => {
-  it("restores configuration when Retry reloads a recovered feature registry", async () => {
-    registryFailure = true;
+  it("keeps fleets visible when access is unavailable and restores configuration on Retry", async () => {
+    accessUnavailable = true;
     mount();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load fleet configuration access");
+    expect(screen.getByRole("link", { name: "self-hosted" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create fleet" })).not.toBeInTheDocument();
-    registryFailure = false;
+    accessUnavailable = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Create fleet" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -244,14 +241,17 @@ describe("organization fleet management", () => {
     expect(bodies[1]).toEqual({ runnerVersion: "v3" });
     expect(bodies[1]).not.toHaveProperty("fleetId");
   });
-  it("hides fleet navigation when the feature is disabled and no fleets exist", async () => {
+  it("shows navigation and configuration after an access grant during a billing outage", async () => {
     enabled = false;
     fleets = [];
     mount();
-    await screen.findByText(/No organization fleets/);
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Fleets navigation" })).not.toBeInTheDocument());
+    await screen.findByRole("status");
+    expect(screen.queryByRole("link", { name: "Fleets navigation" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create fleet" })).not.toBeInTheDocument();
-  });
+    enabled = true;
+    expect(await screen.findByRole("button", { name: "Create fleet" }, { timeout: 7000 })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Fleets navigation" })).toBeInTheDocument();
+  }, 10000);
 
   it("ignores a deferred catalog from the previous organization", async () => {
     let resolveOld!: (response: Response) => void;
